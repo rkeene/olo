@@ -2,7 +2,8 @@
 #
 #   imports = [ ./olo/index.nix ];
 #   services.olo.enable = true;
-#   services.olo.source = /home/rkeene/devel/olo;
+#   # Optional: build a local checkout instead of the pinned GitHub source.
+#   # services.olo.source = /home/rkeene/devel/olo;
 #   # services.olo.defaultSession = true;
 #
 #   # Example display manager, with a Wayland greeter:
@@ -24,12 +25,21 @@
 # Wayland sessions. If setting services.olo.defaultSession, remove any other
 # explicit services.displayManager.defaultSession setting.
 #
-# Fetch the checkout's Git LFS files first: git lfs pull. Enable a display
+# The default source is rkeene/olo's rkeene-merge-target branch, pinned below.
+# Update both rev and hash to use a newer commit. Git LFS files are fetched
+# automatically. For a local checkout, run git lfs pull first. Enable a display
 # manager separately if one is not already enabled. Olo upgrades are installed
 # with nixos-rebuild, not the desktop's release updater.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.olo;
+  githubSource = pkgs.fetchgit {
+    url = "https://github.com/rkeene/olo.git";
+    # rkeene-merge-target
+    rev = "d8aa5b80b994cb7a2c745ca917a416b260686c5e";
+    hash = "sha256-P0EAEePFaauRDvrYgUkBvanM4EZJQgzQYT0DHcp0pVE=";
+    fetchLFS = true;
+  };
 
   mkOloPackage =
     source:
@@ -200,17 +210,18 @@ in
       default = null;
       example = lib.literalExpression "/home/rkeene/devel/olo";
       description = ''
-        Local path to the Olo checkout to build from.
+        Local path to the Olo checkout to build from, with Git LFS files
+        downloaded. Null uses the pinned rkeene/olo rkeene-merge-target source.
       '';
     };
 
     package = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
-      default = if cfg.source == null then null else mkOloPackage cfg.source;
-      defaultText = lib.literalExpression "services.olo.source-derived package";
+      default = mkOloPackage (if cfg.source == null then githubSource else cfg.source);
+      defaultText = lib.literalExpression "package built from the pinned GitHub source or services.olo.source";
       description = ''
         Olo package to install and expose as a display-manager session.
-        Set this to override the default build from `services.olo.source`.
+        Set this to override the default build from GitHub or `services.olo.source`.
       '';
     };
 
