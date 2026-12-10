@@ -14,9 +14,8 @@
 //!
 //! The lock itself (who is asked, what was answered) is kept on the app's
 //! looper, apart from any window: each output's window is on a looper of
-//! its own, is told what to show, and says what was typed. The first
-//! output covered has the panel; if its window goes (its display
-//! unplugged), the next one has it.
+//! its own, is told what to show, and says what was typed. Every output
+//! has a password panel.
 
 use std::{
     cell::{Cell, RefCell},
@@ -81,7 +80,7 @@ struct Lock {
     face_looking: bool,
     face_last: Option<Instant>,
     unlocking: bool,
-    /// Every output's window (the first that's open has the panel).
+    /// Every output's window.
     screens: Vec<(String, WindowHandle<Screen>)>,
 }
 
@@ -167,7 +166,7 @@ impl Lock {
 
     /// A wrong answer: the panel shakes.
     fn shake(&self) {
-        if let Some((_, screen)) = self.screens.iter().find(|(_, s)| s.is_open()) {
+        for (_, screen) in self.screens.iter().filter(|(_, s)| s.is_open()) {
             screen.messenger().send(ScreenMsg::Shake);
         }
     }
@@ -238,9 +237,7 @@ impl Lock {
         }
     }
 
-    /// Every screen is told what it shows now: the first whose window is
-    /// open the panel (with the note, and whether a password can be
-    /// entered), the others none.
+    /// Every screen shows the same authentication state.
     fn tell_screens(&mut self) {
         if self.unlocking {
             return;
@@ -248,8 +245,8 @@ impl Lock {
         self.screens.retain(|(_, screen)| screen.is_open());
         let (note, error) = self.note();
         let checking = self.status == Status::Checking;
-        for (i, (_, screen)) in self.screens.iter().enumerate() {
-            screen.messenger().send(ScreenMsg::Shown(Shown { panel: i == 0, note: note.clone(), error, checking }));
+        for (_, screen) in &self.screens {
+            screen.messenger().send(ScreenMsg::Shown(Shown { note: note.clone(), error, checking }));
         }
     }
 }
@@ -257,8 +254,6 @@ impl Lock {
 /// What a screen shows of the lock.
 #[derive(Clone, Default, PartialEq)]
 struct Shown {
-    /// It has the panel asking for the password.
-    panel: bool,
     note: String,
     error: bool,
     /// A password is being checked: none can be entered.
@@ -275,8 +270,8 @@ enum ScreenMsg {
     Frame,
 }
 
-/// One output's window: the desktop's colour dimmed, the time, and on
-/// the first output the panel asking for the password.
+/// One output's window: the desktop's colour dimmed, the time, and the
+/// panel asking for the password.
 struct Screen {
     user: String,
     name: String,
@@ -328,6 +323,9 @@ impl View for Screen {
                     return;
                 }
                 let enabled = !shown.checking;
+                if shown.checking && !self.shown.checking {
+                    self.field.update(cx, |f, cx| f.clear_secret(cx));
+                }
                 self.shown = shown;
                 if self.field.read(cx).enabled() != enabled {
                     self.field.update(cx, |f, cx| f.set_enabled(enabled, cx));
@@ -362,18 +360,16 @@ impl View for Screen {
         .absolute()
         .inset_0();
         // Someone there: the camera looks again.
-        let mut root = div().relative().size_full().child(backdrop).on_mouse_move(cx.listener(|screen: &mut Screen, _, _| {
+        let panel = self.panel(cx);
+        let root = div().relative().size_full().child(backdrop).child(panel).on_mouse_move(cx.listener(|screen: &mut Screen, _, _| {
             if screen.told.get().is_none_or(|at| at.elapsed() >= ACTIVITY_EVERY) {
                 screen.told.set(Some(Instant::now()));
                 olo_kit::proxy().send(Msg::Activity);
             }
         }));
-        if self.shown.panel {
-            root = root.child(self.panel(cx));
-            // Typing always lands in the password.
-            if self.field.read(cx).enabled() && !self.field.is_focused(cx) {
-                self.field.focus(cx);
-            }
+        // Typing always lands in the password.
+        if self.field.read(cx).enabled() && !self.field.is_focused(cx) {
+            self.field.focus(cx);
         }
         root
     }
@@ -454,8 +450,7 @@ fn main() {
                 l.borrow_mut().message(*m);
             }
         });
-        // (A display unplugged: its window goes, and the panel with it
-        // if it had it. The next screen has it then.)
+        // A display unplugged closes its lock window.
         let proxy = olo_kit::proxy();
         olo_kit::on_displays_changed(move || proxy.send(Msg::Displays));
         let events = lock.clone();

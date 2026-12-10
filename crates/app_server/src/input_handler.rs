@@ -966,7 +966,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             self.pressed_display = Some(name);
         }
         if self.lock.locked() {
-            self.lock_guard_focus();
+            let keyboard = self.seat.get_keyboard().unwrap();
+            let target = self.lock_target(location);
+            keyboard.set_focus(self, target.map(crate::focus::KeyboardFocusTarget::Surface), serial);
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
