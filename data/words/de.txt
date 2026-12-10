@@ -22858,3 +22858,12 @@ other: … und {n} weitere Zeilen
 
 ✓ {}: told {}
 ✓ {}: {} benachrichtigt
+
+AI features use OpenAI’s models through the Token Pool’s Codex or GitHub Copilot accounts.
+KI-Funktionen verwenden OpenAI-Modelle über die Codex- oder GitHub-Copilot-Konten des Token Pools.
+
+Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model and thinking settings below apply to Claude Code.
+Bei leerem Befehl wird Claude Code oder GitHub Copilot im PATH gesucht. Die folgenden Modell- und Denkeinstellungen gelten für Claude Code.
+
+Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
+Claude Code oder GitHub Copilot richtet die Google-Cloud-App des Kontos auf einem eigenen Bildschirm ein und nutzt die von Passwords geteilten Anmeldedaten. Verfolgen Sie die Arbeit im Terminal.

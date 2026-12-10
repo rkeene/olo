@@ -3102,6 +3102,7 @@ pub fn router(shared: Arc<Shared>, port: u16) -> Router {
     Router::new()
         .route("/claude/v1/{*rest}", any(claude))
         .route("/codex/v1/{*rest}", any(codex))
+        .route("/ai/v1/responses", post(ai))
         .route("/agy/{*rest}", any(agy))
         .route("/pool/status", get(status))
         .route("/pool/open", post(open))
@@ -3208,6 +3209,40 @@ async fn codex(State(ctx): State<Ctx>, Path(rest): Path<String>, RawQuery(q): Ra
         return not_by_address();
     }
     proxy(ctx, Provider::Codex, rest, q, method, headers, body).await
+}
+
+/// Olo's assistants ask for a model, without choosing the subscription
+/// that supplies it. Keep Codex's existing preference, then use Copilot.
+async fn ai(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
+    if ctx.shared.is_hosted() {
+        return not_by_address();
+    }
+    if let Err(r) = local_only(&headers, ctx.port) {
+        return *r;
+    }
+    let request = serde_json::from_slice::<Value>(&body).ok();
+    let Some(model) = request.as_ref().and_then(|v| v["model"].as_str()).filter(|m| !m.is_empty()) else {
+        return unavailable(Provider::Codex, StatusCode::BAD_REQUEST, "An AI request must name its model.", None);
+    };
+    let provider = {
+        let p = ctx.shared.pool.lock().unwrap();
+        let providers = [Provider::Codex, Provider::Copilot];
+        providers
+            .into_iter()
+            .find(|provider| {
+                let family = request_family(*provider, model);
+                p.pick(*provider, &family, None, &HashMap::new(), &[]).is_some()
+            })
+            .or_else(|| {
+                // Let the provider report its own reset/sign-in problem when
+                // accounts exist but none can answer now.
+                providers.into_iter().find(|provider| p.saved.accounts.iter().any(|a| a.provider == *provider && a.enabled))
+            })
+    };
+    let Some(provider) = provider else {
+        return unavailable(Provider::Codex, StatusCode::SERVICE_UNAVAILABLE, "Add a Codex or GitHub Copilot account in Token Pool to use Olo's AI features.", None);
+    };
+    proxy(ctx, provider, "responses".into(), None, Method::POST, headers, body).await
 }
 
 /// Antigravity is no longer served through the pool (Google's service

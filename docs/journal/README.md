@@ -6,6 +6,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-10
 
+### Choose the task agent executable
+
+*16:10* — Preferences AI accepts a Claude Code or GitHub Copilot executable outside PATH. Model and thinking choices apply to Claude Code. Built-in AI features use either Codex or Copilot accounts through the same desktop endpoint.
+
+![Choose the task agent executable](2026-12-10/161008-choose-the-task-agent-executable.png)
+
+### Copilot monthly quota in Deskbar
+
+*16:10* — The widget editor offers GitHub Copilot and its Monthly quota. A synthetic account has 75% left; the compact Copilot Mo label keeps the provider visible beside the value. Checked in light, dark and night-light modes at 1x, 1.5x and 2x.
+
+![Copilot monthly quota in Deskbar](2026-12-10/161007-copilot-monthly-quota-in-deskbar.png)
+
 ### GitHub Copilot in Token Pool
 
 *14:41* — Personal GitHub.com Copilot sign-ins can be imported from the login keyring. The monthly premium meter shows used allowance; the Service tab has a separate Copilot switch.

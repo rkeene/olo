@@ -1,8 +1,8 @@
 //! AI: Olo's AI features, each on or off, with its model (OpenAI's,
-//! through the Token Pool's Codex accounts) and effort:
+//! through the Token Pool's Codex or Copilot accounts) and effort:
 //! the command palette's /ask, the emoji picker's suggestions and
 //! Weather's, Calendar's and Mail's assistants; and
-//! the model and effort Olo starts Claude Code with for a task.
+//! the task agent's command and Claude Code's model and effort.
 
 use olo_kit::SharedString;
 use olo_protocol::{AI_EFFORTS, AI_MODELS, AiFeature, CLAUDE_MODELS, Settings, shortcuts};
@@ -40,7 +40,7 @@ const COLUMN: usize = 4;
 /// sidebar beside them takes past the smallest screen's room), and as
 /// tall as the taller of them is with the pool's seven boxes.
 pub fn page_size(parts: &[Part]) -> (u32, u32) {
-    if parts.len() > COLUMN { (900, 672) } else { (520, 240) }
+    if parts.len() > COLUMN { (900, 706) } else { (520, 240) }
 }
 
 pub fn ui(ui: &mut Ui) {
@@ -75,7 +75,7 @@ fn boxes(ui: &mut Ui, parts: &[Part], alone: bool) {
     for part in parts {
         match part {
             Part::Models => ui.bbox("Models", |ui| {
-                ui.note("AI features use OpenAI’s models through the Token Pool’s Codex accounts, spent in its order.");
+                ui.note("AI features use OpenAI’s models through the Token Pool’s Codex or GitHub Copilot accounts.");
             }),
             Part::Ask => ui.bbox("Ask", |ui| {
                 feature(ui, "ask", &s.ai.ask, "Answer questions in the command palette", |s| &mut s.ai.ask);
@@ -117,9 +117,10 @@ fn boxes(ui: &mut Ui, parts: &[Part], alone: bool) {
             }),
             // (Ben, 2026-11-08: "have the claude code model selectable in the
             // ai prefs, default to opus 5.5 on medium".)
-            Part::ClaudeCode => ui.bbox("Claude Code", |ui| {
-                ui.note("When Olo starts Claude Code for a task (DiskBackup’s Agent Setup), in a Terminal window you can follow, it uses this model.");
+            Part::ClaudeCode => ui.bbox("Agent", |ui| {
+                ui.note("Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model and thinking settings below apply to Claude Code.");
                 let c = &s.ai.claude_code;
+                ui.text("task-agent-command", &c.command, |f| f.name("Command"), |c| c.label("Command:").divider(70.0), |s, v| s.ai.claude_code.command = v);
                 let models: Vec<SharedString> = CLAUDE_MODELS.iter().map(|(_, name)| SharedString::from(*name)).collect();
                 let m = CLAUDE_MODELS.iter().position(|(id, _)| *id == c.model).unwrap_or(0);
                 ui.menu("claude-code-model", models, m, |f| f.label("Model:").divider(70.0), |s, i| s.ai.claude_code.model = CLAUDE_MODELS[i].0.into());
