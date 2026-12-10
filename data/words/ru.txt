@@ -23685,3 +23685,6 @@ other: … и ещё {n} строки
 
 ✓ {}: told {}
 ✓ {}: передано {}
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome не установлен через NixOS.\n\nДобавьте pkgs.google-chrome в пакеты NixOS или Home Manager, при необходимости разрешите несвободные пакеты и пересоберите конфигурацию. Olo не будет скачивать отдельный браузер в NixOS.

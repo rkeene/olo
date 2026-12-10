@@ -26491,6 +26491,22 @@ names as X11 and the web write them (`Page_Down`), points as `X,Y` and
 
 ## Google Chrome (apps/chrome)
 
+On NixOS (`/etc/NIXOS`), Chrome comes from the Nix package instead of
+Olo's RPM downloader. `olo-chrome` finds `google-chrome-stable` or
+`google-chrome` on PATH and executes the package's wrapper unchanged,
+with Olo's Wayland arguments and profile defaults. A previous private
+RPM install is ignored. Add `pkgs.google-chrome` to NixOS or Home
+Manager packages (with unfree packages allowed) if no launcher is found;
+Olo shows those instructions instead of offering a download.
+`--olo-install` reports the existing package or a JSON error, and
+`--olo-update` does nothing: Nix owns updates. The automatic Passwords
+extension installer is disabled for this browser because it writes into
+the browser's installation directory, which is immutable in the Nix
+store. This change does not install or configure that extension through
+NixOS. The normal RPM installation behavior on other distributions is
+unchanged. The opt-in `apps/chrome/tests/nixos.rs` tests use a private
+HOME and a stand-in package wrapper, never the person's browser.
+
 `olo-chrome` is Google Chrome in Olo's applications (`OUR_APPS`).
 With Chrome installed it execs Chrome's own launcher
 (`~/.local/share/olo/chrome/current/google-chrome`) with its arguments,

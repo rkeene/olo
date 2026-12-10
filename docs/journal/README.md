@@ -24,6 +24,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Dragging a window shows a bottom-right key guide instead of screen hotspots](2026-12-10/191138-dragging-a-window-shows-a-bottom-right-key-guide.png)
 
+### Use packaged Chrome on NixOS
+
+*17:38* — On NixOS, Olo launches the packaged Google Chrome and leaves updates to Nix. If the package is missing, it explains how to add it instead of downloading an RPM. Reviewed on an Agent Screen in light, dark and night modes at 1x, 1.5x and 2x.
+
+![Use packaged Chrome on NixOS](2026-12-10/173856-use-packaged-chrome-on-nixos.png)
+
 ### Armada: a press is answered at its control
 
 *13:51* — A decision's choice pressed on Agent Pins, at 2×, in each state the person can meet. Top: Sending… with a turning ring; taken (b-x has had this since 1:43 PM); a word of work from oa pin answer --working; reminded once, with no answer. Bottom: answered in b-x's words; acted on (Decided, set by b-x); not sent, said in error ink with the buttons back; another person's press (kim pressed Ship tonight). The same states show at a plain button, a grid row, a tick, a plan's Approve and a job's Stop (request 109).

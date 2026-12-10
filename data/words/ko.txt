@@ -23016,3 +23016,6 @@ other: … 외 {n}줄
 
 ✓ {}: told {}
 ✓ {}: {}에게 알렸습니다
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome이 NixOS를 통해 설치되지 않았습니다.\n\nNixOS 또는 Home Manager 패키지에 pkgs.google-chrome을 추가하고, 필요하면 비자유 패키지를 허용한 다음 구성을 다시 빌드하세요. Olo는 NixOS에서 별도 브라우저를 다운로드하지 않습니다.
