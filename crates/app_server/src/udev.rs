@@ -1548,6 +1548,24 @@ pub fn run_udev() {
         })
         .unwrap();
 
+    // LightDM starts the compositor before activating its login session.
+    // DRM modesetting must wait until libseat grants the seat.
+    let activate_by = Instant::now() + Duration::from_secs(10);
+    while !state.backend_data.session.is_active() {
+        let remaining = activate_by.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            error!("the login session wasn't activated within 10 seconds; not opening DRM devices");
+            return;
+        }
+        if let Err(err) = event_loop.dispatch(Some(remaining), &mut state) {
+            error!("couldn't wait for login session activation: {err}");
+            return;
+        }
+        if !state.running.load(Ordering::SeqCst) {
+            return;
+        }
+    }
+
     // We try to initialize the primary node before others to make sure
     // any display only node can fall back to the primary node for rendering
     let primary_node = primary_gpu.node_with_type(NodeType::Primary).and_then(|node| node.ok());
