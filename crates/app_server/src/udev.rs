@@ -74,7 +74,7 @@ use smithay::{
         input::{DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1, presentation_time::server::wp_presentation_feedback},
-        wayland_server::{Display, DisplayHandle, backend::GlobalId, protocol::wl_surface},
+        wayland_server::{Display, DisplayHandle, protocol::wl_surface},
     },
     utils::{DeviceFd, IsAlive, Logical, Monotonic, Point, Scale, Time},
     wayland::{
@@ -1815,7 +1815,6 @@ struct SurfaceData {
     output: Output,
     /// The connector's modes, for `Backend::set_mode`.
     drm_modes: Vec<smithay::reexports::drm::control::Mode>,
-    global: Option<GlobalId>,
     drm_output: DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, Option<OutputPresentationFeedback>, DrmDeviceFd>,
     disable_direct_scanout: bool,
     #[cfg(feature = "debug")]
@@ -1898,7 +1897,7 @@ fn cancel_look(handle: &smithay::reexports::calloop::LoopHandle<'static, AnvilSt
 impl Drop for SurfaceData {
     fn drop(&mut self) {
         self.output.leave_all();
-        if let Some(global) = self.global.take() {
+        if let Some(global) = self.output.user_data().get::<crate::desktop::OutputGlobal>().and_then(|g| g.0.borrow_mut().take()) {
             self.dh.remove_global::<AnvilState<UdevData>>(global);
         }
     }
@@ -2330,6 +2329,7 @@ impl AnvilState<UdevData> {
             crate::color::init_waiting(&output, display_color, hdr_capable, hdr_needs_boot);
             output.user_data().insert_if_missing(|| crate::desktop::DrmSubpixel(told));
             let global = output.create_global::<AnvilState<UdevData>>(&self.display_handle);
+            output.user_data().insert_if_missing(|| crate::desktop::OutputGlobal(std::cell::RefCell::new(Some(global))));
 
             // Right of the others until the saved arrangement is applied.
             let x = self.space.outputs().filter_map(|o| self.space.output_geometry(o)).map(|g| g.loc.x + g.size.w).max().unwrap_or(0);
@@ -2445,7 +2445,6 @@ impl AnvilState<UdevData> {
                 render_node: device.render_node,
                 output,
                 drm_modes: connector.modes().to_vec(),
-                global: Some(global),
                 drm_output,
                 disable_direct_scanout,
                 #[cfg(feature = "debug")]
@@ -2570,9 +2569,11 @@ impl AnvilState<UdevData> {
             }
         } else if let Some(surface) = device.surfaces.remove(&crtc) {
             gone = Some(surface.output.clone());
+            self.backend_data.outputs_off.remove(&surface.output.name());
             orphaned_fullscreen = surface.output.user_data().get::<crate::shell::FullscreenSurface>().and_then(crate::shell::FullscreenSurface::clear);
             self.space.unmap_output(&surface.output);
             self.mirrors.retain(|m| *m != surface.output);
+            self.lid_hidden.retain(|o| *o != surface.output);
             crate::render::set_mirror_source(&surface.output, None);
             self.space.refresh();
         }

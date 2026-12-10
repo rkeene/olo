@@ -1024,6 +1024,8 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// ended: windows waiting for theirs that are here now (or all, once
     /// the wait is over) are put back.
     pub fn displays_changed(&mut self) {
+        self.sync_lid_layout();
+        self.sync_lid_panel();
         // Layer surfaces that came before any display: on the main one.
         if !self.homeless_layers.is_empty()
             && let Some(main) = self.main_output()
