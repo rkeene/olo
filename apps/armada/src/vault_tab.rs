@@ -196,14 +196,16 @@ impl ArmadaApp {
         pane.added_w = (widest(&mut pane.added.iter().map(String::as_str)) + 14.0).ceil().clamp(70.0, 110.0);
     }
 
-    /// The table's selection is made to say what is selected (by id).
+    /// The table's selection is made to say what is selected (by id), as the table is
+    /// ordered now.
     fn sync_vault_selection(&self) {
         let row = self.selected_vault_item.as_deref().and_then(|id| self.vault.items.iter().position(|i| i.item_id == id));
-        let mut state = self.vault_pane.items.state_mut();
-        if state.single() != row {
+        let list = &self.vault_pane.items;
+        if list.selected_row() != row {
             match row {
-                Some(row) => state.select(row),
+                Some(row) => list.select_row(row),
                 None => {
+                    let mut state = list.state_mut();
                     state.selected.clear();
                     state.anchor = None;
                     state.cursor = None;
@@ -214,7 +216,7 @@ impl ArmadaApp {
 
     /// The table's selection changed.
     pub(crate) fn vault_picked(&mut self, cx: &mut Cx<Self>) {
-        let row = self.vault_pane.items.state().single();
+        let row = self.vault_pane.items.selected_row();
         self.selected_vault_item = row.and_then(|r| self.vault.items.get(r).map(|i| i.item_id.clone()));
         cx.invalidate();
     }
@@ -222,7 +224,7 @@ impl ArmadaApp {
     /// A row's own menu: what the foot's buttons do for it, there too where the window is
     /// too narrow for them.
     pub(crate) fn vault_context(&mut self, row: usize, at: olo_kit::Point<olo_kit::Pixels>, cx: &mut Cx<Self>) {
-        let Some(item) = self.vault.items.get(row) else { return };
+        let Some(item) = self.vault.items.get(self.vault_pane.items.app_row(row)) else { return };
         self.selected_vault_item = Some(item.item_id.clone());
         let idle = self.pending_confirm.is_none() && self.sheet == InlineSheet::None;
         let menu = Menu::new("Item").item("Remove Item…", "remove").enabled(idle);
@@ -287,12 +289,6 @@ impl ArmadaApp {
     }
 
     pub(crate) fn build_vault_tab(&mut self, cx: &mut Cx<Self>, avail_w: f32, avail_h: f32) -> Element {
-        self.sync_vault_selection();
-        if std::mem::take(&mut self.vault_pane.reveal)
-            && let Some(row) = self.selected_vault_item.as_ref().and_then(|id| self.vault.items.iter().position(|i| &i.item_id == id))
-        {
-            self.vault_pane.items.reveal(cx, row);
-        }
         let has_project = self.active_tree.is_some();
         let can_add = self.conn.is_some() && has_project;
 
@@ -318,11 +314,29 @@ impl ArmadaApp {
             short.retain(|c| c.0 != drop);
         }
         let shown: Vec<&'static str> = short.iter().map(|c| c.0).collect();
+        // (Its rows in the order the person sorted them, the item chosen kept by its id; then
+        // its selection made to say so, in that order.)
+        let titles: Vec<&'static str> = std::iter::once("Title").chain(shown.iter().copied()).collect();
+        let items = &self.vault.items;
+        self.sorted(cx, "vault-items", &self.vault_pane.items, &titles, items.len(), |row, title| match title {
+            "Title" => sort_text(&items[row].title),
+            "Username" => sort_text(items[row].username.as_deref().unwrap_or_default()),
+            "For" => sort_text(self.vault_pane.places.get(row).map_or("", String::as_str)),
+            "Added By" => sort_text(self.vault_pane.bys.get(row).map_or("", String::as_str)),
+            _ => SortKey::Time(items[row].created_at),
+        });
+        self.sync_vault_selection();
+        if std::mem::take(&mut self.vault_pane.reveal)
+            && let Some(shown) = self.selected_vault_item.as_ref().and_then(|id| self.vault.items.iter().position(|i| &i.item_id == id)).and_then(|row| self.vault_pane.items.shown_row(row))
+        {
+            self.vault_pane.items.reveal(cx, shown);
+        }
         let title_w = (table_w - short.iter().map(|c| c.1.width).sum::<f32>()).max(90.0);
         let mut cols = vec![Column::new("Title", title_w)];
         cols.extend(short.into_iter().map(|(_, column)| column));
         let table = ColumnListView::new(cx, "vault-items", &self.vault_pane.items, cols, self.vault.items.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
-            let Some(item) = this.vault.items.get(cell.row) else { return };
+            let row = this.vault_pane.items.app_row(cell.row);
+            let Some(item) = this.vault.items.get(row) else { return };
             let p = theme::palette();
             let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
             let or_none = |text: &str| if text.trim().is_empty() { "—".to_owned() } else { text.to_owned() };
@@ -330,15 +344,16 @@ impl ArmadaApp {
                 // (No key before each: every row had the same one, which says nothing.)
                 None => return cell.text(g, item.title.clone()),
                 Some(&"Username") => or_none(item.username.as_deref().unwrap_or_default()),
-                Some(&"For") => or_none(this.vault_pane.places.get(cell.row).map_or("", String::as_str)),
-                Some(&"Added By") => or_none(this.vault_pane.bys.get(cell.row).map_or("", String::as_str)),
-                Some(_) => or_none(this.vault_pane.added.get(cell.row).map_or("", String::as_str)),
+                Some(&"For") => or_none(this.vault_pane.places.get(row).map_or("", String::as_str)),
+                Some(&"Added By") => or_none(this.vault_pane.bys.get(row).map_or("", String::as_str)),
+                Some(_) => or_none(this.vault_pane.added.get(row).map_or("", String::as_str)),
             };
             cell.text_with(g, said, style::ui_font(FontWeight::NORMAL), quiet);
         })
-        .type_select(|this: &Self, row| this.vault.items.get(row).map(|i| SharedString::from(i.title.clone())).unwrap_or_default())
+        .type_select(|this: &Self, row| this.vault.items.get(this.vault_pane.items.app_row(row)).map(|i| SharedString::from(i.title.clone())).unwrap_or_default())
         .on_select(cx.msg(Msg::VaultPicked))
         .on_context(cx.msg_with(|(row, at): &(usize, olo_kit::Point<olo_kit::Pixels>)| Msg::VaultContext(*row, *at)));
+        let table = sorts(table, cx, "vault-items", &self.vault_pane.items, &titles);
         let items: Element = if !has_project {
             armada_empty_well_for("passwords", "No Project Yet", "A Vault is a project’s. Launch a lead agent to make this host’s first project.", avail_h)
         } else if self.vault.items.is_empty() {

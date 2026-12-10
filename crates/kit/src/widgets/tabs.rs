@@ -41,19 +41,18 @@ const FIRST: f32 = 8.0;
 /// neither the size of the lights beside them: Opus's and Neon's looks,
 /// 2026-11-28. A failure and waiting still differ by shape, ring and
 /// square.)
-const TAB_DOT_GAP: f32 = 6.0;
+const TAB_DOT_GAP: f32 = m::MARK_GAP;
 const TAB_DOT: f32 = super::LIGHT;
-const TAB_BADGE_FONT_SIZE: f32 = 10.0;
+/// A tab's count (`TabView::badges`): its disc as tall as a mark beside a
+/// word of plain text (a check box's), its figures in bold 10 points.
+/// (A 14-point disc, its figures on the name's baseline, filled the tab's
+/// face nearly top to bottom with a point more of it over a figure than
+/// under it: Ben, 2026-12-10.)
+pub(crate) const TAB_BADGE: f32 = m::MARK_SIZE;
+pub(crate) const TAB_BADGE_FONT_SIZE: f32 = 10.0;
 
 fn tab_badge_width(badge: Option<&(SharedString, olo_theme::Rgba)>) -> f32 {
-    match badge {
-        Some((text, _)) => {
-            let font = style::ui_font(FontWeight::BOLD);
-            let tw = f32::from(style::text_width(text.clone(), TAB_BADGE_FONT_SIZE, font));
-            TAB_DOT_GAP + (tw + 8.0).max(14.0)
-        }
-        None => 0.0,
-    }
+    badge.map_or(0.0, |(text, _)| TAB_DOT_GAP + style::count_width(text, TAB_BADGE, TAB_BADGE_FONT_SIZE))
 }
 
 fn tab_mark_width(light: Option<Light>, badge: Option<&(SharedString, olo_theme::Rgba)>) -> f32 {
@@ -547,15 +546,9 @@ fn paint_face(
             let total_w = shown_w + px(dot_extra);
             let left_x = r.center().x - total_w / 2.0;
             style::label_fit(g, left_x, cy, style::Align::Left, label.clone(), style::PLAIN_SIZE, font, ink, room);
-            let b_font = style::ui_font(FontWeight::BOLD);
-            let bw = (f32::from(style::text_width(b_text.clone(), TAB_BADGE_FONT_SIZE, b_font.clone())) + 8.0).max(14.0);
-            let bh = 14.0;
-            let bx = left_x + shown_w + px(TAB_DOT_GAP);
-            let b_rect = style::snap_centred(g, point(bx + px(bw / 2.0), cy), bw, bh);
-            g.paint_quad(olo_interface::fill(b_rect, style::c(*b_fill)).corner_radii(px(bh / 2.0)));
-            // (On the name's own line: centred in its disc, the smaller figure stood a
-            // pixel above the name beside it, the layout review's "near-level".)
-            style::label_on_baseline(g, b_rect.center().x, style::baseline_at(g, cy, style::PLAIN_SIZE), style::Align::Center, b_text.clone(), TAB_BADGE_FONT_SIZE, b_font, style::ink_on(*b_fill));
+            // (Its disc's middle on the middle of the name's capitals, as drawn.)
+            let caps = style::baseline_at(g, cy, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
+            style::count(g, left_x + shown_w + px(TAB_DOT_GAP), caps, b_text, TAB_BADGE, TAB_BADGE_FONT_SIZE, style::c(*b_fill), style::ink_on(*b_fill), (r.top(), r.bottom()));
         } else if dot.is_some() {
             let shown_w = text_w.min(room);
             let total_w = shown_w + px(dot_extra);
@@ -612,6 +605,71 @@ mod tests {
             let got = std::iter::once(format!("{width}")).chain([1.0, 1.25, 1.5, 1.75, 2.0].map(|s| format!("{s}: {}", drawn(names, width, s, &[])))).collect::<Vec<_>>().join("\n");
             assert_eq!(got, was, "{names:?}");
         }
+    }
+
+    /// A tab's count beside its name: its figures in the middle of its disc by their own
+    /// height (as much of the disc over their capitals as under them, to a device pixel), the
+    /// disc's middle on the middle of the name's capitals, and the disc as tall as a mark
+    /// beside a word of plain text (a check box's), round for one figure and as tall for two
+    /// and for "99+", at 1× and 2×. (Fault: a 14-point disc with its figures on the name's
+    /// baseline, at 2× nine pixels of it over a figure and five under, nearly as tall as the
+    /// tab's face: Ben, 2026-12-10.)
+    #[test]
+    fn a_tabs_count_is_in_the_middle_of_its_disc() {
+        use olo_interface::{Cx, Element, IntoElement as _, View};
+        struct Counts;
+        impl View for Counts {
+            type Message = ();
+
+            fn body(&mut self, _: &mut Cx<Self>) -> Element {
+                let amber: olo_theme::Rgba = [0xE3, 0xA0, 0x08, 0xFF];
+                let count = |n: &str| Some((SharedString::from(n.to_owned()), amber));
+                TabView::new("t", ["Status", "Providers", "Activity", "Vault"].map(SharedString::from).to_vec(), 0).badges(vec![count("1"), count("12"), count("99+"), None]).into_element()
+            }
+        }
+        let window = crate::open_window(crate::WindowOptions::new("Counts", 640.0, 200.0), |_| Counts);
+        // (Every fault at both scales, said together.)
+        let mut faults = Vec::new();
+        for scale in [1.0f32, 2.0] {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while crate::lint::on(&window, move |cx| {
+                cx.set_headless_scale(scale);
+                cx.scale_factor() == scale
+            }) != Some(true)
+            {
+                assert!(std::time::Instant::now() < until, "{scale}×: never taken");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let parts = crate::lint::on(&window, crate::review::drawn_parts).expect("the window draws");
+            let text = |label: &str| parts.texts.iter().find(|t| t.label == label).unwrap_or_else(|| panic!("{scale}×: “{label}” isn't drawn"));
+            let mut heights = Vec::new();
+            for (figures, name) in [("1", "Status"), ("12", "Providers"), ("99+", "Activity")] {
+                let (figures_at, name_at) = (text(figures), text(name));
+                let inside = olo_kit_base::layout_review::Pos2 { x: figures_at.rect.center().x, y: figures_at.middle };
+                let disc =
+                    parts.fills.iter().map(|f| f.rect).filter(|r| r.contains(inside)).min_by(|a, b| a.area().total_cmp(&b.area())).unwrap_or_else(|| panic!("{scale}×: “{figures}” has no disc"));
+                // (In device pixels: the disc over the figures' capitals, and under them.)
+                let over = (figures_at.baseline - figures_at.size * style::CAP_HEIGHT - disc.top()) * scale;
+                let under = (disc.bottom() - figures_at.baseline) * scale;
+                if (over - under).abs() > 1.0 {
+                    faults.push(format!("{scale}×: “{figures}” isn't in its disc's middle: {over:.2} px of it over the figures, {under:.2} under"));
+                }
+                let off = (disc.center().y - name_at.middle) * scale;
+                if off.abs() > 1.0 {
+                    faults.push(format!("{scale}×: “{figures}”'s disc is {off:.2} px off the middle of {name}'s capitals"));
+                }
+                if figures == "1" && (disc.width() - disc.height()).abs() * scale >= 0.5 {
+                    faults.push(format!("{scale}×: a lone figure's disc isn't round: {} by {}", disc.width(), disc.height()));
+                }
+                heights.push(disc.height());
+            }
+            let mark = (m::MARK_SIZE * scale).round() / scale;
+            if heights.iter().any(|h| (h - mark).abs() * scale >= 0.5) {
+                faults.push(format!("{scale}×: the discs aren't as tall as a mark beside a word ({mark}): {heights:?}"));
+            }
+        }
+        window.close();
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 
     /// A tab view's whole width is measured anew the moment anything it depends on changes:

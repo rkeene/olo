@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
-"""Windows snap into place as they're dragged (app_server's `shell::snap`
+"""Drag-time placement guide and gliding (app_server's `shell::snap`
 and `shell::glide`): every way a drag can end, in a headless session.
 
   snap-check [--release] [--keep]
 
-Dev builds (`cargo build -p app_server -p olo-kache -p olo-weather`), or
+Dev builds (`jato build -p app_server -p olo-kache -p olo-weather`), or
 with --release the release ones. In a session of its own (a new name each
-run, a scratch home under /var/tmp, removed after; --keep leaves both for
-a look), Kache and Weather with made-up data. A window is dragged by its
-tab with made-up pointer events, as `tsession down/move/up` make them,
-and after each step the windows' frames and tiles are read back:
+run, a scratch home under $TMPDIR or /var/tmp, removed after; --keep
+leaves both for a look), Kache and Weather with made-up data. A window
+is dragged by its tab with synthetic pointer events, and after each step
+the windows' frames and tiles are read back:
 
-- let go in a corner's pad: tiled there, having glided (frames on the
-  way, none past where it was going);
-- dragged out of its tile: its own size again, its tab under the pointer
-  (not the whole screen, though its tab was in that pad as it was
-  taken); let go in the open, it stays;
-- Escape in a pad: as it was (floating, tiled, zoomed);
-- a pad's letter pressed: let go there;
-- the very top: the whole screen, and Restore-sized when dragged away;
-- another window's pad: the two shown swapped while held, as they were
-  off it and after Escape, swapped when let go (out of a tile: the other
-  takes the tile);
+- the guide appears in the bottom right of the tiling area with the nine
+  places (`Q W E A S D Z X C`) and the other window (`J`);
+- moving the pointer to corners, sides, the very top, or another
+  window's middle never snaps or resizes the window, and letting go in a
+  corner leaves it where it was let go;
+- pressing a letter (`E`, `X`, `S`, `A`) glides the window into that
+  place (or zooms) and ends the move;
+- dragging out of a tile or zoom restores its own size under the pointer;
+- Escape restores the window (floating, tiled, or zoomed);
+- pressing the other window's swap letter (`J`) swaps the two windows
+  (including transferring a tile);
 - the tiling shortcuts, Zoom and Restore glide too, and one given while
   the last still glides, or the window hidden meanwhile, ends where it
   should;
-- the setting off: no pads.
+- the setting off: no guide, and pressing a letter during a drag does
+  not place the window.
 
 Exits 1 on a mismatch.
 """
@@ -41,7 +42,7 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TSESSION = ["/usr/bin/python3", os.path.join(ROOT, "tools/dev/tsession")]
 NAME = f"snapc{random.randrange(10000)}"
-HOME = f"/var/tmp/olo-snap-check/{NAME}"
+HOME = os.path.join(os.environ.get("TMPDIR", "/var/tmp"), f"olo-snap-check-{NAME}")
 PROFILE = "release" if "--release" in sys.argv else "debug"
 FAILED = []
 
@@ -95,8 +96,12 @@ def settled(i, want=None, within=3.0):
     return last
 
 
+def snap_info():
+    return ipc({"type": "snap"}).get("snap", {})
+
+
 def pads():
-    return {p["letter"]: p for p in ipc({"type": "snap"}).get("snap", {}).get("pads", [])}
+    return {p["letter"]: p for p in snap_info().get("pads", [])}
 
 
 def take(i):
@@ -128,10 +133,6 @@ def check(what, ok, got=None):
         FAILED.append(what)
 
 
-def on_pad(p):
-    return p["x"] + p["width"] // 2, p["y"] + p["height"] // 2
-
-
 def main():
     os.makedirs(HOME, exist_ok=True)
     try:
@@ -159,31 +160,47 @@ def main():
         bottom = (ax, ay + (ah + gap) // 2, aw, (ah - gap) // 2)
         whole = (ax, ay, aw, ah)
 
-        # A corner: it glides there while held, and is tiled there let go.
+        # Dragging shows the guide in the bottom right; pointer never snaps anywhere.
         take(w)
         move(700, 500)
+        info = snap_info()
+        guide = info.get("guide")
         letters = "".join(pads())
-        check("the nine places and the other window have pads", letters.startswith("QEZCADSWX") and len(letters) == 10, letters)
-        move(ax + aw + 6, 1)
-        seen, end = [], time.time() + 1.5
-        while time.time() < end and (not seen or seen[-1] != right_top):
-            f = frame(w)
-            if not seen or seen[-1] != f:
-                seen.append(f)
-        check("in the top right corner's pad it's shown there", seen[-1] == right_top, seen[-1])
-        between = [f for f in seen[1:-1]]
-        check("it glided there (frames on the way)", len(between) >= 2, seen)
-        lo = [min(a, b) for a, b in zip(seen[0], right_top)]
-        hi = [max(a, b) for a, b in zip(seen[0], right_top)]
-        check("no frame on the way past where it was going", all(lo[k] - 1 <= f[k] <= hi[k] + 1 for f in between for k in range(4)), seen)
-        check("the pad it's in says so", [l for l, p in pads().items() if p["inside"]] == ["E"], pads())
+        check("guide lists the nine places and the other window", letters == "QWEASDZXCJ", letters)
+        check(
+            "guide sits in bottom right of tiling area",
+            guide is not None
+            and guide["x"] + guide["width"] == ax + aw - 12
+            and guide["y"] + guide["height"] == ay + ah - 12,
+            (guide, area),
+        )
+        for label, px, py in (
+            ("top-left corner", 0, 0),
+            ("top-right corner", ax + aw + 6, 1),
+            ("left edge", 1, ay + ah // 2),
+            ("top edge", ax + aw // 2, 0),
+            ("other window middle", theirs[0] + theirs[2] // 2, theirs[1] + theirs[3] // 2),
+        ):
+            move(px, py)
+            f = settled(w)
+            check(f"pointer at {label} does not snap or resize", f[2:] == start[2:] and all(not p["inside"] for p in pads().values()), (f, start))
+        # Drop right in top-right corner: stays where let go, untiled.
+        move(ax + aw - 20, ay + 12)
+        before_drop = settled(w)
         up()
-        check("let go there: tiled there", (settled(w, right_top), arranged(w)) == (right_top, ((0.5, 0.0, 0.5, 0.5), False)), (frame(w), arranged(w)))
-        check("no pads after", pads() == {}, pads())
+        check("dropped in corner: stays where let go, untiled", (settled(w), arranged(w)) == (before_drop, (None, False)), (frame(w), arranged(w)))
+        check("no guide after drop", pads() == {}, pads())
 
-        # Out of its tile: its own size, its tab under the pointer. (Its
-        # tab is in the whole screen's bar there, at the top: the pad a
-        # move begins in isn't a place it was dragged to.)
+        # E pressed during drag glides into top-right quarter and ends move.
+        take(w)
+        move(700, 400)
+        key(18)
+        check("E pressed: tiled to top right", (settled(w, right_top), arranged(w)) == (right_top, ((0.5, 0.0, 0.5, 0.5), False)), (frame(w), arranged(w)))
+        check("the move is over, the button still down", pads() == {}, pads())
+        up()
+        check("and it stays after button release", settled(w) == right_top, frame(w))
+
+        # Out of its tile: its own size, its tab under the pointer.
         px, py = take(w)
         f = settled(w)
         t = tab(w)
@@ -197,25 +214,20 @@ def main():
         check("let go in the open: there, in no tile", (settled(w), arranged(w)) == (f, (None, False)), (frame(w), arranged(w)))
         free = f
 
-        # Escape in a pad: as it was.
+        # Escape during drag: back where it was.
         take(w)
-        move(1, ay + ah // 2)
-        check("in the left side's pad it's the left half", settled(w, left) == left, frame(w))
+        move(120, ay + ah // 2)
         key(1)
         check("Escape: where it was, as big", (settled(w, free), arranged(w)) == (free, (None, False)), (frame(w), arranged(w)))
         up()
         check("and still after the button is let up", settled(w) == free and pads() == {}, frame(w))
 
-        # A letter: X is the bottom half.
+        # X pressed: bottom half; dragged + Escape: back in bottom half.
         take(w)
         move(700, 400)
         key(45)
-        check("X pressed: let go in the bottom half", (settled(w, bottom), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
-        check("the move is over, the button still down", pads() == {}, pads())
+        check("X pressed: bottom half", (settled(w, bottom), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
         up()
-        check("and it stays as the button is let up", settled(w) == bottom, frame(w))
-
-        # Tiled, dragged, Escape: back in its tile.
         take(w)
         move(700, 300)
         settled(w)
@@ -223,12 +235,12 @@ def main():
         check("Escape out of a tile: back in it", (settled(w, bottom), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
         up()
 
-        # The very top: the whole screen; zoomed, Escape leaves it zoomed.
+        # S pressed: whole screen (zoomed); Escape restores zoom; dragging away restores own size.
         take(w)
-        move(ax + aw // 2, 0)
-        check("at the very top it's the whole screen", settled(w, whole) == whole, frame(w))
+        move(700, 400)
+        key(31)
+        check("S pressed: zoomed", (settled(w, whole), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
         up()
-        check("let go there: zoomed", (settled(w, whole), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
         take(w)
         move(700, 400)
         check("dragged away it's its own size again", settled(w)[2:] == start[2:], frame(w))
@@ -241,39 +253,23 @@ def main():
         up()
         check("dragged away and let go: its own size, not zoomed", (settled(w)[2:], arranged(w)) == (start[2:], (None, False)), (frame(w), arranged(w)))
 
-        # Another window's place.
-        def their_pad():
-            return next((p for p in pads().values() if p["place"] == f"Window {other}"), None)
-
+        # Another window's swap key (J): swaps the two windows.
         take(w)
         move(900, 700)
-        p = their_pad()
-        check("the other window has a pad at its middle", p is not None and (p["x"] + p["width"] // 2, p["y"] + p["height"] // 2) == (theirs[0] + theirs[2] // 2, theirs[1] + theirs[3] // 2), p)
-        move(*on_pad(p))
-        check("on it: this one in its place, that one where this was", (settled(w, theirs), settled(other, free)) == (theirs, free), (frame(w), frame(other)))
-        move(900, 700)
-        check("off it: that one back where it was", settled(other, theirs) == theirs and settled(w)[2:] == free[2:], (frame(w), frame(other)))
-        move(*on_pad(p))
-        settled(other, free)
-        key(1)
-        check("Escape on it: both as they were", (settled(w, free), settled(other, theirs)) == (free, theirs), (frame(w), frame(other)))
+        key(36)
         up()
-        take(w)
-        move(900, 700)
-        move(*on_pad(their_pad()))
-        up()
-        check("let go on it: the two have swapped", (settled(w, theirs), settled(other, free), arranged(w), arranged(other)) == (theirs, free, (None, False), (None, False)), (frame(w), frame(other)))
+        check("J pressed: the two have swapped", (settled(w, theirs), settled(other, free), arranged(w), arranged(other)) == (theirs, free, (None, False), (None, False)), (frame(w), frame(other)))
 
-        # Out of a tile onto the other: that one takes the tile.
+        # Out of a tile onto the other via J: that one takes the tile.
         take(w)
         move(700, 400)
-        move(1, ay + ah // 2)
+        key(30)
         up()
         settled(w, left)
         there = settled(other)
         take(w)
         settled(w)
-        move(*on_pad(their_pad()))
+        key(36)
         up()
         check("swapped out of a tile: the other is in the tile, this one where that was", (settled(w, there), settled(other, left), arranged(w), arranged(other)) == (there, left, (None, False), ((0.0, 0.0, 0.5, 1.0), False)), (frame(w), frame(other), arranged(w), arranged(other)))
 
@@ -318,17 +314,18 @@ def main():
         there = settled(w, own)
         check("Restore: its own frame again", there == own, there)
 
-        # The setting off: no pads, and a drag is a move.
+        # The setting off: no guide, and keys do nothing during drag.
         s = ipc({"type": "get_settings"}).get("settings")
         if s:
             s["tiling"]["snap"] = False
             ipc({"type": "set_settings", "settings": s})
             take(w)
             move(1, ay + ah // 2)
-            check("with the setting off there are no pads", pads() == {}, pads())
+            check("with the setting off there is no guide", pads() == {}, pads())
+            key(16)
             f = settled(w)
             up()
-            check("and a window dragged to the side is just moved", f[2:] == there[2:], f)
+            check("and Q does not tile while dragged", f[2:] == there[2:] and arranged(w) == (None, False), (f, arranged(w)))
         else:
             check("the settings could be read", False, s)
     finally:

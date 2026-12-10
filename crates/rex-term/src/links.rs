@@ -41,11 +41,30 @@ fn file_path_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"])((?:/|~\/|\.\.?\/)[\w./@+-]+(?::(\d+)(?::(\d+))?)?)"#).unwrap())
 }
 
+/// A path read against a folder (`src/main.rs:12:5`, as a compiler names it; `.config/x`):
+/// a word of two parts or more with a slash between them, its last not ending in a full
+/// stop (the sentence's).
+fn relative_path_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?:^|[\s(\['"])((?:\.?[\w@+-][\w.@+-]*/)+(?:[\w.@+-]*[\w@+-])?(?::(\d+)(?::(\d+))?)?)"#).unwrap())
+}
+
+/// Which paths a terminal's text has links for, besides its addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paths {
+    /// Full ones and those from a folder named in them (`/…`, `~/…`, `./…`, `../…`).
+    Named,
+    /// Those and every word with a slash in it (`src/main.rs`): a path read against the
+    /// terminal's folder, which only its host can say is one.
+    Relative,
+}
+
 /// The link at character `at` of `text`: an address (the kit's finder:
 /// a full stop or a bracket after it isn't part of it), one with a
 /// scheme of its own, or a path on the host (`/…`, `~/…`, `./…`, with
-/// `:line[:column]`). Its characters' range, and where it goes.
-fn found(text: &str, at: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> {
+/// `:line[:column]`; with [`Paths::Relative`], `src/x.rs` too). Its
+/// characters' range, and where it goes.
+fn found(text: &str, at: usize, paths: Paths) -> Option<(std::ops::Range<usize>, LinkTarget)> {
     let chars = |bytes: std::ops::Range<usize>| text[..bytes.start].chars().count()..text[..bytes.end].chars().count();
     for link in olo_kit::links::find(text) {
         let range = chars(link.range.clone());
@@ -60,14 +79,17 @@ fn found(text: &str, at: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> 
             return Some((range, LinkTarget::Url(trimmed.to_owned())));
         }
     }
-    for cap in file_path_regex().captures_iter(text) {
-        let Some(m) = cap.get(1) else { continue };
-        let range = chars(m.range());
-        if range.contains(&at) {
-            let line = cap.get(2).and_then(|v| v.as_str().parse::<u32>().ok());
-            let col = cap.get(3).and_then(|v| v.as_str().parse::<u32>().ok());
-            let path = m.as_str().split(':').next().unwrap_or(m.as_str()).to_owned();
-            return Some((range, LinkTarget::FilePath { path, line, col }));
+    let relative = (paths == Paths::Relative).then(relative_path_regex);
+    for re in std::iter::once(file_path_regex()).chain(relative) {
+        for cap in re.captures_iter(text) {
+            let Some(m) = cap.get(1) else { continue };
+            let range = chars(m.range());
+            if range.contains(&at) {
+                let line = cap.get(2).and_then(|v| v.as_str().parse::<u32>().ok());
+                let col = cap.get(3).and_then(|v| v.as_str().parse::<u32>().ok());
+                let path = m.as_str().split(':').next().unwrap_or(m.as_str()).to_owned();
+                return Some((range, LinkTarget::FilePath { path, line, col }));
+            }
         }
     }
     None
@@ -87,6 +109,11 @@ fn found(text: &str, at: usize) -> Option<(std::ops::Range<usize>, LinkTarget)> 
 /// addresses, the rest indented on the next rows). A click on the last
 /// row's half of an address opens the address, not that half.
 pub fn hover(rows: &[(Vec<char>, bool)], row: usize, col: usize, osc8: &dyn Fn(usize, usize) -> Option<String>) -> Option<Hover> {
+    hover_finding(rows, row, col, osc8, Paths::Named)
+}
+
+/// [`hover`], with the paths `paths` says.
+pub fn hover_finding(rows: &[(Vec<char>, bool)], row: usize, col: usize, osc8: &dyn Fn(usize, usize) -> Option<String>, paths: Paths) -> Option<Hover> {
     let line = rows.get(row)?;
     // The program's line the row is of: the rows wrapped into it.
     let first = (0..row).rev().take_while(|&r| rows[r].1).last().unwrap_or(row);
@@ -108,7 +135,7 @@ pub fn hover(rows: &[(Vec<char>, bool)], row: usize, col: usize, osc8: &dyn Fn(u
     let chars: Vec<Vec<char>> = rows.iter().map(|r| r.0.clone()).collect();
     let cols = line.0.len();
     if let Some((joined, at, cells)) = olo_kit::links::broken(&chars, row, col, cols)
-        && let Some((range, target)) = found(&joined, at)
+        && let Some((range, target)) = found(&joined, at, paths)
         && cells[range.start].0 != cells[range.end - 1].0
     {
         return Some(Hover { cells: cells[range].iter().map(|&(r, c)| (r as u32, c as u16)).collect(), target, named: false });
@@ -125,7 +152,7 @@ pub fn hover(rows: &[(Vec<char>, bool)], row: usize, col: usize, osc8: &dyn Fn(u
             cells.push((r as u32, c as u16));
         }
     }
-    let (range, target) = found(&text, at?)?;
+    let (range, target) = found(&text, at?, paths)?;
     Some(Hover { cells: cells[range].to_vec(), target, named: false })
 }
 
@@ -135,6 +162,11 @@ const AROUND: u32 = 24;
 /// The link at the cell (`col`, `row`) of `term`'s view: read from the rows around it
 /// alone ([`hover`]).
 pub fn link_at(term: &GhosttyTerminal, col: u16, row: u16) -> Option<Hover> {
+    link_finding(term, col, row, Paths::Named)
+}
+
+/// [`link_at`], with the paths `paths` says.
+pub fn link_finding(term: &GhosttyTerminal, col: u16, row: u16, paths: Paths) -> Option<Hover> {
     let (_, count) = term.size();
     let row = u32::from(row);
     let top = row.saturating_sub(AROUND);
@@ -144,7 +176,7 @@ pub fn link_at(term: &GhosttyTerminal, col: u16, row: u16) -> Option<Hover> {
     }
     let rows: Vec<(Vec<char>, bool)> = (top..=bottom).map(|r| term.viewport_row_cells(r)).collect();
     let osc8 = |r: usize, c: usize| term.hyperlink_at_viewport(c as u16, top + r as u32);
-    hover(&rows, (row - top) as usize, usize::from(col), &osc8).map(|mut hover| {
+    hover_finding(&rows, (row - top) as usize, usize::from(col), &osc8, paths).map(|mut hover| {
         hover.cells.iter_mut().for_each(|cell| cell.0 += top);
         hover
     })
@@ -542,6 +574,12 @@ mod tests {
         let other = rows(&[("vscode://file/x.rs:3 and ./src/main.rs:12:5 ok", false)], 60);
         assert_eq!(url(&hover(&other, 0, 3, &none).unwrap()), "vscode://file/x.rs:3");
         assert_eq!(hover(&other, 0, 30, &none).unwrap().target, LinkTarget::FilePath { path: "./src/main.rs".into(), line: Some(12), col: Some(5) });
+        // (A path read against a folder is found only where it is asked for: Rex's panes
+        // know no folder to read it against, and Armada asks its host of it.)
+        let compiler = rows(&[(" --> src/main.rs:12:5 and/or", false)], 40);
+        assert!(hover(&compiler, 0, 8, &none).is_none(), "a pane found a path it can't read");
+        let relative = |col| hover_finding(&compiler, 0, col, &none, Paths::Relative).map(|h| h.target);
+        assert_eq!(relative(8), Some(LinkTarget::FilePath { path: "src/main.rs".into(), line: Some(12), col: Some(5) }));
         // A telephone number in a log isn't one here.
         assert!(hover(&rows(&[("call +1 650-555-0100 now", false)], 40), 0, 10, &none).is_none());
     }
@@ -659,7 +697,7 @@ mod tests {
 
         // Plain-text single-slash `file:/…` reaches the link finder without OSC 8.
         let line = "see file:/srv/report.pdf here";
-        assert_eq!(found(line, 6).map(|(_, t)| t), Some(LinkTarget::Url("file:/srv/report.pdf".into())));
+        assert_eq!(found(line, 6, Paths::Named).map(|(_, t)| t), Some(LinkTarget::Url("file:/srv/report.pdf".into())));
 
         // Local hostname check accepts empty and localhost (with at most one dot), rejects dot-only and unrelated hosts.
         assert!(is_local_hostname(""));

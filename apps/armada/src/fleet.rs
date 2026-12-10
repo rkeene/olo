@@ -644,12 +644,22 @@ impl ArmadaApp {
             EventKind::PeerMessage | EventKind::RelayedMessage => {
                 let to = ev.handle.clone().unwrap_or_default();
                 let sender = ev.payload.get("envelope").and_then(|e| e.get("sender_agent")).and_then(|s| s.as_str()).map(str::to_owned);
-                let said = match &sender {
-                    Some(from) => olo_kit::tr!("{} → {}: message", from, to),
-                    None => olo_kit::tr!("You → {}: message", to),
-                };
-                let from = sender.map_or(End::Shore, |h| End::Spot(Spot::Agent(h)));
-                (Some((from, End::Spot(Spot::Agent(to)), false)), said)
+                // (Between two projects' leads: listed with the other project named, and
+                // nothing drawn, its other end not among this project's agents.)
+                let text = |k: &str| ev.payload.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+                let from_tree = ev.payload.get("envelope").and_then(|e| e.get("sender_tree")).and_then(|s| s.as_str()).filter(|t| !t.is_empty() && *t != ev.tree_id);
+                match (text("to_project").zip(text("to")), from_tree.zip(sender.as_deref())) {
+                    (Some((project, theirs)), _) => (None, olo_kit::tr!("{} → {}: message", to, format!("{project}/{theirs}"))),
+                    (None, Some((project, from))) => (None, olo_kit::tr!("{} → {}: message", format!("{project}/{from}"), to)),
+                    (None, None) => {
+                        let said = match &sender {
+                            Some(from) => olo_kit::tr!("{} → {}: message", from, to),
+                            None => olo_kit::tr!("You → {}: message", to),
+                        };
+                        let from = sender.map_or(End::Shore, |h| End::Spot(Spot::Agent(h)));
+                        (Some((from, End::Spot(Spot::Agent(to)), false)), said)
+                    }
+                }
             }
             EventKind::JobStarted | EventKind::JobFinished => {
                 // (The jobs and the slots they hold are not told of as they change: asked for.)
@@ -673,7 +683,7 @@ impl ArmadaApp {
             }
             // (A job asking at its terminal, or writing again: its record changed, its row's
             // "Asking" with it. Activity has the line.)
-            EventKind::SlotAcquired | EventKind::SlotReleased | EventKind::JobAsking => {
+            EventKind::SlotAcquired | EventKind::SlotReleased | EventKind::JobAsking | EventKind::JobArchived => {
                 self.reload_jobs(cx);
                 return;
             }
@@ -716,7 +726,9 @@ impl ArmadaApp {
         fleet.jobs_asking = true;
         cx.work(
             move || {
-                let jobs = match conn.call(Request::JobList { tree_id: tree_id.clone() }) {
+                // (The archived too: the list leaves them out unless its search names them. A
+                // daemon older than archiving reads no `listed`, and has none archived.)
+                let jobs = match conn.call(Request::JobList { tree_id: tree_id.clone(), listed: olo_armada_proto::JobsListed::Both }) {
                     Ok(ResponseData::Jobs(jobs)) => Some(jobs),
                     _ => None,
                 };
@@ -780,7 +792,7 @@ impl ArmadaApp {
                         self.message(Msg::SelectTab(MainTab::Agent.index()), cx);
                     }
                     Spot::Screen(id) => {
-                        self.screens_pane.select_named(&id);
+                        self.screens_select(&id, cx);
                         self.message(Msg::SelectTab(MainTab::Screens.index()), cx);
                     }
                     // (The crane is the jobs': Status ▸ Jobs.)
@@ -832,7 +844,9 @@ impl ArmadaApp {
         let gens = slots.iter().map(|(depth, _, _)| depth + 1).max().unwrap_or(0) as f32;
         let lanes = slots.iter().map(|(_, lane, _)| lane + 1.0).fold(0.0f32, f32::max);
         // An agent's screens are in tow behind its ship; the rest are moored at the quay.
-        let towed = |handle: &str| -> Vec<&RemoteScreenInfo> { self.screens.iter().filter(|s| s.assigned_agent.as_deref() == Some(handle)).collect() };
+        // (Of this project's agent: a handle names an agent in its project alone, and another
+        // project's `b-1`'s screen was towed behind this one's.)
+        let towed = |handle: &str| -> Vec<&RemoteScreenInfo> { self.screens.iter().filter(|s| s.assigned_agent.as_deref() == Some(handle) && self.screen_in_active_tree(s)).collect() };
         let most_towed = ships.iter().map(|a| towed(&a.handle).len()).max().unwrap_or(0) as f32;
         // (The host's screens are every tree's: one assigned to an agent of another tree is
         // that tree's, and was moored here saying "b-web's screen" in a tree with no b-web.)
@@ -841,7 +855,7 @@ impl ArmadaApp {
             .iter()
             .filter(|s| match s.assigned_agent.as_deref() {
                 None => true,
-                Some(h) => !ships.iter().any(|a| a.handle == h) && launches.iter().any(|a| a.handle == h),
+                Some(h) => !ships.iter().any(|a| a.handle == h) && launches.iter().any(|a| a.handle == h) && self.screen_in_active_tree(s),
             })
             .collect();
         let berths = launches.len() + moored.len();

@@ -5,7 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use olo_armada_proto::activity::{ACTIVITY_PAGE_MAX, ACTIVITY_REACH, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivityState, ActivityTarget, NEWS_MAX, PersonNamed, act};
+use olo_armada_proto::activity::{
+    ACTIVITY_PAGE_MAX, ACTIVITY_REACH, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivitySort, ActivitySortBy, ActivityState, ActivityTarget, NEWS_MAX, PersonNamed, act,
+};
 use olo_armada_proto::{AgentState, ArmadaEvent, AuthLevel, CallerContext, EventKind, KnownBy, PEOPLE_ITEMS_WIRE, Request, ResponseData, ServerPush, WaitState, now_ms};
 use olo_sync::{Condvar, Mutex};
 
@@ -39,6 +41,17 @@ struct Waiting {
     counted: HashMap<(String, String), Pending>,
     /// Each tree's pins last pushed then, and whether a push is held for that second's end.
     pushed: HashMap<String, Pushed>,
+    /// How many of each tree's pins wanted the person as they were last pushed.
+    wanting: HashMap<String, usize>,
+}
+
+/// A pin's ask for the person, said by [`ArmadaEngine::pin_asked`]: its id (Activity's
+/// item while it stands), its words, and what the pin waits on where the ask tells of that
+/// (none: its agent's `--attention`).
+pub(crate) struct PinAsk {
+    pub(crate) ask_id: String,
+    pub(crate) why: String,
+    pub(crate) waits: Option<olo_armada_proto::PinWaitsOn>,
 }
 
 struct Pushed {
@@ -238,12 +251,17 @@ impl ArmadaEngine {
     }
 
     /// Pin `name` of `tree` asks for the person (`EventKind::PinAsked`, by its owner or the
-    /// tree's lead): an item of Activity's Wants You while the ask stands, answered by the
-    /// person who presses the pin or says Got It (a `PersonActed` about `pin-ask:ASK_ID`).
-    pub(crate) fn pin_asked(&self, tree: &str, by: &Actor, name: &str, title: &str, why: &str, ask_id: &str) {
-        let summary = format!("{} asks you to look at the pin “{title}”: {why}", said_by(by));
-        let payload = by.said_in(serde_json::json!({ "name": name, "title": title, "why": why, "ask_id": ask_id }));
-        let _ = self.emit(tree, by.agent_id.as_deref(), by.handle.as_deref(), EventKind::PinAsked, summary, payload, None);
+    /// tree's lead), or the person is told what it waits on (`waits`: its kind's data
+    /// says): an item of Activity's Wants You while the ask stands (or what it told of
+    /// still waits), answered by the person who presses the pin or says Got It (a
+    /// `PersonActed` about `pin-ask:ASK_ID`). Each app says it as it says what arrives.
+    pub(crate) fn pin_asked(&self, tree: &str, by: &Actor, name: &str, title: &str, ask: &PinAsk) {
+        let summary = pin_ask_line(&said_by(by), title, &ask.why, ask.waits);
+        let mut payload = serde_json::json!({ "name": name, "title": title, "why": ask.why, "ask_id": ask.ask_id });
+        if let Some(on) = ask.waits {
+            payload["waits"] = serde_json::to_value(on).unwrap_or_default();
+        }
+        let _ = self.emit(tree, by.agent_id.as_deref(), by.handle.as_deref(), EventKind::PinAsked, summary, by.said_in(payload), None);
     }
 
     /// Pin `name` of `tree` made (`EventKind::PinAdded`) or removed (`PinRemoved`), told at
@@ -352,6 +370,11 @@ impl ArmadaEngine {
     pub(crate) fn pins_pushed(&self, tree: &str, pins: &[olo_armada_proto::PinInfo]) {
         let now = Instant::now();
         let mut pending = self.pin_changes.pending.lock().unwrap_or_else(|e| e.into_inner());
+        // (How many want the person changed (one asks or waits, or no longer): the project's
+        // row in each app says it, so the projects are told again. Once for a tree whose
+        // pins want them as the daemon starts.)
+        let wanting = pins.iter().filter(|p| p.wants_person()).count();
+        let changed = pending.wanting.insert(tree.to_owned(), wanting).map_or(wanting > 0, |was| was != wanting);
         match pending.pushed.get_mut(tree) {
             Some(p) if now.duration_since(p.at) < PINS_PUSHED_EVERY => {
                 let first = !std::mem::replace(&mut p.held, true);
@@ -367,6 +390,9 @@ impl ArmadaEngine {
                 // lock taken with nothing held. Nothing pushes holding it.)
                 self.broadcast(ServerPush::PinsUpdated { tree_id: tree.to_owned(), pins: self.sources_as_they_are(pins.to_vec()) });
             }
+        }
+        if changed {
+            self.projects_changed();
         }
     }
 
@@ -457,6 +483,18 @@ impl ArmadaEngine {
     }
 }
 
+/// What a pin's ask says, in Activity and its note: `who` asks the person to look at pin
+/// `title`, or (`waits`) its kind's data waits on their answer or approval, with `why`.
+fn pin_ask_line(who: &str, title: &str, why: &str, waits: Option<olo_armada_proto::PinWaitsOn>) -> String {
+    use olo_armada_proto::PinWaitsOn;
+    let line = match waits {
+        Some(PinWaitsOn::Answer) => format!("{who} waits for your answer on the pin “{title}”"),
+        Some(PinWaitsOn::Approval) => format!("{who} waits for your approval of the pin “{title}”"),
+        _ => format!("{who} asks you to look at the pin “{title}”"),
+    };
+    if why.is_empty() { line } else { format!("{line}: {why}") }
+}
+
 fn said_by(by: &Actor) -> String {
     by.handle.clone().or_else(|| by.person.clone()).unwrap_or_else(|| "someone".into())
 }
@@ -465,8 +503,8 @@ fn said_by(by: &Actor) -> String {
 pub(crate) fn request(engine: &ArmadaEngine, who: &Who, caller: &CallerContext, req: Request) -> Result<ResponseData, (String, String)> {
     let dbe = |e: crate::db::DbError| e.refusal();
     match req {
-        Request::ActivityList { tree_id, kinds, archived, before_seq, limit, news_after } => {
-            let asked = Asked { kinds: &kinds, archived, before_seq, limit, news_after };
+        Request::ActivityList { tree_id, kinds, archived, before_seq, limit, news_after, sort, skip } => {
+            let asked = Asked { kinds: &kinds, archived, before_seq, limit, news_after, sort, skip };
             Ok(ResponseData::Activity(engine.activity_page(who, caller, &tree_id, &asked).map_err(dbe)?))
         }
         Request::ActivityMark { tree_id, seqs, seen, archived } => {
@@ -494,6 +532,8 @@ struct Asked<'a> {
     before_seq: Option<u64>,
     limit: u32,
     news_after: Option<u64>,
+    sort: Option<ActivitySort>,
+    skip: u32,
 }
 
 /// An item as the list first knows it, from its events' Activity columns and marks alone:
@@ -538,6 +578,14 @@ struct Now {
     decisions: HashSet<String>,
     /// Who answered each approval, question and decision of the page, where a person did.
     answers: HashMap<String, (u64, PersonNamed)>,
+    /// Message ids named by unknown-screen stall items on this page that are still undelivered.
+    kept_msg_ids: HashSet<String>,
+    /// Latest movement or lifecycle event seq per `agent_id` for stalled agents on this page.
+    moved_seq: HashMap<String, u64>,
+    /// Highest unknown-screen stall seq already cleared by movement in the live run per handle.
+    stall_cleared_seq: HashMap<String, u64>,
+    /// Handles whose live PTY is currently at its harness's input prompt.
+    at_prompt: HashSet<String>,
 }
 
 impl ArmadaEngine {
@@ -739,6 +787,16 @@ impl ArmadaEngine {
         }
         let newest = rows.first().map_or(0, |r| r.seq);
         let marked = person.is_some();
+        // (A job someone archived has been looked at: its items, a failure's end and its
+        // asking at its terminal, are drawn seen for every person, and counted and told by
+        // none, for as long as it is archived. Its archive is the project's, not one
+        // person's mark.)
+        if marked && rows.iter().any(|r| r.kind == ActivityKind::Job) {
+            let archived = self.db.archived_job_ids(tree)?;
+            for r in rows.iter_mut().filter(|r| r.kind == ActivityKind::Job && r.key.as_deref().is_some_and(|id| archived.contains(id))) {
+                r.seen = true;
+            }
+        }
         // (The pins the person hasn't seen as they are, for the Pins tab: a pin there now
         // whose newest pinning (the add, as it is there) or run of changes isn't seen.)
         // (Two events a pin at most, its newest pinning and its run (`pin_run`, one a pin),
@@ -780,21 +838,64 @@ impl ArmadaEngine {
         let total = here.len() as u32;
         let unseen_here = here.iter().filter(|r| marked && !r.seen).count() as u32;
         let limit = if asked.limit == 0 { ACTIVITY_PAGE_MAX } else { asked.limit.min(ACTIVITY_PAGE_MAX) } as usize;
-        let mut page: Vec<&Row> = here.into_iter().filter(|r| asked.before_seq.is_none_or(|b| r.seq < b)).take(limit + 1).collect();
+        // (What the tree is now, to say items by: the page's files and who answered its
+        // asks are put on it once the page is known.)
+        let cut_off = agents.keys().filter(|h| self.endpoints.get(tree, h).is_some_and(|ep| ep.cut_off().is_some())).cloned().collect();
+        let mut now = Now {
+            agents,
+            cut_off,
+            files: HashMap::new(),
+            file_ids,
+            pins,
+            pin_asks,
+            decisions,
+            answers: HashMap::new(),
+            kept_msg_ids: HashSet::new(),
+            moved_seq: HashMap::new(),
+            stall_cleared_seq: HashMap::new(),
+            at_prompt: HashSet::new(),
+        };
+        // (In the order a person chose, the whole list, and the page past the first `skip` of
+        // it: by When, the list's own order, turned where up; by Who or What, every item said
+        // first, its events read whole as a page's are, to be sorted by its words. No file's
+        // delivery is read for it, a read for each: a file's note, said in its line on the
+        // page, is no part of the order, and two files alike but for their notes go newest
+        // first. Who answered an ask is said apart from its line and Who, and read for the
+        // page alone.)
+        let mut here = here;
+        let mut events: HashMap<u64, ArmadaEvent> = HashMap::new();
+        match asked.sort {
+            None => here.retain(|r| asked.before_seq.is_none_or(|b| r.seq < b)),
+            Some(ActivitySort { by: ActivitySortBy::When, up }) => {
+                if up {
+                    here.reverse();
+                }
+            }
+            Some(sort) => {
+                events = self.db.events_by_seqs(tree, &seqs_of(here.iter().copied()))?.into_iter().map(|e| (e.seq, e)).collect();
+                let said: HashMap<u64, ActivityItem> = here.iter().filter_map(|r| Some((r.seq, item_of(r, &events, &now)?))).collect();
+                // (One whose event is gone, removed between the reads, after the rest: its row
+                // is left off the page as it would be in any order.)
+                here.sort_by(|a, b| match (said.get(&a.seq), said.get(&b.seq)) {
+                    (Some(x), Some(y)) => sort.cmp(x, y),
+                    (x, y) => x.is_none().cmp(&y.is_none()).then(b.seq.cmp(&a.seq)),
+                });
+            }
+        }
+        let skip = if asked.sort.is_some() { asked.skip as usize } else { 0 };
+        let mut page: Vec<&Row> = here.into_iter().skip(skip).take(limit + 1).collect();
         let more = page.len() > limit;
         page.truncate(limit);
 
-        // The page's own: its events read whole, its files', and said.
-        let mut seqs: Vec<u64> = page.iter().chain(news.iter()).flat_map(|r| match r.of {
-            Of::Run { since, .. } => vec![r.seq, since],
-            _ => vec![r.seq],
-        }).collect();
-        seqs.sort_unstable();
-        seqs.dedup();
-        let events: HashMap<u64, ArmadaEvent> = self.db.events_by_seqs(tree, &seqs)?.into_iter().map(|e| (e.seq, e)).collect();
+        // The page's own: its events read whole (those not read to sort it), its files', and
+        // said.
+        let seqs: Vec<u64> = seqs_of(page.iter().chain(news.iter()).copied()).into_iter().filter(|s| !events.contains_key(s)).collect();
+        if !seqs.is_empty() {
+            events.extend(self.db.events_by_seqs(tree, &seqs)?.into_iter().map(|e| (e.seq, e)));
+        }
         let mut files = HashMap::new();
         for ev in page.iter().chain(news.iter()).filter(|r| r.kind == ActivityKind::File).filter_map(|r| events.get(&r.seq)) {
-            if let Some(id) = ev.payload.get("item_id").and_then(|v| v.as_str()).filter(|id| file_ids.contains(*id))
+            if let Some(id) = ev.payload.get("item_id").and_then(|v| v.as_str()).filter(|id| now.file_ids.contains(*id))
                 && let Some(d) = self.db.get_delivery(tree, id)?
             {
                 files.insert(id.to_owned(), d);
@@ -807,7 +908,6 @@ impl ArmadaEngine {
             matches!(r.of, Of::Waiting) && events.get(&r.seq).and_then(|e| e.payload.get("corrects")?.as_u64()).is_some_and(|c| asked.news_after.is_some_and(|after| c <= after))
         };
         let news: Vec<&Row> = news.into_iter().filter(|r| !told_before(r)).collect();
-        let cut_off = agents.keys().filter(|h| self.endpoints.get(tree, h).is_some_and(|ep| ep.cut_off().is_some())).cloned().collect();
         // (Who answered what the page's Wants You items asked, where a person did: the newest
         // People event about each, read by its own index.)
         let asked_of: Vec<&str> = page.iter().chain(news.iter()).filter(|r| r.kind == ActivityKind::WantsYou).filter_map(|r| r.key.as_deref()).collect();
@@ -822,7 +922,62 @@ impl ArmadaEngine {
                 Some((key, (ev.seq, person_named(&ev)?)))
             })
             .collect();
-        let now = Now { agents, cut_off, files, file_ids, pins, pin_asks, decisions, answers };
+        (now.files, now.answers) = (files, answers);
+        // (For any unled unknown-screen stall on this page or its news, read the live and durable
+        // evidence needed to tell whether the stall still stands or the agent has moved past it:
+        // zero extra queries on pages with none.)
+        let mut stall_msg_ids: Vec<String> = Vec::new();
+        let mut stall_agent_ids: Vec<String> = Vec::new();
+        let mut stall_handles: Vec<String> = Vec::new();
+        for ev in page.iter().chain(news.iter()).filter(|r| r.kind == ActivityKind::Agent).filter_map(|r| events.get(&r.seq)) {
+            if ev.kind == EventKind::DaemonNotice
+                && ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && ev.payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true)
+            {
+                if let Some(arr) = ev.payload.get("msg_ids").and_then(|v| v.as_array()) {
+                    stall_msg_ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+                }
+                if let Some(handle) = ev.handle.as_deref() {
+                    if !stall_handles.iter().any(|h| h == handle) {
+                        stall_handles.push(handle.to_owned());
+                    }
+                    if let Some(aid) = ev.agent_id.as_deref().or_else(|| now.agents.get(handle).map(|a| a.agent_id.as_str()))
+                        && !stall_agent_ids.iter().any(|id| id == aid)
+                    {
+                        stall_agent_ids.push(aid.to_owned());
+                    }
+                }
+            }
+        }
+        if !stall_msg_ids.is_empty() {
+            stall_msg_ids.sort();
+            stall_msg_ids.dedup();
+            now.kept_msg_ids = self.db.undelivered_inbox_ids(&stall_msg_ids)?;
+        }
+        if !stall_agent_ids.is_empty() {
+            now.moved_seq = self.db.latest_agent_move_seqs(&stall_agent_ids)?;
+        }
+        if !stall_handles.is_empty() {
+            {
+                let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+                for handle in &stall_handles {
+                    if let Some(marks) = runs.get(&(tree.to_owned(), handle.clone()))
+                        && marks.unknown_screen_cleared_seq > 0
+                    {
+                        now.stall_cleared_seq.insert(handle.clone(), marks.unknown_screen_cleared_seq);
+                    }
+                }
+            }
+            for handle in &stall_handles {
+                if let Some(sess) = self.ptys.get(tree, handle)
+                    && let Ok(stored) = self.db.get_agent(tree, handle)
+                    && let Some(agent) = crate::harness::screen_agent(stored.manifest.cli)
+                    && olo_agent_screen::at_prompt(agent, &sess.active_bottom_text(u16::MAX))
+                {
+                    now.at_prompt.insert(handle.clone());
+                }
+            }
+        }
         let said = |r: &Row| item_of(r, &events, &now);
         Ok(ActivityPage {
             items: page.into_iter().filter_map(said).collect(),
@@ -837,6 +992,19 @@ impl ArmadaEngine {
             pins_new,
         })
     }
+}
+
+/// The events rows `rows` are said from, each once: a row's own, and a run's first too.
+fn seqs_of<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<u64> {
+    let mut seqs: Vec<u64> = rows
+        .flat_map(|r| match r.of {
+            Of::Run { since, .. } => vec![r.seq, since],
+            _ => vec![r.seq],
+        })
+        .collect();
+    seqs.sort_unstable();
+    seqs.dedup();
+    seqs
 }
 
 /// Event row `r` taken into the list as an item: once for each approval or question (its
@@ -855,8 +1023,8 @@ fn take(rows: &mut Vec<Row>, keys: &mut HashSet<(String, String)>, r: ActRow) {
         _ => return,
     };
     let by = r.handle.filter(|h| !h.starts_with('@'));
-    // (What it asks, where it asks; the pin it is of, where it is one's.)
-    let key = matches!(kind, ActivityKind::WantsYou | ActivityKind::Pin).then_some(r.key);
+    // (What it asks, where it asks; the pin it is of, where it is one's; the job.)
+    let key = matches!(kind, ActivityKind::WantsYou | ActivityKind::Pin | ActivityKind::Job).then_some(r.key);
     rows.push(Row { seq: r.seq, kind, by, key, seen: r.seen, archived: r.archived, of: Of::Event });
 }
 
@@ -956,6 +1124,36 @@ fn as_it_stood(ev: &ArmadaEvent, r: &Row, now: &Now) -> ActivityItem {
         crate::engine::hooks::one_line(&ev.summary, 200)
     };
     ActivityItem { line, target, state, count, ..item }
+}
+
+/// Whether an unknown-screen stall event `ev` for `handle` still stands now: the same agent
+/// still exists in a stallable state (`Idle` or `QuotaExhausted` with no dialog), at least one
+/// of its recorded `msg_ids` is still undelivered, no later delivery/state/lifecycle event
+/// exists for that agent (`seq > ev.seq`), and the live run has neither cleared the stall nor
+/// returned to its prompt.
+fn stall_stands(ev: &ArmadaEvent, handle: &str, now: &Now) -> bool {
+    let Some(agent) = now.agents.get(handle) else { return false };
+    if ev.agent_id.as_deref().is_some_and(|id| id != agent.agent_id) {
+        return false;
+    }
+    if !matches!(agent.state, AgentState::Idle | AgentState::QuotaExhausted { dialog: None, .. }) {
+        return false;
+    }
+    let msg_ids: Vec<&str> = ev.payload.get("msg_ids").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    if !msg_ids.is_empty() && !msg_ids.iter().any(|id| now.kept_msg_ids.contains(*id)) {
+        return false;
+    }
+    let agent_id = ev.agent_id.as_deref().unwrap_or(agent.agent_id.as_str());
+    if now.moved_seq.get(agent_id).is_some_and(|&seq| seq > ev.seq) {
+        return false;
+    }
+    if now.stall_cleared_seq.get(handle).is_some_and(|&seq| seq >= ev.seq) {
+        return false;
+    }
+    if now.at_prompt.contains(handle) {
+        return false;
+    }
+    true
 }
 
 /// Whether an agent whose state is `standing` runs again (after a stop, or its quota run out).
@@ -1113,7 +1311,8 @@ fn event_item(ev: &ArmadaEvent, now: &Now) -> Option<ActivityItem> {
             let answered_by = now.answers.get(&key).filter(|(seq, _)| state == ActivityState::Answered && *seq > ev.seq).map(|(_, by)| by.clone());
             // (Its words as they are while it stands: asked again, they changed, quietly.)
             let why = standing.filter(|w| !w.is_empty()).cloned().unwrap_or_else(|| text(ev, "why"));
-            let line = format!("{who} asks you to look at the pin “{}”: {why}", text(ev, "title"));
+            let waits = ev.payload.get("waits").and_then(|w| serde_json::from_value(w.clone()).ok());
+            let line = pin_ask_line(&who, &text(ev, "title"), &why, waits);
             Some(ActivityItem { line, target: ActivityTarget::Pin { name }, state, answered_by, ..base(ev, ActivityKind::WantsYou) })
         }
         EventKind::DecisionAsked => {
@@ -1165,6 +1364,22 @@ fn event_item(ev: &ArmadaEvent, now: &Now) -> Option<ActivityItem> {
             let target = ActivityTarget::Conversation { handle };
             let answered_by = answered_by(&target, state, ev.seq, now);
             Some(ActivityItem { line, target, state, answered_by, ..base(ev, ActivityKind::WantsYou) })
+        }
+        // (An agent with no lead holding kept messages behind an unknown screen: an item for
+        // the person directing it, pointing to its terminal; Open while the stall stands, and
+        // AsItStood once the agent moves past it.)
+        EventKind::DaemonNotice
+            if ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && ev.payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true) =>
+        {
+            let handle = ev.handle.clone()?;
+            let state = if stall_stands(ev, &handle, now) { ActivityState::Open } else { ActivityState::AsItStood };
+            Some(ActivityItem {
+                line: crate::engine::hooks::one_line(&ev.summary, 200),
+                target: ActivityTarget::Agent { handle },
+                state,
+                ..base(ev, ActivityKind::Agent)
+            })
         }
         // (What an agent's folder's settings (or the account's own Codex settings) bring,
         // told as it started: an item of its agent's, which wants nobody, said as the event
@@ -1271,7 +1486,7 @@ mod tests {
     }
 
     fn list(eng: &Arc<ArmadaEngine>, caller: &CallerContext, kinds: &[ActivityKind], archived: bool) -> ActivityPage {
-        match ask(eng, caller, Request::ActivityList { tree_id: "site".into(), kinds: kinds.to_vec(), archived, before_seq: None, limit: 0, news_after: None }) {
+        match ask(eng, caller, Request::ActivityList { tree_id: "site".into(), kinds: kinds.to_vec(), archived, before_seq: None, limit: 0, news_after: None, sort: None, skip: 0 }) {
             Ok(ResponseData::Activity(page)) => page,
             other => panic!("no page: {other:?}"),
         }
@@ -1394,7 +1609,7 @@ mod tests {
             quiet: false,
             pid: None,
             pid_started: None,
-            end_unknown: None, rerun_by: None, rerun_of: None, cancel_asked: false, tty: false, asking: false,
+            end_unknown: None, rerun_by: None, rerun_of: None, cancel_asked: false, tty: false, asking: false, archived_at: None, archived_by: None,
         };
         event(&eng, "b-1", EventKind::JobFinished, "failed", serde_json::to_value(job("j-1", JobStatus::Failed)).unwrap());
         event(&eng, "b-1", EventKind::JobFinished, "succeeded", serde_json::to_value(job("j-2", JobStatus::Succeeded)).unwrap());
@@ -1421,9 +1636,9 @@ mod tests {
         .unwrap();
         ask(&eng, &ana, Request::PinRemove { tree_id: "site".into(), name: "release".into() }).unwrap();
 
-        let ben = person("ben");
+        let kim = person("kim");
         let said = |page: &ActivityPage| page.items.iter().map(|i| (i.kind, i.line.clone(), i.state)).collect::<Vec<_>>();
-        let page = list(&eng, &ben, &[], false);
+        let page = list(&eng, &kim, &[], false);
         let open = ActivityState::Open;
         assert_eq!(
             said(&page),
@@ -1443,8 +1658,8 @@ mod tests {
         assert_eq!((page.unseen, page.total), (9, 9));
         // (Answered: the box gone from the agent, the entry moved off Decisions.)
         state(&eng, "b-1", AgentState::Working);
-        ask(&eng, &ben, Request::BoardMove { tree_id: "site".into(), entry_id: decision, section: BoardSection::Next, owner: None }).unwrap();
-        let wants = list(&eng, &ben, &[ActivityKind::WantsYou], false);
+        ask(&eng, &kim, Request::BoardMove { tree_id: "site".into(), entry_id: decision, section: BoardSection::Next, owner: None }).unwrap();
+        let wants = list(&eng, &kim, &[ActivityKind::WantsYou], false);
         assert_eq!(wants.items.iter().map(|i| i.state).collect::<Vec<_>>(), vec![ActivityState::Answered, ActivityState::Answered]);
         assert_eq!(wants.total, 2);
         // (What a person did themselves is no news to them, a pin or a decision; to another
@@ -1455,13 +1670,13 @@ mod tests {
             (page.items[0].line.clone(), page.items[0].seen, page.unseen)
         };
         assert_eq!(newest(&ana), ("ana asks you to decide: Rename the site?".to_owned(), true, 7));
-        assert_eq!(newest(&ben), ("ana asks you to decide: Rename the site?".to_owned(), false, 10));
+        assert_eq!(newest(&kim), ("ana asks you to decide: Rename the site?".to_owned(), false, 10));
         // (An agent stopped on a failure that runs again says so; one lost as the daemon
         // restarted stopped on no failure of its own, and is listed.)
         state(&eng, "b-2", AgentState::Working);
         event(&eng, "c-1", EventKind::AgentExited, "lost", serde_json::json!({ "reconciled_on_startup": true, "terminal": false }));
         assert_eq!(
-            said(&list(&eng, &ben, &[ActivityKind::Agent], false)),
+            said(&list(&eng, &kim, &[ActivityKind::Agent], false)),
             vec![
                 (ActivityKind::Agent, "c-1 stopped: it was lost as the host’s Olo Agent Armada restarted".into(), open),
                 (ActivityKind::Agent, "c-1 ran out of quota (anthropic): its menu is yours to answer".into(), open),
@@ -1469,7 +1684,7 @@ mod tests {
             ],
         );
         // (An older app asks for what was sent as it did.)
-        let Ok(ResponseData::Deliveries(sent)) = ask(&eng, &ben, Request::DeliveryList { tree_id: "site".into() }) else { panic!("no deliveries") };
+        let Ok(ResponseData::Deliveries(sent)) = ask(&eng, &kim, Request::DeliveryList { tree_id: "site".into() }) else { panic!("no deliveries") };
         assert_eq!(sent.iter().map(|d| d.item_id.as_str()).collect::<Vec<_>>(), vec!["kept"]);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1508,7 +1723,7 @@ mod tests {
         }
         let changed = || eng.db.list_events_since("site", 0, &[EventKind::PinChanged], 100).unwrap();
         assert_eq!(changed().len(), 1, "{:?}", changed());
-        let items = |eng: &Arc<ArmadaEngine>| list(eng, &person("ben"), &[ActivityKind::Pin], false).items.into_iter().map(|i| i.line).collect::<Vec<_>>();
+        let items = |eng: &Arc<ArmadaEngine>| list(eng, &person("kim"), &[ActivityKind::Pin], false).items.into_iter().map(|i| i.line).collect::<Vec<_>>();
         assert_eq!(items(&eng), vec!["b-1 changed the pin “Build” 30 times".to_owned(), "b-1 pinned “Build”".to_owned()]);
         // (Ana sees the list as it is, counted changes and all: none of it is news to her
         // once they are written.)
@@ -1581,6 +1796,8 @@ mod tests {
             cancel_asked: false,
             tty: false,
             asking: false,
+            archived_at: None,
+            archived_by: None,
         };
         for (id, status, by, again, quiet) in [
             ("j-1", JobStatus::Failed, "b-1", None, false),
@@ -1603,6 +1820,77 @@ mod tests {
         super::super::tests::ended(eng);
     }
 
+    /// The list in each order a person can choose, both ways, and paged in it: by when
+    /// (oldest first, or newest as it comes); by who (by name, the newest first among one
+    /// name's, one with no one under Who after the rest either way); by what (files, then
+    /// agents, then jobs, as the Show menu lists them, each by its words, then the newest
+    /// first); and a sorted list's pages, by `skip`, make up the whole in that order.
+    #[test]
+    fn the_list_comes_in_the_order_asked_and_pages_in_it() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let job = |id: &str, by: &str| serde_json::json!({ "job_id": id, "tree_id": "site", "requested_by": by, "name": format!("build-{id}"), "command": ["true"], "cwd": "/srv/site", "status": "failed", "exit_code": 101, "created_at": now_ms() });
+        let s1 = event(&eng, "b-2", EventKind::AgentExited, "exited", serde_json::json!({ "code": 1 }));
+        let s2 = event(&eng, "b-1", EventKind::FileSent, "sent", serde_json::json!({ "item_id": "f-2", "name": "report.pdf", "size": 10 }));
+        let s3 = event(&eng, "c-1", EventKind::AgentExited, "exited", serde_json::json!({ "code": 1 }));
+        // (A person's job: by nobody the list can name.)
+        let s4 = eng.emit("site", None, None, EventKind::JobFinished, "failed".into(), job("j-1", "@ana"), None).unwrap().seq;
+        let s5 = event(&eng, "b-1", EventKind::FileSent, "sent", serde_json::json!({ "item_id": "f-5", "name": "notes.txt", "size": 10 }));
+        let s6 = event(&eng, "c-1", EventKind::JobFinished, "failed", job("j-2", "c-1"));
+        let sam = person("sam");
+        let sorted = |by, up, skip, limit| match ask(
+            &eng,
+            &sam,
+            Request::ActivityList { tree_id: "site".into(), kinds: Vec::new(), archived: false, before_seq: None, limit, news_after: None, sort: Some(ActivitySort { by, up }), skip },
+        ) {
+            Ok(ResponseData::Activity(page)) => page,
+            other => panic!("no page: {other:?}"),
+        };
+        let seqs = |page: &ActivityPage| page.items.iter().map(|i| i.seq).collect::<Vec<u64>>();
+        let newest = list(&eng, &sam, &[], false);
+        assert_eq!(seqs(&newest), [s6, s5, s4, s3, s2, s1], "as it comes: {:?}", newest.items.iter().map(|i| &i.line).collect::<Vec<_>>());
+        for (by, up, order) in [
+            (ActivitySortBy::When, true, [s1, s2, s3, s4, s5, s6]),
+            (ActivitySortBy::When, false, [s6, s5, s4, s3, s2, s1]),
+            (ActivitySortBy::Who, true, [s5, s2, s1, s6, s3, s4]),
+            (ActivitySortBy::Who, false, [s6, s3, s1, s5, s2, s4]),
+            (ActivitySortBy::What, true, [s5, s2, s1, s3, s4, s6]),
+            (ActivitySortBy::What, false, [s6, s4, s3, s1, s2, s5]),
+        ] {
+            let whole = sorted(by, up, 0, 0);
+            assert_eq!((seqs(&whole), whole.total, whole.more), (order.to_vec(), 6, false), "{by:?}, up {up}: {:?}", whole.items.iter().map(|i| &i.line).collect::<Vec<_>>());
+            let pages: Vec<ActivityPage> = [0, 4].into_iter().map(|skip| sorted(by, up, skip, 4)).collect();
+            assert_eq!(pages.iter().map(|p| p.more).collect::<Vec<_>>(), [true, false], "{by:?}, up {up}");
+            assert_eq!(pages.iter().flat_map(seqs).collect::<Vec<_>>(), order, "{by:?}, up {up}: its pages, one after another");
+        }
+        super::super::tests::ended(eng);
+    }
+
+    /// A failed job's line is news to nobody once the job is archived: shown seen and
+    /// counted for no person, whoever archived it; put back, it is news again to those who
+    /// hadn't seen it. (Before: a failed job stayed in every person's count till each saw its
+    /// line, archived or not.)
+    #[test]
+    fn an_archived_jobs_line_is_news_to_nobody() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let job: JobRecord = serde_json::from_value(serde_json::json!({ "job_id": "j-1", "tree_id": "site", "requested_by": "b-1", "name": "build", "command": ["false"], "cwd": "/srv/site", "status": "failed", "exit_code": 1, "created_at": 1, "started_at": 1, "finished_at": 2 })).unwrap();
+        eng.db.save_job(&job).unwrap();
+        let agent = eng.db.get_agent("site", "b-1").unwrap().agent_id;
+        eng.emit("site", Some(&agent), Some("b-1"), EventKind::JobFinished, "job build ended".into(), serde_json::to_value(&job).unwrap(), None).unwrap();
+        let news = |who: &str| {
+            let page = list(&eng, &person(who), &[], false);
+            (page.unseen, page.items.iter().find(|i| i.kind == ActivityKind::Job).map(|i| i.seen))
+        };
+        assert_eq!(news("sam"), (1, Some(false)));
+        let archive = |archived: bool| ask(&eng, &person("ana"), Request::JobArchive { job_ids: vec!["j-1".into()], archived }).unwrap();
+        archive(true);
+        assert_eq!((news("sam"), news("ana")), ((0, Some(true)), (0, Some(true))), "an archived job's line still news");
+        archive(false);
+        assert_eq!(news("sam"), (1, Some(false)));
+        super::super::tests::ended(eng);
+    }
+
     /// What one person sees or archives is theirs: another, through another key, still has
     /// it new; an app on this computer by the first one's handle is them, one person with
     /// one set of marks (each record says how the host knew them); an agent has no marks to
@@ -1617,7 +1905,7 @@ mod tests {
         let theirs = list(&eng, &ana, &[], true);
         assert_eq!((theirs.items.len(), theirs.items[0].seen, theirs.items[0].archived, theirs.unseen), (1, true, true, 0));
         assert!(list(&eng, &ana, &[], false).items.is_empty());
-        let page = list(&eng, &person("ben"), &[], false);
+        let page = list(&eng, &person("kim"), &[], false);
         assert_eq!((page.items.len(), page.items[0].seen, page.unseen), (1, false, 1));
         let theirs_here = list(&eng, &local("ana"), &[], true);
         assert_eq!((theirs_here.items.len(), theirs_here.items[0].seen, theirs_here.unseen), (1, true, 0));
@@ -1640,8 +1928,8 @@ mod tests {
         let mut lead = eng.db.get_agent("site", "lead").unwrap();
         (lead.state, lead.wait_state) = (AgentState::Idle, WaitState::WaitingForLead);
         eng.db.save_agent(&mut lead).unwrap();
-        let (ana, ben) = (person("ana"), person("ben"));
-        let mark = |seq: u64, seen: Option<bool>, archived: Option<bool>| ask(&eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs: vec![seq], seen, archived }).unwrap();
+        let (ana, kim) = (person("ana"), person("kim"));
+        let mark = |seq: u64, seen: Option<bool>, archived: Option<bool>| ask(&eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs: vec![seq], seen, archived }).unwrap();
         let ended = || event(&eng, "lead", EventKind::AgentIdle, "lead -> idle", serde_json::to_value(AgentState::Idle).unwrap());
         // (Told again as the daemon tells it: the agent's state, and the turn's end it corrects.)
         let again = |words: &str| {
@@ -1651,7 +1939,11 @@ mod tests {
             event(&eng, "lead", EventKind::AgentIdle, "lead -> idle (final turn text)", eng.correcting(&lead))
         };
         let rows = |who: &CallerContext, archived: bool| list(&eng, who, &[ActivityKind::Agent], archived).items.iter().map(|i| (i.seq, i.line.clone(), i.seen, i.archived)).collect::<Vec<_>>();
-        let news = |after: u64| match ask(&eng, &ben, Request::ActivityList { tree_id: "site".into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: Some(after) }) {
+        let news = |after: u64| match ask(
+            &eng,
+            &kim,
+            Request::ActivityList { tree_id: "site".into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: Some(after), sort: None, skip: 0 },
+        ) {
             Ok(ResponseData::Activity(page)) => page.news.iter().map(|i| i.seq).collect::<Vec<_>>(),
             other => panic!("no page: {other:?}"),
         };
@@ -1660,12 +1952,12 @@ mod tests {
         mark(first, Some(true), None);
         let second = again("Done: the site is up.");
         let line = "lead is waiting for you: Done: the site is up.".to_owned();
-        assert_eq!(rows(&ben, false), vec![(second, line.clone(), true, false)], "seen, told again");
+        assert_eq!(rows(&kim, false), vec![(second, line.clone(), true, false)], "seen, told again");
         assert_eq!(rows(&ana, false), vec![(second, line, false, false)], "another person's marks are theirs");
         mark(second, None, Some(true));
         let third = again("Done: the site is up, and its docs.");
-        assert_eq!(rows(&ben, true), vec![(third, "lead is waiting for you: Done: the site is up, and its docs.".into(), true, true)], "archived, told again");
-        assert!(rows(&ben, false).is_empty());
+        assert_eq!(rows(&kim, true), vec![(third, "lead is waiting for you: Done: the site is up, and its docs.".into(), true, true)], "archived, told again");
+        assert!(rows(&kim, false).is_empty());
 
         // (A turn after: told again before an app that listed its end marks it.)
         let fourth = ended();
@@ -1673,7 +1965,7 @@ mod tests {
         assert_eq!(news(fourth), Vec::<u64>::new(), "an app that heard of its end isn't told it again");
         assert_eq!(news(fourth - 1), vec![fifth], "one that hadn't is told it once");
         mark(fourth, Some(true), None);
-        assert_eq!(rows(&ben, false), vec![(fifth, "lead is waiting for you: Ready for review.".into(), true, false)], "its earlier marked after it came");
+        assert_eq!(rows(&kim, false), vec![(fifth, "lead is waiting for you: Ready for review.".into(), true, false)], "its earlier marked after it came");
     }
 
     /// An agent that isn't the lead lists what it and the agents below it did, never a
@@ -1767,11 +2059,11 @@ mod tests {
         pin(&eng, "build");
         let b1 = agent_caller(&eng, "site", "b-1");
         let change = |n: u64| ask(&eng, &b1, Request::PinData { tree_id: "site".into(), name: "build".into(), data: serde_json::json!({ "n": n }), merge: false, look: false }).unwrap();
-        let ben = person("ben");
-        let pins = |eng: &Arc<ArmadaEngine>| list(eng, &ben, &[ActivityKind::Pin], false).items.into_iter().map(|i| (i.line, i.seen, i.count)).collect::<Vec<_>>();
+        let kim = person("kim");
+        let pins = |eng: &Arc<ArmadaEngine>| list(eng, &kim, &[ActivityKind::Pin], false).items.into_iter().map(|i| (i.line, i.seen, i.count)).collect::<Vec<_>>();
         let see = |eng: &Arc<ArmadaEngine>| {
-            let seqs = list(eng, &ben, &[], false).items.into_iter().flat_map(|i| i.seqs).collect();
-            ask(eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs, seen: Some(true), archived: None }).unwrap();
+            let seqs = list(eng, &kim, &[], false).items.into_iter().flat_map(|i| i.seqs).collect();
+            ask(eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs, seen: Some(true), archived: None }).unwrap();
         };
         let changed = |n: u32| if n == 1 { "b-1 changed the pin “build”".to_owned() } else { format!("b-1 changed the pin “build” {n} times") };
         let pinned = ("b-1 pinned “build”".to_owned(), true, 1);
@@ -1791,14 +2083,14 @@ mod tests {
         pin_written(&eng, "build", 60);
         assert_eq!(pins(&eng), vec![(changed(60), false, 60), pinned.clone()]);
         // (Made new again by the person: new, with them all.)
-        let head = list(&eng, &ben, &[ActivityKind::Pin], false).items[0].seqs.clone();
-        ask(&eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs: head.clone(), seen: Some(true), archived: None }).unwrap();
-        ask(&eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs: head, seen: Some(false), archived: None }).unwrap();
+        let head = list(&eng, &kim, &[ActivityKind::Pin], false).items[0].seqs.clone();
+        ask(&eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs: head.clone(), seen: Some(true), archived: None }).unwrap();
+        ask(&eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs: head, seen: Some(false), archived: None }).unwrap();
         assert_eq!(pins(&eng), vec![(changed(63), false, 63), pinned]);
         // (The person's own changes are no news to them, written or still counted; an
         // agent's among them are.)
         see(&eng);
-        let own = |n: u64| ask(&eng, &ben, Request::PinData { tree_id: "site".into(), name: "build".into(), data: serde_json::json!({ "n": n }), merge: false, look: false }).unwrap();
+        let own = |n: u64| ask(&eng, &kim, Request::PinData { tree_id: "site".into(), name: "build".into(), data: serde_json::json!({ "n": n }), merge: false, look: false }).unwrap();
         own(10);
         own(11);
         assert!(pins(&eng)[0].1, "{:?}", pins(&eng));
@@ -1809,8 +2101,8 @@ mod tests {
         own(14);
         assert!(!pins(&eng)[0].1, "{:?}", pins(&eng));
         eng.write_counted_pin_changes();
-        // (Not said to be ben's: one of the two was b-1's.)
-        assert_eq!(pins(&eng)[0], ("The pin “build” was changed 2 times, last by ben".to_owned(), false, 2));
+        // (Not said to be kim's: one of the two was b-1's.)
+        assert_eq!(pins(&eng)[0], ("The pin “build” was changed 2 times, last by kim".to_owned(), false, 2));
         // (Seen while still counted, then changed again: new, with the changes since alone,
         // counted and as written; the apps told once, as each count became news.)
         let pushes = eng.subscribe_push();
@@ -1827,7 +2119,7 @@ mod tests {
         eng.write_counted_pin_changes();
         assert_eq!(pins(&eng)[0], (changed(2), false, 2));
         see(&eng);
-        // (b-1's two alone, counted or written; the run seen whole, ben's among them.)
+        // (b-1's two alone, counted or written; the run seen whole, kim's among them.)
         assert_eq!(pins(&eng)[0], ("The pin “build” was changed 72 times, last by b-1".to_owned(), true, 72));
         // (And their own after it, among an agent's, still none: no news, nothing told.)
         change(30);
@@ -1865,7 +2157,7 @@ mod tests {
             p.written -= PIN_CHANGES_EVERY + Duration::from_secs(1);
         }
         change(4);
-        let items = list(&eng, &person("ben"), &[ActivityKind::Pin], false).items;
+        let items = list(&eng, &person("kim"), &[ActivityKind::Pin], false).items;
         assert_eq!((items[0].line.as_str(), items[0].count), ("b-1 changed the pin “build” 4 times", 4));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1883,8 +2175,8 @@ mod tests {
             pin(&eng, name);
             pin_written(&eng, name, 2_000);
         }
-        let ben = person("ben");
-        let wants = |eng: &Arc<ArmadaEngine>| list(eng, &ben, &[ActivityKind::WantsYou], false).items.into_iter().map(|i| (i.line, i.state)).collect::<Vec<_>>();
+        let kim = person("kim");
+        let wants = |eng: &Arc<ArmadaEngine>| list(eng, &kim, &[ActivityKind::WantsYou], false).items.into_iter().map(|i| (i.line, i.state)).collect::<Vec<_>>();
         let decision = vec![("b-1 asks you to decide: Ship on Friday?".to_owned(), ActivityState::Open)];
         assert_eq!(wants(&eng), decision);
         let agent = eng.db.get_agent("site", "b-2").unwrap();
@@ -1893,20 +2185,20 @@ mod tests {
         }
         assert_eq!(wants(&eng), decision);
         let took = std::time::Instant::now();
-        let all = list(&eng, &ben, &[], false);
+        let all = list(&eng, &kim, &[], false);
         let took = took.elapsed();
         let held = std::time::Instant::now();
-        let reach = eng.db.activity_reach("site", "ben", ACTIVITY_REACH).unwrap().len();
+        let reach = eng.db.activity_reach("site", "kim", ACTIVITY_REACH).unwrap().len();
         eprintln!("a full reach ({reach} items, 6,000 pin changes and 3 runs, a decision past it): the list in {took:?}, the reach's hold of the lock {:?}", held.elapsed());
         // (Every item reached, the three pins' rows and the decision: the page the newest.)
         assert_eq!((all.total as usize, all.items.len(), all.more), (ACTIVITY_REACH + 3 + 1, ACTIVITY_PAGE_MAX as usize, true));
         // (A mark of as many as a list reaches, its one transaction; more, refused in words.)
-        let mut seqs: Vec<u64> = eng.db.activity_reach("site", "ben", ACTIVITY_REACH).unwrap().into_iter().map(|r| r.seq).collect();
+        let mut seqs: Vec<u64> = eng.db.activity_reach("site", "kim", ACTIVITY_REACH).unwrap().into_iter().map(|r| r.seq).collect();
         let took = std::time::Instant::now();
-        ask(&eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs: seqs.clone(), seen: Some(true), archived: None }).unwrap();
+        ask(&eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs: seqs.clone(), seen: Some(true), archived: None }).unwrap();
         eprintln!("a mark of {} items: {:?}", seqs.len(), took.elapsed());
         seqs.push(1);
-        let refused = ask(&eng, &ben, Request::ActivityMark { tree_id: "site".into(), seqs, seen: Some(true), archived: None }).expect_err("more than a list reaches, marked");
+        let refused = ask(&eng, &kim, Request::ActivityMark { tree_id: "site".into(), seqs, seen: Some(true), archived: None }).expect_err("more than a list reaches, marked");
         assert!(refused.contains("at most 5000 items are marked at once"), "{refused}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1966,7 +2258,7 @@ mod tests {
         // (A tree's list, then its reach: each one's steps and time.)
         let cost = |tree: &str| {
             let (from, at) = (step(), std::time::Instant::now());
-            let page = match ask(&eng, &dana, Request::ActivityList { tree_id: tree.into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: None }) {
+            let page = match ask(&eng, &dana, Request::ActivityList { tree_id: tree.into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: None, sort: None, skip: 0 }) {
                 Ok(ResponseData::Activity(page)) => page,
                 other => panic!("{tree}: no page: {other:?}"),
             };
@@ -2232,7 +2524,11 @@ mod tests {
         );
         // (Not counted, nor news: ana has only what was asked of her, both answered and new.)
         assert_eq!(page.unseen, 2);
-        let Ok(ResponseData::Activity(news)) = ask(&eng, &ana, Request::ActivityList { tree_id: "site".into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: Some(news_from) }) else { panic!("no page") };
+        let Ok(ResponseData::Activity(news)) =
+            ask(&eng, &ana, Request::ActivityList { tree_id: "site".into(), kinds: Vec::new(), archived: false, before_seq: None, limit: 0, news_after: Some(news_from), sort: None, skip: 0 })
+        else {
+            panic!("no page")
+        };
         assert!(news.news.iter().all(|i| i.kind != ActivityKind::People), "{:?}", news.news);
         // (Sam's own are no news to sam: seen.)
         let theirs = list(&eng, &sam, &[ActivityKind::People], false);
@@ -2308,7 +2604,11 @@ mod tests {
         eng.settle_old_terminals(true);
         assert_eq!(eng.db.get_tree(OLD_TERMINALS).unwrap().name, "Terminals");
 
-        let people = |tree: &str| match ask(&eng, &ana, Request::ActivityList { tree_id: tree.into(), kinds: vec![ActivityKind::People], archived: false, before_seq: None, limit: 0, news_after: None }) {
+        let people = |tree: &str| match ask(
+            &eng,
+            &ana,
+            Request::ActivityList { tree_id: tree.into(), kinds: vec![ActivityKind::People], archived: false, before_seq: None, limit: 0, news_after: None, sort: None, skip: 0 },
+        ) {
             Ok(ResponseData::Activity(page)) => page.items.into_iter().map(|i| (i.line, i.person, i.known_by, i.target)).collect::<Vec<_>>(),
             other => panic!("no page: {other:?}"),
         };
@@ -2377,6 +2677,90 @@ mod tests {
         assert_eq!((item.line.as_str(), item.person.as_deref(), item.known_by, item.seen), ("jo told b-1: Look at the logs.", Some("jo"), Some(KnownBy::ThisComputer), true));
         // (Two engines on one database: each ended whole before the other.)
         super::super::tests::ended(again);
+        super::super::tests::ended(eng);
+    }
+
+    /// An unled agent's unknown-screen stall Activity item stays `Open` while the stall
+    /// stands (including when another message arrives behind it) and turns `AsItStood` once
+    /// the agent moves past it: its held `msg_ids` delivered, its live run seeing movement
+    /// (prompt back while a draft still holds the message), or its run ending or starting
+    /// again with a later lifecycle event.
+    #[test]
+    fn unknown_screen_stall_activity_item_follows_present() {
+        let (eng, _dir) = test_engine();
+        project(&eng, "site");
+        let solo = AgentManifest::minimal("site", "solo", CliKind::Antigravity, "/srv/site");
+        assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: solo, start_now: false }).is_ok());
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Idle).unwrap();
+
+        let ana = person("ana");
+        let env = MessageEnvelope::Human {
+            user: UserIdentity { handle: "ana".into(), email: String::new(), display_name: "ana".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } },
+            place: None,
+        };
+        let stall_states = || -> Vec<(u64, ActivityState)> {
+            list(&eng, &ana, &[ActivityKind::Agent], false)
+                .items
+                .into_iter()
+                .filter(|i| i.by.as_deref() == Some("solo") && i.line.contains("unknown screen"))
+                .map(|i| (i.seq, i.state))
+                .collect()
+        };
+
+        // 1. Open while standing, even if another message arrives behind it.
+        let m1 = eng.db.add_inbox_entry("site", "solo", "first held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s1 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m1.id] }),
+        );
+        assert_eq!(stall_states(), vec![(s1, ActivityState::Open)]);
+        event(&eng, "solo", EventKind::PeerMessage, "another held message", serde_json::json!({ "text": "second" }));
+        assert_eq!(stall_states(), vec![(s1, ActivityState::Open)]);
+
+        // 2. Delivering the held `msg_ids` flips the item to `AsItStood` even without a later event.
+        eng.db.take_kept("site", "solo", olo_armada_proto::DeliveryRoad::Typed, |_| true).unwrap();
+        assert_eq!(stall_states(), vec![(s1, ActivityState::AsItStood)]);
+
+        // 3. A second stall is `Open` while the older one stays `AsItStood`, and live movement
+        //    (e.g. prompt returning behind a draft, message still kept) flips it to `AsItStood`.
+        let m2 = eng.db.add_inbox_entry("site", "solo", "second held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s2 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m2.id] }),
+        );
+        let key = ("site".to_owned(), "solo".to_owned());
+        eng.with_run(&key, |m| {
+            m.unknown_screen_told = true;
+            m.unknown_screen_seq = Some(s2);
+        });
+        assert_eq!(stall_states(), vec![(s2, ActivityState::Open), (s1, ActivityState::AsItStood)]);
+        eng.unknown_screen_moved(&key);
+        assert_eq!(stall_states(), vec![(s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+
+        // 4. A third stall turns `AsItStood` when the run ends and stays `AsItStood` even if
+        //    the agent starts again and reaches `Idle` with `m3` still undelivered.
+        let m3 = eng.db.add_inbox_entry("site", "solo", "third held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s3 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m3.id] }),
+        );
+        assert_eq!(stall_states(), vec![(s3, ActivityState::Open), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Stopped).unwrap();
+        event(&eng, "solo", EventKind::AgentExited, "solo exited", serde_json::json!({ "code": 0 }));
+        assert_eq!(stall_states(), vec![(s3, ActivityState::AsItStood), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+        event(&eng, "solo", EventKind::AgentStarted, "solo started", serde_json::json!({}));
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Idle).unwrap();
+        assert_eq!(stall_states(), vec![(s3, ActivityState::AsItStood), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+
         super::super::tests::ended(eng);
     }
 }

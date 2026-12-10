@@ -430,8 +430,14 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 목록의 각 섹션은 보드에서 작업 단계별 열로 표시됩니다. 마지막 열에는 완료한 할 일이 모입니다. 할 일을 다른 열로 드래그해 옮기세요.
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Olo 빌드가 진행 중입니다. 완료되면 Olo가 업그레이드됩니다. 클릭하여 소프트웨어 업데이트를 엽니다.
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Olo를 빌드하는 중입니다. 빌드가 끝나면 바로 업그레이드합니다.
+
+A build of Olo is still running.
+Olo 빌드가 아직 진행 중입니다.
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Olo를 빌드하는 중입니다. 끝나면 바로 업그레이드하며, 열어 둔 창은 유지됩니다.
@@ -490,6 +496,9 @@ A host needs an address.
 A job is a command the host runs for an agent or for you, which outlives a turn. Agents start them with oa job run.
 작업은 호스트가 에이전트나 사용자를 위해 실행하는 명령으로, 한 차례가 끝난 뒤에도 계속됩니다. 에이전트는 oa job run으로 작업을 시작합니다.
 
+A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it.
+작업은 호스트가 에이전트나 사용자를 위해 실행하는 명령으로, 한 차례가 끝난 뒤에도 계속됩니다. 작업을 선택하면 어떻게 진행됐고 무엇을 출력했는지, 목록 아래의 슬롯이나 잠금을 선택하면 누가 보유하고 있는지 볼 수 있습니다.
+
 A key with no name
 이름 없는 키
 
@@ -526,6 +535,12 @@ A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 새 Olo 빌드({0})와 {1} 준비 완료. 클릭해서 선택하세요.
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+새 Olo 빌드({0})와 {1} 준비 완료. 클릭하여 소프트웨어 업데이트를 엽니다.
+
+A new build of Olo is ready ({}). Click to open Software Update.
+새 Olo 빌드가 준비되었습니다({0}). 클릭하여 소프트웨어 업데이트를 엽니다.
+
 A new build of Olo is ready ({}). Click to upgrade.
 새 Olo 빌드({})가 준비되었습니다. 클릭해서 업그레이드하세요.
 
@@ -535,6 +550,9 @@ A new build of Olo is ready ({}). Install it now? Your windows stay open.
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 새 Olo 빌드({0})가 준비되었습니다. 설치하면 창 서버가 재시작됩니다. Olo 창은 유지되고 {1} 창은 닫힙니다.
 
+A new build of Olo is ready.
+새 Olo 빌드가 준비되었습니다.
+
 A new name for the session “{}”:
 세션 ‘{}’의 새 이름:
 
@@ -543,6 +561,9 @@ A new name for the tab “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 이 Olo에 더 새로운 Token Pool이 포함되어 있습니다. 업데이트하면 작업을 넘겨받으며, 응답 중인 것은 끊기지 않습니다.
+
+A newer release
+새 릴리스
 
 A newer version was installed after {} started. Restart it to use the new one.
 {}이(가) 시작된 후 새 버전이 설치되었습니다. 새 버전을 쓰려면 재시작하세요.
@@ -1432,8 +1453,8 @@ An agent is working here
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and it shows here. You can start one too, below.
 에이전트는 그래픽 앱이나 브라우저가 필요할 때 화면을 시작하며(olo-screen start), 그 화면이 여기에 표시됩니다. 아래에서 직접 시작할 수도 있습니다.
 
-An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start it yourself.
-에이전트는 그래픽 앱이나 브라우저가 필요할 때 화면을 시작하며(olo-screen start), 여기서 실시간으로 지켜보고 조작을 넘겨받을 수 있습니다. 직접 시작하려면 아래에 이름을 입력하세요.
+An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
+에이전트는 그래픽 앱이나 브라우저가 필요할 때 화면을 시작하며(olo-screen start), 여기서 실시간으로 지켜보고 조작을 넘겨받을 수 있습니다. 어느 프로젝트에도 속하지 않는 화면을 직접 시작하려면 아래에 이름을 입력하세요.
 
 An agent’s screens are filled from its project’s Vault.
 에이전트의 화면은 그 프로젝트의 금고로 채워집니다.
@@ -1645,6 +1666,9 @@ Approve requests without asking, for a while
 Approved
 승인됨
 
+Approved by you
+승인했습니다
+
 Approving without asking: {} left (until {})
 자동 승인 중: {} 남음 ({}까지)
 
@@ -1671,6 +1695,9 @@ Archive
 
 Archive All
 모두 보관
+
+Archive All Ended
+끝난 작업 모두 보관
 
 Archive {} Chats
 채팅 {}개 보관
@@ -1878,6 +1905,12 @@ Asking how Rex is set up there
 
 Asking it…
 요청 중…
+
+Asking the host for its projects.
+호스트에 프로젝트를 묻는 중입니다.
+
+Asking the host for this project’s agents.
+호스트에 이 프로젝트의 에이전트를 묻는 중입니다.
 
 Asking the host what screens it has.
 호스트에 어떤 화면이 있는지 묻는 중입니다.
@@ -2662,6 +2695,9 @@ Cancel It
 Cancel Job
 작업 취소
 
+Cancel Jobs…
+선택한 작업 취소…
+
 Cancel Job…
 작업 취소…
 
@@ -2680,11 +2716,20 @@ Cancel echo from the speakers
 Cancel the job {}?
 작업 {}을(를) 취소할까요?
 
+Cancel {n} Jobs
+other: 작업 {n}개 취소
+
+Cancel {n} jobs?
+other: 작업 {n}개를 취소할까요?
+
 Cancelled
 취소됨
 
 Cancelled the job {}.
 작업 {}을(를) 취소했습니다.
+
+Cancelled {n} jobs.
+other: 작업 {n}개를 취소했습니다.
 
 Cannot download olo-armadad on this host
 이 호스트에서 olo-armadad를 내려받을 수 없습니다
@@ -2916,6 +2961,9 @@ Checking the packages…
 
 Checking your password…
 암호 확인 중…
+
+Checking {}…
+{} 확인 중…
 
 Checking…
 확인 중…
@@ -3568,6 +3616,9 @@ Connected.
 Connecting again…
 다시 연결하는 중…
 
+Connecting to Host…
+호스트에 연결하는 중…
+
 Connecting to Telegram…
 Telegram에 연결 중…
 
@@ -3817,6 +3868,9 @@ Couldn't look for a newer release: {}
 Couldn't paste: {}
 붙여넣을 수 없습니다: {}
 
+Couldn't reach {} on GitHub.
+GitHub에서 {}에 연결할 수 없습니다.
+
 Couldn't reload: {}
 다시 시작할 수 없습니다: {}
 
@@ -3825,6 +3879,9 @@ Couldn't save the change: {}
 
 Couldn't save the setting: {}
 설정을 저장할 수 없습니다: {}
+
+Couldn't save update settings: {}
+업데이트 설정을 저장할 수 없습니다: {}
 
 Couldn't save what was dropped: {}
 끌어다 놓은 항목을 저장할 수 없습니다: {}
@@ -3837,6 +3894,9 @@ Couldn't search for devices.
 
 Couldn’t Inspect {}
 {}을(를) 검사할 수 없음
+
+Couldn’t Read Project
+프로젝트를 읽을 수 없습니다
 
 Couldn’t Sign In to {}@{}
 {}@{}에 로그인할 수 없음
@@ -4378,6 +4438,15 @@ Delete this backup? The space only it took is freed; files other backups hold to
 Delete to the line's start
 줄의 처음까지 삭제
 
+Delete {n} Screens
+other: 화면 {n}개 삭제
+
+Delete {n} Screens…
+other: 화면 {n}개 삭제…
+
+Delete {n} screens?
+other: 화면 {n}개를 삭제할까요?
+
 Delete {} ({}) for good? They won’t go to the Trash, and this can’t be undone.
 {0}({1}) 항목을 영구 삭제할까요? 휴지통을 거치지 않으며 되돌릴 수 없습니다.
 
@@ -4389,6 +4458,9 @@ Delete {} Chats…
 
 Delete {} chats? Their messages go from this account{}. This can’t be undone.
 채팅 {}개를 삭제할까요? 이 계정{}에서 메시지가 지워집니다. 되돌릴 수 없습니다.
+
+Delete {} of {} Screens…
+화면 {}개 삭제(전체 {}개 중)…
 
 Delete “{}” ({}) for good? It won’t go to the Trash, and this can’t be undone.
 ‘{}’({}) 항목을 영구 삭제할까요? 휴지통을 거치지 않으며 되돌릴 수 없습니다.
@@ -4405,6 +4477,9 @@ Deleted in 1Password
 Deleted in 1Password but changed here: kept here, to be added back
 1Password에서 삭제되었지만 여기서 변경되어 보관했습니다. 다시 추가합니다
 
+Deleted the screen {}.
+화면 {}을(를) 삭제했습니다.
+
 Deleted the vault “{}” and its item.
 ‘{}’ 금고와 그 안의 항목을 삭제했습니다.
 
@@ -4413,6 +4488,9 @@ Deleted the vault “{}” and its {} items.
 
 Deleted the vault “{}”.
 ‘{}’ 금고를 삭제했습니다.
+
+Deleted {n} screens.
+other: 화면 {n}개를 삭제했습니다.
 
 Deleted:
 삭제한 날짜:
@@ -4440,9 +4518,6 @@ Deleting backups
 
 Deleting the backups’ folder in Google Drive
 Google Drive의 백업 폴더 삭제 중
-
-Deleting the screen didn’t work: {}
-화면을 삭제하지 못했습니다: {}
 
 Deleting the unfinished backup
 미완료 백업 삭제 중
@@ -4882,6 +4957,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 창을 탭으로 끄는 동안 자리에 놓거나 그 자리의 글자를 누르면 창이 그곳으로 갑니다. 다른 창의 자리에 놓으면 두 창이 서로 바뀝니다. Escape를 누르면 모두 원래대로 돌아갑니다.
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+창을 탭으로 끄는 동안 안내에 표시된 글자를 누르면 그 자리에 배치하거나 다른 창과 맞바꿉니다. Escape를 누르면 원래대로 돌아갑니다.
+
 Drag with:
 드래그 방식:
 
@@ -5023,6 +5101,12 @@ Each box {} shows that Auto Approve may answer is answered Yes at once.
 Each cluster's cores change speed together; the governor decides how
 클러스터 안의 코어는 함께 속도를 바꿉니다. 조절기가 그 방식을 결정합니다
 
+Each command acts on every job selected that it can. Choose one alone to see its output.
+각 명령은 선택한 작업 중 적용할 수 있는 모든 작업에 적용됩니다. 출력을 보려면 하나만 선택하세요.
+
+Each command acts on every screen selected that it can. Choose one alone to watch it.
+각 명령은 선택한 화면 중 적용할 수 있는 모든 화면에 작동합니다. 화면을 보려면 하나만 선택하세요.
+
 Each core ({})
 코어별 ({})
 
@@ -5076,6 +5160,12 @@ Deskbar에서 값이 바뀌는 대로 표시합니다. 위젯을 클릭하면 �
 
 Each window takes half of the room left, round in a spiral.
 각 창이 남은 공간의 절반을 차지하며 나선형으로 배치됩니다.
+
+Earlier Message
+이전 메시지
+
+Earlier message
+이전 메시지
 
 Edge
 가장자리
@@ -5256,6 +5346,9 @@ user@host 또는 user@host:2222 같은 SSH 주소를 입력하세요.
 
 Enter an op://VAULT/ITEM/private key reference.
 op://VAULT/ITEM/private key 형식의 참조를 입력하세요.
+
+Enter owner/name or a github.com/owner/name address.
+owner/name 또는 github.com/owner/name 주소를 입력하세요.
 
 Enter secret…
 비밀 값 입력…
@@ -6268,6 +6361,9 @@ Get Info
 Get items from Passwords
 Passwords에서 항목 가져오기
 
+Get releases from a fork
+포크에서 릴리스 받기
+
 Getting ready
 준비 중
 
@@ -6369,6 +6465,9 @@ Go
 
 Go Back
 되돌리기
+
+Go back to {}?
+{} 버전으로 되돌릴까요?
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 {0} 버전으로 되돌릴까요?\n\n현재 {1} 버전을 대체합니다. Olo가 약 {2} MB를 다운로드해 설치한 뒤 바로 재시작합니다. 설정은 유지되며, 그 이후 추가된 기능은 다시 업그레이드할 때까지 사용할 수 없습니다.
@@ -7066,6 +7165,15 @@ Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 암호와 로그인 정보 포함 (암호로 보호)
 
+Includes {}. Built {}. Your windows stay open.
+{} 포함. 빌드 시각: {}. 열어 둔 창은 유지됩니다.
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+{} 포함. 설치하면 창 서버가 재시작됩니다. Olo 창은 유지되고 {} 창은 닫힙니다.
+
+Includes {}. Your windows stay open.
+{} 포함. 열어 둔 창은 유지됩니다.
+
 Incoming call
 수신 전화
 
@@ -7171,6 +7279,9 @@ Install the program on the host first.
 Install what Agent Screens draw with
 에이전트 화면을 그리는 데 쓰는 것 설치
 
+Install {}?
+{} 버전을 설치할까요?
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 {} 버전을 설치할까요?\n\nOlo가 약 {} MB를 다운로드해 설치한 뒤 바로 재시작합니다.
 
@@ -7194,6 +7305,9 @@ Installed, but its service isn’t running.
 
 Installing
 설치 중
+
+Installing {} ({}, {}%). Click to open Software Update.
+{} 설치 중({}, {}%). 클릭하여 소프트웨어 업데이트를 엽니다.
 
 Installing {}: {} ({}%)…
 {} 설치 중: {} ({}%)…
@@ -7341,6 +7455,9 @@ It needs at least three palms and three fingers among the touches it learns from
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 설정한 음량과 관계없이 최대 음량의 ¼로 재생합니다. 음소거 중에는 재생하지 않습니다.
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+현재 {0} 버전을 대체합니다. Olo가 약 {1} MB를 다운로드해 설치한 뒤 바로 재시작합니다. 설정은 유지되며, 그 이후 추가된 기능은 다시 업그레이드할 때까지 사용할 수 없습니다.
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 이 컴퓨터의 Rex 서버를 실행하는 앱입니다. 열면 다른 기기에서 이 세션에 접속하도록 허용할 수 있습니다.
@@ -7633,6 +7750,9 @@ Jitter:
 Job
 작업
 
+Job {}
+작업 {}
+
 Job {} failed
 작업 {} 실패
 
@@ -7788,6 +7908,12 @@ Keep {} going when it stops with work left
 
 Keeping it in Passwords…
 Passwords에 보관 중…
+
+Keeping official releases.
+공식 릴리스를 계속 사용합니다.
+
+Keeping releases from {}.
+{}의 릴리스를 계속 사용합니다.
 
 Keeping the key in Passwords (unlock it if it asks)…
 Passwords에 키 보관 중(요청하면 잠금을 해제하세요)…
@@ -8010,6 +8136,12 @@ Lately
 
 Latency
 지연 시간
+
+Later Message
+다음 메시지
+
+Later message
+다음 메시지
 
 Later: until more is waiting
 나중에: 대기 항목이 더 생길 때까지
@@ -8389,6 +8521,9 @@ Lock when the screen locks
 Lock when you walk away:
 자리를 비울 때 잠금:
 
+Lock {}
+잠금 {}
+
 Locked: Agent ▸ Interrupt ({}) stops {}’s turn
 잠김: 에이전트 ▸ 중단({})으로 {}의 차례를 멈춥니다
 
@@ -8493,6 +8628,9 @@ Looking for network devices…
 
 Looking for phones nearby…
 주변 휴대전화를 찾는 중…
+
+Looking for releases in {}…
+{}에서 릴리스 확인 중…
 
 Looking for security keys…
 보안 키 찾는 중…
@@ -9649,6 +9787,9 @@ No Agent Screens
 No Agent Selected
 선택된 에이전트 없음
 
+No Agent of {} Has a Screen
+{}의 에이전트에게 화면이 없음
+
 No Conversation Yet
 아직 대화 없음
 
@@ -9874,6 +10015,9 @@ No host “{}”
 No in {} s
 {}초 후 아니요
 
+No jobs match among the newest {}.
+최신 {}개 중 일치하는 작업이 없습니다.
+
 No jobs match.
 일치하는 작업이 없습니다.
 
@@ -9906,6 +10050,12 @@ No mouse is connected. These settings are for any you connect.
 
 No new notifications
 새 알림 없음
+
+No newer official release (installed from {}).
+더 새로운 공식 릴리스가 없습니다({}에서 설치됨).
+
+No newer release in {}.
+{}에 더 새로운 릴리스가 없습니다.
 
 No notes.
 메모가 없습니다.
@@ -9961,6 +10111,9 @@ No repositories yet.
 No screen recordings yet. Record one with ⌘⇧6.
 아직 화면 녹화가 없습니다. ⌘⇧6으로 녹화하세요.
 
+No screens in {}
+{}에 화면이 없습니다
+
 No screens yet.
 아직 화면이 없습니다.
 
@@ -10006,8 +10159,14 @@ No, Exit
 No: it did no better ({}), so the weights before stay
 아니요. 성능이 나아지지 않아({}) 이전 가중치를 유지합니다
 
+Nobody holds it.
+보유한 항목이 없습니다.
+
 Nobody is in the rex group.
 rex 그룹에 속한 사용자가 없습니다.
+
+Nobody waits.
+기다리는 항목이 없습니다.
 
 Noise
 소음
@@ -10203,6 +10362,9 @@ Not imported: {}
 
 Not in a Repository
 저장소 외부
+
+Not in a project
+프로젝트 밖
 
 Not in a vault
 금고에 없음
@@ -10807,6 +10969,9 @@ Olo has no typing helper for {}.
 Olo installs its skills for agents at each agent’s start, or now.
 Olo가 에이전트를 시작할 때마다 에이전트용 스킬을 설치합니다. 지금 설치할 수도 있습니다.
 
+Olo installs whatever that repository publishes.
+Olo는 해당 저장소가 게시하는 모든 릴리스를 설치합니다.
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo는 호스트에서 그 계정의 홈에만 놓입니다. 약 600MB를 받아 옵니다: 몇 분 걸립니다.
 
@@ -10837,6 +11002,15 @@ Olo가 매시간 새 릴리스를 확인합니다.
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo가 시작 2분 후와 그 이후 매시간 새 릴리스를 확인합니다.
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+이 호스트의 Olo({}) 버전은 모든 에이전트의 화면을 계정 폴더에 저장합니다. Olo 최신 릴리스(체크섬 검증, 배경화면 및 Chrome 제외)를 {} 계정으로 ~/.local/share/olo/desktop에 다운로드합니다. 실행 중인 화면이 있으면 아무것도 교체하지 않습니다.
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+이 호스트의 Olo는 모든 에이전트의 화면을 계정 폴더에 저장합니다.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+이 호스트의 Olo는 모든 에이전트의 화면을 계정 폴더에 저장합니다. Olo 최신 릴리스(체크섬 검증, 배경화면 및 Chrome 제외)를 {} 계정으로 ~/.local/share/olo/desktop에 다운로드합니다. 실행 중인 화면이 있으면 아무것도 교체하지 않습니다.
+
 Olo runs on this computer: there is nothing to install on it.
 Olo가 이 컴퓨터에서 실행되므로 설치할 것이 없습니다.
 
@@ -10845,6 +11019,12 @@ Olo가 자기 이름을 말하는 소리
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo가 에이전트를 시작할 때마다 에이전트용 스킬을 업데이트합니다. 지금 업데이트할 수도 있습니다.
+
+Olo upgrades once the build finishes. Your windows stay open.
+빌드가 완료되면 Olo가 업그레이드됩니다. 열어 둔 창은 유지됩니다.
+
+Olo will download it (about {} MB), install it and reload in place.
+Olo가 약 {} MB를 다운로드해 설치한 뒤 바로 재시작합니다.
 
 Olo {} is on the host
 Olo {}이(가) 호스트에 있습니다
@@ -11082,6 +11262,12 @@ Only an agent’s own screens are filled from the Vault: this one is the account
 
 Only an https:// address: one that can be listened in on could be changed on its way.
 https:// 주소만 가능합니다. 암호화되지 않은 연결은 전송 중에 내용이 바뀔 수 있습니다.
+
+Only files and pictures can be attached, not text or links.
+파일과 사진만 첨부할 수 있으며 텍스트나 링크는 첨부할 수 없습니다.
+
+Only github.com repositories are supported.
+github.com 저장소만 지원됩니다.
 
 Only on battery power
 배터리 사용 중에만
@@ -12343,6 +12529,9 @@ Raise the limits on open files and file watches
 Ran for
 실행 시간
 
+Ran {n} jobs again.
+other: 작업 {n}개를 다시 실행했습니다.
+
 Range
 범위
 
@@ -12396,6 +12585,9 @@ Reading /etc/hosts…
 
 Reading Activity…
 활동을 읽는 중…
+
+Reading Project…
+프로젝트를 읽는 중…
 
 Reading Your Password Store
 암호 저장소를 읽는 중
@@ -12613,6 +12805,9 @@ Reject
 Release:
 릴리스:
 
+Releases from {}.
+{}의 릴리스.
+
 Reload
 새로고침
 
@@ -12624,6 +12819,9 @@ Reload Server Configuration
 
 Reload Without the Cache
 캐시 없이 새로고침
+
+Reloading…
+다시 불러오는 중…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 olo-armadad.service를 다시 불러옵니다. 데몬이 스스로를 다시 실행하며, 모든 에이전트와 터미널은 계속 실행됩니다. (제자리 업데이트 이전의 데몬은 대신 다시 시작되며, 그 에이전트는 재개할 수 있습니다.)
@@ -12948,6 +13146,9 @@ Repositories
 
 Repository
 저장소
+
+Repository:
+저장소:
 
 Req/hr
 요청/시간
@@ -14353,6 +14554,9 @@ Show in Activity Monitor
 Show in Context
 앞뒤 문맥 보기
 
+Show in File Manager
+파일 관리자에서 보기
+
 Show in Folder
 폴더에서 보기
 
@@ -14563,6 +14767,9 @@ Signs in with:
 Sign…
 서명…
 
+Since
+시작
+
 Since Startup
 시작 이후
 
@@ -14619,6 +14826,9 @@ Sleeping
 
 Sleet
 진눈깨비
+
+Slot {}
+슬롯 {}
 
 Slots
 슬롯
@@ -15040,6 +15250,9 @@ Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 {}의 사용자 olo-armadad.service 중지 및 제거
 
+Stop asked
+중지 요청됨
+
 Stop charging at {}% (and start again below {}%)
 {}%에서 충전 중지 ({}% 미만에서 재개)
 
@@ -15054,6 +15267,12 @@ Stop syncing with {}? Their items are removed from this computer, along with cha
 
 Stop the upload: what came of it is taken away on the host.
 업로드를 중지합니다. 이미 도착한 부분은 호스트에서 제거됩니다.
+
+Stop {n} Screens
+other: 화면 {n}개 중지
+
+Stop {} of {} Screens
+화면 {}개 중지(전체 {}개 중)
 
 Stop {} to choose its conversation.
 대화를 선택하려면 {}을(를) 중지하세요.
@@ -15081,6 +15300,12 @@ Stopped before step {} of {} ({}). No further changes were made.
 
 Stopped part way, {}
 도중에 중지됨, {}
+
+Stopped the screen {}.
+화면 {}을(를) 중지했습니다.
+
+Stopped {n} screens.
+other: 화면 {n}개를 중지했습니다.
 
 Stopped · {}
 중지됨 · {}
@@ -15595,6 +15820,9 @@ That host has no session to forward through. Connect to it and open a session fi
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 해당 호스트의 Rex 서버는 여기에서 관리할 수 없습니다. 계정으로 SSH 연결되어 있지 않습니다.
 
+That is the official Olo repository.
+공식 Olo 저장소입니다.
+
 That isn't a telephone number or an address.
 전화번호나 주소 형식이 아닙니다.
 
@@ -16051,6 +16279,9 @@ The last install didn't go through.
 The last install didn't go through: {}
 마지막 설치가 완료되지 않았습니다: {}
 
+The last message’s files are still being put in the agent’s folder. Attach more once they are.
+이전 메시지의 파일을 아직 에이전트 폴더에 넣는 중입니다. 다 넣은 뒤에 더 첨부하세요.
+
 The last whole one was {}
 최근 완전한 백업: {}
 
@@ -16399,6 +16630,9 @@ The {} wasn't changed: an administrator's password is needed.
 Their new windows open there, on the display they open on. Uncheck an app to open its windows where you are again.
 새 창은 창이 열리는 디스플레이의 지정한 작업 공간에 표시됩니다. 선택을 해제하면 현재 작업 공간에 다시 열립니다.
 
+Their programs are stopped where they run, and those waiting for their turn wait no more. What they wrote is kept.
+프로그램은 실행 중인 곳에서 중지되며, 차례를 기다리는 작업은 더 이상 기다리지 않습니다. 출력한 내용은 보관됩니다.
+
 Their windows float over the tiles, and over the window Focus shows. Uncheck an app to tile its windows again.
 해당 앱의 창은 타일 창과 집중 모드의 창 위에 떠 있습니다. 선택을 해제하면 다시 타일로 배치합니다.
 
@@ -16702,11 +16936,17 @@ This host’s Olo Agent Armada is older: update it with {} to install skills fro
 This host’s daemon is older than Run Again: update Olo there.
 이 호스트의 데몬은 '다시 실행'보다 오래된 버전입니다. 그 호스트에서 Olo를 업데이트하세요.
 
+This host’s daemon is older than archiving jobs: update Olo there.
+이 호스트의 데몬은 작업 보관보다 오래된 버전입니다. 그 호스트에서 Olo를 업데이트하세요.
+
 This host’s daemon is older than the Jobs view: update Olo there to see a job’s output here.
 이 호스트의 데몬은 작업 보기보다 오래된 버전입니다. 여기서 작업 출력을 보려면 그 호스트에서 Olo를 업데이트하세요.
 
 This host’s daemon is older than this app and can’t list folders. Update it with Hosts… ▸ Set Up Host, or type the folder’s path.
 이 호스트의 데몬은 이 앱보다 오래되어 폴더 목록을 보여 줄 수 없습니다. 호스트… ▸ 호스트 설정으로 업데이트하거나, 폴더 경로를 입력하세요.
+
+This host’s daemon names who holds it, not what each runs or since when: update Olo there for more.
+이 호스트의 데몬은 보유자만 알려 주고, 각각 무엇을 실행하는지나 언제부터인지는 알려 주지 않습니다. 더 보려면 그 호스트에서 Olo를 업데이트하세요.
 
 This host’s kernel refused the new file-watch limits, as it does inside a container.
 컨테이너 안에서처럼, 이 호스트의 커널이 새 파일 감시 한도를 거부했습니다.
@@ -16746,6 +16986,9 @@ This kernel’s build hasn’t been checked yet: Olo’s module stays out until 
 
 This keyboard has no backlight.
 이 키보드에는 백라이트가 없습니다.
+
+This message had {n} files attached; only its words are filled in.
+other: 이 메시지에는 파일 {n}개가 첨부되어 있었습니다. 글자만 채워집니다.
 
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 이 페이지는 더 이상 기다리지 않는 로그인의 것입니다. 닫고 Token Pool에서 다시 시작하세요.
@@ -17629,6 +17872,9 @@ Upcoming
 Update
 업데이트
 
+Update Agent Screens
+에이전트 화면 업데이트
+
 Update Interval
 갱신 간격
 
@@ -17731,6 +17977,9 @@ Upgrade
 Upgrade & Reload
 업그레이드 후 다시 불러오기
 
+Upgrade Build
+빌드 업그레이드
+
 Upgrade Fedora
 Fedora 업그레이드
 
@@ -17760,6 +18009,12 @@ Upload stopped: nothing of it is left on the host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 {} 폴더에 업로드했습니다(지금은 다른 에이전트가 표시되어 있어 아무것도 입력하지 않았습니다): {}
+
+Uploading Olo’s screen helper failed.
+Olo 화면 도우미 업로드에 실패했습니다.
+
+Uploading Olo’s screen helper…
+Olo 화면 도우미 업로드 중…
 
 Uploading binary over SSH failed.
 SSH로 바이너리를 업로드하지 못했습니다.
@@ -17808,6 +18063,9 @@ Use Default
 
 Use F1, F2, etc. as standard function keys
 F1, F2 등을 표준 기능 키로 사용
+
+Use Fork
+포크 사용
 
 Use Google Drive Instead…
 대신 Google Drive 사용…
@@ -18799,11 +19057,17 @@ Yesterday {}
 You
 나
 
+You asked for changes
+변경을 요청했습니다
+
 You can keep using {} meanwhile.
 그동안 {}을(를) 계속 사용할 수 있습니다.
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 파일을 복사하는 동안 {}을(를) 계속 사용할 수 있습니다. 그런 다음 바뀐 내용을 마지막으로 복사한 뒤 완전히 중지되며, 파일은 보존됩니다.
+
+You chose {}
+{}을(를) 선택했습니다
 
 You don't have permission to see inside this folder.
 이 폴더의 내용을 볼 권한이 없습니다.
@@ -19186,6 +19450,9 @@ backing up
 behind
 뒤처짐
 
+being controlled
+누군가 조작 중
+
 bell rang
 벨 울림
 
@@ -19209,6 +19476,9 @@ busy
 
 by {}, of {}
 {}이(가) 실행, 원래 작업 {}
+
+by {}, {}
+{} · {}
 
 cancelled
 취소됨
@@ -19393,6 +19663,9 @@ for the agent that asked for it, those above that agent, and the project’s lea
 for {}
 {} 동안
 
+free
+비어 있음
+
 from {}
 {}에서
 
@@ -19422,6 +19695,9 @@ has notifications ({})
 
 has notifications ({}, the dot {}% full)
 알림 있음 ({}, 점 {}% 채움)
+
+held
+보유 중
 
 here now and in 1Password at the next sync (after you review it)
 지금 여기에 적용하고 검토 후 다음 동기화 때 1Password에 반영
@@ -19513,14 +19789,26 @@ it ended before all of it came
 it is a socket or a device, which can’t be copied
 소켓 또는 장치여서 복사할 수 없습니다
 
+it is another project’s
+다른 프로젝트의 화면입니다
+
+it is being controlled: it must be handed back first
+누군가 조작 중입니다. 먼저 돌려받아야 합니다
+
 it is bigger than a pin’s picture can be
 핀의 그림으로 허용되는 크기보다 큽니다
+
+it is no longer on the host
+더 이상 호스트에 없습니다
 
 it is on a different volume from the Trash, so it can only be deleted
 휴지통과 다른 볼륨에 있어 삭제만 가능합니다
 
 it took too long
 시간이 너무 오래 걸렸습니다
+
+it was started again
+다시 시작되었습니다
 
 its accounts are behind
 계정이 뒤처짐
@@ -19825,6 +20113,9 @@ olo-agent-armada에 이전 설정에서 준 암호 없는 sudo가 여기 있습�
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 이 호스트에는 olo-armadad와 “oa” 명령이 이미 설치되어 있고 실행 중이며 정상입니다. 바꿀 것이 없습니다 — 연결을 저장하면 바로 쓸 수 있습니다.
 
+olo-armadad didn’t answer
+olo-armadad가 응답하지 않았습니다
+
 olo-armadad gets them when it next starts.
 olo-armadad에는 다음에 시작할 때 적용됩니다.
 
@@ -19948,6 +20239,9 @@ out of the archive
 overdue, {}
 기한 지남, {}
 
+owner/name
+owner/name
+
 part of the screen
 화면 일부
 
@@ -19977,6 +20271,9 @@ process {}
 
 pull request #{} {}{}
 풀 리퀘스트 #{} {}{}
+
+putting it in place
+설치 적용 중
 
 quitting in {} s at most
 최대 {}초 내 종료
@@ -20220,6 +20517,9 @@ other: 지난 {n}분
 
 the last {n} seconds
 other: 지난 {n}초
+
+the newest {}
+최신 {}
 
 the package {}
 패키지 {}
@@ -20524,11 +20824,17 @@ other: 백그라운드 프로세스 {n}개 우선순위 낮춤
 {n} Events Found
 other: 일정 {n}개 찾음
 
+{n} Jobs Selected
+other: 작업 {n}개 선택됨
+
 {n} More in Calendar…
 other: 캘린더에서 {n}개 더 보기…
 
 {n} SSH keys
 other: SSH 키 {n}개
+
+{n} Screens Selected
+other: 화면 {n}개 선택됨
 
 {n} Token Pool accounts can’t serve
 other: Token Pool 계정 {n}개를 쓸 수 없습니다
@@ -20656,6 +20962,9 @@ other: {n}시간
 {n} hours ago
 other: {n}시간 전
 
+{n} in other projects
+other: 다른 프로젝트에 {n}개
+
 {n} items
 other: 항목 {n}개
 
@@ -20679,6 +20988,12 @@ other: 항목 {n}개를 꺼냈습니다.
 
 {n} jobs
 other: 작업 {n}개
+
+{n} jobs archived: Archived in the Status filter lists them.
+other: 작업 {n}개를 보관했습니다. 상태 필터의 '보관됨'에서 볼 수 있습니다.
+
+{n} jobs put back in the list.
+other: 작업 {n}개를 목록으로 되돌렸습니다.
 
 {n} kept
 other: {n}개 유지됨
@@ -20719,8 +21034,14 @@ other: Fedora {} 업데이트 {n}개가 대기 중입니다. ‘업데이트’�
 {n} of them SSH keys
 other: 그중 SSH 키 {n}개
 
+{n} of them are being controlled: each can be stopped once it is handed back.
+other: 그중 {n}개는 누군가 조작 중입니다. 돌려받으면 중지할 수 있습니다.
+
 {n} other private keys in ~/.ssh
 other: ~/.ssh의 다른 개인 키 {n}개
+
+{n} other projects need you
+other: 다른 프로젝트 {n}개가 응답을 기다림
 
 {n} overdue
 other: 기한 지남 {n}건
@@ -20742,6 +21063,12 @@ other: 핀 {n}개
 
 {n} pins ask you to look at them
 other: 핀 {n}개가 확인을 요청합니다
+
+{n} pins wait for you
+other: 핀 {n}개가 기다리고 있습니다
+
+{n} pins wait for your answer
+other: 핀 {n}개가 답변을 기다립니다
 
 {n} pins you haven’t seen
 other: 아직 보지 않은 핀 {n}개
@@ -20781,6 +21108,9 @@ other: 화면 공유 {n}건. 클릭해 중지하세요.
 
 {n} screens
 other: 화면 {n}개
+
+{n} screens are in other projects.
+other: 다른 프로젝트에 화면 {n}개가 있습니다.
 
 {n} screens shown on AirPlay receivers. Click to pause or stop them.
 other: AirPlay 수신기에 화면 {n}개를 표시 중입니다. 클릭해 일시 정지하거나 중지하세요.
@@ -21229,6 +21559,12 @@ other: {n}개는 이미 있었습니다.
 {} freed
 {} 확보
 
+{} from {}
+{1}의 {0}
+
+{} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
+{}은(는) 각각의 기록, Chrome 프로필, 보관한 것과 함께 호스트에 있는 계정의 휴지통으로 갑니다.
+
 {} graphics:
 {} 그래픽:
 
@@ -21247,8 +21583,20 @@ Armada가 읽은 뒤 {}이(가) 바뀌었습니다. 읽으려면 Armada를 다�
 {} has changed · open Armada again
 {}이(가) 바뀜 · Armada를 다시 여세요
 
+{} has had this since {} and hasn’t answered.
+{}이(가) {}부터 받았지만 아직 답하지 않았습니다.
+
+{} has had this since {}.
+{}이(가) {}부터 받았습니다.
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {}에는 아직 자체 Token Pool이 없습니다. 설치하면 그곳에 하나를 둡니다. 계정은 그 호스트 자체의 것입니다.
+
+{} has no releases for {}.
+{}에 {}용 릴리스가 없습니다.
+
+{} has no releases.
+{}에 릴리스가 없습니다.
 
 {} has this in its inbox: it’s given to it at its prompt.
 {}의 받은 알림에 있습니다. 프롬프트에서 전달됩니다.
@@ -21397,6 +21745,9 @@ Passwords의 {}(으)로 Passwords가 잠길 때까지 되돌릴 수 있습니다
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {0} 버전이 준비되었습니다. 생성: {1}, 다운로드: {2}. 설치할까요? Olo가 백그라운드에서 다운로드한 뒤 전환하며 열린 창은 유지됩니다.{3}
 
+{} is ready. Click to open Software Update.
+{} 준비 완료. 클릭하여 소프트웨어 업데이트를 엽니다.
+
 {} is ready. Click to upgrade.
 {} 준비 완료. 클릭해 업그레이드하세요.
 
@@ -21504,6 +21855,9 @@ Passwords의 {}(으)로 Passwords가 잠길 때까지 되돌릴 수 있습니다
 
 {} isn’t installed on this host, and it’s used by {}, which can’t start without it: install it there.
 {}이(가) 이 호스트에 설치되어 있지 않습니다. {}을(를) 시작하는 데 필요합니다: 그곳에 설치하세요.
+
+{} isn’t on the host.
+{}은(는) 호스트에 없습니다.
 
 {} isn’t removed.
 {}을(를) 제거하지 않았습니다.
@@ -21667,6 +22021,9 @@ Olo 문구 {1}개 중 {0}개가 {2}(으)로 제공됩니다. 나머지는 영어
 {} of {} freed
 확보 {} / {}
 
+{} of {} in use
+{}/{} 사용 중
+
 {} of {} pages
 {} / {}페이지
 
@@ -21729,6 +22086,9 @@ Olo 문구 {1}개 중 {0}개가 {2}(으)로 제공됩니다. 나머지는 영어
 
 {} pressed in the last minute
 지난 1분간 {}회 누름
+
+{} pressed {}
+{}이(가) {}을(를) 눌렀습니다
 
 {} profile · not in force: {}
 {} 프로필 · 미적용: {}
@@ -21844,6 +22204,12 @@ Olo 문구 {1}개 중 {0}개가 {2}(으)로 제공됩니다. 나머지는 영어
 {} to deal with, {}
 처리할 항목 {}개, {}
 
+{} to download · {}
+{} 다운로드 · {}
+
+{} to download.
+{} 다운로드.
+
 {} to nice {}
 {}의 nice 값을 {}(으)로 변경
 
@@ -21918,6 +22284,12 @@ Olo 문구 {1}개 중 {0}개가 {2}(으)로 제공됩니다. 나머지는 영어
 
 {} was turned on.
 {} 켜짐.
+
+{} wasn’t deleted: {}.
+{}을(를) 삭제하지 못했습니다: {}.
+
+{} wasn’t stopped: {}.
+{}을(를) 중지하지 못했습니다: {}.
 
 {} were not imported. “{}”: {}
 {}을(를) 가져오지 못했습니다. “{}”: {}
@@ -22267,6 +22639,9 @@ RAM의 {}%
 {}’s command is taken off:
 {}의 명령이 제거됩니다:
 
+{}’s command, not a job
+{}의 명령(작업 아님)
+
 {}’s conversation is chosen here once the host has this version of Olo Agent Armada.
 호스트에 이 버전의 Olo Agent Armada가 있으면 {}의 대화를 여기서 선택합니다.
 
@@ -22600,6 +22975,9 @@ Tracker에서 ‘{}’ 항목을 표시할 수 없습니다. {}
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 ‘{}’이(가) 닫혔을 수 있습니다: Olo Rex Client가 확인하지 못했습니다.
 
+“{}” needs you
+‘{}’이(가) 응답을 기다림
+
 “{}” no longer has a “{}” field: choose another field.
 “{}”에 더 이상 “{}” 필드가 없습니다. 다른 필드를 선택하세요.
 
@@ -22665,3 +23043,6 @@ Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model
 
 Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude Code 또는 GitHub Copilot이 Passwords에서 공유한 로그인 정보로 전용 화면에서 계정의 Google Cloud 앱을 설정합니다. Terminal에서 작업을 확인하세요.
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome이 NixOS를 통해 설치되지 않았습니다.\n\nNixOS 또는 Home Manager 패키지에 pkgs.google-chrome을 추가하고, 필요하면 비자유 패키지를 허용한 다음 구성을 다시 빌드하세요. Olo는 NixOS에서 별도 브라우저를 다운로드하지 않습니다.

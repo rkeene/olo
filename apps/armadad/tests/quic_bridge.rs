@@ -249,7 +249,7 @@ fn the_largest_copy_a_terminal_keeps_reaches_an_app_over_the_socket_and_quic() {
         assert_eq!(offer["bytes"], 8 << 20, "the offer's size: {offer}");
 
         let rpc = |method: &str, params: serde_json::Value| -> serde_json::Value {
-            let caller = serde_json::json!({ "user": { "handle": "ben", "email": "ben@example.com", "display_name": "Ben", "auth_level": { "kind": "local_peer", "uid": 1000 } } });
+            let caller = serde_json::json!({ "user": { "handle": "zoe", "email": "zoe@example.com", "display_name": "Zoe", "auth_level": { "kind": "local_peer", "uid": 1000 } } });
             let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             writeln!(s, "{}", serde_json::json!({ "id": 1, "caller": caller, "request": { "method": method, "params": params } })).unwrap();
@@ -395,8 +395,8 @@ fn a_presence_channel_over_ssh_is_the_bridges_person() {
         .unwrap();
     let mut app = bridge.stdin.take().unwrap();
     app.write_all(hello("sam", "sam@example.com", "Sam", None).as_bytes()).unwrap();
-    let ben = olo_armada_proto::UserIdentity { handle: "ben".into(), email: "ben@example.com".into(), display_name: "Ben".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
-    let claimed = Presenting { user: Some(ben), via: Some(PresenceVia::Local), replaces: Some(9), draws: Vec::new() };
+    let zoe = olo_armada_proto::UserIdentity { handle: "zoe".into(), email: "zoe@example.com".into(), display_name: "Zoe".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+    let claimed = Presenting { user: Some(zoe), via: Some(PresenceVia::Local), replaces: Some(9), draws: Vec::new() };
     writeln!(app, "{}", serde_json::to_string(&claimed).unwrap()).unwrap();
     let (mut held, _) = daemon.accept().unwrap();
     held.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

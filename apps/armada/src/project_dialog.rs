@@ -345,14 +345,14 @@ impl View for ProjectDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::test_host::{ask, comes_to_show, drained, project, serve};
+    use crate::projects::test_host::{comes_to_show, drained, project, serve};
     use olo_armada_proto::{AuthLevel, DirListing, TreeManifest, UserIdentity};
     use std::sync::mpsc;
 
     /// New Project… on `sock`'s host (one that makes projects, or one from before), its
     /// projects `trees`; and the ids it says were made.
     fn dialog_on(sock: &std::path::Path, projects: bool, trees: Vec<TreeSummary>) -> (olo_kit::WindowHandle<ProjectDialog>, mpsc::Receiver<String>) {
-        let user = UserIdentity { handle: "ben".into(), email: String::new(), display_name: String::new(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
+        let user = UserIdentity { handle: "zoe".into(), email: String::new(), display_name: String::new(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
         let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock.to_owned(), user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
         let (made, made_rx) = mpsc::channel();
         let made = std::sync::Mutex::new(made);
@@ -360,12 +360,15 @@ mod tests {
             let _ = made.lock().unwrap().send(tree_id);
         });
         let opts = WindowOptions::new("New Project", 480.0, 120.0).dialog().fits_content();
-        let window = olo_kit::open_window(opts, move |cx| ProjectDialog::new(conn, "build-box".into(), "/home/ben".into(), ProjectAsk::New, projects, trees, on_done, cx));
+        let window = olo_kit::open_window(opts, move |cx| ProjectDialog::new(conn, "build-box".into(), "/home/zoe".into(), ProjectAsk::New, projects, trees, on_done, cx));
         (window, made_rx)
     }
 
+    /// The name and folder typed and Create pressed, not waited for: made, the dialog closes
+    /// itself, and can before it draws (`ask`). Each caller waits for what it shows or
+    /// reports.
     fn typed(window: &olo_kit::WindowHandle<ProjectDialog>, name: &'static str, folder: &'static str) {
-        ask(window, move |d, cx| {
+        window.update(move |d, cx| {
             d.name.update(cx, |f, cx| f.set_text(name, cx));
             d.folder.update(cx, |f, cx| f.set_text(folder, cx));
             d.message(ProjectMsg::Submit, cx);
@@ -395,7 +398,7 @@ mod tests {
         typed(&window, "Été 2026", "~/src/x");
         assert!(comes_to_show(&window, "Make Folder"), "a folder that isn't there isn't asked about");
         assert!(made.try_recv().is_err(), "made with no folder");
-        ask(&window, |d, cx| d.message(ProjectMsg::MakeFolder, cx));
+        window.update(|d, cx| d.message(ProjectMsg::MakeFolder, cx));
         assert_eq!(made.recv_timeout(crate::projects::test_host::WAIT).as_deref(), Ok("été-2026"));
         let creates: Vec<(String, String, bool)> = drained(&asked)
             .into_iter()
@@ -410,7 +413,7 @@ mod tests {
         // A daemon from before projects: its tree made, in the folder it lists.
         let sock = dir.join("old.sock");
         let asked = serve(&sock, |request| match request {
-            Request::FsList { path: Some(path), .. } if path == "/home/ben/src/x" => Ok(ResponseData::DirListing(DirListing { path: path.clone(), home: "/home/ben".into(), ..Default::default() })),
+            Request::FsList { path: Some(path), .. } if path == "/home/zoe/src/x" => Ok(ResponseData::DirListing(DirListing { path: path.clone(), home: "/home/zoe".into(), ..Default::default() })),
             Request::FsList { .. } => Err(("not_found".into(), "no such folder".into())),
             Request::TreeList => Ok(ResponseData::Trees(vec![project("été-2026", "Été 2026", 0)])),
             _ => Ok(ResponseData::Ok),
@@ -426,7 +429,7 @@ mod tests {
             })
             .expect("the tree made");
         let defaults: TreeManifest = serde_json::from_value(serde_json::json!({ "tree_id": "", "name": "", "root_cwd": "" })).unwrap();
-        assert_eq!((manifest.tree_id.as_str(), manifest.name.as_str(), manifest.root_cwd.as_str()), ("été-2026", "Été 2026", "/home/ben/src/x"));
+        assert_eq!((manifest.tree_id.as_str(), manifest.name.as_str(), manifest.root_cwd.as_str()), ("été-2026", "Été 2026", "/home/zoe/src/x"));
         assert!(
             manifest.redaction_enabled && manifest.retention_days == defaults.retention_days && manifest.default_stagger_ms == defaults.default_stagger_ms,
             "made without a manifest's defaults: {manifest:?}"

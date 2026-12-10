@@ -374,6 +374,16 @@ pub enum InboxKind {
     /// (`JobRecord::asking`): the daemon's own words, how to answer it or cancel it. Once a
     /// quiet spell. (A build before it keeps one as a kind it doesn't know, as above.)
     JobAsking,
+    /// Presses on the agent's pins it was given and has neither answered nor acted on by
+    /// its turn's end (`PinPress::reminded`): the daemon's own words, each pin and button,
+    /// and how to answer. Once a press. (A build before it keeps one as a kind it doesn't
+    /// know, as above.)
+    PressUnanswered,
+    /// A child agent's kept messages have waited past the daemon's delivery-try threshold on
+    /// a screen the reader doesn't know: the daemon's own words to its lead, with who, what
+    /// is kept, the redacted last lines of its screen, and how to inspect or dismiss it.
+    /// (A build before it keeps one as a kind it doesn't know, as above.)
+    AgentScreenStalled,
     /// A kind this build doesn't know, from a newer daemon.
     #[serde(other)]
     Unknown,
@@ -558,6 +568,10 @@ pub enum EventKind {
     /// Someone typed at a job's terminal (`payload`: `job_id`, `by`, how many `bytes` and
     /// `keys`): never what.
     JobInput,
+    /// Ended jobs archived, or put back ([`crate::Request::JobArchive`]): one event a project
+    /// a request (`payload`: `job_ids`, `archived`, `by`). The project's lists of jobs are
+    /// read again on it. Nobody's news.
+    JobArchived,
     SlotAcquired,
     SlotReleased,
     /// A slot's size set by anyone (`oa slot set`): told in every tree, a slot being the
@@ -831,6 +845,50 @@ pub struct PinInfo {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind_version: Option<u32>,
+    /// What it waits on the person for, as its kind's data says (a decision's questions
+    /// with no answer, a plan not approved: [`crate::pin_kinds::waiting`]), worked out by
+    /// the daemon as its data is set: the tab's badge counts it as it counts an ask, until
+    /// its agent sets the answer. None where it waits on nothing. (An older app counts
+    /// only asks.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<PinWaits>,
+}
+
+/// What a pin of a kind waits on the person for ([`PinInfo::waits`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinWaits {
+    pub on: PinWaitsOn,
+    /// How many: a decision's questions with no answer; a plan, 1.
+    pub open: u32,
+    /// Each of them the person was told of, by its key ([`crate::pin_kinds::Waiting`]),
+    /// with the ask that told them (its Activity item's, `pin-ask:ID`; "" where none did:
+    /// a person set it, or it waited before this daemon counted it). What isn't here they
+    /// haven't been told of yet: the ask limits hold it, and the daemon tells it by itself
+    /// at [`Self::tell_at`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub told: std::collections::BTreeMap<String, String>,
+    /// When the daemon tells the person what isn't in [`Self::told`], by its clock (ms
+    /// since the epoch): once the pin and its agent may ask again. None where nothing is
+    /// held (or a daemon from before said nothing of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tell_at: Option<i64>,
+    /// The ask its newest tell made, while it stands: an `--attention` its agent sends
+    /// right after takes it over, and the person is told once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+}
+
+/// What a pin waits on the person for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinWaitsOn {
+    /// A decision's questions.
+    Answer,
+    /// A plan.
+    Approval,
+    /// Something a newer daemon counts, which this build doesn't know.
+    #[serde(other)]
+    Other,
 }
 
 /// A pin's ask for the person's attention: why, in its owner's words (one line, at most
@@ -845,8 +903,13 @@ pub struct PinAttention {
     pub ask_id: String,
 }
 
-/// One press of a pin's button, and what became of it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One press of a pin's button, and what became of it: kept by the host, so every app of
+/// every person shows the same at the control pressed, after a restart too. Its states, in
+/// order: on its way (no receipt yet), sent and waiting for its agent to take it (its
+/// receipt), taken (given its agent, [`Self::taken`]), worked on ([`Self::working`]), and
+/// answered ([`Self::answer`]) or acted on (the pin set again after it); or not sent
+/// ([`Self::failed`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinPress {
     pub id: String,
     /// The button's action, as its view names it.
@@ -855,6 +918,16 @@ pub struct PinPress {
     /// every app until the pin is set again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<String>,
+    /// That grid's place among the pin's grids (0 the first), where the app said it: two
+    /// grids of one pin with the same row keys are told apart. None from an older app, and
+    /// then the row of that key in every grid of the pin is the pressed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<u32>,
+    /// A `tick` block's press: the value the person gave it, which every app shows on the
+    /// tick from the press till its agent acts on it. None from an older app, and for a
+    /// button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticked: Option<bool>,
     /// The person who pressed it, as the daemon knows them.
     pub by: String,
     pub at: i64,
@@ -866,9 +939,31 @@ pub struct PinPress {
     /// Why it wasn't sent, where it wasn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// Its owner's answer on the pin (`oa pin answer`), where it gave one.
+    /// Its owner's answer on the pin (`oa pin answer`), where it gave one: the press's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<PinAnswered>,
+    /// When its agent was given it (ms since the epoch), by whichever road (a tool's end,
+    /// a turn's end, typed at its prompt): the daemon's own fact (`message_given`), which
+    /// needs nothing of the agent. None while it is kept, and from a daemon older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<i64>,
+    /// What its owner said it is doing for it, and how far (`oa pin answer --working`),
+    /// until its answer: the newest said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working: Option<PinWorking>,
+    /// When its agent was reminded of it, once: its first turn's end after it was given it,
+    /// with no answer, no word of work and the pin not set since. Its person's app then
+    /// says it hasn't been answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded: Option<i64>,
+    /// When its item was first seen acted on, a press on an item's (a grid's row, a tick:
+    /// [`Self::of_an_item`]): at the first set of the pin (by any road), or at the press
+    /// itself, after which the tick is at the value given, or the row is without the button
+    /// pressed, or either is gone ([`crate::pin_view::item_acted`]). Kept, so the press stays
+    /// ended as its item changes again (a checklist reset for the next release, a question
+    /// asked again). None from a daemon older, and for a press on the pin's own controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<i64>,
     /// How many files a person attached to the pin's `attach` blocks went with it (a count,
     /// never their names: those are its owner's, in its message). 0 from a daemon older.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -899,6 +994,46 @@ pub struct PinAnswered {
     pub at: i64,
 }
 
+/// What an agent says it is doing for a press, before its answer (`oa pin answer
+/// --working`): its words (one line, [`pin_words`]), and how far where it says (`done` of
+/// `of`, 1 ≤ `of`, `done` ≤ `of`), shown at the control pressed with a bar; without, a
+/// turning ring.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinWorking {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
+    pub by: String,
+    pub at: i64,
+}
+
+/// The most steps a press's progress counts ([`PinWorking::of`]).
+pub const PIN_WORKING_MOST: u32 = 1_000_000;
+
+impl PinPress {
+    /// Whether it wasn't given its agent: refused as it was kept, or its receipt failed.
+    pub fn not_sent(&self) -> bool {
+        self.failed.is_some() || matches!(self.receipt.as_ref().map(|r| &r.status), Some(DeliveryStatus::Failed { .. }))
+    }
+
+    /// Whether it is a press on one item among many: a grid's row, a tick. Its pin set
+    /// again needn't be about it (the agent answered another row), so only its answer, or
+    /// its own item acted on ([`Self::acted`]), ends it.
+    pub fn of_an_item(&self) -> bool {
+        self.row.is_some() || self.ticked.is_some()
+    }
+
+    /// Whether it has ended, with nothing more owed by its agent: answered, not sent, its
+    /// item acted on, or, a press on the pin's own controls, its pin set again after it
+    /// (`changed`: the later of the pin's `updated_at` and `data_updated_at`), unless its
+    /// agent said after that set that it is working on it.
+    pub fn ended(&self, changed: i64) -> bool {
+        self.answer.is_some() || self.not_sent() || self.acted.is_some() || (!self.of_an_item() && changed > self.at && self.working.as_ref().is_none_or(|w| w.at < changed))
+    }
+}
+
 /// The error code of a press the daemon kept on its pin, failed: not given its agent
 /// (`PinPress::failed` says why).
 pub const PIN_PRESS_NOT_SENT: &str = "pin_press_not_sent";
@@ -923,6 +1058,12 @@ pub fn pin_words(text: &str) -> String {
 }
 
 impl PinInfo {
+    /// Whether it wants the person now: its agent asks (`--attention`), or it waits on
+    /// them by its kind ([`Self::waits`]). The tab's badge counts it, once.
+    pub fn wants_person(&self) -> bool {
+        self.attention.is_some() || self.waits.is_some()
+    }
+
     /// Whether it sits across the whole tab: the person's choice where they made one,
     /// else its agent's.
     pub fn is_wide(&self) -> bool {
@@ -1219,6 +1360,73 @@ pub struct JobRecord {
     /// writes again, and as it ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asking: bool,
+    /// When it was archived (ms since 1970), where it is ([`Request::JobArchive`]
+    /// (crate::Request::JobArchive)): an ended job, out of the Jobs view's list and `oa job
+    /// list` unless they ask for the archived; its record, log and events as they were, and
+    /// removed with the project's other ended jobs as any is. Kept for every person and app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    /// Who archived it: an agent's handle, or `@NAME`, a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_by: Option<String>,
+}
+
+/// How many jobs of a kind (archived, or not) a listing gives at most: the newest. Every job
+/// not ended is listed besides.
+pub const JOBS_LISTED: usize = 200;
+
+/// Which of a project's jobs a listing gives ([`Request::JobList`](crate::Request::JobList)):
+/// those not archived (what every build before archiving was given), the archived alone, or
+/// both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobsListed {
+    #[default]
+    NotArchived,
+    Archived,
+    Both,
+}
+
+impl JobsListed {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == JobsListed::NotArchived
+    }
+}
+
+/// Who holds a slot's places or a lock, or waits for them, as the daemon tells it
+/// ([`SlotInfo::holders`], [`LockInfo::holders`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    /// As `held_by` and `queued` name it: a job's id, or `WHO:PID` (`TREE/HANDLE:PID` an
+    /// agent's command under `oa slot exec` or `oa lock exec`, `@NAME:PID` a person's).
+    pub holder: String,
+    /// The job it is, where it is one: its id and name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_name: Option<String>,
+    /// Whose it is: an agent's, `TREE/HANDLE`, or a person's, `@NAME` (a job's: who asked
+    /// for it, as its record says, with its tree's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// How many places it holds, or asks for (a lock's: one).
+    #[serde(default = "one_place")]
+    pub places: u32,
+    /// Since when (ms since 1970): it has held them, or it has waited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// What it runs, where the one asking may read it (a job's command's rule: a person; its
+    /// agent, one above that agent, the project's lead): empty where it may not, or where its
+    /// `oa` didn't say (one from before it did).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Its folder, with its command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+fn one_place() -> u32 {
+    1
 }
 
 /// Live state of a counted resource slot (`build`, say): how many places it has
@@ -1232,6 +1440,12 @@ pub struct SlotInfo {
     pub held_by: Vec<String>,
     /// Who waits, in turn, once for each place asked for.
     pub queued: Vec<String>,
+    /// Each holder of `held_by` once, in its order, with what it is and since when; then
+    /// `waiting`, each of `queued` once, in turn. Empty from a daemon before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<Holder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Holder>,
 }
 
 /// Live state of a named lock (one holder at a time: a landing, a live test run).
@@ -1242,6 +1456,12 @@ pub struct LockInfo {
     pub held_by: Option<String>,
     #[serde(default)]
     pub queued: Vec<String>,
+    /// Its holder, with what it is and since when, and those waiting, in turn: as
+    /// [`SlotInfo::holders`]. Empty from a daemon before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holders: Vec<Holder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Holder>,
 }
 
 /// The most places a slot may have (`oa slot set`). A place is one heavy thing at once, so

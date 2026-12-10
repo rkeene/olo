@@ -7,15 +7,20 @@
 //!   ([`dir`]), `PROGRAM-PID-MILLIS.json`, the newest [`KEPT`] of each
 //!   program kept:
 //!   - a panic, any thread's, whether the program goes on or not: its
-//!     message, where, the thread, and the backtrace (release builds keep
-//!     line tables, so it names files and lines);
+//!     message, where (its file and line), the thread, and the backtrace,
+//!     each frame named by its function. A release's programs keep their
+//!     symbol table and not their line tables (tools/release.sh: `strip
+//!     --strip-debug`; with them the archive was twice as large), so the
+//!     frames under the panic say no file or line; a build of the tree
+//!     says those too;
 //!   - a fatal signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT): which,
 //!     its code and address (a sent one's sender instead), the thread, and
 //!     where it was: the instruction and stack pointers, and where the
 //!     executable was loaded (`base`), so `ip` less `base` is the place in
-//!     the file, for `addr2line -e` of an unstripped build of the same
-//!     sources (a stripped one has no names, and no core is made of a
-//!     program that is undumpable). Written by the handler with
+//!     the file: `addr2line -f -e` of the released program names its
+//!     function, and of an unstripped build of the same sources its file
+//!     and line too (no core is made of a program that is undumpable).
+//!     Written by the handler with
 //!     system calls alone (async-signal-safe: nothing allocated, no lock
 //!     taken), which then hands the signal on to what had it before
 //!     (std's stack-overflow check, else the default action), so a core
@@ -31,6 +36,11 @@
 //! Nothing is done while the program runs: a panic hook and five signal
 //! handlers set at start, a few system calls (under 100 µs), and nothing
 //! after until a crash.
+//!
+//! `OLO_CRASH_CHECK=panic` makes [`install`] panic at once, in a function
+//! of its own, so a release's check can read what its programs' reports
+//! name (tools/publish-release.sh, step 5). Unset, or set to anything
+//! else, it does nothing.
 
 use std::{
     ffi::CString,
@@ -339,6 +349,19 @@ pub fn install() {
             libc::sigaction(s, &sa, std::ptr::null_mut());
         }
     }
+    // (`OLO_CRASH_CHECK=panic`: a panic at once, before the program does
+    // anything else, so a release's check can read what its reports name:
+    // tools/publish-release.sh, step 5.)
+    if std::env::var_os("OLO_CRASH_CHECK").is_some_and(|how| how == "panic") {
+        panic_asked_for();
+    }
+}
+
+/// The panic `OLO_CRASH_CHECK=panic` asks for, in a function of its own:
+/// what a report says of it is the function's name and this line.
+#[inline(never)]
+fn panic_asked_for() -> ! {
+    panic!("OLO_CRASH_CHECK=panic: a panic asked for, to see what a crash report names");
 }
 
 /// Where the executable is loaded: the first object the C library

@@ -417,7 +417,7 @@ mod tests {
 
     /// Agent `handle` of project `site`, stopped.
     fn stopped(handle: &str) -> AgentView {
-        serde_json::from_value(serde_json::json!({ "agent_id": format!("id-{handle}"), "handle": handle, "tree_id": "site", "cli": CliKind::Claude, "cwd": "/home/ben/src/site", "state": AgentState::Stopped, "updated_at": 0 })).unwrap()
+        serde_json::from_value(serde_json::json!({ "agent_id": format!("id-{handle}"), "handle": handle, "tree_id": "site", "cli": CliKind::Claude, "cwd": "/home/zoe/src/site", "state": AgentState::Stopped, "updated_at": 0 })).unwrap()
     }
 
     /// What the host lists for a prune: the record, an ended job, its folder and four parts of
@@ -425,7 +425,7 @@ mod tests {
     /// inside it), its temporary folder (empty); and what stays. Of a daemon whose list names
     /// no agent (one from before that), where the window's own check is all.
     fn listed() -> PruneList {
-        let part = |what: &str, bytes: Option<u64>, at_least: bool, within: bool| PrunePart { what: what.into(), path: Some("/home/ben/.local/state/olo-armada/agents/x".into()), bytes, at_least, within };
+        let part = |what: &str, bytes: Option<u64>, at_least: bool, within: bool| PrunePart { what: what.into(), path: Some("/home/zoe/.local/state/olo-armada/agents/x".into()), bytes, at_least, within };
         PruneList {
             goes: vec![
                 PrunePart { what: "its record: its settings, the messages waiting for it, and what was shared with it".into(), ..Default::default() },
@@ -437,7 +437,7 @@ mod tests {
                 part("`it`s`", Some(4096), false, true),
                 part("its temporary folder", Some(0), false, false),
             ],
-            stays: vec!["its working folder, /home/ben/src/site, and all in it".into(), "what Claude Code keeps of its own in the account’s home (its conversations among it)".into()],
+            stays: vec!["its working folder, /home/zoe/src/site, and all in it".into(), "what Claude Code keeps of its own in the account’s home (its conversations among it)".into()],
             refused: None,
             agent_id: None,
         }
@@ -449,7 +449,7 @@ mod tests {
         let dir = TestDir::new("remove-agent-test");
         let sock = dir.join("d.sock");
         let asked = serve(&sock, answer);
-        let user = UserIdentity { handle: "ben".into(), email: String::new(), display_name: String::new(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
+        let user = UserIdentity { handle: "zoe".into(), email: String::new(), display_name: String::new(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
         let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
         let config = ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
         let window = olo_kit::open_window(WindowOptions::new("Olo Agent Armada", 1060.0, 680.0), move |cx| ArmadaApp::with_config(None, config, cx));
@@ -558,7 +558,7 @@ mod tests {
              • its temporary folder, empty\n\
              \n\
              It leaves:\n\
-             • its working folder, /home/ben/src/site, and all in it\n\
+             • its working folder, /home/zoe/src/site, and all in it\n\
              • what Claude Code keeps of its own in the account’s home (its conversations among it)"
         );
         press(&window, CANCEL);
@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn a_refused_or_older_host_removes_nothing_and_says_why() {
         const JOB: &str = "one of its jobs hasn’t ended: build (j-1, running): cancel it (oa job cancel j-1) or wait for its end";
-        const LEFT: &str = "its record is gone; left: /home/ben/.local/state/olo-armada/agents/id-left/files/disk is left: another file system is mounted there";
+        const LEFT: &str = "its record is gone; left: /home/zoe/.local/state/olo-armada/agents/id-left/files/disk is left: another file system is mounted there";
         // (remade's list is read, then it is pruned and made again: its host lists the new one
         // from then on, and prunes no other.)
         let remade = std::sync::atomic::AtomicBool::new(false);

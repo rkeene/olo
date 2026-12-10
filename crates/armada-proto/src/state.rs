@@ -328,6 +328,16 @@ pub struct AgentView {
     pub role: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The names of the variables its entry sets for its runs, never their values (a
+    /// provider's key may be one). None from a daemon from before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_names: Vec<String>,
+    /// The tools its harness is denied (`policy.deny_tools`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_tools: Vec<String>,
+    /// Its harness's own flags from its entry, given after the daemon's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
     pub cli: CliKind,
     #[serde(default)]
     pub model: Option<String>,

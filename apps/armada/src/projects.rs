@@ -41,16 +41,32 @@ pub(crate) fn name(tree: &TreeSummary) -> &str {
 }
 
 /// How many of a project's agents run, as its row in the picker's menu says it at its right
-/// ("2 of 3 running"), and how many need the person, in the warning's tone.
+/// ("2 of 3 running"), and how many need the person (its agents, and its pins that ask or
+/// wait on them), in the warning's tone.
 pub(crate) fn running(tree: &TreeSummary) -> DetailText {
     let prefix = running_words(tree);
-    let status = match tree.attention_count {
+    let status = match tree.attention_count + tree.pins_wanting {
         0 => None,
         1 => Some((olo_kit::words::tr("1 needs you").into(), DetailTone::Warning)),
         n => Some((olo_kit::tr!("{} need you", n).into(), DetailTone::Warning)),
     };
     let prefix = if status.is_some() { format!("{prefix} · ") } else { prefix };
     DetailText { prefix: prefix.into(), status }
+}
+
+/// What the closed picker's amber mark says of the projects other than the one shown (`shown`,
+/// none with no project): how many of their agents and pins want the person, all told, and
+/// its tip: how many projects that is ("2 other projects need you"), or the one by name.
+/// None where none of them want the person.
+pub(crate) fn others_need<'a>(trees: impl IntoIterator<Item = &'a TreeSummary>, shown: Option<&str>) -> Option<(String, String)> {
+    let needing: Vec<&TreeSummary> = trees.into_iter().filter(|t| Some(t.tree_id.as_str()) != shown && t.attention_count + t.pins_wanting > 0).collect();
+    let count: usize = needing.iter().map(|t| t.attention_count + t.pins_wanting).sum();
+    let tip = match needing.as_slice() {
+        [] => return None,
+        [one] => olo_kit::tr!("“{}” needs you", name(one)),
+        many => olo_kit::words::count(many.len() as u64, "1 other project needs you", "{n} other projects need you"),
+    };
+    Some((count.to_string(), tip))
 }
 
 fn running_words(tree: &TreeSummary) -> String {
@@ -120,17 +136,22 @@ pub(crate) mod test_host {
     /// The daemon's status, as one that makes projects says it (`projects`) or one from before.
     pub(crate) fn status(projects: bool) -> DaemonStatus {
         serde_json::from_value(serde_json::json!({
-            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "ben", "home": "/home/ben",
+            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "zoe", "home": "/home/zoe",
             "uptime_secs": 1, "trees": 1, "live_agents": 0, "connected_users": 1, "ordered_views": true, "projects": projects
         }))
         .unwrap()
     }
 
     pub(crate) fn project(id: &str, name: &str, total: usize) -> TreeSummary {
-        TreeSummary { tree_id: id.into(), name: name.into(), root_cwd: format!("/home/ben/src/{id}"), owner_role_handle: None, total_agents: total, live_agents: 0, attention_count: 0 }
+        TreeSummary { tree_id: id.into(), name: name.into(), root_cwd: format!("/home/zoe/src/{id}"), owner_role_handle: None, lead: None, total_agents: total, live_agents: 0, attention_count: 0, pins_wanting: 0 }
     }
 
-    /// `f` run on `window`'s looper, once what it changed is drawn.
+    /// `f` run on `window`'s looper, once what it changed is drawn. Never for what may close
+    /// the window (a dialog's Create, whose host answers by closing it): its answer to a
+    /// thread can be taken before the window draws (the looper draws when its queue is dry,
+    /// or 4 ms into a busy spell), and a closed window never draws again, so this panics
+    /// with `Disconnected`. Send that with `WindowHandle::update`, and wait for what the
+    /// window reports.
     pub(crate) fn ask<V: View, R: Send + 'static>(window: &WindowHandle<V>, f: impl FnOnce(&mut V, &mut Cx<V>) -> R + Send + 'static) -> R {
         let (tx, rx) = mpsc::channel();
         window.update(move |view, cx| {

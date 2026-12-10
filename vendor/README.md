@@ -3,6 +3,16 @@
 Crates here replace their crates.io release through `[patch.crates-io]`
 in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
 
+- **rav1d 1.1.0** (BSD-2-Clause), the AV1 decoder: its package on
+  crates.io leaves out `src/arm/asm-offsets.h`, which every arm64
+  assembly file of its `asm` feature includes, so on aarch64 the build
+  stopped (`fatal error: src/arm/asm-offsets.h: No such file or
+  directory`; memorysafety/rav1d#1449). The package as published (the
+  checksum Cargo.lock had, built from commit 782dab21, the `v1.1.0`
+  tag) with that one file added from the same commit, and its CI files
+  and `rust-toolchain.toml` left out. x86_64 assembles with nasm and
+  never read it. Upstream packages it since memorysafety/rav1d#1509
+  (merged 2026-10-27): drop this once a release after 1.1.0 is out.
 - **blocking 1.7.0** (Apache-2.0 OR MIT): an idle pool thread stopped
   only when there were more threads than the limit, and the limit is
   set to 500 when the first thread starts, so an idle thread never

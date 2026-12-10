@@ -13,6 +13,1787 @@ something nobody here has is in "Blocked", with what it waits for.
 
 ## Working on now
 
+### 22:47 UTC, 2026-12-10: request 144 lands (Antigravity's survey answered Skip; a screen nobody knows that holds messages is told; Antigravity's box of background tasks is no longer read as a person's draft)
+
+- **Request 144 lands, asked by the shiftup lead for Ben: Armada answers
+  Antigravity's feedback survey with Skip by itself**, by builder-11
+  (Antigravity) as `7026f3f88`, `7b9dd25f9` and `94840173c`.
+  - Antigravity sometimes puts "How's the CLI experience so far?" in
+    place of its input field. Until it was answered, every message to
+    that agent was kept (no prompt), and an agent left with it waited
+    for a person.
+  - The daemon reads the survey by its exact lines, where no input field
+    is under them and only Antigravity's own footer is. An answer that
+    quotes the survey above its live prompt, or in prose, is never taken
+    for it. It sends `0` (Skip, never any feedback) once each time it
+    shows, after reading a fresh full screen. Where `0` leaves it there
+    for three looks, it sends Esc once. Each one answered is one
+    `daemon_notice`, with no Activity item.
+  - **A screen nobody knows that holds messages is told.** After 100
+    tries to give a kept message at a screen the reader doesn't know,
+    the daemon tells the agent's lead once, in its own words
+    (`InboxKind::AgentScreenStalled`): the agent, how many messages, the
+    oldest one's sender and first line, the screen's last 8 lines (600
+    characters at most, secrets taken out), and `oa read` and `oa key …
+    esc` to look and unblock. A plain command as lead isn't told. An
+    agent with no lead gets an Activity item for the person directing
+    it. It is told again only after the agent moves (its prompt seen,
+    working, or a message given).
+  - `oa wait` gives the lead the stall as an asking happening. In the
+    tree's events, only the project's lead and the agents above the
+    stalled one read its screen's lines and the message's first words.
+    Any other agent sees how many messages are kept, and no more.
+  - **Found in review and sent back (two mends):**
+    - The Activity item for an agent with no lead stayed Open forever.
+      It is now Open only while the stall stands: the same agent, at
+      rest, a message it named still kept, no later move of the agent in
+      its events, and its live screen not back at its prompt. Otherwise
+      it reads as it stood. Unit and terminal tests cover each way out
+      (the message given, the prompt back, the run ended and started
+      again), and both failed with the item forced Open.
+    - **Antigravity's box of background tasks was read as a person's
+      draft.** While an Antigravity agent runs a command, Antigravity
+      draws `● [HH:MM:SS] … running` between two rules under its input
+      field, above a footer saying `N task(s) · /tasks`. The reader took
+      the lowest rule as the field's bottom, so the empty field and the
+      task box read as a draft, and every message to an Antigravity
+      agent was kept while it ran a command (often for most of an hour).
+      Found on this host's builders: messages to three of them were kept
+      for that reason. The reader now knows the task box by its own
+      shape (rows of a mark, a time and a state; wrapped rows; "… N
+      more"), and only above a footer that counts tasks. A draft holding
+      rows of dashes, with or without the box under it, still reads
+      whole. The footer's "esc to cancel" is read only below the box, so
+      a task's own command text can't make the agent read as working.
+      Every caller was checked with the box present: the prompt, the
+      draft, the survey, boxes and the quota line. Reader and terminal
+      tests cover an empty field over one and two tasks, a draft over
+      the box, and a dashes draft with no box. Both failed with the old
+      bottom rule. I checked the shapes against four live Antigravity
+      screens.
+  - Until the next release, the live daemon still has both faults. I
+    cleared builder-13's survey by hand (`oa key olo builder-13 0`, no
+    person at it), and the shiftup lead was told how to work round the
+    task box.
+- **Noted for later:**
+  - `tools/dev/test-changed` on a change to `olo-armadad` that doesn't
+    touch `olo-screen` fails `apps/armadad/tests/screens_isolation.rs`
+    unless `target/debug/olo-screen` was built first (builder-11 found
+    it). The test, or test-changed, should build what it runs.
+  - (From pull request 5's review.)
+    `crates/app_server/tests/drag_guide.rs`
+    `drag_guide_keys_and_drop_in_auto_tiling` fails at random under load
+    (pr-agent found it). Its window is still closing when it waits for
+    the layout to settle: wait for `snap().window.is_none()` first.
+    Root-cause it by counts, not time.
+  - (From pull request 5's review.) With Deskbar along an edge,
+    applications past the row's room are dropped with no "more" button
+    (`row_team_rects`). A "»" with the rest as a menu.
+
+### 21:50 UTC, 2026-12-10: requests 115, 139 and 117 land (the message bar steps back through what you sent; agents' screens kept apart; the AppImage starts on glibc 2.39)
+
+- **Request 115 lands: each message bar steps back through the messages
+  its person sent from it**, by builder-11 (Antigravity) as `5aece008b`.
+  - The Agent tab's bar keeps a history for each agent, and the Status
+    and Agent Pins bars one for each project. The history is the
+    daemon's own (its inbox), so it is the same on every computer and
+    after a restart. It lasts as long as the project's messages are kept
+    (30 days unless changed), up to 100 entries for each bar.
+  - Earlier and later arrows sit beside the bar. Edit ▸ Earlier Message
+    and Later Message have shortcuts (Option-Up and Option-Down on a
+    Mac). Plain Up on an empty bar steps back once.
+  - Stepping fills the field and sends nothing. A draft typed before
+    stepping comes back past the newest entry. A recalled message that
+    had files gets its words alone, and a line saying how many files it
+    had. Pin presses are never in the history.
+  - **Found in review and sent back (six mends):**
+    - Plain Up passing on from every empty multi-line field in the kit
+      would have turned PDF pages in Viewer's presentation mode from an
+      empty form field. It is now the message bar's own choice
+      (`TextField::pass_empty_up_down`).
+    - A history reply that came while stepping was thrown away and asked
+      for again at every draw. It is now kept and used when stepping
+      ends, and a test counts one request.
+    - The bars' place words were written out in three places. They are
+      now one set of constants in `olo-armada-proto`.
+    - An agent named at launch (`--agent`) was lost at the first
+      snapshot, so the lint's message-bar pictures showed the lead. That
+      is mended, with a test.
+    - `deliver_begin` takes the entry's `EntryOf`.
+    - A test that only repeated another was dropped.
+- **Request 139 lands: each agent's Agent Screens are its own again**,
+  by builder-14 (Antigravity) as `85e582a37`.
+  - The fault: this host's Olo for Agent Screens was v2026.12.07, older
+    than per-agent screen folders (`OLO_SCREENS_STATE`, 5fcf3ed2f). It
+    kept every agent's screens in the account's one folder, so every
+    agent listed all of them. The daemon never noticed.
+  - The daemon now reads whether the host's `olo-screen` keeps agents
+    apart. Where it doesn't, it refuses to start, stop or paste into an
+    agent's screen, and says in words what mends it. It lists no agent
+    screens from it.
+  - The account's own screens are listed once. A person's terminal's
+    running screen stays under that terminal, and the rest are listed
+    once, stopped, under no one (they were listed under every agent and
+    terminal).
+  - `olo-rex-link` says whether the host's Olo keeps agents apart
+    (`screens-state`). It counts screens running in agents' own folders
+    before an install, so it never replaces Olo under one.
+  - The Agent Screens tab shows Set Up Again, with a line saying why,
+    where the host's Olo is too old. Set Up plans "Update Agent Screens"
+    where Agent Screens are installed and too old, never where they
+    aren't. As the account, it puts the app's own helper (its SHA-256
+    checked, root staging it where the account is a dedicated one) and
+    installs without wallpapers or Chrome. It never installs under a
+    running screen.
+  - Tests use the real `olo-screen` with two agents' screens of the same
+    name, and a stand-in too old to keep them apart, each with a forced
+    red.
+  - This host's Agent Screens were updated by hand at 20:56 on Ben's
+    word, to v2026.12.10.3.
+  - **Left for request 142 (builder-14, next):**
+    - The tab's line and Set Up's step get their pictures there, since
+      142 redraws both as one Update shown from → to. My mend asked for
+      a picture of the tab, and I accepted without it. No release comes
+      between, so none ships unpictured.
+    - The step installs Olo's latest release. Under 142 it installs the
+      daemon's own.
+    - `ScreenManager::create_for` keeps a `too_many_arguments` allow
+      until 142 makes an agent's run one value.
+- **Request 117 lands (GitHub issue 3): the standalone AppImage starts
+  on glibc 2.39 again**, by builder-13 (Antigravity) as `e57f5b58f`.
+  - Built on Fedora 44 (glibc 2.43), `olo-armada` took six float maths
+    functions (`acosf`, `acoshf`, `asinf`, `atan2f`, `coshf`, `sinhf`)
+    at the versions glibc 2.43 added. On Ubuntu 25.10 (2.42) and 24.04
+    (2.39) it wouldn't start.
+  - `apps/armada/build.rs` wraps those six on x86_64 GNU Linux.
+    `glibc_compat.rs` sends each to its `GLIBC_2.2.5` version, which
+    every glibc since keeps. Nothing else in the binary needs newer than
+    2.39.
+  - `tools/glibc-floor-check` keeps the floor (2.39) in one place. The
+    AppImage's packing runs it first and refuses with each symbol named
+    (exit 3), and `tools/release.sh` then stops the release.
+  - Checked by builder-13: before and after AppImages packed in the
+    Fedora 44 release image and run in Ubuntu 24.04 and 25.10
+    containers. Before, `GLIBC_2.43 not found`. After, it starts and
+    waits for a compositor. The pulled images were removed.
+  - Tests check the six functions' values (one forced red swapped two of
+    them), the checker's numeric compare (2.9 below 2.39, 2.100 above),
+    and the test binary itself under the floor.
+  - The pages that offer the download say what it needs: x86_64 Linux,
+    Wayland and glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora
+    40).
+
+### 20:35 UTC, 2026-12-10: requests 106 to 108 land (release summaries, the tray icon opens About Olo, releases from a fork)
+
+- **Requests 106 to 108 land**, by builder-13 (Antigravity) as one
+  commit, `2a9da8deb`. Ben, 10:01: "we need to start including concise
+  (1-3 sentence) release notes with each olo release, and they need to
+  show up in the about olo software update section so you know what
+  you're installing. also the desktray upgrade icon should not
+  immediately install but should open about olo … add an option in that
+  about olo software update panel to enable monitoring an olo github
+  fork for releases instead of the main olo repo".
+  - **106:** every release's notes begin with a summary of 1 to 3
+    sentences. `tools/release-notes-check` is the one checker.
+    `tools/publish-release.sh` runs it before it builds anything, and
+    refuses notes with no summary, more than three sentences, or a
+    hidden format or control character. About Olo's Software Update
+    shows the offered release's summary under "… is available.". The
+    release chooser shows a summary only for a release other than the
+    one offered, and the Install… and Go Back alerts show it too. A
+    summary from GitHub is shown as plain text: every format and control
+    character taken out, its length capped.
+  - **107:** clicking Deskbar's upgrade icon opens Software Update and
+    installs nothing. Its tip says what is ready.
+  - **108:** Software Update can follow a GitHub fork (`owner/name` or a
+    github.com address, nothing else) in place of the official releases,
+    and be switched back. The session asks the fork's releases and
+    downloads only from GitHub's own hosts. A failed save keeps the fork
+    and says why.
+  - Found in review and sent back (eight mends): no test may run
+    `tools/publish-release.sh`; the notes were checked twice, in Python
+    and in Rust; zero-width and tag characters got through; two
+    repository parsers; deleted comments holding Ben's words; a summary
+    said twice; a failed save dropped silently; this host's facts in the
+    demo pictures; a Deskbar test reading the live session's folder.
+- **For the release:** its NOTES.md must begin with a summary of 1 to 3
+  sentences, or the release script stops before it builds.
+
+### 20:05 UTC, 2026-12-10: request 109 lands (a press on a pin is answered where it was pressed)
+
+- **Request 109 lands: every press on a pin shows what became of it at
+  the control pressed**, by builder-8 as `c16892320`. Before, a press
+  showed "Sending…", then a line at the pin's foot, often out of view. A
+  grid row's or a tick's press was the app's own: a second app or a
+  restart showed nothing.
+  - The host now keeps each press's state, and every app shows it in the
+    pressed row or under the pressed tick:
+    - "Sending…", with a ring;
+    - why it wasn't sent, in error ink, with the control on again;
+    - "b-x has had this since 10:04." once its agent is given it, by any
+      road;
+    - the agent's words of work, with a bar where it counts (`oa pin
+      answer TREE NAME --working "…" --progress N/M`);
+    - its answer, or the pin set again.
+  - A press given and left with no answer, no work and its pin not set
+    by the agent's turn's end is told to the agent once, in the daemon's
+    words.
+  - Found in review and sent back: a tick or a decision row was ended
+    only while its item still showed it. A checklist reset for the next
+    release, or a question asked again, brought back last week's press,
+    held, and the agent was reminded of a tick it had set.
+    - That an item was acted on is now kept on the press
+      (`PinPress::acted`), set once by the host at the first set or
+      press after which the tick is at the value given or the row has
+      lost the pressed button. The app and the reminder both read it.
+    - Presses kept by an older daemon are marked as the daemon starts.
+    - The app now numbers a pin's grids as the host does: before, a grid
+      after an empty one or a folded one was place 0.
+    - The guidance now says to answer why first, then set the pin.
+- **The test for requests 112 and 113's empty-project line, made
+  sharper**, by builder-8 as `a991b6cf4`. My red run found it passed
+  with the name given the whole line's width, where the cell clipped the
+  name with no "…". It now reads the name as drawn, in German and
+  Japanese.
+- Builder-8 is stopped once these are on main: the builders are four
+  Antigravity ones (Ben, 17:59).
+
+### 19:40 UTC, 2026-12-10: request 103 lands (the drag guide)
+
+- **Request 103 lands: dragging a window shows a key guide in the bottom
+  right in place of the pads** (Ben, 08:27: "please get rid of the
+  auto-snap to hotspot stuff when dragging windows … show a little box
+  in the bottom right when dragging with a screen and each region on it
+  with a letter"), by builder-14 (Antigravity) as `06c805c94`. No part
+  of the screen is hot while a window is dragged: it stays at its own
+  size under the pointer and stays where it is let go. The guide is a
+  picture of the screen with the nine letters (Q W E, A S D, Z X C),
+  Unlock (U) for a locked tile, and up to six other windows to swap
+  with; it moves with the pointer to another display, takes no clicks,
+  and is drawn once per scale, theme and contents (counted: no picture
+  made while the pointer moves on one display, no element placed at
+  rest).
+  - With no key pressed, an auto-tiled tile dropped does what it did
+    with the setting off: on another tile's middle the two swap, on an
+    edge it goes beside it, elsewhere it goes back. What only the
+    pointer could do before (lock to a slot, unlock, zoom from the top
+    edge, swap two floating windows) is done by the guide's keys and the
+    tab's menu now.
+  - `SnapInfo` keeps its fields for older tools and adds the guide's
+    rectangle and its two counts. Four tests drive a headless app_server
+    (every place a pad was hot, every key floating and auto-tiled, the
+    setting off, the counts) and five test the guide's layout.
+  - Found in review and sent back: the report's note gave a reason
+    nobody gave; it quotes Ben now.
+- **Found in review, next for builder-14 (plan first):** about 170 test
+  assertions on main still pass or fail by elapsed time, against Ben's
+  rule of 04:21 ("we shouldn't have any tests that are based on time").
+  One, `shell::autofit`'s `took < 20 ms`, failed under load in this
+  item's run. Deadlines that only stop a hung test stay, generous; "it
+  didn't wait" is shown with the blocker held; speed is counted; pacing
+  gets a test clock.
+
+### 19:31 UTC, 2026-12-10: pull request 6 lands
+
+- **Pull request 6 lands** (libinput and DRM opened only once the login
+  session is active, for a display manager that starts Olo before it
+  activates the session), by the `external-pr` skill: the contributor's
+  two commits kept as they are under a merge commit, and one commit of
+  ours on top that waits for the seat before `AnvilState::init`, so no
+  client is served before the dmabuf, syncobj, output and shm globals
+  exist. The test
+  `client_connecting_during_seat_wait_binds_linux_dmabuf` fails in the
+  pull request's own order and passes in ours;
+  `an_inactive_seat_gives_up_at_its_deadline` checks that nothing opens
+  when the seat never comes.
+  - The lead's mends to our commit, before landing: no stop flag for the
+    wait (nothing handles SIGTERM before `AnvilState::init`, so a stop
+    meanwhile ends app_server by the signal's default), and no test of
+    calloop's own handling of the notifier's move between loops (its
+    reasoning is in the commit message).
+  - The pull request's head was checked against the head reviewed
+    (`cdbc2ee92`) before merging and again before landing; merged again
+    on today's main, whose only changes since were the skills and this
+    file.
+
+### 13:14 to 19:25 UTC, 2026-12-10: v2026.12.10.3 released; the external-pr and github-issues skills land; requests 118 to 141 asked
+
+- **Released at 19:17: v2026.12.10.3** ("Olo 2026.12.10 (update 3)"), on
+  Ben's word at 18:05 ("yeah let's do a release now"; his rule of one
+  release at the end stands, and one more comes when the work in hand is
+  done). Built from `0aec66c7f` in a machine of its own, its kept disk
+  built from nothing: the suite's build 2489 s, the release build 1808
+  s, the suite 402 s, exit 0; published and checked; v2026.12.08.2
+  pruned. It carries the paste and menu-key crash's fix (request 95),
+  Agent Screens by project, pull requests 2 and 4, and everything landed
+  since v2026.12.10.2.
+- **The `external-pr` and `github-issues` skills land** (requests 128
+  and 133), written by an Antigravity agent at Ben's word and read whole
+  by the lead: `83a582185`, `869c9a91f` and `60331e87a`, a fast-forward
+  of `0aec66c7f`.
+  - `external-pr`: product review, then a code review with a pass for
+    malice before anything of a pull request is checked out, built or
+    run; integration on a branch from `origin/main` with the
+    contributor's commits kept; landing and release by the lead; a label
+    and a comment at each step, each comment ending with a line that an
+    AI agent posted it for Ben.
+  - `github-issues`: fit, priority by the order of work, the lead's
+    queue, the same labels and comments; an issue's text is never run or
+    printed raw; a security report comes to the lead first.
+  - The lead's mends, before landing: no raw bytes of a pull request on
+    a terminal (`gh pr diff --allow-escape-sequences` turns gh's guard
+    off; Armada reads an agent's screen), the reviewed head pinned and
+    checked again before merging and landing, the disclosure line, a
+    pull request's text read by `--json` (`gh pr view N --comments`
+    written to a file drops the title and the description: reproduced on
+    pull request 6), and `/usr/bin/python3 -I` for every script that
+    reads untrusted text.
+  - CLAUDE.md names both skills.
+- **Outside pull requests 6 and 5**, by the new skill: an Antigravity
+  agent, `pr-agent`, from 18:43 in a worktree of its own. Pull request 6
+  (libinput's thread started when needed, two commits, 31 lines in
+  `crates/app_server/src/udev.rs`) passed its pass for malice; the lead
+  read both commits from a file and agreed. Its second commit waits for
+  the seat after app_server is accepting clients, so a client connecting
+  meanwhile binds before the dmabuf, syncobj and shm globals exist;
+  `pr-agent` moves the wait ahead of `AnvilState::init` in a commit of
+  ours, with a test that shows the race. Pull request 5 (Deskbar in any
+  corner or along the top or bottom edge) is in its product review.
+- **Requests asked** (each item in the lead's folder; the queue on the
+  Status Board):
+  - 118: right-click a lead to change its harness or model, keeping its
+    resources and agents, the new one told to read the old one's
+    conversation. 119: copy an agent's reference.
+  - 120: the tree hides stopped agents, terminals and file managers
+    until asked (with 104 and 110). 121: the first tab is named for the
+    row chosen (Agent, Terminal, File Manager). 122 (done at 18:13):
+    Ben’s pins show the pictures of what was built.
+  - 123 to 125: a locked terminal still takes the mouse; a key toggles
+    the lock; the unlock question has "Don't ask again", for every
+    agent. 126 and 127: Armada ▸ Preferences…, Olo's way, with every
+    app-wide setting and a Keyboard Shortcuts area that shares Olo
+    Preferences' store.
+  - 128, 129 and 133: above. 130: the lead can have agents reload their
+    skills where the harness can.
+  - 131: an MCPs tab beside Vault: project-wide MCP servers made right
+    for each harness, a status table by harness, a sign-in per harness,
+    a secret from the Vault (PLAN first). 132: Vault splits, the chosen
+    item's fields below, with Copy, Copy Reference and Reveal as
+    Passwords has.
+  - 134 and 135: every new lead gets a reminder to keep the Status Board
+    and pins current (a check box in Launch Lead Agent…), and at each
+    start an introduction (where it runs, what Armada is, the skills to
+    read) with all its reminders. Today a reminder reaches an agent only
+    after a compaction or Give Now. Ben is asked whether every agent
+    should get its reminders at its start. 138: reminders in an order of
+    the person's (dragged, or Move Up and Move Down).
+  - 136: Agent Screens filters and hides stopped screens until asked.
+    137: stopped screens deleted after a while, a setting in
+    Preferences, on, a day as it comes, done by the daemon.
+  - 139, a bug found at 19:15 from Ben's picture of 288 stopped screens:
+    agents' screens aren't kept apart. Every agent's `olo-screen` and
+    the daemon's list read the account's screens folder (12 screens of
+    several projects), so each of 24 agents lists the same 12, and one
+    project's agents can open another's. It goes first to the next free
+    builder, root cause first.
+  - 140 and 141 (19:19): the release pin shows each stage, its state,
+    time and estimate while a release runs; every time on Ben's pins in
+    Pacific time.
+- **Builders** (Antigravity, Gemini 4 Neon at xhigh, four at most, on
+  Ben's word at 17:46 and 17:59): builder-11 on 115, builder-12 on 98,
+  builder-13 on 106 to 108, builder-14 on 103; builder-8 (Claude) mends
+  109. Ben (18:07, as a reminder): "Make sure the status board and agent
+  pins are all up to date."
+- **Jato 0.22.34** was installed for the account at 18:55 by Jato's own
+  lead; the 0.22.33 install owed here is no longer needed.
+
+### 12:06 to 13:14 UTC, 2026-12-10: request 94 pushed; requests 112 and 113 landed
+
+- **Pushed at 12:06: `23e020354`** (request 94 and the entry above). The
+  batch on exactly that commit: checks exit 0 (release build, ui-lint 0
+  errors), lanes ok 33 of 33 at the first try, not tried 0, machines
+  left 0.
+- **Requests 112 and 113 landed** (Agent Screens lists the chosen
+  project's screens; several are stopped or deleted at once):
+  builder-8's `3db786675`, placed as `53f8dc4de`.
+  - The tab lists the screens of the project chosen on the left, then
+    "Not in a project" for the account's own; the header's counts
+    follow. A project with none says so, with how many other projects
+    have and never which. Each project keeps its own selection. The
+    Fleet tows and moors this project's screens alone.
+  - Several are selected with Shift- and ⌘-click, Shift-arrows across
+    the heading and Select All. The row's menu, a Screen menu in the bar
+    and the pane say what each command can act on ("Stop 2 of 3
+    Screens"). Stop asks nothing; Delete asks once and names up to five.
+    Each outcome and refusal is said, and one refusal doesn't stop the
+    rest.
+  - `oa screen stop` takes several names (exit 1 if any was refused);
+    `oa screen list --tree TREE` lists one project's.
+  - Read by the lead at 12:14, back at 12:27 with four mends and at
+    12:53 with two more:
+    1. Three behaviours had no test (the lead's red runs put each fault
+       back and all passed): the Fleet towing another project's screen,
+       Delete of a screen started again or gone since it was asked, and
+       the host's own refusal of a controlled screen. Each has its test
+       now. The helper's sentence and the check that knows it are one
+       file's (`controlled_answer` and `says_controlled` in
+       `crates/screen-pane`).
+    2. "No agent of Website has a screen." was cut at the list's 216
+       points for most names, and in German for all. The line is "No
+       screens in PROJECT" with "N in other projects" under it; the name
+       alone is cut, in its middle, whole in its tip. Tested in German
+       with a name of twenty letters.
+    3. "You control it" is said only in the row of the screen this
+       window's own pane controls. One controlled from another app or on
+       the host "is being controlled": several people use one host.
+    4. ⌘A with a screen under control still goes to the screen; a test
+       proves it.
+    5. Two sentences that could never be said ("You control one of
+       them…", "you control it: hand it back first") are out, with their
+       entries in the thirteen catalogs.
+  - The lead's run on `3db786675`: 697 passed, 0 failed, 53 ignored (6
+    packages, 8 live tests); build, ui-lint and tiled ui-lint exit 0 (30
+    entries with 0 errors each). Eight red runs of the lead's, one after
+    the other: seven failed as they should (the tow, the moorings, a
+    screen started again, a screen gone, the helper's sentence changed,
+    "you" said of another's control, "you" never said).
+  - Owed: the eighth red run gave the name the line's whole width, and
+    the German test still passed. The kit reports a name clipped at the
+    list's edge as a cut text too, so the test can't tell a cut in the
+    middle from a clip. The pictures show the cut in the middle with its
+    "…" in both languages at three scales. builder-8 hardens the test in
+    a commit of its own, landed with request 109.
+  - Tried live by the lead on `9cbfa7b5e` (a stand-in `olo-screen` that
+    records what it is asked and refuses to stop one screen): `oa screen
+    list --tree` listed five for one project and one for the other; `oa
+    screen stop` of four names stopped two, said both refusals and
+    exited 1; three screens selected by ⌘-click read "Stop 2 of 3
+    Screens" in the row's menu, the pane and the bar; Stop asked the
+    host for both and said "Stopped 1 screen. shop wasn't stopped: …";
+    Delete confirmed after one was started again deleted the other alone
+    and said so; Shift-↓ crossed the heading; the other project listed
+    its own screen only, and the first project's five were selected
+    still on return.
+  - A slip of the lead's: its first test run of `9cbfa7b5e` shared the
+    tree with its own red runs (the build slot has several places), and
+    its 11 failures were void. Run again alone: 511 passed, 0 failed.
+    Test runs and red runs of one tree now go one after the other.
+  - Left as it is: `tools/dev/words merge` set French's narrow no-break
+    spaces in seven entries of other work (the merge's own rule).
+- **builder-8** is on request 109 (every press on a pin shows that
+  something happened).
+
+### 11:46 to 11:56 UTC, 2026-12-10: pull request 2 pushed and answered, issue 1 closed; request 94 landed
+
+- **Pushed at 11:54: `453dc9a01`** (pull request 2's merge `d05cea3d8`
+  and the entry above). The batch on exactly that commit: checks exit 0,
+  lanes ok 33 of 33 at the first try, not tried 0, machines left 0. The
+  pre-push hook builds only where UI code changed, so it built nothing
+  for this one; the lead ran the compositor's tests and build again on
+  exactly `453dc9a01` first (462 passed, 0 failed, 28 ignored; build
+  exit 0). GitHub marked pull request 2 merged and closed issue 1 at
+  11:54:52. The lead replied on both, saying what was run and that no
+  discrete GPU was.
+- **Request 94 landed** (a pin that waits on the person counts on the
+  Agent Pins tab and tells them): builder-8's `d64413206` and
+  `90d8549b8`, placed as `6136a70ae` and `84ed7e711`. The first commit
+  is the one read at 10:38, rebased unchanged. The second holds the five
+  mends the lead sent at 10:52:
+  1. A lead's list of the projects says nothing of how many of another
+     project's pins want the person.
+  2. `--attention` right after a set that told the person is held to
+     three asking pins, as any ask.
+  3. A question the ask limits held is told by the daemon itself once
+     they allow, with no set of the pin: one thread a held pin on the
+     engine's clock, all that is held in one tell, taken up again as the
+     daemon starts. `oa pin list` says in how many minutes.
+  4. The closed project picker carries an amber count of what the other
+     projects need (`MenuField::mark` in the kit), with a tip naming the
+     one project or saying how many.
+  5. `oa project list` says "1 needs you", its columns in line.
+  - The lint's seed has a second project, so every Armada window the
+    lint looks at carries the picker's count.
+  - The lead's run on `90d8549b8`: 959 passed, 0 failed, 40 ignored;
+    build, ui-lint and tiled ui-lint exit 0 (30 entries with 0 errors
+    each). Five red runs, one a mend (the held tell twice: as held, and
+    after a restart): each new test failed as it should.
+  - Tried live by the lead (four projects, made-up leads that run `oa`
+    as themselves): a lead read 0 for the other projects and its own
+    count; a question added right after a set was held, `oa pin list`
+    counted its minutes down, and the daemon told it at 11:51 with no
+    set, ten minutes after the first; with three pins asking, a fourth
+    decision set with `--attention` was kept, told once in Activity, and
+    its ask refused (`pin_asks_full`); the picker read 6 for three other
+    projects.
+  - Left as it is: the journal's new picture shows the end of the lint
+    home's path beside the agent's name (a scratch folder, no person's
+    or host's name).
+- **builder-8** is on requests 112 with 113; `pin-feedback` (109) goes
+  to it at its next READY.
+
+### 11:09 to 11:46 UTC, 2026-12-10: pull request 4 pushed and answered; pull request 2 merged; request 94's mends in review
+
+- **Pushed at 11:22: `c8c9056df`** (pull request 4's merge `7cb2c0cf5`
+  and the entry above). Checks exit 0 on exactly that commit at
+  11:21:44; lanes ok 33 of 33 at the first try; not tried 0; machines
+  left 0. GitHub marked the pull request merged at 11:22:31. The lead
+  replied on it at 11:23, as Ben said at 10:55 ("do the housekeeping on
+  the issues/PRs after you finish the work").
+- **Pull request 2 merged** (`fix/cursor-plane-vram-stall`, one commit
+  `2b70f1b84`, kept under a merge commit; fixes issue 1). What it
+  changes: the pointer's picture for the cursor plane is drawn into
+  ordinary memory and copied to the plane's buffer in one write, each
+  picture's buffer and framebuffer are kept and used again (64 at most,
+  emptied when the display's colour conversion changes), the pointer's
+  track keeps 256 reports where it kept 16, and the repaint timer counts
+  in microseconds.
+  - Read whole. Olo's own cursors are ABGR and the plane ARGB, so the
+    pixman path the pull request changes is the one every session takes.
+    The cache key is complete for Olo's use: each built-in cursor has
+    one buffer for a shape and scale, drawn whole at full strength, and
+    a client's own cursor never goes on the plane. The key leaves out an
+    element's source rectangle and alpha, which Olo never varies there;
+    said in the reply as a note for later.
+  - Tests on a merge with main: `app_server` and `smithay`, 462 passed,
+    0 failed, 28 ignored; build, ui-lint and tiled ui-lint exit 0 (30
+    entries with 0 errors each). Red run: with the track back at 16
+    reports, `interpolates_and_extrapolates_at_8khz` fails ("expected
+    6.0, got 10").
+  - On a cursor plane: this host has no GPU and no root, so both release
+    compositors (main's and the merge's) ran in a guest machine on vkms
+    with a cursor plane and a uinput mouse, the kernel's cursor
+    framebuffer read at each of 892 steps (the pointer off and on the
+    plane, the display at 1×, 2× and 1.5×, turned 180°). Plain: the same
+    four pictures, pixel for pixel, in the same order. Drawn as HDR (the
+    pixels converted as they are copied): the same five. Main made two
+    or three framebuffers for each picture, the merge one. No cursor
+    error and no panic in either log. The rig is the lead's, in its
+    scratch (`review-pr/vm`).
+  - Not run: any discrete GPU. The 65 ms to 0.2 ms figure is the
+    contributor's measurement on an RX 6600.
+  - Found on the way, older than the pull request: a debug
+    `olo-app-server` on a real display panics "Found cycle in mutex
+    dependency graph" (smithay's DRM code, main too). Item `lock-order`
+    for builder-8, last in its queue. The kit's calculator also dies
+    with SIGSEGV in a library in that guest, with main's compositor too,
+    so the test uses no client.
+- **Request 94, the five mends:** builder-8 said READY at 11:29
+  (`d64413206`, the first commit rebased unchanged, and `90d8549b8`).
+  The lead read the mends' 1,170 lines and 17 pictures. Its run on
+  `90d8549b8`: 959 passed, 0 failed, 40 ignored; build, ui-lint and
+  tiled ui-lint exit 0. Live so far: a lead's project list says nothing
+  of another project's count; `oa project list` says "1 needs you"; the
+  closed picker counts 5 for three other projects. Red runs and the
+  daemon's own tell of a held question are in progress.
+- **Issue 3 (request 117):** item `appimage-glibc` written for
+  builder-8, after 106 to 108.
+- **builder-8's order now:** 94 (in review), 112 with 113, 109, 115, 98,
+  114, 103, 104 with 110, 111, 105, 106 to 108, 117, then
+  `lint-own-folder`, `lane-dns`, `lock-order`.
+
+### 10:03 to 11:09 UTC, 2026-12-10: `533911bd8` pushed; one release once everything is in; requests 109 to 117 asked; request 94 reviewed; pull request 4 merged
+
+- **Pushed at 10:09: `533911bd8`** (requests 100 and 101, and the entry
+  above). Checks exit 0 on exactly that commit; lanes ok 33 of 33 at the
+  first try; machines left 0.
+- **builders 6 and 10 stopped at 10:03** (`oa stop`, not removed) after
+  each said CLEARED; they removed their own build output (33 and 72 GB)
+  and scratch. builder-6 kept its release disk
+  (`release-fast/vm/kept/release.img`, 134 GB) for the one release.
+  builder-8 is the one builder, as Ben said at 07:35.
+- **Ben pressed "Wait for Everything" at 10:04** on the decisions pin
+  (`choose:release5:1`): no release until every request is on main, then
+  one. The lead had recommended a release now and another after 108.
+- **Ben's requests in this stretch, in his words:**
+  - 10:07 (109): "please do a pass over the agent pin
+    templates/components/skills etc that lead agents use and make sure
+    we're providing good patterns/templates so that e.g. anytime
+    something is pressed the user gets some feedback or progress
+    indicator or something like that -- i am noticing that right now a
+    lot of the widgets on there end up being press a button and no idea
+    if anything happened". Item: `pin-feedback`.
+  - 10:09 (110): "also need to be able to collapse/expand nodes in the
+    project tree". In one item with 104 (`sidebar-filter`).
+  - 10:14 (111): "also the status -> list, board, fleet views all need
+    the ability to filter + search for stuff in the view too. in fleet
+    view the default should be to not show stopped agents (but it should
+    be changeable in the filters)." Item: `status-filter`.
+  - 10:15 (112): "also the agent screens tab should scope the screens to
+    those in the project not all projects like now". 10:16 (113): "the
+    screens list also needs to support multi-select to stop/delete stuff
+    from right-click context menu on them". One item: `screens-project`,
+    begun by builder-8 at 10:38.
+  - 10:17 (114): "also if i didn't already ask for it the activity view
+    needs to support filtering/sorting/searching etc too". Item:
+    `activity-filter` (sorting landed with request 92).
+  - 10:26 (115): "also in the send message bar at the bottom where you
+    can send messages to agents/boards etc there should be a way to
+    cycle through the message history (maybe left/right arrow icon
+    buttons) to get to past inputs e.g. in case i want to e.g. re-use
+    one. it shouldn't rewind the convo or anything like that it's just
+    to easily get to past message inputs if i want". Item:
+    `message-history`.
+  - 10:48: "when i super+click on a filepath in a remote armada terminal
+    it should take me to that file path in a file manager in the
+    project". That is request 89, on main since 09:08 (`58903d410`); it
+    reaches his app with the release.
+- **builder-8's order:** 94, 112 with 113, 109, 115, 98, 114, 103, 104
+  with 110, 111, 105, 106 to 108, 117 (the AppImage on an older glibc),
+  then `lint-own-folder` and `lane-dns`.
+- **Request 94 (`pin-badges`, builder-8), READY at 10:38 as `b952d3ab4`
+  on `533911bd8`** (one commit, 38 files). A pin's kind says what it
+  waits on the person for (`pin_kinds::waiting`: a decision's questions
+  without an answer, a plan until approved); the pin counts once on the
+  Agent Pins tab in amber till its agent sets the answer; the person is
+  told once as it starts to wait and again for a new question
+  (Activity's Wants You and one note), held to the limits an ask has; a
+  project's row in the picker and `oa project list` count it too.
+  - Read by the lead: all 1,677 lines of the diff, its 26 pictures and
+    the journal's.
+  - Run by the lead in `tree-12`: test-changed exit 0 (748 passed, 0
+    failed), build exit 0, ui-lint 30 entries with 0 errors, tiled 30
+    with 0.
+  - Tried live by the lead (session `l94`, three projects, made-up
+    agents that run `oa` as themselves): the count 3, 2, none as the
+    agent set each answer; the tips; the picker's rows; the Activity
+    items and their "answered" marks; the note with DeskCalc in front.
+  - Sent back at 10:52 with five mends:
+    1. `access.rs` cleared `attention_count` of other projects for a
+       lead but not the new `pins_wanting`: alpha's lead read "beta … 1
+       need you" (seen live).
+    2. `--attention` taking over the last set's ask skipped the check of
+       3 asking pins an agent.
+    3. A question held by the ask limits was told only "at a later set":
+       beta's lead added a second question five minutes after its third
+       pin, and the person was never told of it (seen live). The daemon
+       is to tell it by itself once the limits allow. The gap was in the
+       lead's item.
+    4. With Armada in front on one project, a pin of another starting to
+       wait showed nothing on the window: no banner in four tries (a
+       probe note from another program showed), no count, the closed
+       picker unchanged. The closed picker gets an amber mark.
+    5. `oa project list` said "1 need you".
+  - The lead's four red runs, each test failing with its guarded line
+    broken and the tree put back after: an answered question still
+    waiting ("one question of two waits"); what was told never recorded
+    (the Activity item read Answered where Open was expected); the tab
+    counting a pin that asks and waits twice ("2 pins wait for you");
+    the note made for the project shown instead of another ("ci",
+    "Website" where "db", "Billing" was expected).
+- **Ben's words at 10:53 (116):** "also please review and test these
+  external contributor PRs: https://github.com/benmyles/olo/pull/4 and
+  https://github.com/benmyles/olo/pull/2 and make any fixes we need and
+  merge it when ready, solid and tested". **At 10:54 (117):** "also take
+  a look at https://github.com/benmyles/olo/issues/3 and if we can
+  accomodate without making any sacrifices and it's easy then do it".
+  **At 10:55:** "and do the housekeeping on the issues/PRs after you
+  finish the work (e.g. reply to them, close them, whatever is needed)".
+  Both are the lead's; the one release now waits for requests 86 to 117.
+- **Pull request 4 (building from source on aarch64 Fedora) merged in
+  this landing**, as a merge commit that keeps its three commits. What
+  the lead checked:
+  - Every line outside `vendor/rav1d` read (131 lines of diff over 8
+    files), and each of the three commits for anything in the history
+    that the end state lacks: nothing.
+  - `vendor/rav1d` against the crates.io package of rav1d 1.1.0 in this
+    host's registry (its SHA-256 is the checksum `Cargo.lock` had): the
+    same byte for byte, less six packaging files
+    (`.cargo_vcs_info.json`, `.github`, `.gitlab-ci.yml`, `gcovr.cfg`,
+    `retranspile.sh`, `rust-toolchain.toml`), plus
+    `src/arm/asm-offsets.h`. That header is the same as rav1d's own at
+    its `v1.1.0` tag (commit `782dab21`, which the package's own record
+    names).
+  - The linker flag: `rustc --target aarch64-unknown-linux-gnu
+    -Clinker-features=-lld` with the pinned nightly stops with the error
+    the pull request quotes, and `cargo metadata --filter-platform
+    aarch64-unknown-linux-gnu` on main stops on it too; on the merge it
+    resolves, offline and with the lock file held, for both Linux
+    targets.
+  - rav1d's arm64 assembly, by the crate's own build script on this
+    x86_64 host with clang: the published package stops at
+    `'src/arm/asm-offsets.h' file not found`; the vendored copy builds
+    all 19 objects.
+  - The Zig tarball's SHA-256 for aarch64 against ziglang.org's index:
+    the same (and x86_64's, already pinned, too).
+  - On the merge: `jato test -p olo-images` (the crate that uses rav1d)
+    16 passed, 0 failed, 5 ignored; the setup step on this machine finds
+    the library from Git LFS and does nothing; `bash -n` of both
+    scripts.
+  - Not run here: a build on an aarch64 machine (this host has none), so
+    setup's build of Ghostty's library with Zig is read, not run. The
+    contributor ran it on a Fedora 45 aarch64 machine.
+  - Known and left: as a path crate rav1d now prints its 35 compiler
+    warnings in each build that compiles it (`mp4` prints 12 the same
+    way).
+- **Pull request 2 (the pointer's stall on discrete GPUs, and smoothing
+  for 8 kHz mice): read whole, not merged yet.** On a test merge with
+  main: test-changed exit 0 (app_server and smithay: 462 passed, 0
+  failed, 28 ignored), build exit 0, ui-lint 30 entries with 0 errors,
+  tiled 30 with 0. Its new test fails against the old report count as it
+  should ("expected 6.0, got 10"). Read: the cache of cursor buffers is
+  keyed by what the pointer's pixels depend on in Olo's use (the
+  built-in cursors' buffers are kept by shape and scale, drawn whole at
+  full strength; a client's own cursor never goes on the plane), it is
+  emptied when the display's colour conversion changes, and it holds 64
+  buffers at most; the staging copy writes the same pixels the mapped
+  buffer got. This host has no GPU and its one display device has no
+  cursor plane, so the plane's own code has not run here; the lead tries
+  it next on a virtual display in a guest machine.
+- **Issue 3 (117), the cause:** the AppImage's program is the release's
+  `olo-armada`, linked on Fedora 44. Six float functions (`acosf`,
+  `acoshf`, `asinf`, `atan2f`, `coshf`, `sinhf`) got new versions in
+  glibc 2.43 and the program binds to those; nothing else it asks of
+  glibc is newer than 2.39. Item written for builder-8
+  (`appimage-glibc`, after 106 to 108): bind the six to their old
+  versions for that one program, a check in the packaging that refuses a
+  program asking for more than the floor, and the AppImage started in
+  Ubuntu 24.04 and 25.10 containers.
+
+### 09:47 to 10:05 UTC, 2026-12-10: requests 100 and 101 land; `11e0bf239` pushed after one machine test's name lookup failed; requests 104 to 108 asked
+
+- **Pushed at 10:02: `11e0bf239`** (requests 99 and 97, `dialog-race`).
+  The pre-push checks ran on exactly that commit: checks exit 0 at
+  09:59:28.
+  - Of the 33 machine tests run 16 at once, 32 passed and lane 31 failed
+    (`lingering_turned_off_under_the_daemon_is_said_and_ends_only_the_runs_in_the_login`,
+    set up as v2026.12.07 did). Its machine could not look up a name:
+    "curl: (6) Could not resolve host:
+    release-assets.githubusercontent.com", three times, while the
+    release's own setup fetched brush from GitHub. No other lane's log
+    has the line, in this batch or any kept one, and the commit changes
+    nothing in host setup.
+  - Lane 31 run alone again at 10:00:57, same commit, same test program:
+    ok. Machines left 0.
+  - The lead's `push/lanes-all.sh` now says such a lane (curl's "Could
+    not resolve host" in its log), keeps its first log as `N.first.log`
+    and runs it once more; `ONLY=N` runs one lane again. A failure of
+    any other kind is never run again.
+  - Still open: 33 machines each fetch brush from GitHub in every batch,
+    because a host set up "as the release did" runs that release's
+    script. A copy served from this host would take GitHub out of the
+    batch; not begun.
+- **builders 3 and 9 stopped at 09:39** (`oa stop`, not removed) after
+  each said CLEARED; they removed their own build output (29, 44 and 23
+  GB) and scratch. builders 10 and 6 were told at 10:02 to clear and are
+  stopped next. The lead removed its own `tree-14/target` (47 GB).
+- **Requests 100 and 101 (builder-8), sent again at 09:47 as `c7cb16472`
+  and `0cc7fe8d9` on `0dd2f7ce8`**, the five points mended. Stacked by
+  the lead on `11e0bf239` as `074775e8c` and `5f3e14219`, no conflict.
+  - Read as a `git range-diff` against the commits read before (529
+    lines).
+    1. The bound is counted by a query of its own over the two inboxes,
+       whole (`Db::messages_between_since_a_person`). HACKING says what
+       retention does to the count.
+    2. The other project's name is in no file and no commit message
+       (searched by the lead: none).
+    3. Both comments name `harness::env_name_refused`.
+    4. The peer sentence is a rule (`hooks::PEERS_RULE`) that
+       `agent_rules` adds for the agent that leads its project, by each
+       harness's road: Claude Code's SessionStart, Codex's developer
+       instructions, Antigravity's rules folder, the first message typed
+       into Pi.
+    5. An agent of a project could already read every agent's flags in
+    `oa tree get` (the lead read `access.rs`: the narrowing clears
+    `env`, `brief_path` and `brief_text` alone), so `AgentView.flags`
+    tells no agent anything new.
+  - The lead's run on `5f3e14219`: 668 passed, none failed, 24 ignored;
+    build exit 0; layout checks plain and tiled 0 errors, 30 entries
+    clean. test-changed's one failure line is the journal's order after
+    the stack, redone in the landing commit.
+  - Red runs (`runs/b8-lt-red.sh`, four changes, each put back): the
+    bound counted from a listing of each inbox again fails
+    `two_leads_are_held_at_the_most_messages_until_a_person_writes` at
+    `engine.rs:9758` ("a busy inbox let two leads go on"); a lead not
+    told the peer rule fails
+    `each_harness_is_told_its_rules_at_its_start_its_own_way` and
+    `a_turns_end_is_told_once_with_its_last_words_from_its_transcript`;
+    a builder let through fails
+    `a_lead_messages_another_projects_lead_and_no_one_else_crosses`
+    ("(\"website\", \"b-1\") → billing/boss was let through"); flags
+    that name a permission mode let through fail
+    `an_entry_changes_for_its_next_start_held_to_its_maker_its_values_never_told`.
+  - Live, 09:58 to 10:03 (session `l100`, a seeded scratch daemon;
+    projects alpha and beta made by the lead, each with a lead on a
+    stand-in for Pi that runs step files with the stack's `oa`, and a
+    builder; pictures in `live-100/pics/`). No real harness ran.
+    - A `command` agent can't lead: `oa tree adopt` says "`a-lead` is a
+      terminal, and a project's lead is an agent", and its message
+      across is refused, "`alpha` has none now".
+    - `oa project list` as lead a-boss lists all three projects with
+      each lead, another's without its folder; as builder a-b1 it lists
+      alpha alone.
+    - a-boss to beta/b-boss: "Delivered … given, typed at its prompt";
+      b-boss's screen shows it under "[Message from the agent
+      alpha/a-boss, through Olo Agent Armada; id …]". b-boss's first
+      message came with its rules, the peer rule among them. b-boss
+      answered a-boss.
+    - Refused, each in words: builder a-b1 to beta's lead and to beta's
+      builder ("`a-b1` isn't `alpha`'s lead. Ask yours, `a-boss`, to
+      write there"); a-boss to beta's builder and to a handle beta
+      hasn't ("Write to `beta/b-boss`"); `--relayed-from` across ("stays
+      inside `alpha`"); and `oa send`, `oa list`, `oa read`, `oa board
+      get`, `oa reminder add` and `oa stop` on beta ("may act only in
+      its own project").
+    - After 20 messages between the two, the 21st is refused
+      (`leads_talk_bound`: "have sent each other 20 messages since a
+      person last wrote to either"); dana's message to b-boss lifts it,
+      and the next goes through.
+    - In the app, beta's Fleet lists "alpha/a-boss → b-boss: message"
+      under the water as it is sent.
+    - Request 101, as a person: `oa agent add` with two `--tag`, two
+      `--env`, two `--deny-tool` and `-- --verbose` keeps all of them
+      (`oa agent show`: tags, the variables' names, denied, flags; no
+      value). `--env OLO_ARMADA_SOCK=/x` is refused ("is the daemon's to
+      give each run"); `--bogus` is refused with the options it takes.
+      `oa agent set` changes a variable, unsets one, takes a tag away
+      and denies one more tool.
+    - Request 101, as lead a-boss without Full Permissions: `--
+      --dangerously-skip-permissions` on a new agent is refused ("flags
+      that name a permission mode … are a person's to give, or an
+      agent's with Full Permissions"); a plain entry is made; `oa agent
+      set` on an agent below it works and on itself is refused.
+  - Looked at: builder-8's journal picture and its fleet pictures
+    (website and billing, light and dark).
+- **builder-8's finding, for Ben:** a Claude Code lead in auto mode will
+  not `oa tell` another project because a message asked it to; it does
+  when a person types the request in its terminal. `docs/AGENT-NOTES.md`
+  has it.
+- **Ben, 09:49 (requests 104 and 105), his words:** "in the project
+  items sidebar with the agents etc we need to be able to filter/search
+  stuff too. we also need a super+k command pallette in armada to
+  quickly jump anywhere, i should be able to get to anything from it
+  including specific projects, agents etc like if i type "o l" i should
+  see "olo lead" it should be super smart showing based on what i likely
+  mean. prob can reuse the olo command pallete logic or some of it".
+  Items written for builder-8: `items/ITEM-b8-sidebar-filter.md`,
+  `items/ITEM-b8-jump-palette.md`.
+- **Ben, 10:01 (requests 106, 107 and 108), his words:** "we need to
+  start including concise (1-3 sentence) release notes with each olo
+  release, and they need to show up in the about olo software update
+  section so you know what you're installing. also the desktray upgrade
+  icon should not immediately install but should open about olo so you
+  can see what's in there and then install from there if you want. and,
+  we also have some olo users that like to maintain their own forks and
+  do their own releases. add an option in that about olo software update
+  panel to enable monitoring an olo github fork for releases instead of
+  the main olo repo, so if you enable it and put your fork in then it
+  monitors that instead of the main one (and you should be able to turn
+  it off again of course to go back to official one). make sure it's
+  user friendly, clean and intuitive ui, visually tested etc". One item
+  for builder-8, to write.
+- **builder-8's order now:** 94 (begun 09:47), 98, 103, 104, 105, 106 to
+  108, `lint-own-folder`.
+- **Landed here: requests 100 and 101.**
+
+### 09:26 to 09:47 UTC, 2026-12-10: requests 99 and 97 and the dialog test's race land; `0dd2f7ce8` pushed; builders 3 and 9 clearing
+
+- **Pushed at 09:38: `0dd2f7ce8`** (requests 102, 87 and 93). The
+  pre-push checks ran on exactly that commit from 09:26:13 to 09:37:44:
+  checks exit 0, lanes ok 33 of 33, not tried 0, machines left 0.
+  GitHub's main was `c97f607ea`, an ancestor. builders 3 and 9 were told
+  to clear their scratch and are stopped once each says CLEARED.
+- **Request 99 (builder-10, `96c0e346c`): every table with titles sorts
+  by the one clicked.** Sent again at 09:24 with the four points mended;
+  stacked on `0dd2f7ce8` as `a3f955dee`, no conflict.
+  - The mend, read as a `git range-diff` against the commit read before
+    (401 lines). Only a Latin letter's accents come off ("Ärger" with
+    the A's); "ñ" sorts after "n", "ё" with "е", every other letter by
+    its code, so "й" comes after "и" and Hindi's vowel signs count. A
+    pin table's sort is kept under `pin/PROJECT/PIN/table-N` and goes
+    when its project's pins come without the pin. A pin table reads
+    whether a column is numbers once, when it is sorted.
+    `account_status` sits above the tests' comment again.
+  - The lead checked what neither builder could: with request 102 on
+    main, a project switch puts a project's pins back from what the
+    window kept (`self.pins = back.pins`), never through `pins_came`, so
+    a switch prunes no sort. Live, a pin's table sorted by Story was
+    still sorted so after Shop was chosen and Website chosen again.
+  - The lead's run on `a3f955dee`: 440 passed, none failed, 35 ignored;
+    build exit 0; layout checks plain and tiled 0 errors, 30 entries
+    clean. test-changed's one failure line is the journal's order after
+    the stack, redone in the landing commit.
+  - Red runs (`runs/b10-red.sh`): each fails as it should. With every
+    accent and mark taken off again, the kit's
+    `ui_lint_a_list_sorts_words_as_their_language_does` fails at
+    `crates/kit/tests/lint.rs:2546` (ascending gave ñu, nube, йод, ион,
+    काम, कमल). With `sort_rows` ordering nothing, the request's fault,
+    `table_sorts::ui_lint_each_table_sorts_by_the_title_clicked_and_is_kept_so`
+    fails at `table_sorts.rs:170`, "Program clicked": the arrow says
+    ascending and the rows are as they were. With a gone pin's sort
+    kept,
+    `table_sorts::ui_lint_a_pin_gone_takes_its_tables_sort_with_it`
+    fails at `table_sorts.rs:291`: `pin/t/loads/table-1` is still there.
+  - Live, 09:36 to 09:38 (session `l99`, pictures in `live-99/pics/`).
+    Providers' programs by Status and by Program, each both ways, Codex
+    chosen and still chosen in each order, the line under the list still
+    Codex's. The Vault by Title both ways; by Username the item with
+    none ("—") is last both ways. Status's list by Owner both ways, the
+    four with no owner last both ways, and by Item. The burn-down pin's
+    table by Points both ways and by Story.
+  - Pictures looked at: builder-10's sheets for the programs, the
+    accounts and the pin's table, and its journal picture.
+  - Two small things left as they are. In `unaccented` the "ё" arm
+    doesn't clear the flag that says the last letter was Latin, so a
+    combining mark typed after "aё" would be dropped from the sort key.
+    `fetch_project` gives no pins where its `PinList` fails while its
+    `AgentList` passed, and `pins_came` then drops that project's sorts
+    with the pins; main already showed no pins there.
+- **Request 97 (builder-6, branch `release-symbols`, four commits): a
+  release's crash reports name every function.** READY at 09:27; stacked
+  on `a3f955dee` as `55b84b261`, `9cdd5a4d6`, `2c2d3c34b`, `279b47a89`,
+  no conflict.
+  - What it does, read whole by the lead (530 lines).
+    `tools/release.sh`, the AppImage and `keep-build.sh` strip with
+    `--strip-debug`, which keeps the symbol table; the daemon and `oa`
+    carried for hosts are built with `STRIP=debuginfo`.
+    `OLO_CRASH_CHECK=panic` makes `olo_crash::install` panic at once in
+    a function of its own. Step 5 of `publish-release.sh` makes
+    olo-armada and olo-armadad from the bundle, and the daemon and `oa`
+    published for hosts, panic in plain Fedora 44 and 45 containers and
+    fails the release unless each report names the function that
+    panicked and every frame under it. A dry run takes a commit that
+    isn't pushed and says so; a release still refuses one. The
+    checkout's `target/` is made as the caller's before the container
+    mounts over it. Two dead lines that copied `target/release/of` go:
+    the bundle has had no `oa` since the rename of 2026-12-05, and
+    nothing needs one.
+  - Ben chose names alone at 07:54 (the decisions pin, "Names
+    Everywhere"). The archive grows from 726 to 793 MB, the installed
+    programs from 2.4 to 3.1 GB, each daemon file for a host by 7 to 9
+    MB.
+  - builder-6's dry run 4 (commit `ec05ade2e`, the first three commits
+    on `dc0e06ae4`; `git range-diff` shows them unchanged after its
+    rebase), its own log read by the lead
+    (`release-fast/dry/publish4.log`): the suite green, 5,137 tests; no
+    library missing in 78 programs on Fedora 44 and 45; "crash reports
+    name every frame from the panic down" for all four programs on both;
+    "v2026.12.10.3 made and checked … nothing published".
+  - The lead's own check on that dry run's files, 09:29: olo-armada,
+    olo-armadad, olo-terminal and olo-session out of the archive,
+    `oa-linux-x86_64` and `olo-installer-x86_64`, each run with
+    `OLO_CRASH_CHECK=panic` and a state folder of the lead's. Each ended
+    101 with one report: 16 frames (13 for the static `oa`), none
+    `<unknown>`, `olo_crash::panic_asked_for` named, and each program's
+    own `main`.
+  - The lead's run on `279b47a89`: test-changed over 2 packages, 20
+    passed, none failed, 1 ignored; build exit 0. Red run
+    (`runs/b6-red.sh`): with the panic taken out of `install`,
+    `olo_crash_check_makes_a_panic_whose_report_names_its_function`
+    fails at `crates/crash/tests/crashes.rs:164`, "OLO_CRASH_CHECK=panic
+    didn't end the program in a panic", left `Some(0)`.
+  - Not run by the lead: a dry run of its own. The one release at the
+    end runs step 5 for real.
+- **`dialog-race` (builder-8, `d1fbb4321`): the project dialog's test
+  never waits for the flush of the window its own message closes.**
+  READY at 09:35; stacked last as `e4e340453`.
+  - The mend is in the test alone: `typed` and Make Folder go with
+    `WindowHandle::update`, and each caller already waits for what the
+    dialog shows or reports. `test_host::ask`'s comment says it is never
+    for what may close the window.
+  - Why it was rare, from builder-8: a looper draws when its queue is
+    dry or 4 ms into a busy spell (`BUSY_FOR`), so the host's answer had
+    to be queued inside those 4 ms.
+  - Its proof, read by the lead in its scratch (`force.py`,
+    `green.log`): with `BUSY_FOR` an hour in that build alone and the
+    test's closure held until the host's answer was queued, the test as
+    on main fails with "the window's looper answers: Disconnected" at
+    both places, and the mended test passes under the same forcing. It
+    checked every other user of `ask` and its copies: none waits on a
+    window its own message closes.
+  - The lead's run on `e4e340453`: test-changed over 1 package, 231
+    passed, none failed, 23 ignored; build exit 0.
+- **Requests 100 and 101** are with builder-8 for the five points, to be
+  rebased onto `0dd2f7ce8`.
+- **To do, builder-8, `lint-own-folder`:** the item is written
+  (`items/ITEM-b8-lint-own-folder.md`), to send after request 103.
+- **Landed here: requests 99 and 97, and `dialog-race`.**
+
+### 08:51 to 09:26 UTC, 2026-12-10: requests 102, 87 and 93 land; builders 4, 5 and 7 stopped; 100, 101 read and sent back; a dialog test's race found
+
+- **Pushed at 09:08: `c97f607ea`** (requests 89, 92, 95 and the
+  transport test's mend). The pre-push checks ran on exactly that commit
+  from 08:51:31 to 09:07:58: checks exit 0, lanes ok 33 of 33, not tried
+  0, machines left 0. GitHub's main was `dc0e06ae4`, an ancestor.
+- **builders 4, 5 and 7 stopped** (`oa stop`, not removed) at 09:10 and
+  09:11 after each said CLEARED: Ben's word of 07:35, one builder from
+  here. Their branches (`activity-sort`, `term-menu-crash`,
+  `path-click`) and working folders stay. The lead removed their build
+  output: 27, 49 and 43 GB, trees clean, no process in them.
+- **Request 102 (builder-9, `2d4409235`), the lead's own run and
+  clicks.** Stacked on `c97f607ea` as `fafd84386` with no conflict.
+  - test-changed over 2 packages: 312 passed, none failed, 27 ignored.
+    Its one failure line is the journal's check: the README's entries
+    are out of order after the stack, and the landing commit's
+    `journal.py redo` mends that. Layout checks, plain and tiled: 2
+    errors each, the Jobs view's "crowded" labels main has, which
+    request 93 mends below.
+  - Red run (`runs/b9-red.sh`): with the last project's agents kept over
+    the choice,
+    `projects_shown::a_project_chosen_shows_nothing_of_the_last` fails
+    at `apps/armada/src/main.rs:11462`, "the frame after Shop was chosen
+    lists Website's agents, or shows one".
+  - Live, 09:08 to 09:10 (session `l102`, a seeded scratch daemon with a
+    second project Shop of two agents and one board item; pictures in
+    `live-102/pics/`): Shop chosen lists shop-lead and shop-builder
+    alone, its tabs without Website's counts; back in Website, b-api is
+    in front again with its rows at once. An agent added to Shop while
+    Website was in front is there when Shop is chosen. An agent started,
+    a note set and a board item added in Website while Shop was in front
+    change nothing in Shop's list or board, and all three show when
+    Website is chosen again.
+- **Requests 87 and 93 (builder-3), sent again at 09:05 as `cadcc16d6`,
+  `0467fe17a`, `fa0131f50` on `fafd84386`.** Both points mended in the
+  middle commit. A job holding a host's slot is named to a person and to
+  its own project's agents alone; an agent of another project reads its
+  id and whose it is (`holders_seen`, with the engine's
+  `a_job_holding_a_hosts_slot_is_named_to_its_own_project_alone`).
+  `job_order` has its comment back. One conflict, in `activity.rs`'s
+  tests, both tests kept. Request 102's `fetch_project` now asks its
+  jobs with the archived (`listed: Both`), and its late-listing test
+  checks that.
+  - The lead read the difference from the commits read before (`git
+    range-diff`, 242 lines) and builder-3's five pictures of the sorted
+    Locks table.
+  - The lead's run of the three on `fafd84386`: 1,046 passed, 1 failed,
+    49 ignored; build exit 0; layout checks plain and tiled 0 errors, 30
+    entries clean (the Jobs view's "crowded" fault is gone).
+  - Red runs (`runs/b3-red.sh`): with the name told to every reader, the
+    engine's test fails at `engine.rs:10490` ("another project's agent":
+    left `Some("deploy-prod")`); with `fetch_project` asking without the
+    archived, `a_late_listing_of_the_last_project_changes_nothing` fails
+    at `main.rs:11778` (`[NotArchived]` against `[Both]`).
+  - Live, 09:23 to 09:25 (session `l87`, the seed's ten jobs; pictures
+    in `live-87/pics/`). The list says when each job started; running,
+    asking and waiting stand first. Four failed jobs selected by
+    Shift+Down: "4 Jobs Selected" with Cancel Jobs… off, Run Again and
+    Archive. Archive takes all four out of the list; the Status filter
+    counts Archived 4 and Failed 0, and lists them; Unarchive on two
+    puts two back. `oa job archive` of a running job is refused: "job
+    `unit-tests` is running: a job is archived once it has ended (cancel
+    it, or wait for its end). Nothing was archived". `oa job archive
+    --ended website` and `oa job unarchive` say each job by id and name.
+    The build slot chosen shows who holds it: "Job unit-tests" with its
+    command, and, while a command of dana's own held the second place
+    (`oa slot exec build -- sleep 150`), "dana's command, not a job",
+    `sleep 150`, since when. The pane and the row went from 2 of 2 to 1
+    of 2 within 1.5 s of the hold ending, nothing clicked. This answers
+    Ben ("if there are 2 build jobs/slots in use what are they? i don't
+    even see them. does it even update?").
+- **The one failure in that run is a test's race main already has**, not
+  these commits':
+  `project_dialog::tests::a_project_is_made_as_its_host_makes_one`
+  panicked at `apps/armada/src/projects.rs:142`, "the window's looper
+  answers: Disconnected", with the app's tests all running and the host
+  at load 45. Alone it passed 160 of 160 (`runs/loop-test.sh`, 16 at
+  once).
+  - The cause as the lead reads it: `test_host::ask` sends its answer
+    from `cx.after_flush`, which runs when the looper's queue is next
+    dry. The test asks with `ProjectMsg::MakeFolder`, whose answer from
+    the stand-in host is `Done(Ok)`, and that closes the window. Where
+    the answer is queued before the queue is dry, the window closes
+    first and the callbacks are dropped with their sender.
+  - Given to builder-8 at 09:20 as `dialog-race`
+    (`items/ITEM-b8-dialog-race.md`): prove it by a forced order, mend
+    the test, check the app's other tests for the same pattern.
+- **Requests 100 and 101 (builder-8), READY 09:17 as `15e9e41da` and
+  `bac9e5c46` on `c97f607ea`, read whole by the lead (1,835 lines) and
+  sent back at 09:22 with five points** (`items/FIX-b8-leads-talk.md`).
+  The design stands: `Tell` alone crosses projects, lead to lead; `oa
+  project list` names each lead to a lead; `oa agent add` keeps each
+  `--tag`, `--env` and `--deny-tool`; `oa agent set` changes an entry
+  for its next start. It also closes a hole: an agent without Full
+  Permissions could make one with `--dangerously-skip-permissions`.
+  1. The bound of 20 messages between two leads counts from
+     `list_inbox`, which gives the newest 200 entries, so a lead with
+     busy builders is never held.
+  2. `docs/HACKING.md` and both commit messages name another project on
+     this host. Olo's repository is public and that name isn't Olo's to
+     print.
+  3. Two comments name `harness::daemons_own_env`; the function is
+     `env_name_refused`.
+  4. The sentence that a lead of another project is a peer reaches
+     Claude Code leads alone (`session_words` is its SessionStart's);
+     Codex, Antigravity and Pi leads aren't told.
+  5. `AgentView.flags` now goes to every agent of the project with each
+  view: builder-8 says who could read flags before, and narrows it if
+  nobody could.
+  - builder-8's finding outside the item: a Claude Code lead in auto
+    mode refused to send `oa tell` to another project's lead when a
+    person's message through Armada asked it to ("Auto mode:
+    [Unsanctioned Communication]"). It sent when the person typed in its
+    terminal. With Full Permissions there is no such check.
+  - Left on the account by its live run: two transcript folders of its
+    two test leads under `~/.claude/projects` (388K and 428K) and their
+    two folder names in `~/.claude.json`. Not removed: that folder is
+    the account's.
+- **Request 99 (builder-10), READY again at 09:24 as `96c0e346c` on
+  `c97f607ea`** with the four points mended by its account; the lead
+  reads and runs it next.
+- **Landed here: requests 102, 87 and 93.**
+
+### 07:56 to 08:51 UTC, 2026-12-10: requests 89, 92 and 95 land with the transport test's race mended; request 103 asked; 87, 93 and 99 read and sent back
+
+- **Request 92, the lead's own run of `112c5757a` and clicks:**
+  test-changed exit 0 over 7 packages, 867 passed, none failed. In a
+  headless session on a seeded scratch daemon: Who sorts b-api, b-docs …
+  and a second click turns it (sam, rev-sec, kim …); What lists the
+  files first, by name; When gives the project's making first, and a
+  second click the newest; a click on the dot's column changes nothing;
+  at 1.5× the arrow and the bold title sit right.
+  - Its layout checks, plain and tiled, English: 2 errors each, the Jobs
+    view's two "crowded" labels main has with a long folder path; 27 of
+    29 entries clean.
+- **Request 89, the lead's own run of `fbc4e62a5` and clicks:**
+  test-changed exit 0 over 4 packages, 378 passed, none failed; layout
+  checks plain and tiled show only the Jobs view's two errors main has.
+  In a headless session on a scratch daemon, with a command agent
+  printing a compiler's error: Super over `src/main.rs:12:5`,
+  `"docs/notes.txt"`, a full path and `~/proj/docs` makes each a link
+  named from home; `and/or` and `src/gone.rs` stay plain and a click on
+  them does nothing. Super+click on `main.rs` opens a file manager at
+  `~/proj/src` with the file selected; a second path there uses the same
+  file manager; a folder opens itself. `/etc/hostname` clicked says
+  "Only your home on this host can be shown here."; a path of `../`
+  parts that leaves home is no link. The menu on a path has Show in File
+  Manager first.
+- **Request 95, builder-5, READY 08:11 as `4a3b2074f` on `2e02e7738`,
+  read whole by the lead.** The cause: a chord pressed in the Agent
+  tab's terminal had the window's menus said from inside the terminal's
+  own key handler (`shortcut_command`), and the Agent menu read the
+  terminal's lock while the terminal was taken out of the window, which
+  ends the window's thread. Mended twice over. Armada's Agent menu reads
+  the lock from what the terminal shares (`TerminalView::lock_flag`) and
+  never the terminal. In the kit, the frame says a chord's menus as the
+  chord comes, before any view has the key (`menu::chord_coming`, as
+  BeOS called `MenusBeginning`), and `menus_now` says nothing while a
+  view is in use (`WindowCx::view_in_use`), so no app's `menus` can run
+  from inside one of its views. `tools/dev/armada-copy-check` is
+  removed; its cases are tests in `command_keys`, each run with a Mac's
+  keys and with Windows'.
+  - Cost, by builder-5's figures: the menus are said once for each chord
+    in any window (30 to 90 µs).
+  - Left as it is: a view that looks up a key with no modifier from its
+    own handler gets the menus as last said. No caller does today.
+  - The lead's own key presses, 08:33 (session `l95`, the stack's build
+    on a scratch daemon, a made-up home; pictures in `live-95/pics/`).
+    In a stopped Claude Code agent's locked terminal: ⌘A, ⌘C and ⌘V each
+    left the window answering (the case of Ben's report). In a shell
+    agent's terminal: ⌘A selected the screen, ⌘C copied it, ⌘V pasted it
+    to the shell, ⌘C with nothing selected interrupted a running `cat`
+    (`^C`), Ctrl+E went to the shell, and ⌘B, ⌘R, ⌘E, ⌘F, ⌘, and ⌘⇧B
+    each left the window answering. No crash report in the session's
+    home. Session stopped, its daemon gone.
+  - The lead's red run for request 95, 08:36 (`runs/b5-red.sh`,
+    tree-13): with `chord_coming` taken out of the frame and `menus_now`
+    saying the menus while a view is in use,
+    `a_chord_a_view_looks_up_itself_finds_the_menus_as_they_are` fails,
+    exit 101: "a view is reached only by its owner, who can't be inside
+    it" (`crates/interface/src/view.rs:258`), then "the window's looper
+    answers: Disconnected". That is the crash of Ben's report. Both
+    files put back; the tree clean at `b4e47c0d7`.
+- **The lead's run of the three (stack `b4e47c0d7` on `dc0e06ae4`, 08:13
+  to 08:31, the host at load 130):** 1,145 passed, 1 failed, 49 ignored;
+  build exit 0; ui-lint 2 errors (the Jobs fault main has), 27 entries
+  clean.
+  - The failure is a race in a test main has had since `ebb4b071d` (Dec
+    9), not the stack's:
+    `transport::tests::a_line_carried_to_a_host_is_the_lines_own` feeds
+    input from a thread to a stand-in daemon that refuses and reads
+    nothing, and unwraps the write. Where the program ends before the
+    thread writes, the write is a broken pipe and the test panics
+    (`transport.rs:2178`). The stack doesn't touch that file. Item
+    `carried-pipe` given to builder-8 at 08:32, ahead of request 101;
+    the landing waits for it.
+- **Request 103, Ben at 08:27:** "please get rid of the auto-snap to
+  hotspot stuff when dragging windows. and, instead of showing hotspot
+  regions all over the screen, show a little box in the bottom right
+  when dragging with a screen and each region on it with a letter. the
+  idea being you drag and press a key to do that instead of hotspot
+  snapping (and the thing in the bottom right is just like a guide to
+  remind you what key to press)". Item `ITEM-b8-drag-guide.md` for
+  builder-8, after requests 94 and 98. The lead's choices in it: the
+  pointer chooses no place at all (the corners, the sides, the top bar
+  and other windows' middles are no longer hot); the nine letters, the
+  swap letters and Unlock stay as keys and the guide names them; a tile
+  of an auto-tiled display let go with no key does what today's build
+  does with the Preferences switch off; the Preferences switch now
+  governs the guide. The release waits for 103 with the rest (Ben's
+  rule: one release when every request is done).
+- **Requests 87 and 93, builder-3, READY 08:38 as `5bf9460d8`,
+  `96d641bb9`, `56307a29e` on `dc0e06ae4`, read whole by the lead (6,627
+  lines).** Archive: `Request::JobArchive` and `JobArchiveEnded`, by
+  cancel's rule, all or none; `JobList` takes `listed`; `oa job
+  archive|unarchive`, `oa job list --archived|--all`; the Jobs view
+  selects several jobs and archives, cancels or runs them again
+  together. Who holds a slot or lock: the daemon says each holder and
+  waiter (`Holder`), `oa slot exec` sends its command and folder, and a
+  slot or lock chosen under the list is shown in a job's place. The list
+  says when each job started, and a running job's time moves by itself.
+  The filter menus are Tab stops.
+  - Sent back at 08:41 with two points: a job holder's name was told to
+    agents of other projects, which `oa job show` refuses them; and
+    `job_order`'s doc comment had moved onto `set_column`. It also
+    rebases onto the stack in hand (one conflict,
+    `crates/armada-core/src/activity.rs`).
+  - builder-3's finds outside its item:
+    `pin_cmd::tests::an_older_daemon_is_put_no_files_for_a_press` fails
+    whenever an agent runs it (`put_for_press` refuses when
+    `OLO_ARMADA_AGENT` is set and the test doesn't clear it; since
+    `2f0ed41a7`); the Status filter counts an asking job under both
+    Running and Asking.
+- **Request 97, builder-6, 08:41:** branch `release-symbols` is
+  `13222b08b` and `604adc919` on `dc0e06ae4`. Its first dry run, from an
+  agent's session, chose podman and not a machine, and the suite can't
+  pass there (3 of 5,137 tests fail for the session's own reasons: a
+  socket path longer than `SUN_LEN` under the agent's `$TMPDIR`,
+  `OLO_ARMADA_AGENT` set, the fuzz sandbox seeing the agent's tmp). The
+  lead's answer: run it in the machine on release-fast's kept disk, with
+  dry run 3's settings.
+  - To look into: `tools/publish-release.sh` run from an agent's session
+    chooses docker when podman answers, though its own header says the
+    suite can't pass there. Only `OLO_RELEASE_MACHINE=1` sends it to a
+    machine.
+  - `604adc919`: under podman the release's container made the
+    checkout's `target/` as uid 655360, and the suite's build was
+    refused `target/debug`. `target/` is now made as the caller's right
+    after the checkout.
+- **Request 99, builder-10, `5412d3f4c` on `d94c59d5c`, read whole by
+  the lead ahead of its READY (1,548 lines).** The kit's
+  `ListModel::sort_rows` orders an app's rows by what each has in the
+  column clicked (`SortKey`: words, a number, a time, a rank, nothing
+  last either way), and the selection follows its rows. Providers' two
+  tables, the Vault, Status's list, a pin's table and Import into the
+  Vault sort with it, and the window keeps each sort by its column's
+  English title.
+  - Sent back at 08:50 with four points: the accent folding put Russian
+    й with и, compared Hindi words without their vowel signs and put
+    Spanish ñ with n; a doc comment of the tests' had run into
+    `account_status`; a removed pin's sort stayed in the window's saved
+    state; a pin's table read every cell as a number at every draw.
+- **carried-pipe, builder-8, READY 08:44 as `37aca11ed` on `dc0e06ae4`,
+  read whole by the lead (18 lines).** The feeder thread in
+  `a_line_carried_to_a_host_is_the_lines_own` takes a broken pipe as the
+  program having read none of its input; any other error still fails;
+  the assertions on exit, output and error are as they were. An
+  AGENT-NOTES paragraph says the rule for such tests.
+  - The lead's runs (`runs/carried-red.sh`, tree-13 at `edd6f89e8`):
+    with the write held until the refusing stand-in had ended, main's
+    unwrapped write fails with `BrokenPipe` at `transport.rs:2189`, and
+    the mend passes under the same hold. As committed: `transport::` 6
+    passed, and the test 30 of 30 from its built program.
+  - builder-8 saw the same unwrapped write to a child's input in ten
+    more places outside this test and left them
+    (`apps/armadad/tests/hook.rs:23`,
+    `apps/armada/src/host_setup.rs:6547` and `:6768`,
+    `apps/rex/src/bridge.rs:1606`, `:1640`, `:1647`, `:1720`,
+    `apps/secrets/tests/takeover.rs:44`,
+    `crates/rex-link/tests/agents_live.rs:1192`, `sync.rs:239`). To
+    read: whether any of those programs can end before it reads.
+- **Request 102, builder-9, READY 08:50 as `2d4409235` on `dc0e06ae4`.**
+  The lead reads it next.
+- **Landed here:** requests 92 (`d94c59d5c` as `0d23afc51`), 89
+  (`335ad6cdb` as `58903d410`), 95 (`4a3b2074f` as `b4e47c0d7`) and
+  carried-pipe (`37aca11ed` as `edd6f89e8`), on `dc0e06ae4`.
+
+### 06:45 to 07:56 UTC, 2026-12-10: requests 86, 88, 90, 91 and 96 land with two lint and test mends; one builder from here
+
+- **Ben, 06:46: "also fyi sorting doesn't work in the providers tab
+  table list either"** (request 99, builder-10, after request 90). Of
+  the app's 17 tables (`ColumnListView::new` in `apps/armada/src`) only
+  the Jobs list has `.on_sort`; the rest take a click on a header and do
+  nothing. The item asks for one rule in the kit (a header sorts, or is
+  a plain label that takes no click) and every table brought under it;
+  Activity's stays builder-4's (92), the Jobs view's slots and locks
+  builder-3's.
+- **`tools/dev/ui-lint` can't lint Armada from an agent's `$TMPDIR` on
+  the new daemon** (builder-6, 06:47): armada-lint makes its daemon's
+  runtime folder at `$HOME/.al-run`, and under
+  `UI_LINT_WORK_IN=$TMPDIR/ul` each seeded home's agent sockets come to
+  128 bytes, past a socket path's 107; every case then says "not linted:
+  its daemon wasn't seeded", 29 errors and no finding. Its default work
+  folder is `/var/tmp`. builder-6 runs it from its own short folder for
+  now and mends the tool next (`lint-run-dir`): folders under
+  `XDG_RUNTIME_DIR`, and a refusal in words for a socket path too long.
+- **Ben, 06:52, a file from the lead of another project on this host
+  (`shiftup-v2`):** how can its launcher add agents with environment
+  variables, denied tools and flags of the coding tool it starts.
+  Answered from the daemon's code (kept:
+  `$TMPDIR/answer-to-shiftup-v2-lead.md`, sent to Ben with `oa file
+  send`): flags go after `--` on `oa agent add`, which its help doesn't
+  say; env, `deny_tools` and a second tag have no flag, and come today
+  from a kind's template in the project's manifest, which a person sets;
+  `oa tree create` leaves agents it doesn't name alone and restarts
+  nobody, but replaces the project's own record whole, templates
+  included; an entry's flags follow the daemon's own and precede its
+  `--settings`; `policy.deny_tools` is the daemon's own way to deny a
+  tool. The lead's `oa tell shiftup-v2/lead` was refused: "`olo-lead`
+  may act only in its own project".
+- **Ben, 06:53: "also please make it so that any lead agent can message
+  any other lead agent"** (request 100, builder-8): lead to lead only,
+  under the daemon's line naming the sender's project, nothing else
+  crossing projects. With it, the lead's proposal from that file,
+  request 101: `oa agent add` with `--env`, `--deny-tool`, every `--tag`
+  kept, `--token-pool`.
+- **Ben, 06:54: Full Permissions for builders 5 and 9** (his press).
+  Each had been refused once by auto mode within twenty minutes of its
+  start: builder-9 a `git switch -c`, builder-5 a `git worktree add
+  --detach` under its own `$TMPDIR` for a red run. Both restarted at
+  06:55.
+- **Request 85 is on GitHub's main, 07:05 UTC** (`2e02e7738`): its
+  twelve commits, the made-up people in chrome's tests, builder-9's mend
+  of three `conversations` tests under a long `$TMPDIR`, and the entry
+  above. The batch on exactly that commit: checks exit 0, 33 of 33
+  lanes, none not tried, no machine left.
+- **Found by builders 6 and 10, on main:** `tools/dev/ui-lint --dev
+  --language ru` fails Armada's Activity entry (the tabs Закрепы and
+  Экраны "clicked twice, another tab still shown", then "nobody looked
+  at Закрепы"). English and German pass, and the pre-push checks lint
+  neither Russian nor German. Given to builder-8 with the tab strip
+  (request 86). To decide: whether the pre-push checks lint a second
+  language.
+- **Found by builder-6:** German lint calls Jobs and Live Job "crowded"
+  (a job's wrapped command 2.0 pt from its Folder, `FACT_GAP`) where the
+  job's folder path is long. Given to builder-3 with request 93.
+- **Request 96, builder-9, `e19f1142f`: a window goes with its thread.**
+  `WindowCore` has a `Drop`: a window whose looper's thread unwound (a
+  panic in a view's handler) has its surface closed and is counted out
+  once, so the program goes on with its other windows or ends with its
+  last. The lead's runs on `2e02e7738`: olo-interface 106 passed,
+  olo-kit 202 passed, the new test 5 of 5 alone, clippy exit 0; with
+  main's `window.rs` the new test fails at "the program's count of
+  windows fell, once" (left 3, right 2). The person is told by Olo
+  Doctor's crash notice; the app says nothing more.
+- **Found by the lead, Agent Screens on the new daemon:** `oa screen
+  list` gave each screen once for every agent's run (`l88c@RUN …
+  agent=builder-9`, `agent=builder-8`, … nine lines for the lead's one
+  screen), `olo-screen list` in the lead's run showed builders' screens
+  (`b3-jobs`, `b6-drop`), and `oa screen stop l88c` of the lead's own
+  screen was refused ("isn't one that `olo-lead` may act on") where
+  `olo-screen stop l88c` stopped it. The skill says an agent's screens
+  are its run's own. To look into.
+- **Request 88, builder-6, `caea2e69c`: files dropped anywhere on the
+  message bar are attached.** The bar had no drop handler of its own
+  (only Attach… took files), and a picture dragged out of a web page
+  comes as its bytes, not a path, which the kit never took. Now the
+  whole bar takes a drop and outlines itself while one is held over it;
+  what it won't take is said in a line ("“Trip” is a folder: attach the
+  files in it."); and the kit accepts a drag that offers
+  `application/octet-stream;name="…"`, saves it on a worker thread into
+  a 0700 folder of its own under `~/.cache/olo/dropped` (kept 30 days)
+  and hands the saved file to what takes files. The lead's own drops on
+  the stack, each pictured held and dropped: from Tracker onto the
+  field, onto Send and into the gap beside Attach… (all three attached,
+  the same bytes in the agent's folder after Send); a folder refused in
+  words; dark at 1.5× after a change of scale while the app ran; a
+  picture dragged out of Chrome's page on an Agent Screen (the saved
+  copy has the page's bytes). With the bar's `on_drop` line taken out,
+  the new test fails: "a picture dropped on the field wasn't attached".
+- **Left open by request 88, from the lead's reading:** the bar's
+  outline can stay drawn until the pointer leaves it when a contents
+  save fails or the draft has no owner (that return skips
+  `bar_dropped`); and a contents drag is accepted as Copy over the whole
+  of a window that takes no drops, so the pointer says copy where
+  nothing takes it. From builder-6: Edit ▸ Paste of a picture into the
+  bar isn't wired; "sun.png (2 KB)" is said of 1,089 bytes (`size_said`
+  rounds up).
+- **Request 90, builder-10, `81dd0b76a`: one New button under the side
+  list** in place of the three icon buttons. Its menu is the menu bar's
+  own four commands (New File Manager, New Terminal, New Terminal in
+  Folder…, Launch Lead…), each with its icon, and it waits for a host as
+  they do. A right click past the list's last row opens the same menu
+  (`ColumnListView::on_context_past_rows`, new in the kit).
+- **`lint-run-dir`, builder-6, `7679ecd33`.** `tools/dev/armada-lint`
+  puts its daemon's socket and runtime folder under HOME where their
+  paths fit in 107 bytes, else in a folder named for HOME (`al-` and 8
+  hex) in the first of `$XDG_RUNTIME_DIR`, `$TMPDIR` and `/run/user/UID`
+  where they fit, and removes it when its daemon has gone; `armada-lint
+  fits` says where, or why nowhere. Found on the way: `olo-armadad
+  daemon` binds `STATE/armadad.sock` whatever `OLO_ARMADA_SOCK` says,
+  and only `--sock` moves it. ui-lint refuses a run in one line, before
+  it starts anything, where the seeds' or the sound servers' sockets
+  can't fit, or where Armada's windows are in the run and the work
+  folder's path names the account (every window then failed for the
+  project folder's path, 30 errors). The lead ran `fits` in five cases
+  of its own.
+- **To do, builder-8 after request 98, `lint-own-folder`:** ui-lint
+  reads past its own work folder's path when it looks for the account's
+  name on Armada's windows, so a run from an agent's `$TMPDIR` passes
+  and agents keep to the daemon's rule (temporary files in `$TMPDIR`).
+  Until then builders lint Armada from `/var/tmp/olo-builder-N/ul`,
+  removed after each run.
+- **Found by builder-3, given to builder-4 with request 92:**
+  `Column::fits_title` sizes a column by its title in the plain font,
+  and a sorted header draws it bold with 12 pt kept for the arrow, so
+  such a column is cut once sorted ("Locks" read "Lo…").
+- **Ben, 07:22, with a picture: "another bug: when changing projects in
+  the dropdown there's a weird lag/delay and a period of time where it
+  shows both the one i was in and the one i'm going to"** (request 102,
+  builder-9, `project-switch`). On main `Msg::SelectTree` sets the
+  project's name and asks the host for a snapshot on a worker; the side
+  list, the selected agent, the terminal and the tab counts stay the
+  last project's until the answer comes. The item: the next frame shows
+  only the project chosen, a late answer for the last project changes
+  nothing, and no list ever holds two projects' agents.
+- **The two stopped builders are removed** (`oa prune`, 07:22, per Ben's
+  05:57 press), their lists read first: each one's record and its 4 KB
+  folder of the daemon's went; `~/src/olo`, `~/src/olo-b2` and the
+  branches `pool-becoming` and `limits-doctor-gaps` stay. Builders 3 to
+  10 stay for requests 86 to 102.
+- **Found by the lead on a pin:** the app's own layout check calls every
+  `picture` block's caption "crowded" (the picture and its caption 4.0
+  pt apart), in `oa pin set`'s answer for a pin with pictures. The pin's
+  kit draws them so; either the gap or the check is wrong. To look into.
+- **Request 90, the lead's own clicks** on builder-10's build in a
+  headless session: New opens its menu above the button (no room below),
+  New Terminal makes `term-1` in the list, New File Manager opens Home
+  in the pane. Layout checks plain and tiled: Armada's 27 other entries
+  clean; Jobs and Live Job "crowded" as on main with a long folder path
+  (request 93).
+- **Request 86, builder-8, `49bb7e445`: at one room the tab strip's
+  names only get shorter.** Armada keeps the form it drew (long names,
+  short names, or the pop-up) with the room and the names' own measure
+  it was taken at; a count that comes shortens or folds at once, and the
+  form lengthens again only when the room or that measure changes (the
+  window, the agents' list, the language, the look). This also mends
+  Russian ui-lint's walk of Armada's Activity entry, which waited for
+  Закрепы and Экраны by name while a click renamed them. Left as it is:
+  a count that goes still gives its own room back, so the tabs right of
+  it move 18 pt; a kit change could keep that room while the room stays
+  the same. And the strip stays short or folded after a count goes by
+  itself, until the window changes size.
+- **Request 91, builder-8, `f777bb58f`: a tab's count sits in the middle
+  of a smaller disc.** The disc was 14 pt with its 10 pt figures on the
+  name's baseline (at 2×, 8.7 px of disc over a figure and 5 under, as
+  in Ben's picture). It is now `metrics::MARK_SIZE` tall (12 pt), its
+  middle on the middle of the name's capitals, the figures centred by
+  their own height (`style::count`, `style::count_width`, new in the
+  kit); the segmented control draws its count through the same two and a
+  lone figure's disc is round there too (it was 15 by 14).
+- **Ben, 07:35: "let's just do 1 builder moving forward. you can let the
+  ones in flight finish what they're doing now but don't give them new
+  stuff and shut them down as they finish until there's just 1".**
+  builder-8 goes on: leads-talk (100, 101), then 94, 98 and
+  `lint-own-folder`, one item at a time. Finishing and then stopped (`oa
+  stop`, nothing pruned): builder-3 (87, 93), builder-4 (92), builder-5
+  (95), builder-6 (97), builder-7 (89), builder-9 (102), builder-10
+  (99). Taken back unbegun: 94 and 98 from builder-4, `lint-own-folder`
+  from builder-6.
+- **The lead's whole-suite run on the stack (24 processors, the host at
+  load 120): 4,703 ok, 1 failed.**
+  `user_dir_tests::launches_find_our_programs_first` (crates/xdg) starts
+  a detached shell that writes its PATH and gives it 2 seconds (100
+  reads, 20 ms apart); the shell had not run yet and the test compared
+  an empty PATH. Nothing in the stack touches that crate. It is a test
+  judged by the clock, against Ben's rule: given to builder-8 as
+  `xdg-spawn-wait`. Mended in `3701ad0f2`: the shell is handed the
+  writing end of a pipe and the test reads to its end, which comes as
+  the shell ends, written or not; no sleep and no count of tries. An
+  unnamed pipe, since a named one waits for ever if its writer dies
+  before opening it. The lead's runs: three more of olo-xdg on the
+  unmended stack passed (48 of 48 each), and two on the stack with the
+  mend (48 of 48 each). It lands with the stack.
+- **The same shape in other crates, seen by builder-8 and left:**
+  `apps/notifications/src/store.rs:1408` (a save read back 100 times, 10
+  ms apart), `crates/session/src/upgrade.rs:1218` (a busy start retried
+  50 times, 20 ms apart, then a panic),
+  `crates/armada-core/src/pin_source.rs:1284` (sleeps 400 ms, then
+  asserts no second run started),
+  `crates/rex-link/tests/screens.rs:2586` (screenshots counted over 120
+  ms of paints), `crates/kit/tests/lint.rs:748` and `1127` (a window
+  given 200 and 100 tries, 20 ms apart, to settle). Each is a test
+  judged by the clock. To mend one by one.
+- **Request 97, builder-6, stopped for Ben's choice (07:47), nothing
+  committed.** Measured on a release build of `2e02e7738`: as released
+  (plain `strip`) `olo/bin` is 2,447 MB and the archive 725.8 MB, and 14
+  of 16 frames of a crash report say `<unknown>`; `strip --strip-debug`
+  (the symbol table kept) names every frame with no file or line and
+  costs +65 MB of archive (+9.0%), +658 MB installed (+27%), +6.5 to 8.4
+  MB on each daemon file sent to a host; line tables in the programs
+  cost +116% of archive and an install of 10 GB; debug files as a
+  release file of their own are 830 MB a release. std's symbolizer reads
+  a `.gnu_debuglink` file beside the program or in `.debug/` and
+  zlib-compressed sections, not zstd-compressed ones. On Ben's decisions
+  pin as four choices.
+- **Left open by request 88, where each would be mended** (builder-6): a
+  draft with no owner is one line in `attachments.rs`
+  (`AttachMsg::Dropped`); a failed contents save only logs in the
+  toolkit (`dispatch.rs`, `olo-drop-save`), so the view needs an event
+  to hear of it; Copy over a window that takes no drops is the Wayland
+  client's accept.
+- **Request 92, builder-4, READY 07:48 as `112c5757a` on `2e02e7738`,
+  read whole by the lead.** What, Who and When sort Activity's list on
+  the host (`ActivityList.sort` and `skip`,
+  `DaemonStatus.activity_sort`); a second click turns the order; the
+  order is kept with the window; the selected row is followed into the
+  new order. The kit's headers take a press only where the list has
+  `on_sort` and the column isn't `no_sort()`, so every dead header in
+  every app stops looking pressable. `Column::fits_title` measures a
+  sorting column bold with the arrow's 12 points (builder-3's find). `oa
+  activity TREE --sort when|who|what [--down] [--skip N]`.
+  - Left as it is: sorted by What, a file's note is no part of the order
+    (the list is sorted before the page's files are read).
+  - Left as it is: sorted by Who or What, the host reads every listed
+    item's events whole for each page asked (up to the 5,000 it
+    reaches). To count if Activity ever feels slow sorted.
+  - To look at: the new Armada test waits for the list with the tests'
+    own 10-second `WAIT` and a 20 ms poll, as dozens of Armada's tests
+    on main do. It is the same shape as the xdg test that failed by its
+    2-second limit; Ben's rule says no test fails by the clock.
+- **Requests 86 and 91 in the lead's run on the stack (`edee70bb1`):**
+  olo-armada 214 passed, olo-kit 162 + 41 + 1 passed, none failed.
+  ui-lint plain and tiled, English: 2 errors each, 27 of 29 entries
+  clean, both the Jobs view's "crowded" labels main has with a long
+  folder path. Red run for 86: with the kept form never used,
+  `the_tabs_names_lengthen_only_when_their_room_changes` fails at "at
+  581, the Pins tab chosen: its count gone, the names lengthened in
+  place".
+- **Request 89, builder-7, READY 07:52 as `fbc4e62a5` on `2e02e7738`,
+  read whole by the lead.** In an agent's, a person's and a job's
+  terminal, a path under the pointer with Super held is asked of the
+  host on the file managers' own stream, as the person, and is a link
+  only once the host says something is there. Super+click, or the menu's
+  new Show in File Manager, opens a file manager at its folder with the
+  file selected. The host keeps a path to the account's home, as it does
+  for a file manager. Found on the way and mended: a file manager shown
+  in the Agent tab never gave its list the keyboard
+  (`FolderWin::take_keyboard`). Sent back once for the journal entry it
+  lacked.
+  - Left open: a person's terminal reads a relative path against the
+    folder it started in, so after a `cd` the host is asked of the wrong
+    place. The shell's own folder (OSC 7) would mend it.
+  - Left open (builder-7): paths in Activity's messages, pins' blocks,
+    the Jobs view's command and folder, and the Status Board are not
+    links; the kit's text views find only web, mail and phone links and
+    open them on this computer.
+- **Ben chose Names Everywhere for request 97 (07:54, his press on the
+  decisions pin):** symbols kept in every release program and in the
+  carried daemon and `oa`. GO given to builder-6.
+
+### 04:30 to 06:45 UTC, 2026-12-10: v2026.12.10.2 released, the host on the new daemon, request 85 proven, Ben's requests 86 to 98 given to eight builders, jato 0.22.33 out
+- **Ben, 04:27: "i want to get this out and the builders stopped so that
+  i can upgrade the host".** The last release ran from `82346ac16`
+  (pushed 04:37 after its batch passed: pre-push checks exit 0 on
+  exactly it at 04:35, host-test lanes 33 of 33). The lead pushed and
+  started it while its own whole-suite run on the commit was still
+  going, on the strength of its package runs on every changed package;
+  said on the pin at once.
+- **By hand in the last release's machine, once more:** the file limits
+  before the suite's tests (`release/limits-by-hand.sh`, as in tries 2
+  to 5), because the tooling that sets them is request 85's and had not
+  landed. The `olo-pool` stand-in was not used: builder 7's guard
+  (`d948ec23f`) is in the commit, and the lead's run of the Armada app's
+  tests with no `olo-pool` on PATH and an empty scratch home passed
+  (212).
+- **Request 85's last two commits, read whole by the lead, sound
+  (`22afcb2e5`, `5590de3b0`):** the release's tests step runs both
+  halves of `tools/dev/test-budget`, so a cache miss makes it compile
+  there, untimed, and say so with jato's own line; five minutes is a
+  goal printed beside the time, and the tool exits 1 only where a test
+  or test program failed, the programs didn't build, the run didn't end,
+  or (`--run-only`) what it would run isn't what was built. The
+  judgement of a busy machine is gone; the report still says how many
+  cores others used. Not held by a test: "over the goal with every test
+  passing exits 0".
+- **Builder 6's two answers.** The kept disk is a sparse file of 256 GiB
+  at most; between runs it holds two jato caches capped at 70 and 60 GiB
+  (jato trims to 90% of a cap on each write, and lowers its own limit
+  when the disk's free space falls under 5%) and a registry copy of 1.7
+  GB; during a run also the two target folders (40 and 18 GB measured);
+  worst case about 190 GiB. Full, a build fails with "No space left on
+  device", the release stops at step 2 and nothing is published;
+  `--from-nothing` empties both caches. Not tested by filling a disk.
+  "QEMU didn't end: its disk is kept" is `armada-vm down` giving up
+  after SIGTERM, 5 s, SIGKILL, 5 s; the machine's watcher removed the
+  folder later. Likely cause, not proven: a guest of about 100 GB of
+  memory takes longer than 10 s to be freed. The kept disk had been
+  unmounted before the kill.
+- **Builder 9's made-up-people (`af23c1743`), read by the lead as a
+  table of word replacements:** 224 replacements and nothing else (ben
+  to zoe or kim, Ben to Zoe, the addresses to made-up ones at
+  example.org and example.com), every one inside a tests module, a
+  fixture, demo text or the fake dnf. Left for later by its own list:
+  about 150 lines in 41 other files (calendar and mail, Preferences'
+  backup test of `/home/benjamin` against `/home/ben`, terminal, fido,
+  and product doc comments that show an example message).
+- **The clock survey's leftovers,** for whoever takes up the TODO entry
+  on tests that depend on the clock: unchecked scanner output in
+  `/var/tmp/olo-builder-2/clock`, `/var/tmp/olo-builder-4/clock` (40 of
+  191 tests flagged before any hand check) and
+  `/var/tmp/olo-builder-10/survey`.
+- **Released, 05:21: v2026.12.10.2, "Olo 2026.12.10 (update 2)", from
+  `82346ac16`, on the first try.** Its suite in the release's machine:
+  4,969 tests, 0 failing, 172.7 s to run. 2.5 GB in 22 files; libraries
+  missing 0 of 78 on Fedora 44 and 45; one old release pruned, three
+  kept. From its start (04:37:08) to published (05:21:46): 45 minutes.
+  All ten builders were stopped at 05:22, as Ben asked, and he updated
+  the host to the new daemon at about 05:47.
+- **Ben, 05:49: "ok we are running on the new daemon. can you update the
+  agent pins with the new widgets".** The lead's two hand-made pins
+  became seven, each one of the daemon's ready-made kinds, each read as
+  the app draws it: `decisions` (decision, full width), `work` (tracker:
+  open requests, then done ones by day, folded), `next` (progress),
+  `release` (report), `team` (team), `host` (alert, level done: what the
+  lead's own run reads on the new daemon) and `records` (files: the
+  release notes, the old pin's long text, the landings log, the branch
+  list). `pin/make-pins NAME…` sets them from `pin/requests.json` and
+  `pin/state.json`. What the old work pin said at length is the file
+  `lead-record.md` on the records pin.
+- **Ben's presses on the decisions pin, 05:56 to 06:04:** remove the
+  builders once their branches land; close request 34 (the running list
+  of what we met ourselves); build the tab strip's ratchet (request 86);
+  bump jato's version once its cache fault is mended; release again once
+  the new requests are on main. A press reaches the lead as
+  `choose:ID:N` with N counted from 0.
+- **Ben's asks, 05:58 to 06:04, each a request with a builder** (his
+  words are in the items under `/var/tmp/olo-armada-lead/items`): 87 and
+  93, the Jobs view (archive, multi-select, who holds each slot, live
+  updates, a QA pass: builder-3); 88, a picture dropped on the message
+  bar that didn't attach in Olo (builder-6); 89, ⌘-click on a host
+  file's path opens the app's file manager (builder-7); 90, the three
+  small icons under the side list replaced by a button named New with a
+  menu, the lead's choice at his "figure it out" (builder-10); 91, the
+  tabs' count badges, digit low in its circle and the circle too big for
+  the tab (builder-8, with 86); 92, Activity's column headers that did
+  nothing when clicked (builder-4).
+- **Found on the new daemon, to mend:** `oa pin answer TREE NAME --press
+  ID "words"` takes the flag's own name as the answer ("answered:
+  --press"); the words must come first. Auto mode refused builder-10 a
+  plain dev build through the slot (`oa slot exec build --
+  $TMPDIR/side-new/build.sh`, one `jato build` line) as "[Destructive or
+  Unwanted Actions]" while builder-6's and builder-8's builds ran; the
+  lead ran that build itself and put the question of Full Permissions
+  for the builders to Ben. The Jobs view showed "build, 2 of 32" and
+  named neither holder: both were commands under `oa slot exec`, not
+  jobs (request 93).
+- **The lead's own fault, 05:58 to 06:03:** times written beside Ben's
+  words in five items and on the work pin were reckoned and ran up to
+  four minutes ahead of the clock. Corrected from the daemon's record
+  (`oa inbox … --id ID --json`, `created_at`) and told to the six
+  builders. The items also named `docs/ui-patterns.md`, which is not in
+  the tree; the patterns are in `docs/HACKING.md`.
+- **Ben, 06:09: Full Permissions for the six working builders** (his
+  press on the decisions pin). Set with `oa assist olo HANDLE
+  --full-permissions on`; `oa list` shows `[FULL]` at once, and a
+  running Claude Code agent has it from its next start. builder-10 asked
+  for its restart and got it at 06:10; the other five were told to ask
+  at a safe point if their auto mode refuses them.
+- **Ben, 06:10: "when there's an agent pin that wants my attention (e.g.
+  an outstanding decision) it's not putting a notification badge on the
+  tab -- the pins need to also support notifications"** (request 94,
+  builder-4). Found: `tab_badges` (`apps/armada/src/badges.rs`) counts
+  only pins whose agent asked with `--attention`. The lead's decisions
+  pin stood from 05:53 to 06:04 with four unanswered questions and no
+  ask, so the tab showed nothing. To build: a `decision` pin with an
+  unanswered question and a `plan` pin not approved count on the tab by
+  themselves and tell the person once; the `--attention` road proven end
+  to end in the app.
+- **jato 0.22.33, two mends by the lead** (Ben's word of Dec 9 to fix
+  jato's bugs there, and his press to bump the version): a whole build
+  whose build script starts a Cargo inside the target is put back in the
+  target that made it (`own_output_found_absent`; the new test passes
+  with the change and fails without it, with the miss the dry run met:
+  `…/.rustc_info.json now exists (of 1 recorded)`); and a stop reaches
+  the Cargo that runs now (`pass_stops_to`, `wait_for`). The lead's
+  first full run of jato's suite failed three tests: one reads how Cargo
+  is told its job count and the lead's own `CARGO_BUILD_JOBS=16`
+  answered for it; one of jato's unit tests asserts ten seconds on a
+  host at load 60 (a test judged by time, to mend in jato); and the
+  lead's own stop test took the build script's parent for Cargo where
+  Jato runs the script from a process of its own.
+- **Request 85's owed dry run, passed (dry run 3, 05:55:42 to 06:24:29,
+  exit 0):** the released commit `82346ac16` with the three tools of
+  `5590de3b0`, on a host at load 60 to 110 (the lead's suite run, jato's
+  checks and six builders beside it). Builds side by side in 1,064 s
+  (the suite's programs: 2,573 compilations restored, 1,753 compiled;
+  the release: 557 restored, 1,647 compiled; the kept caches were made
+  from an older commit); the suite alone after them: 5,129 tests, green,
+  281 s, 6 s to build, so no cache miss before the timed run this time;
+  files 2.5 GB in 22; libraries missing 0 of 78 on Fedora 44 and 45;
+  kept disk 132 GB. 29 minutes where the last release took 45.
+- **Two builds of one commit, compared** (`cmp/compare.py`, the
+  published v2026.12.10.2 against dry run 3): 15 of 22 files the same
+  whole (every `oa`, `olo-armadad` and the installer). The main archive
+  holds 554 members the same in contents and three that differ:
+  `olo-preferences` and `olo-telegram` in their 20-byte build ID alone,
+  `olo-fuzz` in 259 bytes (its build ID and 239 bytes of code). The
+  AppImage differs at the same size. To look into: what makes
+  `olo-fuzz`'s code and two build IDs differ between builds of one
+  commit.
+- **`oa wait`, seen twice:** a wait started right after one that had
+  given an agent's turn's end gave the same turn's end again (builder-8
+  at 06:20, builder-7 at 06:22); the third wait held. Builders that end
+  a turn while their own background test runs make a turn's end every
+  few minutes, so the lead waits for boxes and exits and takes READYs as
+  messages.
+- **jato v0.22.33 published, 06:27** (`8682be4`; CI: stable, 1.89.0,
+  x86_64 and aarch64 builds, all passed; both archives match
+  `SHA256SUMS`). Not yet installed on this host: jato is installed only
+  while no build runs.
+- **The whole suite on request 85's stack (`4e48a4b6e`, the twelve
+  commits and made-up-people on `82346ac16`), by the lead on this host,
+  24 processors, at load 60 to 110:** 4,697 passed, 4 failed, in 583 s.
+  The four are this host's, not the stack's. Three tests of
+  `olo-armada-core` (`conversations::tests::…`) fail on main too
+  wherever the temporary folder's path is long: the new daemon gives an
+  agent `~/tmp/olo-armada/ID` (50 characters), and the tests' own helper
+  writes a protocol buffer's length in one byte (`assertion failed:
+  bytes.len() < 128`); with a `TMPDIR` of 26 characters the same tests
+  pass. Every builder's gates and the lead's push batch meet this now,
+  so builder-9 mends it first (`tmp-length`) and request 85 lands with
+  it. `the_sandbox_is_sealed` fails here as in every run of the lead's:
+  `/var/tmp/olo-fuzz` is another account's on this host. The three that
+  failed in earlier runs on the old daemon
+  (`an_accounts_processes_let_lock_memory`, two of `screens_sock`) pass
+  on the new one.
+- **Ben, 06:31: the released olo-armada crashed, and his report** (kept
+  whole in `items/pics/crash-report-0631.md`): `a view is reached only
+  by its owner, who can't be inside it`
+  (`crates/interface/src/view.rs:258`), at a command key pressed while
+  the Agent tab's terminal has the keyboard. The lead confirmed the line
+  the report names (`apps/armada/src/main.rs:2121`: `agent_menu` reads
+  the terminal's view while the terminal handles the key). Three
+  requests: 95, the crash, with a test that fails as the release does
+  and a guard in the kit (builder-5); 96, the window that stayed on
+  screen dead for 74 seconds after its thread's panic (builder-9); 97,
+  the crash report that named no function, because `tools/release.sh`
+  strips every program whole while the release profile keeps line tables
+  for backtraces (builder-6, sizes measured first).
+- **Ben, 06:33: "similar to the status list we need split pane with
+  preview in the activity tab list"** (request 98, builder-4, after 92
+  and 94).
+- **Ben, 06:24: "are the latest agent armada skills installed for the
+  coding harnesses?"** `oa skill list`: Claude Code up to date (05:48);
+  Codex and Antigravity not installed (`~/.agents/skills`), Pi's program
+  not on the host. Every agent here runs Claude Code. Not installed by
+  the lead: the folder is the account's.
+- **The decisions pin had grown to 2,164 points** with seven questions,
+  five answered. Kept: the open one and the two latest answers. The
+  `decision` kind takes no `note`.
+- **Auto mode refused builder-9 `git switch -c tmp-length 82346ac16`**
+  in its own clean worktree, twice ("[Destructive or Unwanted Actions]",
+  then alone "[Undermining Oversight]"). The lead made the branch, and a
+  second worktree (`~/src/olo-b9w`, `window-panic`) so request 96 needs
+  no switch. builder-5 made its branch unrefused a minute earlier.
+- **Six tests bind a Unix socket under the temporary folder and fail
+  once its path is long** (builder-9's reading at `82346ac16`; a
+  socket's path holds 107 bytes; all pass at today's 50): Chrome
+  `singleton.rs:96` at a `TMPDIR` over 62 bytes, session
+  `services.rs:285` over 71, keychain `lib.rs:1103` over 78, app_server
+  `sockfile.rs:125` over 79, session `keyd.rs:100` over 80, print
+  `ipp.rs:360` over 81. An account whose home is 13 bytes longer than
+  this one's fails Chrome's. To mend: a short folder of the test's own
+  for its socket.
+- **Landed with this entry, as one stack on `82346ac16`:** request 85's
+  twelve commits (builder 6's `release-fast`, top `5590de3b0`),
+  made-up-people (`af23c1743`, builder 9) and `tmp-length` (`b1b1f914d`,
+  builder 9: the conversations tests' helper writes a protocol buffer's
+  length as a varint; the product's reader already read one; the three
+  tests pass with a `TMPDIR` of 50 bytes and of 250). Open after it:
+  requests 86 to 98 with builders 3 to 10, one release once all are on
+  main (Ben's press of 06:04), jato 0.22.33 to install here, the
+  builders to remove as their work lands, builder 6's 132 GB kept disk
+  and scratch to put away once request 97's dry run is done.
+
 ### 01:31 to 04:30 UTC, 2026-12-10: the release is out on the fifth try (v2026.12.10, 03:50); Ben's words for the last release, and that no test is judged by time; a git write during a release's build spoils its timed tests; what is read for the release after
 
 - **The release's third try.** `fd254b99d` was pushed at 01:36:56 after

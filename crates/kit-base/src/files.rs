@@ -432,17 +432,6 @@ pub fn written_path(text: &str) -> Option<(String, std::path::PathBuf)> {
     }
 }
 
-/// The file name in a dragged file's type (`application/octet-stream;
-/// name="sun.png"`, what Chrome and Electron drag a picture out of a
-/// page as), made safe to save under (no folders, not hidden).
-pub fn named_file(mime: &str) -> Option<String> {
-    let rest = mime.strip_prefix("application/octet-stream;")?.trim_start();
-    let name = rest.strip_prefix("name=")?.trim_matches('"');
-    let name: String = name.rsplit('/').next()?.chars().filter(|c| !c.is_control()).collect();
-    let name = name.trim_start_matches('.').trim().to_owned();
-    (!name.is_empty()).then_some(name)
-}
-
 /// A link dragged from a browser (`text/x-moz-url`: its address, a new
 /// line, its text; UTF-16 from Firefox, UTF-8 from Chrome): the address
 /// and the text.

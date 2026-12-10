@@ -8,7 +8,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use olo_interface::{Cx, DragAction, DragImage, Font, FontWeight, OutgoingDrag, Pixels, Point, View, WindowCx, px};
+use olo_interface::{Cx, DragAction, DragImage, Element, Font, FontWeight, OutgoingDrag, Pixels, Point, Styled as _, View, WindowCx, px};
 
 use crate::{style, theme};
 
@@ -39,6 +39,26 @@ pub fn files(paths: &[PathBuf], copy: bool, move_: bool) -> OutgoingDrag {
 pub fn as_link(mut drag: OutgoingDrag) -> OutgoingDrag {
     drag.types.insert(0, (LINK_TYPE.into(), Arc::from(Vec::new())));
     drag
+}
+
+/// What shows that an element would take what's dragged over it, as the
+/// kit's drop targets show it (a view or window outlines itself): a line
+/// two points wide in the keyboard-navigation colour, `out` points
+/// outside the element it's put in, over what's in it. Placed absolutely:
+/// nothing in the element moves for it. An element that takes files
+/// (`on_drop`) puts it in while its `on_hover` says the pointer is over
+/// it and `WindowCx::drop_offer` says something is dragged that it takes.
+pub fn taking(out: f32) -> Element {
+    olo_interface::canvas(|g, b| {
+        let ink = style::c(theme::palette().keyboard_navigation);
+        style::frame_rect(g, b, ink);
+        style::frame_rect(g, style::inset(g, b, 1.0), ink);
+    })
+    .absolute()
+    .top(px(-out))
+    .left(px(-out))
+    .right(px(-out))
+    .bottom(px(-out))
 }
 
 /// Icon `icon` `logical` points square, faded a little, with `label`

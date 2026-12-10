@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use olo_armada_proto::holds::{HOLD_HEADER, HoldAsk, HoldKind, HoldSaid, MAX_HOLD_LINE};
 use olo_armada_proto::job_log::{JOB_LOG_HEADER, JobLogAsk, JobLogSaid};
-use olo_armada_proto::{AuthLevel, CallerContext, ENV_AGENT, ENV_SESSION, ENV_TREE, JobRecord, JobStatus, Request, ResponseData, RpcEnvelope, RpcReply, SlotInfo, UserIdentity, WIRE_LEVEL};
+use olo_armada_proto::{AuthLevel, CallerContext, ENV_AGENT, ENV_SESSION, ENV_TREE, JobRecord, JobStatus, JobsListed, Request, ResponseData, RpcEnvelope, RpcReply, SlotInfo, UserIdentity, WIRE_LEVEL};
 
 use crate::server::{connect_failed, default_socket_path, unix_rpc_within};
 
@@ -36,7 +36,8 @@ usage: oa slot exec NAME [--places N] [--timeout S] -- CMD...
        oa job run TREE NAME [--slot S] [--lock L] [--cwd DIR] [--out NAME] [--quiet] [--retry-if-provider-busy] [--no-tty] -- CMD...
        oa job wait JOB_ID... [--timeout S] | oa job show JOB_ID | oa job cancel JOB_ID | oa job rerun JOB_ID
        oa job input JOB_ID (TEXT | --file F) [--no-enter] | oa job input JOB_ID --key KEY[,KEY...]
-       oa job log JOB_ID [--tail N] [--follow] [--raw] | oa job list TREE [--running] [--last N]
+       oa job log JOB_ID [--tail N] [--follow] [--raw] | oa job list TREE [--running] [--last N] [--archived | --all]
+       oa job archive JOB_ID... | oa job archive --ended TREE | oa job unarchive JOB_ID...
 
 A job runs on a terminal the daemon keeps (TERM=xterm-256color, 120x40 till a person's
 window shows it), as a person's command would: it colours, draws its progress, and a
@@ -54,7 +55,13 @@ It ends with the daemon where the daemon stops, or is updated to a build from be
 had terminals (an update to a later one hands it over). --no-tty runs it as before, for a
 job that must outlive the daemon or that nobody will answer: no terminal and no input, its
 output a file's (no colour), no ceiling to its log, and a person's outlives a daemon that
-ends.";
+ends.
+An ended job can be archived: it leaves `oa job list` and the Jobs view's list (--archived
+lists the archived alone, --all both), its record, log and events kept as they were, and
+it is removed with the project's other ended jobs when its retention says (30 days unless
+set). `oa job unarchive` puts it back. `--ended TREE` archives every ended job you may. Who
+may is who may cancel: an agent its own jobs and those of the agents below it, the
+project's lead any of its project's.";
 
 /// What a verb takes before its `--` (or in all its words, where it has none): the flags
 /// with a value, the flags alone, and how many words.
@@ -77,7 +84,9 @@ fn takes(noun: &str, verb: &str) -> Option<Takes> {
         ("job", "wait") => t(&["--timeout"], &[], 1..=usize::MAX),
         ("job", "show" | "cancel" | "rerun") => t(&[], &[], 1..=1),
         ("job", "log") => t(&["--tail"], &["--follow", "--raw"], 1..=1),
-        ("job", "list") => t(&["--last"], &["--running"], 1..=1),
+        ("job", "list") => t(&["--last"], &["--running", "--archived", "--all"], 1..=1),
+        ("job", "archive") => t(&[], &["--ended"], 1..=usize::MAX),
+        ("job", "unarchive") => t(&[], &[], 1..=usize::MAX),
         _ => None,
     }
 }
@@ -147,6 +156,7 @@ pub fn run(args: &[String], json: bool) -> i32 {
         (Some("job"), Some("log")) => job_log(rest),
         (Some("job"), Some("input")) => job_input(rest, json),
         (Some("job"), Some("list")) => job_list(rest, json),
+        (Some("job"), Some(verb @ ("archive" | "unarchive"))) => job_archive(rest, verb == "archive", json),
         (Some("job"), Some("cancel")) => match words(rest).first() {
             Some(id) => answered(Request::JobCancel { job_id: id.clone() }, json, |d| match d {
                 // (Ended before it was asked: how, and nothing kept of the ask.)
@@ -295,7 +305,9 @@ fn hold_exec(kind: HoldKind, args: &[String]) -> i32 {
     };
     let sock = socket();
     let what = format!("{} `{name}`", kind.word());
-    let mut ask = HoldAsk { kind, name: name.clone(), places, timeout_secs, reclaim: false };
+    // (What it runs and where, told to those who see who holds and may read it.)
+    let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
+    let mut ask = HoldAsk { kind, name: name.clone(), places, timeout_secs, reclaim: false, command: olo_armada_proto::holds::command_told(cmd), cwd };
     let by = (timeout_secs > 0).then(|| Instant::now() + Duration::from_secs(timeout_secs));
     let mut asked = ask_hold(&sock, &ask, &what);
     if matches!(asked, Asked::Closed) {
@@ -635,9 +647,38 @@ fn grouped(holders: &[String]) -> String {
 
 fn print_slots(data: &ResponseData) {
     let ResponseData::Slots(slots) = data else { return };
-    for SlotInfo { name, capacity, held_by, queued } in slots {
-        let waiting = if queued.is_empty() { String::new() } else { format!("; waiting: {}", grouped(queued)) };
-        println!("{name:<20} {}/{capacity} held: {}{waiting}", held_by.len(), grouped(held_by));
+    for SlotInfo { name, capacity, held_by, queued, holders, waiting } in slots {
+        let waits = if queued.is_empty() { String::new() } else { format!("; waiting: {}", grouped(queued)) };
+        println!("{name:<20} {}/{capacity} held: {}{waits}", held_by.len(), grouped(held_by));
+        print_holders(holders, waiting);
+    }
+}
+
+/// Who holds and who waits, a line each under its slot or lock: who (a job by its id, and
+/// its name where this caller's project is the job's; an agent's command by the agent and
+/// its process), since when, and what it runs where this caller may read it. Nothing from a
+/// daemon older, whose line above says who.
+fn print_holders(holders: &[olo_armada_proto::Holder], waiting: &[olo_armada_proto::Holder]) {
+    let now = olo_armada_proto::now_ms();
+    let line = |h: &olo_armada_proto::Holder, what: String| {
+        let who = match &h.job_id {
+            Some(id) => format!("job {id}{}{}", h.job_name.as_deref().map(|name| format!(" [{name}]")).unwrap_or_default(), h.who.as_deref().map(|w| format!(" of {w}")).unwrap_or_default()),
+            None => {
+                let pid = h.holder.rsplit_once(':').map(|(_, pid)| pid).filter(|p| p.bytes().all(|b| b.is_ascii_digit()));
+                // ("not a job" by the command, never by its since: "…, not a job since 06:57"
+                // read as if it had stopped being one then.)
+                format!("{}'s command ({}not a job)", h.who.as_deref().unwrap_or(&h.holder), pid.map(|p| format!("pid {p}, ")).unwrap_or_default())
+            }
+        };
+        let since = h.since.map(|at| format!(", since {} ({} ago)", utc(at), seconds(now - at))).unwrap_or_default();
+        let runs = if h.command.is_empty() { String::new() } else { format!(": {}{}", h.command.join(" "), h.cwd.as_deref().map(|c| format!(" (in {c})")).unwrap_or_default()) };
+        println!("  {what} {who}{since}{runs}");
+    };
+    for h in holders {
+        line(h, if h.places > 1 { format!("holds {} places:", h.places) } else { "holds:".to_owned() });
+    }
+    for (n, h) in waiting.iter().enumerate() {
+        line(h, format!("waits, {}:", n + 1));
     }
 }
 
@@ -649,6 +690,7 @@ fn print_locks(data: &ResponseData) {
     for lock in locks {
         let waiting = if lock.queued.is_empty() { String::new() } else { format!("; waiting: {}", grouped(&lock.queued)) };
         println!("{:<20} held by {}{waiting}", lock.name, lock.held_by.as_deref().unwrap_or("nobody"));
+        print_holders(&lock.holders, &lock.waiting);
     }
 }
 
@@ -949,6 +991,9 @@ fn print_job(data: &ResponseData) {
     if let Some(last) = job.summary.as_deref().filter(|s| !s.is_empty()) {
         println!("  last lines: {last}");
     }
+    if let Some(at) = job.archived_at {
+        println!("  archived {} by {} (oa job unarchive {} puts it back)", utc(at), job.archived_by.as_deref().unwrap_or("-"), job.job_id);
+    }
 }
 
 fn seconds(ms: i64) -> String {
@@ -973,7 +1018,8 @@ fn utc(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", rem / 3600, (rem % 3600) / 60, rem % 60)
 }
 
-/// `oa job list TREE [--running] [--last N]`: newest first.
+/// `oa job list TREE [--running] [--last N] [--archived | --all]`: newest first; those not
+/// archived, the archived alone, or both.
 fn job_list(args: &[String], json: bool) -> i32 {
     let Some(tree_id) = words(args).into_iter().next() else { return usage() };
     let last = match number::<usize>(args, "--last") {
@@ -981,7 +1027,22 @@ fn job_list(args: &[String], json: bool) -> i32 {
         Err(code) => return code,
     };
     let running = has(args, "--running");
-    let reply = match call(Request::JobList { tree_id }, Duration::from_secs(130)) {
+    let listed = match (has(args, "--archived"), has(args, "--all")) {
+        (true, true) => {
+            eprintln!("error: `oa job list` takes --archived (the archived alone) or --all (both), not both");
+            return 2;
+        }
+        (true, false) => JobsListed::Archived,
+        (false, true) => JobsListed::Both,
+        (false, false) => JobsListed::NotArchived,
+    };
+    // (An older daemon reads no `listed`: it would list every job as if none were archived.)
+    if listed != JobsListed::NotArchived
+        && let Some(code) = older_than_archive("nothing was listed")
+    {
+        return code;
+    }
+    let reply = match call(Request::JobList { tree_id, listed }, Duration::from_secs(130)) {
         Ok(reply) => reply,
         Err(e) => {
             eprintln!("error: {e}");
@@ -1011,8 +1072,14 @@ fn job_list(args: &[String], json: bool) -> i32 {
         return 0;
     }
     if jobs.is_empty() {
-        println!("no jobs{}", if running { " running or waiting" } else { "" });
+        let archived = if listed == JobsListed::Archived { " archived" } else { "" };
+        println!("no{archived} jobs{}", if running { " running or waiting" } else { "" });
     }
+    // (Where the listing holds as many jobs of a kind as the daemon gives (the newest, with
+    // every one not ended), older ones may be there and not listed: said, as 200 rows alone
+    // read as all there were.)
+    let of_kind = |archived: bool| jobs.iter().filter(|j| j.archived_at.is_some() == archived).count();
+    let capped = !running && last.is_none() && (of_kind(false) >= olo_armada_proto::JOBS_LISTED || of_kind(true) >= olo_armada_proto::JOBS_LISTED);
     for j in jobs {
         let stands = match j.status {
             JobStatus::Queued => "waiting".to_owned(),
@@ -1022,9 +1089,54 @@ fn job_list(args: &[String], json: bool) -> i32 {
             JobStatus::Failed => j.exit_code.map_or_else(|| "failed".to_owned(), |c| format!("failed ({c})")),
         };
         let holds = [j.lock_name.as_ref().map(|l| format!("lock={l}")), j.slot_name.as_ref().map(|s| format!("slot={s}"))].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        println!("{} {:<18} {:<12} by {:<14} {holds}", j.job_id, j.name, stands, j.requested_by.as_deref().unwrap_or("-"));
+        let archived = if j.archived_at.is_some() && listed == JobsListed::Both { " archived" } else { "" };
+        println!("{} {:<18} {:<12} by {:<14} {holds}{archived}", j.job_id, j.name, stands, j.requested_by.as_deref().unwrap_or("-"));
+    }
+    if capped {
+        println!("(the newest {} jobs are listed, and every one still running; older ones are kept till retention removes them, and `oa job show JOB_ID` reads one)", olo_armada_proto::JOBS_LISTED);
     }
     0
+}
+
+/// Where this host's daemon is older than archiving jobs, said, and the code to exit with
+/// (`nothing`: what wasn't done); none where it archives, or couldn't be asked (its own
+/// request says why).
+fn older_than_archive(nothing: &str) -> Option<i32> {
+    match call(Request::DaemonStatus, Duration::from_secs(30)).map(|r| r.data) {
+        Ok(Some(ResponseData::DaemonStatus(status))) if !status.job_archive => {
+            eprintln!("error: olo-armadad here is older than archiving jobs (`oa status` says its version): update Olo on this host. {}{}", nothing[..1].to_uppercase(), &nothing[1..]);
+            Some(1)
+        }
+        _ => None,
+    }
+}
+
+/// `oa job archive JOB_ID...`, `oa job archive --ended TREE` and `oa job unarchive
+/// JOB_ID...` (`archived` false): each said as it is now.
+fn job_archive(args: &[String], archived: bool, json: bool) -> i32 {
+    let ids = words(args);
+    let ended = has(args, "--ended");
+    let request = match (ended, ids.as_slice()) {
+        (true, [tree]) => Request::JobArchiveEnded { tree_id: tree.clone() },
+        (true, _) => {
+            eprintln!("error: `oa job archive --ended` takes one project: oa job archive --ended TREE");
+            return 2;
+        }
+        (false, _) => Request::JobArchive { job_ids: ids, archived },
+    };
+    let did = if archived { "archived" } else { "put back" };
+    if let Some(code) = older_than_archive(&format!("nothing was {did}")) {
+        return code;
+    }
+    answered(request, json, |data| {
+        let ResponseData::Jobs(jobs) = data else { return };
+        if jobs.is_empty() {
+            println!("no ended job to archive (oa job list TREE --archived lists those archived)");
+        }
+        for j in jobs {
+            println!("{did} {} [{}]", j.job_id, j.name);
+        }
+    })
 }
 
 /// `oa job log JOB_ID [--tail N] [--follow] [--raw]`: its words (a terminal's escapes taken

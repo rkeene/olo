@@ -28,7 +28,7 @@ ui-lint = "test -p olo-kit -p olo-preferences -p olo-diskbackup-app --features o
 rustflags = ["-Clinker-features=-lld", "-Clink-arg=-fuse-ld=mold", "-Zthreads=8"]
 
 [target.aarch64-unknown-linux-gnu]
-rustflags = ["-Clinker-features=-lld", "-Clink-arg=-fuse-ld=mold", "-Zthreads=8"]
+rustflags = ["-Clink-arg=-fuse-ld=mold", "-Zthreads=8"]
 
 # Features unified across the whole workspace, whatever is built (Ben,
 # 2026-11-15: "why is there 564gb in use in olo?"). Per command, cargo

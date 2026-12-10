@@ -34,7 +34,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use olo_armada_proto::job_log::{JobLogAsk, JobLogSaid, Stripper};
+use olo_armada_proto::{
+    Holder, JobsListed,
+    holds::HoldKind,
+    job_log::{JobLogAsk, JobLogSaid, Stripper},
+};
 use olo_kit::{
     Point,
     search::{Facet, FilterBar, Query, SearchEvent, SearchField, search_field},
@@ -49,6 +53,8 @@ use crate::term_sync::{Change, TermSync};
 const LIST_MIN: f32 = 260.0;
 /// What the job beside the list needs at least: narrower, one at a time.
 const JOB_MIN: f32 = 360.0;
+/// The room a job's name has, at least, in the list's first width ("deploy-staging" whole).
+const JOB_NAME_LEAST: f32 = 110.0;
 /// How many of a log's last lines the view is given (within the daemon's 4 MiB): what its
 /// terminal keeps to scroll back through. Save Log As… has the whole log.
 pub(crate) const KEPT_LINES: u32 = 10_000;
@@ -240,6 +246,20 @@ pub(crate) enum JobsMsg {
     Attached(String, u64, Attach),
     ToggleLock,
     Term(TerminalEvent),
+    /// The jobs selected archived (`true`), or put back.
+    Archive(bool),
+    /// Every ended job of the project archived.
+    ArchiveEnded,
+    /// A row of the slots' table (`false`) or the locks' (`true`) chosen: shown beside the
+    /// list in a job's place.
+    HoldChosen(bool),
+    /// The job that holds a slot or a lock, chosen in the list.
+    ShowHolder(String),
+    /// Every job listed selected (Edit ▸ Select All).
+    SelectAll,
+    /// A header of the slots', the locks', the holders' or the waiting's table pressed:
+    /// their rows sorted again.
+    HoldsSorted,
 }
 
 /// What an attach of a job's terminal was answered with.
@@ -258,8 +278,25 @@ pub(crate) enum Attach {
 pub(crate) struct JobsPane {
     side: Option<SidePane>,
     list: ListModel,
+    /// The jobs selected, by id, in the list's order: kept as jobs come and go, as `chosen`
+    /// is (the one of them shown beside the list, where it is one alone), with where a
+    /// ⇧ range starts and where the keyboard is.
+    picked: Vec<String>,
+    anchor: Option<String>,
+    cursor: Option<String>,
+    /// The slot (or lock) shown beside the list in a job's place, by its name; its holders'
+    /// and those waiting's tables, and their rows as last drawn.
+    hold: Option<(HoldKind, String)>,
+    holders: ListModel,
+    waiters: ListModel,
+    hold_rows: Vec<Holder>,
+    wait_rows: Vec<Holder>,
     slots: ListModel,
     locks: ListModel,
+    /// The slots' and the locks' rows as their tables show them, sorted by their headers:
+    /// each an index into the host's list.
+    slot_order: Vec<usize>,
+    lock_order: Vec<usize>,
     search: Child<SearchField>,
     pub(crate) query: String,
     pub(crate) chosen: Option<String>,
@@ -273,6 +310,9 @@ pub(crate) struct JobsPane {
     /// The jobs listed, as indexes of the app's, in the list's order: made once a drawing.
     rows: Vec<usize>,
     kept_width: Option<f32>,
+    /// Whether the list's width is one fitted beside a job (or kept from before): made in a
+    /// window too narrow for both, it is fitted again the first time both show.
+    width_fitted: bool,
     /// The job asked to be shown (`--job`, Activity), by id or name, until the jobs are
     /// known.
     asked: Option<String>,
@@ -324,14 +364,25 @@ impl JobsPane {
             view.set_look(look, cx);
             view.set_lock(terminal_view::Lock::Fork, cx);
             view.set_cursor_shown(false);
+            view.finds_paths();
             view
         });
         cx.subscribe(&output, |app: &mut ArmadaApp, e: &TerminalEvent, cx| app.message(Msg::Jobs(JobsMsg::Term(e.clone())), cx));
         JobsPane {
             side: None,
-            list: ListModel::new(false),
+            list: ListModel::new(true),
+            picked: kept.chosen.iter().cloned().collect(),
+            anchor: None,
+            cursor: None,
+            hold: None,
+            holders: ListModel::new(false),
+            waiters: ListModel::new(false),
+            hold_rows: Vec::new(),
+            wait_rows: Vec::new(),
             slots: ListModel::new(false),
             locks: ListModel::new(false),
+            slot_order: Vec::new(),
+            lock_order: Vec::new(),
             search,
             query,
             chosen: kept.chosen,
@@ -343,6 +394,7 @@ impl JobsPane {
             saving: None,
             rows: Vec::new(),
             kept_width: kept.list_width,
+            width_fitted: kept.list_width.is_some(),
             asked: None,
             look_up: None,
             held: None,
@@ -359,7 +411,7 @@ impl JobsPane {
     /// What is kept of it.
     pub(crate) fn kept(&self) -> Kept {
         Kept {
-            list_width: self.side.as_ref().map(SidePane::width).or(self.kept_width),
+            list_width: self.side.as_ref().filter(|_| self.width_fitted).map(SidePane::width).or(self.kept_width),
             query: self.query.clone(),
             holds_open: self.holds_open,
             chosen: self.chosen.clone(),
@@ -371,6 +423,8 @@ impl JobsPane {
     /// the newest of that name, once the jobs are known (`--job`).
     pub(crate) fn show_job(&mut self, job_id: String) {
         self.chosen = Some(job_id.clone());
+        self.picked = vec![job_id.clone()];
+        self.hold = None;
         self.asked = Some(job_id);
         if let Some(side) = &self.side {
             side.show_rest();
@@ -546,24 +600,52 @@ fn active(job: &JobRecord) -> bool {
     matches!(job.status, JobStatus::Running | JobStatus::Queued)
 }
 
-/// The search's filters, with how many of `jobs` each value has.
-fn facets(jobs: &[JobRecord], asker: &dyn Fn(&str) -> String) -> Rc<Vec<Facet>> {
+/// Which jobs query `q` lists as for archiving: those not archived, unless its Status
+/// names Archived (alone: only the archived; with others: those too).
+fn archived_listed(q: &Query) -> JobsListed {
+    let statuses = q.values("status");
+    if !statuses.iter().any(|n| n.is("archived")) {
+        JobsListed::NotArchived
+    } else if statuses.iter().all(|n| n.is("archived")) {
+        JobsListed::Archived
+    } else {
+        JobsListed::Both
+    }
+}
+
+/// Whether `job` is among those `listed`.
+fn among(listed: JobsListed, job: &JobRecord) -> bool {
+    match listed {
+        JobsListed::NotArchived => job.archived_at.is_none(),
+        JobsListed::Archived => job.archived_at.is_some(),
+        JobsListed::Both => true,
+    }
+}
+
+/// The search's filters, with how many of `jobs` each value has: of those `listed` (the
+/// archived counted apart, on their own value).
+fn facets(jobs: &[JobRecord], listed: JobsListed, asker: &dyn Fn(&str) -> String) -> Rc<Vec<Facet>> {
     // (The kit's facets take words as they are shown: each translated here. A slot's and a
     // lock's are named in the plural, as their tables' columns: "Lock" alone is the verb in
     // every catalog.)
     let tr = olo_kit::words::tr;
+    let archived = jobs.iter().filter(|j| j.archived_at.is_some()).count();
+    let jobs: Vec<&JobRecord> = jobs.iter().filter(|j| among(listed, j)).collect();
     let mut status = Facet::new("status", tr("Status")).any(tr("Any Status")).multiple();
     for s in [JobStatus::Running, JobStatus::Queued, JobStatus::Failed, JobStatus::Succeeded, JobStatus::Cancelled] {
         let said = status_said(s).1;
-        status = status.value(said.to_lowercase(), tr(said), Some(jobs.iter().filter(|j| j.status == s).count()));
+        status = status.value(said.to_lowercase(), tr(said), Some(jobs.iter().filter(|j| j.status == s && j.archived_at.is_none()).count()));
         // (Those running that may be waiting for an answer, after Running: running too.)
         if s == JobStatus::Running {
             status = status.value("asking".to_owned(), tr("Asking"), Some(jobs.iter().filter(|j| job_said(j).1 == "Asking").count()));
         }
     }
+    // (Last, apart from how a job ended: chosen, the list is the archived; with another
+    // status, those too.)
+    status = status.value("archived".to_owned(), tr("Archived"), Some(archived));
     let count = |key: &dyn Fn(&JobRecord) -> Option<String>| {
         let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
-        for j in jobs {
+        for j in &jobs {
             if let Some(k) = key(j) {
                 *seen.entry(k).or_default() += 1;
             }
@@ -589,6 +671,7 @@ fn facets(jobs: &[JobRecord], asker: &dyn Fn(&str) -> String) -> Rc<Vec<Facet>> 
 fn matches(q: &Query, job: &JobRecord) -> bool {
     q.matches(|key, n| match key {
         None => n.in_text(&job.name) || job.command.iter().any(|w| n.in_text(w)) || job.requested_by.as_deref().is_some_and(|by| n.in_text(by)),
+        Some("status") if n.is("archived") => job.archived_at.is_some(),
         Some("status") => n.is(status_said(job.status).1) || n.is(job_said(job).1),
         Some("by") => job.requested_by.as_deref().is_some_and(|by| n.is(by)),
         Some("slot") => job.slot_name.as_deref().is_some_and(|s| n.is(s)),
@@ -597,11 +680,51 @@ fn matches(q: &Query, job: &JobRecord) -> bool {
     })
 }
 
-/// The jobs `query` leaves, in the list's order: by the column `sort` names, the newest
-/// first among those alike; or, with none, what runs or waits first, then the newest.
+/// A column of the jobs' list other than the job's name (`title`), as wide as its words
+/// need in the person's language: Status its widest word after its mark, as `paint_marked`
+/// sets it (German's "Fehlgeschlagen" read "Fehlgeschla…"); Started its widest age ("59 min
+/// ago", "23 h ago"); each no narrower than its title ("Asked By", 92 points, read
+/// "Angefordert…" in German).
+fn set_column(title: &'static str) -> Column {
+    let width = |said: String| f32::from(style::text_width(said, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL)));
+    let fixed = match title {
+        "Asked By" => 92.0,
+        "Started" => {
+            let widest = [olo_kit::tr!("{} min ago", 59), olo_kit::tr!("{} h ago", 23), olo_kit::tr!("{} d ago", 30), olo_kit::words::tr("just now").to_owned()].into_iter().map(width).fold(0.0, f32::max);
+            (2.0 * m::CELL_INSET + widest + 2.0).ceil().max(72.0)
+        }
+        "Took" => 64.0,
+        "Status" => {
+            let widest = [JobStatus::Running, JobStatus::Queued, JobStatus::Succeeded, JobStatus::Failed, JobStatus::Cancelled]
+                .into_iter()
+                .map(|s| status_said(s).1)
+                .chain(["Asking"])
+                .map(|said| width(olo_kit::words::tr(said).to_owned()))
+                .fold(0.0, f32::max);
+            100.0_f32.max((m::CELL_INSET + 12.0 + widest + 4.0).ceil() + 1.0)
+        }
+        _ => 0.0,
+    };
+    let column = Column::new(title, fixed).fits_title();
+    if title == "Took" { column.right() } else { column }
+}
+
+/// The list's first width in a page `avail_w` wide: a third of it, or wider to show a job's
+/// name, when it started and how it went (at a third, 260 points, when gave way, and the
+/// list a person opened said no time); never so wide the job's pane is less than its least.
+fn list_first_width(avail_w: f32) -> f32 {
+    let wanted = JOB_NAME_LEAST + set_column("Started").width + set_column("Status").width + 4.0 + olo_kit::widgets::SCROLL_BAR;
+    (avail_w / 3.0).max(wanted).min(avail_w - JOB_MIN - GUTTER).max(LIST_MIN).floor()
+}
+
+/// The jobs `query` leaves, in the list's order: what runs, waits or asks above what has
+/// ended, whatever the sort; within each, by the column `sort` names, the newest first
+/// among those alike, or, with none, the newest first. The archived are left out unless
+/// the query's Status names Archived.
 pub(crate) fn job_order(jobs: &[JobRecord], query: &str, sort: Option<(&str, bool)>, now: i64) -> Vec<usize> {
     let q = Query::parse(query, KEYS);
-    let mut rows: Vec<usize> = (0..jobs.len()).filter(|i| q.is_empty() || matches(&q, &jobs[*i])).collect();
+    let listed = archived_listed(&q);
+    let mut rows: Vec<usize> = (0..jobs.len()).filter(|i| among(listed, &jobs[*i]) && (q.is_empty() || matches(&q, &jobs[*i]))).collect();
     let newest = |a: &JobRecord, b: &JobRecord| b.created_at.cmp(&a.created_at).then_with(|| b.job_id.cmp(&a.job_id));
     let took = |j: &JobRecord| j.started_at.map_or(-1, |s| j.finished_at.unwrap_or(now) - s);
     let rank = |j: &JobRecord| match j.status {
@@ -616,16 +739,26 @@ pub(crate) fn job_order(jobs: &[JobRecord], query: &str, sort: Option<(&str, boo
         let by = match sort {
             Some(("Job", up)) => Some((olo_kit::files::natural_cmp(&a.name, &b.name), up)),
             Some(("Asked By", up)) => Some((a.requested_by.cmp(&b.requested_by), up)),
+            // (Not started yet, as if it started at the end of time: last going down.)
+            Some(("Started", up)) => Some((a.started_at.unwrap_or(i64::MAX).cmp(&b.started_at.unwrap_or(i64::MAX)), up)),
             Some(("Took", up)) => Some((took(a).cmp(&took(b)), up)),
             Some(("Status", up)) => Some((rank(a).cmp(&rank(b)), up)),
             _ => None,
         };
-        match by {
+        let within = match by {
             Some((o, up)) => (if up { o } else { o.reverse() }).then_with(|| newest(a, b)),
-            None => active(b).cmp(&active(a)).then_with(|| newest(a, b)),
-        }
+            None => newest(a, b),
+        };
+        active(b).cmp(&active(a)).then(within)
     });
     rows
+}
+
+/// How many of `jobs` the list is of, as `query` has them archived or not: what its count
+/// is said of ("3 of 12").
+fn listed_count(jobs: &[JobRecord], query: &str) -> usize {
+    let listed = archived_listed(&Query::parse(query, KEYS));
+    jobs.iter().filter(|j| among(listed, j)).count()
 }
 
 /// A job's output, which never saw a terminal, made what a terminal shows of a program's
@@ -985,17 +1118,53 @@ impl ArmadaApp {
         if pane.chosen.as_deref().is_some_and(|id| !self.jobs.iter().any(|j| j.job_id == id) && !held(id)) && !self.jobs.is_empty() {
             pane.chosen = None;
         }
-        let row = pane.chosen.as_deref().and_then(|id| pane.rows.iter().position(|i| self.jobs[*i].job_id == id));
+        // (Several selected: those listed still, the one chosen alone kept as it was, listed
+        // or not: a job looked up, or one the search leaves out, stays shown.)
+        let row_of = |id: &str| pane.rows.iter().position(|i| self.jobs[*i].job_id == id);
+        match &pane.chosen {
+            Some(id) => pane.picked = vec![id.clone()],
+            None => pane.picked.retain(|id| row_of(id).is_some()),
+        }
+        if pane.picked.len() == 1 && pane.chosen.is_none() {
+            pane.chosen = pane.picked.first().cloned();
+        }
+        let rows: std::collections::BTreeSet<usize> = pane.picked.iter().filter_map(|id| row_of(id)).collect();
+        let (anchor, cursor) = (pane.anchor.as_deref().and_then(row_of), pane.cursor.as_deref().and_then(row_of));
         let mut state = pane.list.state_mut();
-        if state.single() != row || state.selected.len() > 1 {
-            match row {
-                Some(row) => state.select(row),
-                None => {
-                    state.selected.clear();
-                    state.anchor = None;
-                    state.cursor = None;
-                }
-            }
+        if state.selected != rows {
+            state.selected = rows;
+        }
+        let first = state.selected.first().copied();
+        let (anchor, cursor) = (anchor.or(first), cursor.filter(|c| state.selected.contains(c)).or(first));
+        if (state.anchor, state.cursor) != (anchor, cursor) {
+            (state.anchor, state.cursor) = (anchor, cursor);
+        }
+    }
+
+    /// The jobs selected, as they are: the one chosen (listed or looked up), or each of
+    /// several in the list's order.
+    fn picked_jobs(&self) -> Vec<&JobRecord> {
+        if let Some(job) = self.chosen_job() {
+            return vec![job];
+        }
+        self.jobs_pane.picked.iter().filter_map(|id| self.jobs.iter().find(|j| j.job_id == *id)).collect()
+    }
+
+    /// The list's selection, as the person left it, taken as the jobs selected: one alone
+    /// chosen and shown beside the list; several, said there.
+    fn take_selection(&mut self) {
+        let pane = &mut self.jobs_pane;
+        let state = pane.list.state();
+        let id_of = |row: usize| pane.rows.get(row).map(|i| self.jobs[*i].job_id.clone());
+        let picked: Vec<String> = state.selected.iter().filter_map(|r| id_of(*r)).collect();
+        let (anchor, cursor) = (state.anchor.and_then(id_of), state.cursor.and_then(id_of));
+        drop(state);
+        pane.chosen = if picked.len() == 1 { picked.first().cloned() } else { None };
+        (pane.picked, pane.anchor, pane.cursor) = (picked, anchor, cursor);
+        if !pane.picked.is_empty() {
+            pane.hold = None;
+            pane.slots.state_mut().selected.clear();
+            pane.locks.state_mut().selected.clear();
         }
     }
 
@@ -1119,8 +1288,9 @@ impl ArmadaApp {
     pub(crate) fn jobs_message(&mut self, msg: JobsMsg, cx: &mut Cx<Self>) {
         match msg {
             JobsMsg::Selected => {
-                let row = self.jobs_pane.list.state().single();
-                self.jobs_pane.chosen = row.and_then(|r| self.jobs_pane.rows.get(r)).map(|i| self.jobs[*i].job_id.clone());
+                self.take_selection();
+                // (One alone is shown where one at a time is; several are said in its place
+                // once the person has chosen them, by ⌘ or ⇧, in the list.)
                 if self.jobs_pane.chosen.is_some()
                     && let Some(side) = &self.jobs_pane.side
                 {
@@ -1129,11 +1299,25 @@ impl ArmadaApp {
                 self.want_output(cx);
                 cx.invalidate();
             }
-            JobsMsg::Context(row, at) => {
-                let Some(job) = self.jobs_pane.rows.get(row).map(|i| self.jobs[*i].clone()) else { return };
-                self.jobs_pane.chosen = Some(job.job_id.clone());
+            JobsMsg::SelectAll => {
+                let rows = self.jobs_pane.rows.len();
+                self.jobs_pane.list.state_mut().select_all(rows);
+                self.take_selection();
                 self.want_output(cx);
-                let menu = self.job_menu(&job, Menu::new("Job").item("Cancel Job…", "job.cancel").enabled(active(&job)).item("Run Again", "job.rerun").enabled(self.rerun_refused(&job).is_none()).separator());
+                cx.invalidate();
+            }
+            JobsMsg::Context(row, at) => {
+                if row >= self.jobs_pane.rows.len() {
+                    return;
+                }
+                // (On a row of the selection, its menu is the selection's; on another, that
+                // row alone is selected first, as Tracker and Mail have it.)
+                if !self.jobs_pane.list.state().selected.contains(&row) {
+                    self.jobs_pane.list.state_mut().select(row);
+                    self.take_selection();
+                }
+                self.want_output(cx);
+                let menu = self.job_menu(Menu::new("Job"), true, true);
                 let view = cx.view_ref();
                 olo_kit::menu::context_menu(cx, menu, at, move |command, wcx| {
                     if let Some(msg) = job_command(command) {
@@ -1157,6 +1341,13 @@ impl ArmadaApp {
                 self.jobs_pane.sort = sort.and_then(|(col, up)| self.jobs_pane.columns.get(col).map(|t| ((*t).to_owned(), up)));
                 cx.invalidate();
             }
+            // (The holders' rows are sorted as they are drawn; a row selected there stood for
+            // one that has moved.)
+            JobsMsg::HoldsSorted => {
+                self.jobs_pane.holders.state_mut().selected.clear();
+                self.jobs_pane.waiters.state_mut().selected.clear();
+                cx.invalidate();
+            }
             JobsMsg::PaneMoved => cx.invalidate(),
             JobsMsg::ShowList => {
                 if let Some(side) = &self.jobs_pane.side {
@@ -1169,12 +1360,23 @@ impl ArmadaApp {
                 cx.invalidate();
             }
             JobsMsg::Cancel => {
-                let Some(job) = self.chosen_job().filter(|j| active(j)) else { return };
-                self.pending_confirm = Some(ConfirmAction::CancelJob { job_id: job.job_id.clone(), name: job.name.clone() });
+                let jobs: Vec<(String, String)> = self.picked_jobs().into_iter().filter(|j| active(j)).map(|j| (j.job_id.clone(), j.name.clone())).collect();
+                if jobs.is_empty() {
+                    return;
+                }
+                self.pending_confirm = Some(ConfirmAction::CancelJobs { jobs });
                 cx.invalidate();
             }
             JobsMsg::Rerun => {
-                let Some(job) = self.chosen_job().filter(|j| self.rerun_refused(j).is_none()).cloned() else { return };
+                let jobs: Vec<JobRecord> = self.picked_jobs().into_iter().filter(|j| self.rerun_refused(j).is_none()).cloned().collect();
+                // (Several: each run again, the list told when all were; one, chosen as it
+                // runs again.)
+                if jobs.len() > 1 {
+                    let said = olo_kit::words::count(jobs.len() as u64, "Ran 1 job again.", "Ran {n} jobs again.");
+                    self.run_daemon_actions(jobs.into_iter().map(|j| Request::JobRerun { job_id: j.job_id }).collect(), said, cx);
+                    return;
+                }
+                let Some(job) = jobs.into_iter().next() else { return };
                 let Some(conn) = self.conn.clone() else { return };
                 cx.work(
                     move || match conn.call_reply(Request::JobRerun { job_id: job.job_id }) {
@@ -1232,10 +1434,73 @@ impl ArmadaApp {
                 self.say(why, true, cx);
                 cx.invalidate();
             }
+            // (Several: a line each, as a shell would take them.)
             JobsMsg::CopyCommand => {
-                if let Some(job) = self.chosen_job().filter(|j| !j.command.is_empty()) {
-                    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(shell_words(&job.command)));
+                let lines: Vec<String> = self.picked_jobs().into_iter().filter(|j| !j.command.is_empty()).map(|j| shell_words(&j.command)).collect();
+                if !lines.is_empty() {
+                    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(lines.join("\n")));
                 }
+            }
+            // (Those of the selection that can be: ended, and not already as asked. Nothing
+            // asked of a host older than archiving: said so.)
+            JobsMsg::Archive(archived) => {
+                let ids: Vec<String> = self.picked_jobs().into_iter().filter(|j| !active(j) && j.archived_at.is_some() != archived).map(|j| j.job_id.clone()).collect();
+                if ids.is_empty() {
+                    return;
+                }
+                if let Some(why) = self.archive_refused() {
+                    self.say(why, true, cx);
+                    cx.invalidate();
+                    return;
+                }
+                let n = ids.len() as u64;
+                let said = if archived {
+                    olo_kit::words::count(n, "1 job archived: Archived in the Status filter lists it.", "{n} jobs archived: Archived in the Status filter lists them.")
+                } else {
+                    olo_kit::words::count(n, "1 job put back in the list.", "{n} jobs put back in the list.")
+                };
+                self.run_daemon_action(Request::JobArchive { job_ids: ids, archived }, said, cx);
+            }
+            // (How many, the host's answer says: it archives every ended job, the listing
+            // only its newest.)
+            JobsMsg::ArchiveEnded => {
+                let Some(tree_id) = self.active_tree.clone() else { return };
+                if let Some(why) = self.archive_refused() {
+                    self.say(why, true, cx);
+                    cx.invalidate();
+                    return;
+                }
+                let said = ActionSaid::Jobs { one: "1 job archived: Archived in the Status filter lists it.", many: "{n} jobs archived: Archived in the Status filter lists them." };
+                self.run_daemon_action(Request::JobArchiveEnded { tree_id }, said, cx);
+            }
+            JobsMsg::HoldChosen(lock) => {
+                let pane = &mut self.jobs_pane;
+                let row = if lock { pane.locks.state().single() } else { pane.slots.state().single() };
+                // (A row as the table shows it, sorted.)
+                let at = row.and_then(|r| if lock { pane.lock_order.get(r) } else { pane.slot_order.get(r) }.copied().or(Some(r)));
+                let name = at.and_then(|i| if lock { self.locks.get(i).map(|l| l.name.clone()) } else { self.slots.get(i).map(|s| s.name.clone()) });
+                let Some(name) = name else { return };
+                pane.hold = Some((if lock { HoldKind::Lock } else { HoldKind::Slot }, name));
+                // (One thing shown beside the list: the slot or lock, the jobs and the other
+                // table's row selected no more.)
+                if lock { pane.slots.state_mut().selected.clear() } else { pane.locks.state_mut().selected.clear() }
+                pane.list.state_mut().selected.clear();
+                (pane.chosen, pane.picked, pane.anchor, pane.cursor) = (None, Vec::new(), None, None);
+                if let Some(side) = &pane.side {
+                    side.show_rest();
+                }
+                self.want_output(cx);
+                cx.invalidate();
+            }
+            // (A job of the list chosen and scrolled to; one not listed asked of the host.)
+            JobsMsg::ShowHolder(job_id) => {
+                let pane = &mut self.jobs_pane;
+                pane.hold = None;
+                pane.slots.state_mut().selected.clear();
+                pane.locks.state_mut().selected.clear();
+                pane.show_job(job_id);
+                self.want_output(cx);
+                cx.invalidate();
             }
             JobsMsg::CopyLogPath => {
                 if let Some(path) = self.chosen_job().and_then(|j| j.output_path.clone()) {
@@ -1397,6 +1662,12 @@ impl ArmadaApp {
             JobsMsg::ResizeAnswered(..) => {}
             JobsMsg::ToggleLock => self.jobs_pane.output.update(cx, |t, cx| t.toggle_lock(cx)),
             JobsMsg::Term(TerminalEvent::LockChanged { .. }) => cx.invalidate(),
+            // (Read against the job's folder.)
+            JobsMsg::Term(TerminalEvent::LookPath(ask)) => {
+                let folder = self.chosen_job().map(|j| j.cwd.clone());
+                self.look_path(crate::file_manager_pane::PathsOf::Job, ask, folder, cx);
+            }
+            JobsMsg::Term(TerminalEvent::OpenPath(found)) => self.show_path(found, cx),
             JobsMsg::Term(_) => {}
         }
     }
@@ -1408,11 +1679,41 @@ impl ArmadaApp {
         let _ = self.pty_tx.send(write);
     }
 
-    /// The job's menu after `menu`'s first items: what is copied and saved of it.
-    fn job_menu(&self, job: &JobRecord, menu: Menu) -> Menu {
-        menu.item("Copy Command", "job.copy_command").enabled(!job.command.is_empty())
-            .item("Copy Log Path", "job.copy_log_path").enabled(job.output_path.is_some())
-            .item("Save Log As…", "job.save_log").enabled(job.output_path.is_some() && self.jobs_pane.saving.is_none())
+    /// Why the jobs can't be archived here, where they can't: the host's daemon is older.
+    fn archive_refused(&self) -> Option<String> {
+        (!self.status.as_ref().is_some_and(|s| s.job_archive)).then(|| olo_kit::words::tr("This host’s daemon is older than archiving jobs: update Olo there.").to_owned())
+    }
+
+    /// The menu of the jobs selected, after `menu`'s first items: what is done to each of
+    /// them that can be (Cancel… where `cancel`, Run Again where `rerun`: the job's head has
+    /// them as buttons), archived, then what is copied of them and saved of one alone.
+    /// Unarchive where each is archived.
+    fn job_menu(&self, mut menu: Menu, cancel: bool, rerun: bool) -> Menu {
+        let jobs = self.picked_jobs();
+        let one = if let [job] = jobs.as_slice() { Some(*job) } else { None };
+        if cancel {
+            menu = menu.item(if jobs.len() > 1 { "Cancel Jobs…" } else { "Cancel Job…" }, "job.cancel").enabled(jobs.iter().any(|j| active(j)) && self.pending_confirm.is_none());
+        }
+        if rerun {
+            menu = menu.item("Run Again", "job.rerun").enabled(self.conn.is_some() && jobs.iter().any(|j| self.rerun_refused(j).is_none()));
+        }
+        if cancel || rerun {
+            menu = menu.separator();
+        }
+        let archived = !jobs.is_empty() && jobs.iter().all(|j| j.archived_at.is_some());
+        let (archive, command) = if archived { ("Unarchive", "job.unarchive") } else { ("Archive", "job.archive") };
+        let connected = self.conn.is_some();
+        menu.item(archive, command)
+            .enabled(connected && jobs.iter().any(|j| !active(j) && j.archived_at.is_some() == archived))
+            .item("Archive All Ended", "job.archive_ended")
+            .enabled(connected && self.jobs.iter().any(|j| !active(j) && j.archived_at.is_none()))
+            .separator()
+            .item("Copy Command", "job.copy_command")
+            .enabled(jobs.iter().any(|j| !j.command.is_empty()))
+            .item("Copy Log Path", "job.copy_log_path")
+            .enabled(one.is_some_and(|j| j.output_path.is_some()))
+            .item("Save Log As…", "job.save_log")
+            .enabled(one.is_some_and(|j| j.output_path.is_some()) && self.jobs_pane.saving.is_none())
     }
 
     /// The Jobs view, `avail_w` by `avail_h`.
@@ -1421,7 +1722,15 @@ impl ArmadaApp {
         // insets take some. Told that, the list's columns and the tables under it were laid
         // out 16 points wider than shown, each with a scroll bar across, in a quarter.)
         let avail_w = avail_w - self.page_insets();
-        let side = self.jobs_pane.side.get_or_insert_with(|| SidePane::new((avail_w / 3.0).floor().max(LIST_MIN), LIST_MIN).restored(self.jobs_pane.kept_width, false)).clone();
+        let side = self.jobs_pane.side.get_or_insert_with(|| SidePane::new(list_first_width(avail_w), LIST_MIN).restored(self.jobs_pane.kept_width, false)).clone();
+        // (First made in a window too narrow for the list and a job, the list was 260 points
+        // wide, and kept so when the window grew: in Russian, a list of names and how each went
+        // and no time. Fitted the first time both show; the person's width kept after.)
+        if !self.jobs_pane.width_fitted && avail_w - JOB_MIN - GUTTER >= LIST_MIN {
+            self.jobs_pane.width_fitted = true;
+            let collapsed = side.collapsed();
+            side.clone().restored(Some(list_first_width(avail_w)), collapsed);
+        }
         self.sync_jobs();
         if let Some(id) = self.jobs_pane.look_up.take() {
             self.look_up_job(id, cx);
@@ -1432,8 +1741,9 @@ impl ArmadaApp {
             self.jobs_pane.list.reveal(cx, row);
         }
         self.want_output(cx);
-        // (No jobs: one empty state, the host's slots and locks under it where it has any.)
-        if self.jobs.is_empty() {
+        // (No jobs: one empty state, the host's slots and locks under it where it has any;
+        // one of them chosen, shown beside the list as when there are jobs.)
+        if self.jobs.is_empty() && self.jobs_pane.hold.is_none() {
             let holds = (!self.slots.is_empty() || !self.locks.is_empty()) && avail_h >= 420.0;
             let well_h = if holds { avail_h - 160.0 } else { avail_h };
             let well = armada_empty_well_for("process", olo_kit::words::tr("No Jobs Yet"), olo_kit::words::tr("A job is a command the host runs for an agent or for you, which outlives a turn. Agents start them with oa job run."), well_h);
@@ -1475,11 +1785,26 @@ impl ArmadaApp {
     /// The list, `w` wide: its heading, the search and its filters, the jobs, and the
     /// host's slots and locks folded under them.
     fn build_job_list(&mut self, cx: &mut Cx<Self>, w: f32, avail_h: f32) -> Element {
-        let total = self.jobs.len();
+        // (Counted of what is listed: the archived apart, unless the search names them.)
+        let total = listed_count(&self.jobs, &self.jobs_pane.query);
         let shown = self.jobs_pane.rows.len();
-        let count = if shown == total { olo_kit::words::count(total as u64, "1 job", "{n} jobs") } else { olo_kit::tr!("{} of {}", shown, total) };
+        let listed = archived_listed(&Query::parse(&self.jobs_pane.query, KEYS));
+        // (Where the host gave as many jobs of a kind as it lists (the newest, with every one
+        // not ended), older ones may be there and not listed: "the newest 200 jobs", as "200
+        // jobs" read as all of them.)
+        let of_kind = |archived: bool| self.jobs.iter().filter(|j| j.archived_at.is_some() == archived).count() >= olo_armada_proto::JOBS_LISTED;
+        let capped = match listed {
+            JobsListed::NotArchived => of_kind(false),
+            JobsListed::Archived => of_kind(true),
+            JobsListed::Both => of_kind(false) || of_kind(true),
+        };
+        let count = match olo_kit::words::count(total as u64, "1 job", "{n} jobs") {
+            _ if shown != total => olo_kit::tr!("{} of {}", shown, total),
+            all if capped => olo_kit::tr!("the newest {}", all),
+            all => all,
+        };
         let asker = |by: &str| self.asker_said(by);
-        let facets = facets(&self.jobs, &asker);
+        let facets = facets(&self.jobs, listed, &asker);
         self.jobs_pane.search.update(cx, |s, cx| s.set_facets(facets.clone(), cx));
         let filters = FilterBar::new("jobs-filters", self.jobs_pane.query.clone(), facets).no_clear().max_width(w).on_change(cx.msg_with(|text: &String| Msg::Jobs(JobsMsg::Filtered(text.clone()))));
         // (Short of room, the filter bar and the slots give way: the search offers the same
@@ -1489,46 +1814,54 @@ impl ArmadaApp {
         let table_w = w - 4.0 - olo_kit::widgets::SCROLL_BAR;
         // (The Status column as wide as its widest word in the person's language, after its
         // mark, as `paint_marked` sets it: German's "Fehlgeschlagen" read "Fehlgeschla…".)
-        let widest_status = [JobStatus::Running, JobStatus::Queued, JobStatus::Succeeded, JobStatus::Failed, JobStatus::Cancelled]
-            .into_iter()
-            .map(|s| status_said(s).1)
-            .chain(["Asking"])
-            .map(|said| f32::from(style::text_width(olo_kit::words::tr(said).to_owned(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))))
-            .fold(0.0, f32::max);
-        let fixed = |t: &str| match t {
-            "Asked By" => 92.0,
-            "Took" => 64.0,
-            "Status" => 100.0_f32.max((m::CELL_INSET + 12.0 + widest_status + 4.0).ceil() + 1.0),
-            _ => 0.0,
-        };
-        // (Each set column no narrower than its title in the person's language ("Asked By",
-        // 92 points, read "Angefordert…" in German), the job's name in what they leave.)
-        let set = |t: &'static str| {
-            let column = Column::new(t, fixed(t)).fits_title();
-            if t == "Took" { column.right() } else { column }
-        };
+        let set = set_column;
         let set_w = |titles: &[&'static str]| titles.iter().filter(|t| **t != "Job").map(|t| set(t).width).sum::<f32>();
-        // (Asked By, then Took, give way where the job's name would have less room than
-        // English leaves it at 380 and 260 points: so in a longer language a little sooner.)
-        let titles: Vec<&'static str> = if table_w - set_w(&["Asked By", "Took", "Status"]) >= 124.0 {
-            vec!["Job", "Asked By", "Took", "Status"]
-        } else if table_w - set_w(&["Took", "Status"]) >= 96.0 {
-            vec!["Job", "Took", "Status"]
+        // (Asked By, then Took, then when it started give way where the job's name would
+        // have less room than English leaves it: so in a longer language a little sooner.
+        // When it started is the last: a list of old jobs read as new with no time on any.)
+        let titles: Vec<&'static str> = if table_w - set_w(&["Asked By", "Started", "Took", "Status"]) >= 124.0 {
+            vec!["Job", "Asked By", "Started", "Took", "Status"]
+        } else if table_w - set_w(&["Started", "Took", "Status"]) >= 110.0 {
+            vec!["Job", "Started", "Took", "Status"]
+        } else if table_w - set_w(&["Started", "Status"]) >= 96.0 {
+            vec!["Job", "Started", "Status"]
         } else {
             vec!["Job", "Status"]
         };
         let rest = table_w - set_w(&titles);
         let cols: Vec<Column> = titles.iter().map(|t| if *t == "Job" { Column::new("Job", rest.max(80.0)) } else { set(t) }).collect();
         self.lay_columns(titles.clone());
-        let now = olo_armada_proto::now_ms();
         let list = ColumnListView::new(cx, "jobs-list", &self.jobs_pane.list, cols, shown, move |this: &Self, cell: &mut Cell, g: &mut Painter| {
             let Some(job) = this.jobs_pane.rows.get(cell.row).and_then(|i| this.jobs.get(*i)) else { return };
             let p = theme::palette();
             let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
+            // (Read as it is drawn, not as the list was made: a row drawn again by the clock
+            // below says the time it is drawn at.)
+            let now = olo_armada_proto::now_ms();
             match titles.get(cell.column).copied() {
                 Some("Job") => cell.text(g, job.name.clone()),
                 Some("Asked By") => cell.text_with(g, job.requested_by.as_deref().map(|by| this.asker_said(by)).unwrap_or_else(|| "—".into()), style::ui_font(FontWeight::NORMAL), quiet),
-                Some("Took") => cell.text_with(g, format_elapsed_ms(job.started_at, job.finished_at, now), style::ui_font(FontWeight::NORMAL), quiet),
+                // (How long ago, drawn again as its words change; the day and time in its tip.
+                // Not started yet: a dash.)
+                Some("Started") => match job.started_at {
+                    Some(at) => {
+                        let age = std::time::Duration::from_millis((now - at).max(0) as u64);
+                        let words = crate::board::said_of_age(age);
+                        g.paint_again_within(olo_kit::ago::until_change(age, &crate::board::said_of_age, &words).as_secs_f64());
+                        cell.text_with(g, words, style::ui_font(FontWeight::NORMAL), quiet);
+                        g.note_cut(exact_when(at).into(), cell.bounds);
+                    }
+                    None => cell.text_with(g, "—", style::ui_font(FontWeight::NORMAL), quiet),
+                },
+                // (Running, its time drawn again as it changes, a second at a time: before, it
+                // stood as the list was last drawn for another reason.)
+                Some("Took") => {
+                    if let (Some(at), None) = (job.started_at, job.finished_at) {
+                        let age = std::time::Duration::from_millis((now - at).max(0) as u64);
+                        g.paint_again_within(olo_kit::ago::until_change(age, &elapsed_said, &elapsed_said(age)).as_secs_f64());
+                    }
+                    cell.text_with(g, format_elapsed_ms(job.started_at, job.finished_at, now), style::ui_font(FontWeight::NORMAL), quiet)
+                }
                 _ => {
                     // (In the person's words, as the job's heading says it.)
                     let (mark, said) = job_said(job);
@@ -1547,7 +1880,14 @@ impl ArmadaApp {
             this.job_row_again(*row, cx);
             false
         }))
-        .empty_text("No jobs match.");
+        .empty_text(match listed {
+            _ if self.jobs.is_empty() => olo_kit::words::tr("No Jobs Yet").to_owned(),
+            JobsListed::Archived if self.jobs_pane.query.trim() == "status:archived" => olo_kit::words::tr("Nothing Archived").to_owned(),
+            // (A job older than those the host lists is in no search: said, as "No jobs
+            // match." read as none there.)
+            _ if capped => olo_kit::tr!("No jobs match among the newest {}.", olo_armada_proto::JOBS_LISTED),
+            _ => olo_kit::words::tr("No jobs match.").to_owned(),
+        });
         // (Not while Cancel Job asks: Return is its question's, Don’t Cancel's, found-3.)
         let list = if self.pending_confirm.is_none() {
             let again = cx.asks(|this: &mut Self, row: &usize, cx| this.job_row_again(*row, cx));
@@ -1609,6 +1949,7 @@ impl ArmadaApp {
             return section.into_element();
         }
         let table_w = w - 4.0 - olo_kit::widgets::SCROLL_BAR;
+        self.order_holds();
         if !self.slots.is_empty() {
             // (The figure's part as wide as the widest shown, 40 at least, and its column wider
             // to keep a meter beside it: "12 of 32" was cut at 40, and a slot may have 1000.)
@@ -1624,7 +1965,7 @@ impl ArmadaApp {
                 vec![Column::new("Slots", (table_w - in_use_w).max(56.0)), Column::new("In Use", in_use_w)]
             };
             let slots = ColumnListView::new(cx, "slots-list", &self.jobs_pane.slots, cols, self.slots.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
-                let Some(slot) = this.slots.get(cell.row) else { return };
+                let Some(slot) = this.jobs_pane.slot_order.get(cell.row).and_then(|i| this.slots.get(*i)) else { return };
                 let p = theme::palette();
                 let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
                 match cell.column {
@@ -1653,23 +1994,45 @@ impl ArmadaApp {
                         if slot.queued.is_empty() { quiet } else { cell.text_color },
                     ),
                 }
-            });
+            })
+            // (Chosen, who holds it and who waits is shown beside the list; pressed again, where
+            // one at a time is, shown again.)
+            .on_select(cx.msg(Msg::Jobs(JobsMsg::HoldChosen(false))))
+            .on_sort(cx.msg(Msg::Jobs(JobsMsg::HoldsSorted)))
+            .on_press(cx.asks(|this: &mut Self, (row, _): &(usize, Point<Pixels>), cx| {
+                if this.jobs_pane.slots.state().single() == Some(*row) {
+                    this.jobs_message(JobsMsg::HoldChosen(false), cx);
+                }
+                false
+            }));
             let rows = self.slots.len().min(4);
             section = section.child(div().h(px(olo_kit::widgets::list_height(rows, m::LIST_ROW, true))).w_full().flex_shrink_0().child(slots));
         }
         if !self.locks.is_empty() {
-            let cols = if table_w >= 300.0 {
-                vec![Column::new("Locks", (table_w - 80.0 - 120.0).max(60.0)), Column::new("Held By", 120.0), Column::new("Waiting", 80.0).right().fits_title()]
+            // (A lock's name as wide as the widest, within a third; who holds it in the rest:
+            // "dana’s command, not a job" was cut at 120 points beside a name of six letters.)
+            let font = style::ui_font(FontWeight::NORMAL);
+            let names_w = self.locks.iter().map(|l| f32::from(style::text_width(l.name.clone(), style::PLAIN_SIZE, font.clone())).ceil() + 2.0 * m::CELL_INSET + 2.0).fold(48.0, f32::max).min((table_w / 3.0).floor().max(48.0));
+            let named = Column::new("Locks", names_w).fits_title();
+            // (How many wait: a few digits, as wide as its title.)
+            let (names_w, waiting) = (named.width, Column::new("Waiting", 48.0).right().fits_title());
+            let cols = if table_w - names_w - waiting.width >= 120.0 {
+                let held_w = table_w - names_w - waiting.width;
+                vec![named, Column::new("Held By", held_w), waiting]
             } else {
-                vec![Column::new("Locks", (table_w - 120.0).max(56.0)), Column::new("Held By", 120.0)]
+                vec![named, Column::new("Held By", (table_w - names_w).max(80.0))]
             };
             let locks = ColumnListView::new(cx, "locks-list", &self.jobs_pane.locks, cols, self.locks.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
-                let Some(lock) = this.locks.get(cell.row) else { return };
+                let Some(lock) = this.jobs_pane.lock_order.get(cell.row).and_then(|i| this.locks.get(*i)) else { return };
                 let p = theme::palette();
                 let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
                 match cell.column {
                     0 => cell.text(g, lock.name.clone()),
-                    1 => cell.text_with(g, lock.held_by.as_deref().map_or_else(|| "—".into(), |h| this.holder_said(h)), style::ui_font(FontWeight::NORMAL), if lock.held_by.is_some() { cell.text_color } else { quiet }),
+                    // (Who, as the host says them: "Job lint", "builder-6’s command, not a job".)
+                    1 => {
+                        let said = lock.holders.first().map(|h| this.holder_line(h)).or_else(|| lock.held_by.as_deref().map(|h| this.holder_said(h)));
+                        cell.text_with(g, said.unwrap_or_else(|| "—".into()), style::ui_font(FontWeight::NORMAL), if lock.held_by.is_some() { cell.text_color } else { quiet })
+                    }
                     _ => cell.text_with(
                         g,
                         if lock.queued.is_empty() { "—".to_owned() } else { lock.queued.len().to_string() },
@@ -1677,7 +2040,15 @@ impl ArmadaApp {
                         if lock.queued.is_empty() { quiet } else { cell.text_color },
                     ),
                 }
-            });
+            })
+            .on_select(cx.msg(Msg::Jobs(JobsMsg::HoldChosen(true))))
+            .on_sort(cx.msg(Msg::Jobs(JobsMsg::HoldsSorted)))
+            .on_press(cx.asks(|this: &mut Self, (row, _): &(usize, Point<Pixels>), cx| {
+                if this.jobs_pane.locks.state().single() == Some(*row) {
+                    this.jobs_message(JobsMsg::HoldChosen(true), cx);
+                }
+                false
+            }));
             let rows = self.locks.len().min(3);
             section = section.child(div().h(px(olo_kit::widgets::list_height(rows, m::LIST_ROW, true))).w_full().flex_shrink_0().child(locks));
         }
@@ -1691,8 +2062,22 @@ impl ArmadaApp {
         if back {
             top = top.child(ArrowButton::back("Jobs").on_click(cx.msg(Msg::Jobs(JobsMsg::ShowList))));
         }
-        let Some(job) = self.chosen_job().cloned() else {
-            let well = armada_empty_well_for("process", olo_kit::words::tr("No Job Chosen"), olo_kit::words::tr("Choose a job in the list to see how it went and what it wrote."), avail_h);
+        if let Some((kind, name)) = self.jobs_pane.hold.clone() {
+            return self.build_hold(cx, top, kind, &name, w, avail_h);
+        }
+        let several = self.jobs_pane.picked.len() > 1 && self.chosen_job().is_none();
+        let Some(job) = self.chosen_job().cloned().filter(|_| !several) else {
+            let well = if several {
+                self.build_picked(cx, avail_h - if back { m::CONTROL_HEIGHT + m::STACK } else { 0.0 })
+            } else {
+                // (Saying what the list and the tables under it are, to someone new to them.)
+                armada_empty_well_for(
+                    "process",
+                    olo_kit::words::tr("No Job Chosen"),
+                    olo_kit::words::tr("A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it."),
+                    avail_h,
+                )
+            };
             return if back { div().flex().flex_col().gap(px(m::STACK)).size_full().child(top).child(div().flex_1().min_h_0().child(well)).into_element() } else { well };
         };
         let (mark, word) = job_said(&job);
@@ -1707,11 +2092,11 @@ impl ArmadaApp {
             rerun = rerun.tip(why);
         }
         let roomy = w >= 520.0;
-        let first = if roomy { Menu::new("More") } else { Menu::new("More").item("Run Again", "job.rerun").enabled(refused.is_none() && self.conn.is_some()).separator() };
+        let menu = self.job_menu(Menu::new("More"), false, !roomy);
         // (The lock of its terminal, where it is shown: the Output heading's button's.)
         let more_menu = match self.jobs_pane.output.read(cx).lock() {
-            terminal_view::Lock::Fork | terminal_view::Lock::Open | terminal_view::Lock::Ended { was_live: false, .. } => self.job_menu(&job, first),
-            _ => self.jobs_pane.output.read(cx).lock_menu_item(self.job_menu(&job, first).separator(), "job.toggle_lock"),
+            terminal_view::Lock::Fork | terminal_view::Lock::Open | terminal_view::Lock::Ended { was_live: false, .. } => menu,
+            _ => self.jobs_pane.output.read(cx).lock_menu_item(menu.separator(), "job.toggle_lock"),
         };
         let view = cx.view_ref();
         let more = Button::new("More").menu().on_click(move |_: &olo_kit::ClickEvent, wcx| {
@@ -1763,10 +2148,17 @@ impl ArmadaApp {
         if job.status == JobStatus::Queued {
             facts.push(("Waiting", self.waits_said(&job)));
         }
+        // (Both following the clock: said again as their words change, by themselves.
+        // Before, "Running for" and "started 3 min ago" stood as they were drawn until
+        // something else drew the pane.)
         let now = olo_armada_proto::now_ms();
+        let since = |at: i64| olo_kit::ago::ago_ms(at.max(0) as u64, crate::board::said_of_age);
         match (job.started_at, job.finished_at) {
-            (Some(s), Some(_)) => facts.push(("Took", olo_kit::tr!("{} (started {})", format_elapsed_ms(Some(s), job.finished_at, now), crate::board::said_when(s)))),
-            (Some(s), None) => facts.push(("Running for", olo_kit::tr!("{} (started {})", format_elapsed_ms(Some(s), None, now), crate::board::said_when(s)))),
+            (Some(s), Some(_)) => facts.push(("Took", olo_kit::tr!("{} (started {})", format_elapsed_ms(Some(s), job.finished_at, now), since(s)))),
+            (Some(s), None) => {
+                let running = olo_kit::ago::age(std::time::Duration::from_millis((now - s).max(0) as u64), elapsed_said);
+                facts.push(("Running for", olo_kit::tr!("{} (started {})", running, since(s))));
+            }
             _ => {}
         }
         // (Cancelled, by whom: the signal it was stopped by says less, and one cancelled as
@@ -1786,6 +2178,11 @@ impl ArmadaApp {
         };
         if let Some(ended) = ended.filter(|_| !active(&job)) {
             facts.push(("Ended", ended));
+        }
+        // (Out of the list, by whom and when: Unarchive in its menu puts it back.)
+        if let Some(at) = job.archived_at {
+            let by = job.archived_by.as_deref().map(|by| self.asker_said(by)).unwrap_or_else(|| "—".into());
+            facts.push(("Archived", olo_kit::tr!("by {}, {}", by, olo_kit::ago::ago_ms(at.max(0) as u64, crate::board::said_of_age))));
         }
         // (As many as fit between its buttons and an output four lines tall: a horizontal
         // third had a command of four lines run past the pane, and no output.)
@@ -1894,6 +2291,274 @@ impl ArmadaApp {
         col.into_element()
     }
 
+    /// Several jobs selected, said in a job's place, `avail_h` tall: how many, and what is
+    /// done to them, each to those of them it can be.
+    fn build_picked(&mut self, cx: &mut Cx<Self>, avail_h: f32) -> Element {
+        let jobs = self.picked_jobs();
+        let title = olo_kit::words::count(jobs.len() as u64, "1 Job Selected", "{n} Jobs Selected");
+        let detail = olo_kit::words::tr("Each command acts on every job selected that it can. Choose one alone to see its output.");
+        if avail_h < 200.0 {
+            return armada_empty_well_for("process", title, "", avail_h);
+        }
+        let archived = jobs.iter().all(|j| j.archived_at.is_some());
+        let (running, archivable) = (jobs.iter().any(|j| active(j)), jobs.iter().any(|j| !active(j) && j.archived_at.is_some() == archived));
+        let again = self.conn.is_some() && jobs.iter().any(|j| self.rerun_refused(j).is_none());
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(m::TIGHT))
+            .pt(px(m::STACK))
+            .child(Button::new("Cancel Jobs…").enabled(running && self.pending_confirm.is_none()).on_click(cx.msg(Msg::Jobs(JobsMsg::Cancel))))
+            .child(Button::new("Run Again").enabled(again).on_click(cx.msg(Msg::Jobs(JobsMsg::Rerun))))
+            .child(Button::new(if archived { "Unarchive" } else { "Archive" }).enabled(self.conn.is_some() && archivable).on_click(cx.msg(Msg::Jobs(JobsMsg::Archive(!archived)))));
+        armada_empty_well_with("process", title, detail, avail_h < 330.0, 300.0, vec![buttons.into_element()])
+    }
+
+    /// The slot or lock `name` (`kind`), in a job's place beside the list, under `top` (its
+    /// back arrow where one at a time is shown): how much of it is held; who holds it, a
+    /// row each (a job, which a click on it chooses in the list, or someone's own command,
+    /// said to be no job), what each runs where the host lets this person read it, and
+    /// since when; then who waits for it, in turn. A host older than saying more says who
+    /// holds it, as the daemon names them.
+    fn build_hold(&mut self, cx: &mut Cx<Self>, top: Element, kind: HoldKind, name: &str, w: f32, avail_h: f32) -> Element {
+        let hold = match kind {
+            HoldKind::Slot => self.slots.iter().find(|s| s.name == name).map(|s| (olo_kit::tr!("{} of {} in use", s.held_by.len(), s.capacity), s.holders.clone(), s.waiting.clone(), s.held_by.clone(), s.queued.clone())),
+            HoldKind::Lock => self.locks.iter().find(|l| l.name == name).map(|l| {
+                let said = if l.held_by.is_some() { olo_kit::words::tr("held") } else { olo_kit::words::tr("free") }.to_owned();
+                (said, l.holders.clone(), l.waiting.clone(), l.held_by.iter().cloned().collect(), l.queued.clone())
+            }),
+        };
+        // (Gone from the host meanwhile: nothing chosen.)
+        let Some((said, mut holders, mut waiting, held_by, queued)) = hold else {
+            self.jobs_pane.hold = None;
+            return armada_empty_well_for("process", olo_kit::words::tr("No Job Chosen"), olo_kit::words::tr("A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it."), avail_h);
+        };
+        // (An older daemon names them alone: each once, as the list of holders it gives.)
+        let older = holders.is_empty() && !held_by.is_empty();
+        let named = |names: &[String]| {
+            let mut out: Vec<Holder> = Vec::new();
+            for n in names {
+                match out.iter_mut().find(|h| h.holder == *n) {
+                    Some(h) => h.places += 1,
+                    None => {
+                        // (`TREE/HANDLE:PID` or `@NAME:PID`, someone's own command; else a job's id.)
+                        let who = n.rsplit_once(':').filter(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).map(|(owner, _)| owner.to_owned());
+                        let job_id = self.jobs.iter().find(|j| j.job_id == *n).map(|j| j.job_id.clone()).or_else(|| who.is_none().then(|| n.clone()));
+                        out.push(Holder { holder: n.clone(), job_id, who, places: 1, ..Default::default() });
+                    }
+                }
+            }
+            out
+        };
+        if older {
+            holders = named(&held_by);
+        }
+        if waiting.is_empty() && !queued.is_empty() {
+            waiting = named(&queued);
+        }
+        // (As their headers ask: who, what it runs, since when; as the host gives them, in
+        // the order they came, till one is pressed.)
+        for (rows, model) in [(&mut holders, &self.jobs_pane.holders), (&mut waiting, &self.jobs_pane.waiters)] {
+            let Some((column, up)) = model.state().sort else { continue };
+            let mut keyed: Vec<(String, String, i64, Holder)> = rows.drain(..).map(|h| (self.holder_line(&h), shell_words(&h.command), h.since.unwrap_or(i64::MAX), h)).collect();
+            keyed.sort_by(|a, b| {
+                let order = match column {
+                    0 => olo_kit::files::natural_cmp(&a.0, &b.0),
+                    1 => olo_kit::files::natural_cmp(&a.1, &b.1),
+                    _ => a.2.cmp(&b.2),
+                };
+                if up { order } else { order.reverse() }
+            });
+            rows.extend(keyed.into_iter().map(|k| k.3));
+        }
+        let kind_said = match kind {
+            HoldKind::Slot => olo_kit::tr!("Slot {}", name),
+            HoldKind::Lock => olo_kit::tr!("Lock {}", name),
+        };
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(m::TIGHT))
+            .flex_1()
+            .min_w_0()
+            .h(px(m::CONTROL_HEIGHT))
+            .child(div().min_w_0().child(StringView::new(kind_said).bold(true).height(m::LABEL_ROW)))
+            .child(div().flex_shrink_0().child(StringView::new(format!("· {said}")).dim(true).height(m::LABEL_ROW)));
+        let top = top.child(title);
+        // (Who as wide as the widest said, within half the pane: "dana’s command, not a job"
+        // whole beside a command cut, whose tip has it; since when as its widest words.)
+        let font = style::ui_font(FontWeight::NORMAL);
+        let width = |t: String| f32::from(style::text_width(t, style::PLAIN_SIZE, font.clone())).ceil() + 2.0 * m::CELL_INSET + 2.0;
+        let who_w = holders.iter().chain(waiting.iter()).map(|h| width(self.holder_line(h))).fold(96.0, f32::max).min((w / 2.0).floor().max(96.0));
+        let since_w = [olo_kit::tr!("{} min ago", 59), olo_kit::tr!("{} h ago", 23), olo_kit::tr!("{} d ago", 30), olo_kit::words::tr("just now").to_owned()].into_iter().map(width).fold(72.0, f32::max);
+        let table_w = w - 4.0 - olo_kit::widgets::SCROLL_BAR;
+        self.jobs_pane.hold_rows = holders;
+        self.jobs_pane.wait_rows = waiting;
+        let table = |this: &mut Self, cx: &mut Cx<Self>, waiters: bool| -> Element {
+            let (id, model, rows) = if waiters { ("hold-waiting", &this.jobs_pane.waiters, this.jobs_pane.wait_rows.len()) } else { ("hold-holders", &this.jobs_pane.holders, this.jobs_pane.hold_rows.len()) };
+            // (Who, then since when, as wide as their words; what each runs in the rest, cut,
+            // whole in its tip. Short of room, since when gives way.)
+            let since = Column::new("Since", since_w).fits_title();
+            let who = Column::new(if waiters { "Waiting" } else { "Held By" }, who_w).fits_title();
+            let cols = if table_w - who.width - since.width >= 120.0 {
+                let rest = table_w - who.width - since.width;
+                vec![who, Column::new("Command", rest), since]
+            } else {
+                let rest = (table_w - who.width).max(80.0);
+                vec![who, Column::new("Command", rest)]
+            };
+            ColumnListView::new(cx, id, model, cols, rows, move |this: &Self, cell: &mut Cell, g: &mut Painter| {
+                let rows = if waiters { &this.jobs_pane.wait_rows } else { &this.jobs_pane.hold_rows };
+                let Some(h) = rows.get(cell.row) else { return };
+                let p = theme::palette();
+                let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
+                let font = style::ui_font(FontWeight::NORMAL);
+                match cell.column {
+                    0 => cell.text(g, this.holder_line(h)),
+                    1 if h.command.is_empty() => cell.text_with(g, "—", font, quiet),
+                    1 => {
+                        let command = shell_words(&h.command);
+                        cell.text_with(g, command.clone(), font, quiet);
+                        // (Its folder under it, in its tip.)
+                        if let Some(cwd) = h.cwd.as_deref() {
+                            g.note_cut(format!("{command}\n{cwd}").into(), cell.bounds);
+                        }
+                    }
+                    _ => match h.since {
+                        Some(at) => {
+                            let now = olo_armada_proto::now_ms();
+                            let age = std::time::Duration::from_millis((now - at).max(0) as u64);
+                            let words = crate::board::said_of_age(age);
+                            g.paint_again_within(olo_kit::ago::until_change(age, &crate::board::said_of_age, &words).as_secs_f64());
+                            cell.text_with(g, words, font, quiet);
+                            g.note_cut(exact_when(at).into(), cell.bounds);
+                        }
+                        None => cell.text_with(g, "—", font, quiet),
+                    },
+                }
+            })
+            .on_press(cx.asks(move |this: &mut Self, (row, _): &(usize, Point<Pixels>), cx| this.holder_pressed(waiters, *row, cx)))
+            .on_open({
+                let opened = cx.asks(move |this: &mut Self, row: &usize, cx| this.holder_pressed(waiters, *row, cx));
+                move |row: &usize, wcx: &mut olo_kit::WindowCx| {
+                    opened(row, wcx);
+                }
+            })
+            .on_sort(cx.msg(Msg::Jobs(JobsMsg::HoldsSorted)))
+            .empty_text(if waiters { "Nobody waits." } else { "Nobody holds it." })
+            .into_element()
+        };
+        let row_h = m::LIST_ROW;
+        let mut col = div().flex().flex_col().gap(px(m::STACK)).size_full().min_w_0().child(top);
+        let holders_n = self.jobs_pane.hold_rows.len().max(1);
+        let waiting_n = self.jobs_pane.wait_rows.len();
+        let holders = table(self, cx, false);
+        col = col.child(div().w_full().flex_shrink_0().h(px(olo_kit::widgets::list_height(holders_n.min(8), row_h, true))).child(holders));
+        if waiting_n > 0 {
+            let waiters = table(self, cx, true);
+            col = col.child(div().w_full().flex_shrink_0().h(px(olo_kit::widgets::list_height(waiting_n.min(8), row_h, true))).child(waiters));
+        }
+        // (What an older daemon doesn't say, said: nothing in the tables stands for it.)
+        if older {
+            col = col.child(StringView::new(olo_kit::words::tr("This host’s daemon names who holds it, not what each runs or since when: update Olo there for more.")).small(true).dim(true).wrap(true));
+        }
+        col.into_element()
+    }
+
+    /// The slots' and the locks' rows in the order their headers ask (as the host lists them
+    /// till one is pressed: by name), and the one shown beside the list selected where it
+    /// now stands.
+    fn order_holds(&mut self) {
+        let by_name = |a: &str, b: &str| olo_kit::files::natural_cmp(a, b);
+        let mut slots: Vec<usize> = (0..self.slots.len()).collect();
+        if let Some((column, up)) = self.jobs_pane.slots.state().sort {
+            slots.sort_by(|a, b| {
+                let (a, b) = (&self.slots[*a], &self.slots[*b]);
+                let order = match column {
+                    // (How full: the share held, then how many.)
+                    1 => (a.held_by.len() as u64 * u64::from(b.capacity.max(1)))
+                        .cmp(&(b.held_by.len() as u64 * u64::from(a.capacity.max(1))))
+                        .then(a.held_by.len().cmp(&b.held_by.len())),
+                    2 => a.queued.len().cmp(&b.queued.len()),
+                    _ => std::cmp::Ordering::Equal,
+                }
+                .then_with(|| by_name(&a.name, &b.name));
+                if up { order } else { order.reverse() }
+            });
+        }
+        let mut locks: Vec<usize> = (0..self.locks.len()).collect();
+        if let Some((column, up)) = self.jobs_pane.locks.state().sort {
+            let held: Vec<String> = self.locks.iter().map(|l| l.holders.first().map(|h| self.holder_line(h)).or_else(|| l.held_by.as_deref().map(|h| self.holder_said(h))).unwrap_or_default()).collect();
+            locks.sort_by(|a, b| {
+                let order = match column {
+                    // (Those held first, by who.)
+                    1 => held[*a].is_empty().cmp(&held[*b].is_empty()).then_with(|| by_name(&held[*a], &held[*b])),
+                    2 => self.locks[*a].queued.len().cmp(&self.locks[*b].queued.len()),
+                    _ => std::cmp::Ordering::Equal,
+                }
+                .then_with(|| by_name(&self.locks[*a].name, &self.locks[*b].name));
+                if up { order } else { order.reverse() }
+            });
+        }
+        let slot_names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
+        let lock_names: Vec<&str> = self.locks.iter().map(|l| l.name.as_str()).collect();
+        let shown = |kind: HoldKind, order: &[usize], names: &[&str]| -> Option<usize> {
+            let (_, name) = self.jobs_pane.hold.as_ref().filter(|(k, _)| *k == kind)?;
+            order.iter().position(|i| names.get(*i).copied() == Some(name.as_str()))
+        };
+        let (slot_at, lock_at) = (shown(HoldKind::Slot, &slots, &slot_names), shown(HoldKind::Lock, &locks, &lock_names));
+        let pane = &mut self.jobs_pane;
+        for (model, at) in [(&pane.slots, slot_at), (&pane.locks, lock_at)] {
+            let Some(row) = at else { continue };
+            if model.state().single() == Some(row) {
+                continue;
+            }
+            let mut state = model.state_mut();
+            state.selected.clear();
+            state.selected.insert(row);
+        }
+        (pane.slot_order, pane.lock_order) = (slots, locks);
+    }
+
+    /// Who holds (or waits for) a slot or lock, in a line: a job by its name, someone's own
+    /// command said to be no job, and the places held where more than one.
+    fn holder_line(&self, h: &Holder) -> String {
+        let job = h.job_id.as_deref().and_then(|id| self.jobs.iter().find(|j| j.job_id == id));
+        let who = match (h.job_name.as_deref().or(job.map(|j| j.name.as_str())), h.job_id.as_deref(), h.who.as_deref()) {
+            (Some(name), _, _) => olo_kit::tr!("Job {}", name),
+            (None, Some(id), _) => olo_kit::tr!("Job {}", id),
+            (None, None, Some(who)) => olo_kit::tr!("{}’s command, not a job", self.holder_who(who)),
+            (None, None, None) => self.holder_said(&h.holder),
+        };
+        if h.places > 1 { format!("{who} × {}", h.places) } else { who }
+    }
+
+    /// A row of the slot's or lock's holders (or, `waiters`, those waiting) pressed or
+    /// opened: a job is chosen in the list (taken: true); someone's own command, only
+    /// selected.
+    fn holder_pressed(&mut self, waiters: bool, row: usize, cx: &mut Cx<Self>) -> bool {
+        let rows = if waiters { &self.jobs_pane.wait_rows } else { &self.jobs_pane.hold_rows };
+        let Some(job_id) = rows.get(row).and_then(|h| h.job_id.clone()) else { return false };
+        self.jobs_message(JobsMsg::ShowHolder(job_id), cx);
+        true
+    }
+
+    /// Who holds a slot or lock with a command of their own, as the view says them: an
+    /// agent of the project in front by its handle, of another with its project's id, a
+    /// person as People names them.
+    fn holder_who(&self, who: &str) -> String {
+        if let Some(handle) = who.strip_prefix('@') {
+            return self.people.named(handle, None).name.to_string();
+        }
+        match who.split_once('/') {
+            Some((tree, handle)) if self.active_tree.as_deref() == Some(tree) => handle.to_owned(),
+            _ => who.to_owned(),
+        }
+    }
+
     /// Row `row`, pressed or opened: where it is the job chosen already, shown where one
     /// at a time is (any other row is chosen, and shown, as selected).
     fn job_row_again(&mut self, row: usize, cx: &mut Cx<Self>) {
@@ -1918,7 +2583,8 @@ impl ArmadaApp {
             && let Some(lock) = self.locks.iter().find(|l| l.name == name)
             && let Some(holder) = lock.held_by.as_deref()
         {
-            return olo_kit::tr!("for lock {}, held by {}", name, self.holder_said(holder));
+            let who = lock.holders.first().map_or_else(|| self.holder_said(holder), |h| self.holder_line(h));
+            return olo_kit::tr!("for lock {}, held by {}", name, who);
         }
         olo_kit::words::tr("its turn").to_owned()
     }
@@ -1930,8 +2596,23 @@ impl ArmadaApp {
     }
 }
 
-/// The space between a job's facts.
-const FACT_GAP: f32 = 2.0;
+/// How long a job has run, `age`, as its Took says it ("4m 05s"): for `olo_kit::ago`,
+/// which says it again as it changes.
+fn elapsed_said(age: std::time::Duration) -> String {
+    format_elapsed_ms(Some(0), Some(age.as_millis() as i64), 0)
+}
+
+/// When `at_ms` was, to the minute, in the person's words ("today at 13:05"): a relative
+/// time's tip.
+fn exact_when(at_ms: i64) -> String {
+    let h24 = olo_kit::when::twenty_four_hour();
+    olo_kit::when::day_at(at_ms.div_euclid(1000), olo_kit::when::now(), h24)
+}
+
+/// The space between a job's facts: none, each under the last as a wrapped one's lines
+/// are, its label marking where it starts. (Two points set a long folder under a command
+/// wrapped to two lines closer than the lint lets words be, in German and Russian.)
+const FACT_GAP: f32 = 0.0;
 
 /// The room a job's output is kept, its heading with it, where its facts are fitted.
 const OUTPUT_LEAST: f32 = 4.0 * m::LIST_ROW;
@@ -1942,7 +2623,7 @@ const OUTPUT_LEAST: f32 = 4.0 * m::LIST_ROW;
 /// tip); shorter still, the least needed left out (its folder first, how it ended
 /// last), the rest in their order.
 fn fitting_facts(mut facts: Vec<(&'static str, String)>, w: f32, room: f32) -> (Vec<(&'static str, String)>, f32, bool) {
-    const LEAST_NEEDED_FIRST: [&str; 8] = ["Folder", "Command", "Uses", "Run again", "Took", "Running for", "Asked by", "Waiting"];
+    const LEAST_NEEDED_FIRST: [&str; 9] = ["Folder", "Archived", "Command", "Uses", "Run again", "Took", "Running for", "Asked by", "Waiting"];
     let labels_w = |facts: &[(&'static str, String)]| {
         facts.iter().map(|(l, _)| f32::from(style::text_width(olo_kit::words::tr(l).to_owned(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil()).fold(0.0, f32::max)
     };
@@ -1983,6 +2664,9 @@ fn job_command(command: &str) -> Option<JobsMsg> {
         "job.copy_log_path" => JobsMsg::CopyLogPath,
         "job.save_log" => JobsMsg::SaveLog,
         "job.toggle_lock" => JobsMsg::ToggleLock,
+        "job.archive" => JobsMsg::Archive(true),
+        "job.unarchive" => JobsMsg::Archive(false),
+        "job.archive_ended" => JobsMsg::ArchiveEnded,
         _ => return None,
     })
 }

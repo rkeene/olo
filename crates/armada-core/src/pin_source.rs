@@ -428,6 +428,8 @@ impl ArmadaEngine {
         let mut pushed = false;
         let mut failed_first: Option<(String, String, PinSource)> = None;
         let told;
+        // (What the pin waits on, newly, told as its owner's ask: said once it is saved.)
+        let mut asked: Option<(Actor, String, super::activity::PinAsk)> = None;
         {
             let _writing = self.pin_writes.lock().unwrap_or_else(|e| e.into_inner());
             let pin = self.db.get_pin(&key.0, &key.1).ok().flatten();
@@ -490,10 +492,12 @@ impl ArmadaEngine {
                     k.state.failed = None;
                     if changed {
                         if let Some(made) = made {
-                            (pin.view, pin.folds, pin.kind_version) = (made.view, made.folds, made.kind_version);
+                            (pin.view, pin.folds, pin.kind_version, pin.waits) = (made.view, made.folds, made.kind_version, made.waits);
                         }
                         pin.data = data;
                         pin.data_updated_at = now_ms();
+                        let set_at = pin.data_updated_at;
+                        super::pin_press::items_acted(&mut pin, set_at);
                         k.changed_ms = now;
                     }
                     pushed = changed || was_failing;
@@ -508,6 +512,7 @@ impl ArmadaEngine {
                 }
             }
             let saved = PinSourceState { last_run_at: k.state.last_run_at, failing_since: k.state.failing_since, failed: k.state.failed.clone(), ..Default::default() };
+            let owner = Actor { handle: Some(k.source.set_by.clone()), ..Actor::default() };
             drop(st);
             // (Its owner's word that it failed kept before the pin says so: whoever reads the
             // pin failing finds its owner told, and a daemon that ends between the two tells
@@ -525,7 +530,9 @@ impl ArmadaEngine {
             });
             if pushed {
                 pin.source_state = Some(saved);
+                let waits_told = self.pin_waits_told(&key.0, &mut pin, &owner);
                 if self.db.save_pin(&pin).is_ok() {
+                    asked = waits_told.map(|ask| (owner, pin.title.clone(), ask));
                     let pins = self.db.list_pins(&key.0).unwrap_or_default();
                     self.pins_pushed(&key.0, &pins);
                 }
@@ -538,6 +545,9 @@ impl ArmadaEngine {
                 k.ended += 1;
             }
             self.sources.poke(&mut st);
+        }
+        if let Some((by, title, ask)) = asked {
+            self.pin_asked(&key.0, &by, &key.1, &title, &ask);
         }
         if let Some((title, _, source)) = failed_first {
             let (tree, name) = key;

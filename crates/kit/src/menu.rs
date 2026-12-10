@@ -1020,6 +1020,30 @@ pub fn context_menu_then(
     open_first(cx, menu, context_place(position), Rc::new(on_choose), Some(Rc::new(on_close)))
 }
 
+/// The menu open over the window `cx` is now (a menu button's, a
+/// context menu, a pop-up field's), as it was given; None while none
+/// is (the menu bar's are its own). What a person sees over the window,
+/// for a test of a control that opens one to read.
+pub fn shown(cx: &mut WindowCx) -> Option<Menu> {
+    let handle = cx.window_state::<Popped>().menu.as_ref().map(|(handle, _)| *handle)?;
+    handle.update(cx, |popup, _| popup.menu.clone())
+}
+
+/// Chooses `command` in the menu open over the window `cx` is, as a
+/// click on its row does: the window is handed the command, and every
+/// menu closes. False where none is open, or it has no such item that
+/// can be chosen now.
+pub fn choose_shown(cx: &mut WindowCx, command: &str) -> bool {
+    let Some(handle) = cx.window_state::<Popped>().menu.as_ref().map(|(handle, _)| *handle) else { return false };
+    let chosen = handle.update(cx, |popup, _| popup.menu.items.iter().any(|item| matches!(item, MenuItem::Action(a) if a.enabled && a.command == command)).then(|| popup.on_choose.clone()));
+    let Some(Some(on_choose)) = chosen else { return false };
+    // (Handed here, in the window it opened over: `MenuPopup::take` reaches this window
+    // from the menu's own, which it can't from inside it.)
+    on_choose(command, cx);
+    handle.update(cx, |popup, cx| popup.close_all(cx));
+    true
+}
+
 /// Opens a menu over the window `cx` is (the window itself, or the menu
 /// it's a submenu of, `parent_menu`); commands go to `origin`.
 fn open(cx: &mut WindowCx, menu: Menu, place: Place, on_choose: OnChoose, parent_menu: Option<LocalWindow<MenuPopup>>, origin: WindowId, on_close: Option<OnClose>) -> Option<LocalWindow<MenuPopup>> {
@@ -1797,6 +1821,10 @@ struct Bar {
     /// last menus were kept, pinned and their keys taken: Astra's review,
     /// 2026-11-29).
     made: Rc<()>,
+    /// The chord the menus were said for as it came (`chord_coming`),
+    /// until it has gone where it goes: the frame's own lookup for it
+    /// needn't say them again.
+    said_for: Option<olo_interface::Keystroke>,
 }
 
 impl Bar {
@@ -1830,6 +1858,7 @@ impl Default for Bar {
             now: None,
             drawn: Vec::new(),
             made: Rc::default(),
+            said_for: None,
         }
     }
 }
@@ -2044,11 +2073,22 @@ impl MenuBar {
 /// demand ([`MenuBar::of`]): before a key is looked up in them, one
 /// opens, or they're told to the palette or an agent.
 fn menus_now(cx: &mut WindowCx) {
+    let in_use = cx.view_in_use();
     let bar = cx.window_state::<Bar>();
     // (A view that makes no bar any more: none, its keys not taken.)
     if !bar.menus.is_empty() && !bar.here() {
         bar.menus.clear();
         bar.now = None;
+    }
+    // (Never while one of the window's views is in use: they're as last
+    // said then. A view's menus may read the very view whose handler
+    // asks, taken out of the window while it runs, and reading it ended
+    // the window's thread: any chord pressed in Olo Agent Armada's
+    // terminal, whose Agent menu read the terminal's lock, 2026-12-10. A
+    // chord's are said as it comes, before anything has it:
+    // `chord_coming`.)
+    if in_use {
+        return;
     }
     if let (Some(now), raw) = (bar.now.clone(), bar.raw)
         && let Some(mut menus) = now(cx)
@@ -2134,7 +2174,10 @@ fn title_rects(titles: &[(SharedString, f32)], b: Bounds<Pixels>) -> (Vec<Bounds
 /// the command of the menus it offers without one ([`set_menus`]), which
 /// goes to its own view.
 pub(crate) fn bar_shortcut(cx: &mut WindowCx, k: &olo_interface::Keystroke) -> Option<(String, OnChoose)> {
-    menus_now(cx);
+    // (A chord's were said as it came: `chord_coming`.)
+    if cx.window_state::<Bar>().said_for.as_ref() != Some(k) {
+        menus_now(cx);
+    }
     let bar = cx.window_state::<Bar>();
     if let Some(command) = find_shortcut(&bar.menus, k) {
         return Some((command, bar.on_command.clone()));
@@ -2144,6 +2187,28 @@ pub(crate) fn bar_shortcut(cx: &mut WindowCx, k: &olo_interface::Keystroke) -> O
     }
     let command = find_shortcut(&cx.window_state::<Offered>().0, k)?;
     Some((command, Rc::new(on_command)))
+}
+
+/// A key coming to the window, heard by its frame before anything in it
+/// (`capture_key_down`): a chord (Ctrl, the command key, Alt or Super
+/// held), which may be an item's, has the bar's menus said now, while
+/// none of the window's views is in use, as a BeOS window called
+/// `MenusBeginning` before it looked a shortcut up. A view that looks a
+/// chord up itself ([`shortcut_command`]: a terminal, whose program has
+/// the chords the bar hasn't) finds them as things are, and its window's
+/// menus are never said from inside it.
+pub(crate) fn chord_coming(cx: &mut WindowCx, k: &olo_interface::Keystroke) {
+    let m = &k.modifiers;
+    if !(m.control || m.alt || m.platform) {
+        return;
+    }
+    menus_now(cx);
+    cx.window_state::<Bar>().said_for = Some(k.clone());
+    // (For this chord alone: forgotten once it has gone where it goes.)
+    let window = cx.window_id();
+    cx.looper().defer(move |looper| {
+        olo_interface::with_window_on(looper, window, |cx| cx.window_state::<Bar>().said_for = None);
+    });
 }
 
 /// Some window of this app has Quit in its menu bar: the app can be quit
@@ -2161,6 +2226,9 @@ pub fn app_quits() -> bool {
 
 /// The command of the window's menu bar that keystroke `k` chooses, if
 /// any (for a view that takes the keys for itself, to let one through).
+/// From a view's key handler, the menus are as they were said as the
+/// chord came (`chord_coming`), before the view had it: they're never
+/// said from inside a view, whose menus may read that very view.
 pub fn shortcut_command(cx: &mut WindowCx, k: &olo_interface::Keystroke) -> Option<String> {
     bar_shortcut(cx, k).map(|(command, _)| command)
 }

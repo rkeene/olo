@@ -269,12 +269,21 @@ pub(crate) struct WindowCore {
     /// The window has the keyboard.
     pub(crate) active: bool,
     pub(crate) closed: bool,
+    /// Counted among the program's windows (`app::window_opened`): its
+    /// going counts it out.
+    counted: bool,
+    /// Gone as a window goes ([`WindowCore::end`]): its drop has nothing
+    /// left to take down.
+    ended: bool,
     /// What's being handed round now may go on to the next that would
     /// take it, and what would happen by default may.
     pub(crate) propagate: bool,
     pub(crate) default_prevented: bool,
     /// The node whose handler is running now.
     pub(crate) current: Option<NodeId>,
+    /// How many of its views are in use now (taken out of their slots
+    /// while their handler or body runs): none can be read while it is.
+    pub(crate) views_out: u32,
     pub(crate) next_frame: Vec<NextFrame>,
     /// What's done once the window has next drawn what changed
     /// (`WindowCx::after_flush`).
@@ -586,6 +595,8 @@ pub(crate) fn open<V: View>(looper: &mut Looper, id: WindowId, params: WindowPar
     }
     // (Making its view is its first frame's work.)
     core.busy = building.elapsed();
+    core.counted = true;
+    crate::app::window_opened();
     if looper.state::<Windows>().is_none() {
         looper.set_state(Windows::default());
     }
@@ -595,7 +606,6 @@ pub(crate) fn open<V: View>(looper: &mut Looper, id: WindowId, params: WindowPar
         windows.hooked = true;
         looper.on_idle(flush_all);
     }
-    crate::app::window_opened();
     Ok(id)
 }
 
@@ -739,9 +749,12 @@ impl WindowCore {
             window_listeners: Vec::new(),
             active: false,
             closed: false,
+            counted: false,
+            ended: false,
             propagate: true,
             default_prevented: false,
             current: None,
+            views_out: 0,
             next_frame: Vec::new(),
             after_flush: Vec::new(),
             at_frame: Vec::new(),
@@ -1368,11 +1381,7 @@ impl WindowCore {
                 core.closed = true;
             }
         }
-        display().post(move |on| {
-            if let Some(stage) = on.stages.remove(&id) {
-                stage.close();
-            }
-        });
+        close_surface(id);
         // Its views' timers stop with it (on a looper it shares with
         // the window it belongs to, nothing else would stop them).
         for timer in self.views.values().flat_map(|slot| slot.timers.iter().copied().chain(slot.wakes.map(|(_, t)| t))).chain(self.ended_timers.drain(..)).collect::<Vec<_>>() {
@@ -1382,7 +1391,39 @@ impl WindowCore {
         self.views.clear();
         self.nodes.clear();
         crate::app::window_closed();
+        self.ended = true;
     }
+}
+
+/// A window gone some other way than its end ([`WindowCore::end`]): its
+/// looper's thread ended under it (unwound by a panic in a view's
+/// handler), or its looper quit with it open (every window's does as the
+/// program quits). Its surface goes and it is counted out, as at its end,
+/// so a window whose thread is gone never stays on the screen, dead to
+/// its close box and Deskbar's Close, and a program whose last window it
+/// was ends rather than running on with nothing that answers
+/// (olo-armada's window stayed so for 74 seconds, 2026-12-10). The
+/// person is told by the crash report the panic left: Olo Doctor's
+/// "… crashed", which opens Logs on it.
+impl Drop for WindowCore {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        close_surface(self.id);
+        if self.counted {
+            crate::app::window_closed();
+        }
+    }
+}
+
+/// The window's surface goes (sent to the display thread).
+fn close_surface(id: WindowId) {
+    display().post(move |on| {
+        if let Some(stage) = on.stages.remove(&id) {
+            stage.close();
+        }
+    });
 }
 
 impl<'a> WindowCx<'a> {
@@ -1718,6 +1759,7 @@ impl<'a> WindowCx<'a> {
                     continue;
                 }
                 let Some(mut boxed) = self.core.views[view].view.take() else { continue };
+                self.core.views_out += 1;
                 SIZE_READ.with(|r| r.set(false));
                 ACTIVE_READ.with(|r| r.set(false));
                 HOLDS_UNTIL.with(|h| h.set(None));
@@ -1727,6 +1769,7 @@ impl<'a> WindowCx<'a> {
                 // (Which view's, when one takes a while: `OLO_FRAME_PHASES`.)
                 let said = began.elapsed();
                 let slow = (crate::stats::frame_phases() && said >= Duration::from_millis(1)).then(|| boxed.type_name());
+                self.core.views_out -= 1;
                 if let Some(slot) = self.core.views.get_mut(view) {
                     slot.view = Some(boxed);
                     slot.reads_size = SIZE_READ.with(|r| r.get());
@@ -2055,7 +2098,9 @@ impl<'a> WindowCx<'a> {
     /// running now.
     pub(crate) fn update_view<V: View, R>(&mut self, id: ViewId, f: impl FnOnce(&mut V, &mut Cx<V>) -> R) -> Option<R> {
         let mut boxed = self.core.views.get_mut(id)?.view.take()?;
+        self.core.views_out += 1;
         let result = boxed.as_any_mut().downcast_mut::<V>().map(|view| f(view, &mut Cx::new(self, id)));
+        self.core.views_out -= 1;
         debug_assert!(result.is_some(), "a view taken for another type");
         if let Some(slot) = self.core.views.get_mut(id) {
             slot.view = Some(boxed);
@@ -2066,7 +2111,9 @@ impl<'a> WindowCx<'a> {
     /// Reaches into a view of whatever type it is.
     pub(crate) fn with_any_view<R>(&mut self, id: ViewId, f: impl FnOnce(&mut dyn AnyView, ViewId, &mut WindowCx) -> R) -> Option<R> {
         let mut boxed = self.core.views.get_mut(id)?.view.take()?;
+        self.core.views_out += 1;
         let result = f(boxed.as_mut(), id, self);
+        self.core.views_out -= 1;
         if let Some(slot) = self.core.views.get_mut(id) {
             slot.view = Some(boxed);
         }
@@ -2465,6 +2512,25 @@ impl<'a> WindowCx<'a> {
         self.tick_clock();
     }
 
+    /// How soon what was drawn since the clock last ticked asked to be
+    /// drawn again (`Painter::paint_again_within`), in seconds; None
+    /// where nothing did. For a test that what moves with time asks,
+    /// and what doesn't rests, with no time let pass.
+    #[doc(hidden)]
+    pub fn headless_paint_asked(&self) -> Option<f64> {
+        let finest = self.core.clock.finest;
+        (finest < f64::MAX).then_some(finest)
+    }
+
+    /// How soon a view says what it shows again by itself, what it said
+    /// of the time no longer true (`holds_until`); None where none will.
+    /// For a test of a time said relative to now, with no time let pass.
+    #[doc(hidden)]
+    pub fn headless_wakes_within(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.core.views.values().filter_map(|v| v.wakes.map(|(at, _)| at.saturating_duration_since(now))).min()
+    }
+
     /// A window with no display (a headless run: the layout lint's
     /// tests) takes this scale, as if a compositor gave it.
     #[doc(hidden)]
@@ -2525,15 +2591,36 @@ impl<'a> WindowCx<'a> {
         rx
     }
 
+    /// What a drag-and-drop tells a window (something dragged over it,
+    /// moved, dropped, gone), told to a window with no display as the
+    /// platform tells it: through the display thread, as
+    /// [`Self::headless_move`]'s moves are, the receiver hearing once it's
+    /// on the looper's queue.
+    #[doc(hidden)]
+    pub fn headless_drop(&self, event: crate::FileDropEvent) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.on_display(move |window| {
+            window.headless_input(crate::PlatformInput::FileDrop(event));
+            let _ = tx.send(());
+        });
+        rx
+    }
+
     /// A press (`down`) or release of `button` at `at`, over a window with
     /// no display, as if the person made it: through the display thread
     /// as [`Self::headless_move`]'s moves are, the receiver hearing once
     /// it's on the looper's queue.
     #[doc(hidden)]
     pub fn headless_button(&self, at: Point<Pixels>, button: crate::MouseButton, down: bool) -> std::sync::mpsc::Receiver<()> {
+        self.headless_button_with(at, button, down, Modifiers::default())
+    }
+
+    /// [`Self::headless_button`] with `modifiers` held: a Shift-click, a ⌘-click (`platform`)
+    /// or a Ctrl-click, as a list reads them off the press.
+    #[doc(hidden)]
+    pub fn headless_button_with(&self, at: Point<Pixels>, button: crate::MouseButton, down: bool, modifiers: Modifiers) -> std::sync::mpsc::Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.on_display(move |window| {
-            let modifiers = crate::Modifiers::default();
             window.headless_input(if down {
                 crate::PlatformInput::MouseDown(crate::MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false })
             } else {
@@ -2556,6 +2643,25 @@ impl<'a> WindowCx<'a> {
         self.on_display(move |window| {
             window.headless_input(crate::PlatformInput::KeyDown(crate::KeyDownEvent { keystroke: keystroke.clone(), is_held: false }));
             window.headless_input(crate::PlatformInput::KeyUp(crate::KeyUpEvent { keystroke }));
+            let _ = tx.send(());
+        });
+        rx
+    }
+
+    /// [`WindowCx::headless_key`] made with the right Ctrl held: the
+    /// command key (⌘) as app_server sends it to one of Olo's terminals
+    /// (⌘C as "ctrl-shift-c"), which a terminal tells from its program's
+    /// own Ctrl by it ([`crate::right_control_held`]).
+    #[doc(hidden)]
+    pub fn headless_command_key(&self, keystroke: &str) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(keystroke) = crate::Keystroke::parse(keystroke) else { return rx };
+        self.on_display(move |window| {
+            let held = |on: bool| crate::platform::RIGHT_CONTROL.store(on, std::sync::atomic::Ordering::Relaxed);
+            held(true);
+            window.headless_input(crate::PlatformInput::KeyDown(crate::KeyDownEvent { keystroke: keystroke.clone(), is_held: false }));
+            window.headless_input(crate::PlatformInput::KeyUp(crate::KeyUpEvent { keystroke }));
+            held(false);
             let _ = tx.send(());
         });
         rx
@@ -3095,6 +3201,16 @@ impl<'a> WindowCx<'a> {
             self.core.mark_paint(node.0);
         }
         there
+    }
+
+    /// Whether one of the window's views is in use now: its handler or
+    /// its body running, taken out of the window while it runs, so
+    /// reading it ([`crate::Child::read`]) finds it gone. Something
+    /// said on behalf of the whole window from inside a view's handler
+    /// (the menu bar's menus, for a shortcut the view looks up) is said
+    /// only while none is.
+    pub fn view_in_use(&self) -> bool {
+        self.core.views_out > 0
     }
 
     /// What's being handed round stops here: nothing else gets it.

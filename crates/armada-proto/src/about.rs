@@ -13,6 +13,77 @@ use serde::{Deserialize, Serialize};
 /// first five of a message's are looked up; the rest are counted.)
 pub const ABOUT_ID_MAX: usize = 200;
 
+/// The most past messages kept for one message bar.
+pub const MESSAGE_HISTORY_MAX: usize = 100;
+
+/// Place wording for the Agent tab's message bar (`Request::Send::place`).
+pub const PLACE_AGENT_TAB: &str = "Olo Agent Armada's Agent tab";
+
+/// Place wording for the Status tab's message bar (`Request::Send::place`).
+pub const PLACE_STATUS_TAB: &str = "Olo Agent Armada's Status tab";
+
+/// Prefix for view-qualified Status tab place strings (e.g. `"Olo Agent Armada's Status tab (its List)"`).
+pub const PLACE_STATUS_TAB_PREFIX: &str = "Olo Agent Armada's Status tab (";
+
+/// Place wording for the Agent Pins tab's message bar (`Request::Send::place`).
+pub const PLACE_PINS_TAB: &str = "Olo Agent Armada's Agent Pins tab";
+
+/// Which of Olo Agent Armada's message bars a history query is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageBarPlace {
+    /// The Agent tab's bar, to one agent of the project.
+    Agent,
+    /// The Status tab's bar, across the project.
+    Status,
+    /// The Agent Pins tab's bar, across the project.
+    Pins,
+}
+
+impl MessageBarPlace {
+    /// Stored tag in `inbox.from_bar`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MessageBarPlace::Agent => "agent",
+            MessageBarPlace::Status => "status",
+            MessageBarPlace::Pins => "pins",
+        }
+    }
+
+    /// Place wording sent with `Request::Send::place` from this bar.
+    pub fn place(self) -> &'static str {
+        match self {
+            MessageBarPlace::Agent => PLACE_AGENT_TAB,
+            MessageBarPlace::Status => PLACE_STATUS_TAB,
+            MessageBarPlace::Pins => PLACE_PINS_TAB,
+        }
+    }
+
+    /// Map a `Request::Send::place` string back to its message bar, if it came from one.
+    pub fn from_place(place: &str) -> Option<Self> {
+        match place {
+            PLACE_AGENT_TAB => Some(MessageBarPlace::Agent),
+            PLACE_STATUS_TAB => Some(MessageBarPlace::Status),
+            p if p.starts_with(PLACE_STATUS_TAB_PREFIX) => Some(MessageBarPlace::Status),
+            PLACE_PINS_TAB => Some(MessageBarPlace::Pins),
+            _ => None,
+        }
+    }
+}
+
+/// One past message sent by the calling person from a message bar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentMessage {
+    pub text: String,
+    /// How many files were attached when this message was sent (0 if none).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub files: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
 /// Where a person sent a message from, and what was selected there ([`crate::Request::Send`]'s
 /// `about`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,12 +130,12 @@ impl SentAbout {
     /// from.
     pub fn place(&self) -> &'static str {
         match self {
-            SentAbout::Pins => "Olo Agent Armada's Agent Pins tab",
+            SentAbout::Pins => PLACE_PINS_TAB,
             SentAbout::Board { view: BoardViewShown::List, .. } => "Olo Agent Armada's Status tab (its List)",
             SentAbout::Board { view: BoardViewShown::Board, .. } => "Olo Agent Armada's Status tab (its Board)",
             SentAbout::Board { view: BoardViewShown::Fleet, .. } => "Olo Agent Armada's Status tab (its Fleet)",
             SentAbout::Board { view: BoardViewShown::Jobs, .. } => "Olo Agent Armada's Status tab (its Jobs)",
-            SentAbout::Board { view: BoardViewShown::Unknown, .. } | SentAbout::Unknown => "Olo Agent Armada's Status tab",
+            SentAbout::Board { view: BoardViewShown::Unknown, .. } | SentAbout::Unknown => PLACE_STATUS_TAB,
         }
     }
 }
@@ -81,6 +152,13 @@ mod tests {
         assert_eq!(newer.place(), "Olo Agent Armada's Status tab");
         let view: SentAbout = serde_json::from_str(r#"{"from":"board","view":"gantt","entries":["e1"],"locks":["l"]}"#).unwrap();
         assert_eq!(view, SentAbout::Board { view: BoardViewShown::Unknown, entries: vec!["e1".into()], jobs: Vec::new(), slots: Vec::new() });
-        assert_eq!(view.place(), "Olo Agent Armada's Status tab");
+        assert_eq!(view.place(), PLACE_STATUS_TAB);
+        for view in [BoardViewShown::List, BoardViewShown::Board, BoardViewShown::Fleet, BoardViewShown::Jobs] {
+            let p = SentAbout::Board { view, entries: Vec::new(), jobs: Vec::new(), slots: Vec::new() }.place();
+            assert!(p.starts_with(PLACE_STATUS_TAB_PREFIX), "{p}");
+            assert_eq!(MessageBarPlace::from_place(p), Some(MessageBarPlace::Status));
+        }
+        assert_eq!(MessageBarPlace::from_place(SentAbout::Pins.place()), Some(MessageBarPlace::Pins));
+        assert_eq!(MessageBarPlace::from_place(PLACE_AGENT_TAB), Some(MessageBarPlace::Agent));
     }
 }

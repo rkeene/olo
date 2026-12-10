@@ -181,6 +181,103 @@ pub struct ActivityPage {
     pub pins_new: Vec<PinNew>,
 }
 
+/// An order a person chose for a tree's Activity ([`crate::Request::ActivityList`]'s
+/// `sort`; none: newest first, the host's own). `up`: oldest first, A to Z. Items alike in
+/// it go newest first either way; an item with no one under Who goes after those with
+/// someone, either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivitySort {
+    pub by: ActivitySortBy,
+    pub up: bool,
+}
+
+/// What a tree's Activity is sorted by: the app's columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivitySortBy {
+    /// When it happened: its newest event's place in the host's record.
+    When,
+    /// Who did it: the agent's handle, or the person's name as the host knows them.
+    Who,
+    /// What it is: its kind, in the order of the app's Show menu (files, pins, what wants
+    /// the person, agents, jobs, what people did), then its line.
+    What,
+}
+
+impl ActivitySort {
+    /// Where item `a` goes against `b` in this order.
+    pub fn cmp(self, a: &ActivityItem, b: &ActivityItem) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let turned = |o: Ordering| if self.up { o } else { o.reverse() };
+        let newest = b.seq.cmp(&a.seq);
+        match self.by {
+            ActivitySortBy::When => turned(a.seq.cmp(&b.seq)),
+            ActivitySortBy::Who => {
+                fn who(i: &ActivityItem) -> Option<&str> {
+                    i.by.as_deref().or(i.person.as_deref()).filter(|w| !w.is_empty())
+                }
+                match (who(a), who(b)) {
+                    (Some(x), Some(y)) => turned(natural_cmp(x, y)),
+                    (x, y) => x.is_none().cmp(&y.is_none()),
+                }
+                .then(newest)
+            }
+            ActivitySortBy::What => turned(kind_place(a.kind).cmp(&kind_place(b.kind)).then_with(|| natural_cmp(&a.line, &b.line))).then(newest),
+        }
+    }
+}
+
+/// A kind's place when sorted by what: the Show menu's order.
+fn kind_place(kind: ActivityKind) -> u8 {
+    match kind {
+        ActivityKind::File => 0,
+        ActivityKind::Pin => 1,
+        ActivityKind::WantsYou => 2,
+        ActivityKind::Agent => 3,
+        ActivityKind::Job => 4,
+        ActivityKind::People => 5,
+        ActivityKind::Unknown => 6,
+    }
+}
+
+/// Words in the order people expect: ignoring case, and runs of digits by their value
+/// ("b-web2" before "b-web10"); alike otherwise, in plain order. (The kit's
+/// `files::natural_cmp`, which the daemon, built with none of the kit, can't reach.)
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut digits = String::new();
+                    while let Some(&c) = it.peek().filter(|c| c.is_ascii_digit()) {
+                        digits.push(c);
+                        it.next();
+                    }
+                    digits.trim_start_matches('0').to_owned()
+                };
+                let (m, n) = (run(&mut x), run(&mut y));
+                let o = m.len().cmp(&n.len()).then_with(|| m.cmp(&n));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
 /// The most pins a page says are new to the person ([`ActivityPage::pins_new`]): the
 /// newest. Each carries two events at most (its pinning and its run of changes, which
 /// marked seen marks the run's older changes too), so all of them are marked at once
@@ -302,6 +399,14 @@ pub fn activity_of(kind: crate::EventKind, handle: Option<&str>, payload: &serde
         // not the one a tree's start passing over it said.)
         K::DaemonNotice if payload.get("conversation_to_choose").and_then(|v| v.as_bool()) == Some(true) && payload.get("passed_over").is_none() => {
             Some((act::WANTS, format!("conversation:{}", handle?)))
+        }
+        // (An agent with no lead holding kept messages behind an unknown screen: an item for
+        // the person directing it. Agents with a lead keep this out of Activity.)
+        K::DaemonNotice
+            if payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true) =>
+        {
+            Some((act::AGENT, format!("unknown_screen:{}", handle?)))
         }
         // (A person's doing, where the daemon wrote it as one: `by_person` is only ever
         // written of a person's own request, never of an agent's or the daemon's.)

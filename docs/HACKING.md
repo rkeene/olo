@@ -1212,8 +1212,10 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
   `started_ms`, `at_ms`, `kind` and `thread`, and:
   - a panic (any thread's, the program going on or not: a worker's
     panic is reported though the window stays): `message`, `place`
-    (file:line:column) and `backtrace` (release builds keep line
-    tables, so it names files and lines), from a panic hook that then
+    (file:line:column) and `backtrace`, each frame named by its
+    function (a release's programs keep their symbol table and not their
+    line tables, so the frames under the panic's own `place` say no file
+    or line; a build of the tree says those too), from a panic hook that then
     calls std's (its message on stderr as ever). Not one: output whose
     reader stopped reading (`olo-screen --help | head`). Rust ignores
     SIGPIPE, so the write fails and `println!` panics; the hook ends
@@ -1226,11 +1228,12 @@ brush and the root Wi-Fi healer carry it as lightly as the kit's apps.
     instruction and stack pointers; x86-64 and ARM64), and `base`,
     where the executable was loaded (taken at `install`: the first
     object `dl_iterate_phdr` lists, a static one's too), so `ip` less
-    `base` is the place in the file: `addr2line -f -e EXE 0xOFFSET` of an
-    unstripped build of the same sources names the function (the
-    carried daemon is stripped, and undumpable, so no core is made of
-    it: a seed's daemon died of SIGSEGV on 2026-12-09 and its report
-    said no more than the thread). Registers and addresses only: no
+    `base` is the place in the file: `addr2line -f -e EXE 0xOFFSET` of
+    the released program names the function, and of an unstripped build
+    of the same sources its file and line (the carried daemon is
+    undumpable, so no core is made of it: a seed's daemon died of SIGSEGV
+    on 2026-12-09 and its report said no more than the thread, its
+    program stripped then of its names too). Registers and addresses only: no
     memory's contents. `core` names `coredumpctl info PID`. The handler is
     async-signal-safe (system calls into buffers on its stack, the
     folders made one by one with mkdir, nothing allocated or locked),
@@ -1277,6 +1280,17 @@ worker's panic, a segfault, a sent SIGSEGV, an abort, a stack
 overflow; no core, as `PR_SET_DUMPABLE` 0) and checks each report and
 how the program ended, and the journal stream against a stand-in
 socket.
+
+**`OLO_CRASH_CHECK=panic`** makes `install()` panic at once, in a
+function of its own (`olo_crash::panic_asked_for`), before the program
+does anything else. It is there for the release's check, which runs
+olo-armada and olo-armadad, and the daemon and `oa` published for hosts,
+so in plain Fedora 44 and 45 containers
+and fails a release whose reports don't name every frame from the panic
+down (`tools/publish-release.sh`, step 5; plain `strip` had left every
+frame of v2026.12.10.2's reports `<unknown>`). Unset, or set to anything
+else, it does nothing: one look at the environment as the program
+starts.
 
 ## The network changing (crates/net, applies to every program that uses it)
 
@@ -1447,7 +1461,8 @@ links at once ran a 30 GiB laptop out of memory. Release builds the same
 (2026-11-15): Olo's crates keep line tables, dependencies none; of
 olo-kache's 290 MB, 258 had been debug info. The line tables stay in the
 executable, not split out (`split-debuginfo`): an installed copy's crash
-report needs them, and `target/` is swept. On ben's machine,
+report needs them, and `target/` is swept. A release's programs keep
+their symbol table and not the line tables (`tools/release.sh`, below). On ben's machine,
 `~/.cargo/config.toml` sets kache as rustc's wrapper; the workspace's
 `.cargo/config.toml` links with mold. kache's store keeps under its own
 limit (5% of the disk, at most 100 GiB, unless `local_max_size` in
@@ -1894,7 +1909,13 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   stage's damage or a mark that turns (not in the push checks): frames
   a second, and the app's and app_server's share of a core, with 0, 1,
   8 and 40 agents at work, scrolled out, in a tab not chosen, on
-  another workspace, minimized and covered, at 2× and 1×.
+  another workspace, minimized and covered, at 2× and 1×. A test of a
+  headless window checks it with no time let pass:
+  `WindowCx::headless_paint_asked()` is how soon what was drawn since
+  the clock last ticked asked to be drawn again (`headless_tick()`
+  ticks it), and `headless_wakes_within()` how soon a view says a time
+  again by itself (`holds_until`); a view at rest asks neither soon
+  (Armada's `a_running_jobs_time_moves_by_itself_and_ended_ones_rest`).
 * Layer-shell surfaces (Deskbar, desktop): `WindowOptions::layer(namespace,
   layer, anchor)` and `layer_options(|o| …)` (its output, keyboard,
   exclusive zone, margins). One naming an output not known yet waits for
@@ -2036,7 +2057,20 @@ and offers actions; where it is dropped picks the type and the action.
   `View::dropped` (`Dropped`: target, type, data, action, position;
   `paths()`, `text()`), its data read off the looper. A window that
   only takes files, copied, wherever an element takes them, needs none
-  of that: `.on_drop(..)` on the element.
+  of that: `.on_drop(..)` on the element. Such an element is handed a
+  file by its contents too, as a file (`olo_kit::dropped`): a picture
+  dragged out of a web page is taken the platform's way, read where it
+  is dropped and, where something there takes files, saved under its
+  name in a folder of its own in `~/.cache/olo/dropped` (only this
+  account can read it; kept 30 days, `dropped::KEPT`, for a draft
+  that holds it) on a worker, then handed over; nothing is saved for
+  nobody. Until 2026-12-10 no element was handed one: a picture from
+  Chrome dropped on Mail's composer, Telegram's chat, a to-do, Viewer,
+  StyledEdit, a Deskbar row or Armada's terminal did nothing. An element
+  that takes files shows it as a view does, while its `on_hover` says
+  the pointer is over it and `WindowCx::drop_offer` that what's dragged
+  is files: `olo_kit::dnd::taking(out)` is the outline, a child placed
+  absolutely `out` points outside it (Armada's message bar).
   What other programs drag: Chrome (156, on Wayland) drags a picture out
   of a page as `text/x-moz-url`, `text/html`, text and the picture itself
   as `application/octet-stream;name="sun.png"`, with no `text/uri-list`;
@@ -2885,7 +2919,10 @@ before key listeners. `FilterBar::new(id, text, facets).max_width(w)
 .on_change(|text, cx| …)` is the bar as an element
 (`FilterBar::width(text, facets)`, about: each menu is sized from
 its text as shaped in the window, and a pixel more, so rounding to
-device pixels never cuts it short); its menus are kit popups. In less
+device pixels never cuts it short); its menus are kit popups, each
+a Tab stop that Space opens, its words underlined while it has the
+keyboard, as a menu field's (Clear too; the Jobs view's four had been
+passed over, 2026-12-10). In less
 room across than its menus take (`max_width`: a window a third of a
 screen wide), they go on in rows under it, each whole (one wider than
 the room alone cut to it), each row's last menu widened so every row
@@ -3271,6 +3308,20 @@ its menus for agents). It ends when its last window closes. `proxy()`
 gives any thread a `Proxy` to send messages the app takes in
 `message_handler` (a forwarded `instance::Launch`).
 
+**A window goes with its thread.** A panic in a view's handler unwinds
+the thread of the window's looper, and the window goes as if closed:
+its surface is taken down and it is counted out of the program's
+windows, so the program goes on with its other windows, or ends if it
+was the last (`WindowCore`'s drop, `crates/interface/src/window.rs`).
+What shares its looper goes too: its menus and tips, and a window
+opened with `open_window_here`. The app says nothing more: the panic
+leaves a crash report (`olo_crash`), and Olo Doctor tells of it in a
+notification ("Olo Agent Armada crashed", the panic's message and its
+thread), whose click opens Logs on it. Before this, the window stayed
+on the screen, dead to its close box and Deskbar's Close, and a program
+whose only window it was ran on with nothing that answered
+(`crates/interface/tests/window_panic.rs`).
+
 **Nothing reaches a view that's busy.** A view has one owner
 (`Child<V>` can't be copied), who alone reaches into it
 (`child.update(cx, ..)`, now) and can't be inside it when it does;
@@ -3591,7 +3642,11 @@ it.
   the menu as its choices are; `empty(text)`: what it says, dimmed as a
   hint is, with no choices ("No Project"), its menu then its actions
   alone; `tip(text)`: what its choice stands for, in more words than
-  fit),
+  fit; `mark(figures, fill, tip)`: a count on the closed field, at its
+  right before its drop-down mark, drawn as a tab's count is (one size
+  and font, `tabs::TAB_BADGE`), the choice cut short before it, `tip`
+  its own tip where the pointer rests on it and its words to agents (a
+  `Status` node): a project picker's "2 other projects need you"),
   `TextControl` (label, divider,
   the sunken well around a `TextField`), `StringView` (`dim`, `bold`;
   `line(height)` a label beside a paragraph, on its first line's
@@ -3699,8 +3754,8 @@ it.
   `.size_full()`: without insets it starts after the padding.
 - `widgets::ToolBar` (`toolbar.rs`): the window's menu commands as
   icons, along its top or down its side (`vertical`), or at a list's
-  foot under its well (`at_foot`: no edge of its own, the well's is;
-  the Armada app's side list), as Gobe
+  foot under its well (`at_foot`: no edge of its own, the well's is),
+  as Gobe
   Productive's tool and format bars and Haiku's BToolBar. Built
   `ToolBar::new(id, name, on_command)`, then its tools: `command(cmd,
   icon)`, `toggle(cmd, icon)` (down while its menu item is checked),
@@ -3984,9 +4039,37 @@ it.
   "Staging l… (username)"). A column of a
   set width is given `Column::new(title, width).fits_title()`, which
   makes it no narrower than its title in the person's language (the
-  ports' "Program", 70 points, read "Progra…" in German); the column
-  that has the rest is worked out from the widths those then have. A header
-  click sorts (`on_sort`), its title then bold and the sort's arrow
+  ports' "Program", 70 points, read "Progra…" in German), measured as
+  the title is drawn when the list is sorted by it: bold, with 12
+  points kept for the arrow (a column made `no_sort()` first is
+  measured plain); the column that has the rest is worked out from
+  the widths those then have. (Measured plain, a column of the
+  Jobs view read "Lo…" for "Locks" once sorted: activity-sort.) A header
+  click sorts where the app sorts the list (`on_sort`; a list sorted as it
+  is drawn, from `state().sort`, gives it a handler that does nothing).
+  Where it doesn't, or the column is made `Column::no_sort()` (Activity's
+  dot and icon under no title), the title takes no press: it isn't shown
+  pressed, sets no sort and draws no arrow, and agents read its
+  `ColumnHeader` as not clickable (before, every table's titles took a
+  click, drew the arrow and sorted nothing: activity-sort, 2026-12-10).
+  An app that has its rows and sorts them itself says, in its view's
+  `body` before the list, `ListModel::sort_rows(cx, rows, |row, column|
+  SortKey)`: what each of its rows has in the column sorted by, as a
+  person means it (`SortKey::Text`, case not counting, nor a Latin
+  letter's accents, "Ärger" among the A's, but "ñ" after "n" as Spanish
+  has it, "ё" with "е", any other letter by its code ("й" after "и",
+  Hindi's vowel signs counted), and numbers in it by value, "host-2"
+  before "host-10"; `Number`; `Time`; `Rank`, a state by how much it
+  wants the person; `None`, last whichever way). The list keeps the order made
+  (rows alike as the app has them) and the app draws its row
+  `app_row(cell.row)` at each place, and reads and sets its own rows
+  with `selected_rows`, `selected_row`, `select_row` and `shown_row`
+  (each handler's row, `on_open`'s, `on_context`'s, `type_select`'s, is
+  the place shown). Where the order changes, the selection, the ⇧
+  anchor and the keyboard's row stay on their rows, and a new sort
+  scrolls the keyboard's row into view (request 99, 2026-12-10: every
+  Olo Agent Armada table but Jobs took the click and left its rows).
+  Sorted, its title is bold and the sort's arrow
   beside it, which never moves it: after a title set left, at the
   cell's far end; before one set right, a gap from its first letter,
   the title where it is unsorted (`sort_arrow_place`: "Size" had slid 12
@@ -4029,7 +4112,10 @@ it.
   i drag by the name". Anything that opens on a double click and can
   be dragged does it so: the press is kept, `opens`, and the release
   opens); a right click keeps or
-  makes the selection and calls `on_context` with where; `on_press`
+  makes the selection and calls `on_context` with where, and one past
+  the rows (under the last, or anywhere in a list with none) calls
+  `on_context_past_rows` with where, the selection left as it is (the
+  Armada app's side list offers there what its New ▾ makes); `on_press`
   sees a left press first, with the row and where, and takes it by
   answering true (a tree's disclosure triangle, drawn by the cell: the
   press opens or closes the row and leaves the selection); a press on a
@@ -4045,7 +4131,8 @@ it.
   `typing()` says a name is being typed (a space is part of
   it). Agents read `Row`s (named by their cells' text, selected or
   not) and `ColumnHeader`s (one scrolled out of view sideways is none
-  wide at the view's edge, not clickable). `row_key(|view, row| u64)`:
+  wide at the view's edge, not clickable; the one sorted by is selected,
+  its value "ascending" or "descending"). `row_key(|view, row| u64)`:
   a number that changes when what a row shows does (its line's id and
   what a search marks in it): such a row whose key and look are as last
   frame's is kept, moved if scrolled, rather than painted again
@@ -4667,7 +4754,11 @@ it.
   (`WindowKind::Popup`, an xdg_popup over the window at a corner of an
   anchor rectangle, flipped or slid by app_server to stay on screen):
   `menu::context_menu(cx, menu, position, on_choose)` and
-  `menu::popup(cx, menu, anchor, corner, on_choose)`. Drawn as
+  `menu::popup(cx, menu, anchor, corner, on_choose)`. `menu::shown(cx)`
+  is the menu open over the window now (a menu button's, a context
+  menu), as it was given, and `menu::choose_shown(cx, command)` chooses
+  an item in it as a click on its row does: for a test of a control
+  that opens one (Armada's New ▾). Drawn as
   BeOS drew them; ↑ ↓ → ← Enter Space Escape; a submenu opens
   beside its item; the pointer on a row that can't be chosen (dimmed,
   a note, a separator) lights none (`lit_after`); items are
@@ -4738,7 +4829,22 @@ it.
   window's body didn't run as that changed, the item stayed off and ⌘G
   did nothing; Ben, 2026-11-17. Quick Look's the same.) Saying them
   costs 30 to 90 µs a time (Viewer 29, Tracker 72 with 300 files,
-  StyledEdit 92; release), at each key nothing else in the window took.
+  StyledEdit 92; release), once for each chord and at each other key
+  nothing else in the window took.
+  **They're never said from inside a view.** A view whose handler or
+  body is running is taken out of its window, and reading it then
+  (`Child::read`) ends the window's thread, so while one is
+  (`WindowCx::view_in_use`) the menus stay as last said. A chord (Ctrl,
+  the command key, Alt or Super held) has them said as it comes, in the
+  frame's `capture_key_down`, before anything in the window has it
+  (`menu::chord_coming`), and the frame's own lookup for it uses those.
+  So a view that looks a chord up itself (`menu::shortcut_command`:
+  Olo Agent Armada's terminal, Rex, Terminal) finds them as things are,
+  and a window's `menus` may read any view of its own. (Every chord
+  pressed in Olo Agent Armada's terminal had its menus said from inside
+  the terminal's `key_down`, and the Agent menu read the terminal's
+  lock: the window's thread ended, v2026.12.10.2. `tests/lint.rs`,
+  `a_chord_a_view_looks_up_itself_finds_the_menus_as_they_are`.)
   **Find is the same everywhere**: `Menu::find_items(again)` (Find…,
   Find Again, Find Previous; the review fails a window with one of the
   last two and not the other; StyledEdit's and Terminal's Find Previous
@@ -5621,8 +5727,15 @@ it.
   A tab's mark is the status light itself at its own size (`LIGHT`, 8
   points): the waiting light a ring, a failure a red square, so the
   two differ by shape as by colour. `TabView::badges(badges)` places a
-  compact pill badge (14 pt tall, bold 10 pt count/label in `ink_on(fill)`,
-  6 pt after the tab's name) where a tab needs an attention count rather
+  count in a disc (`style::count`: as tall as a check box's mark,
+  `MARK_SIZE`, bold 10 pt figures in `ink_on(fill)`, `MARK_GAP` after the
+  tab's name, its middle on the middle of the name's capitals, the
+  figures in its middle by their own height, round for one figure and
+  longer by each figure more, `style::count_width`; the segmented
+  control's count is drawn by the same two, in its own 14 pt disc; Ben,
+  2026-12-10, of a 14 pt disc whose figures stood on the name's baseline:
+  "more space on the top of the badge circle than the bottom and makes it
+  too big for the tab") where a tab needs an attention count rather
   than a plain dot (e.g. Agent Armada's pending approvals and provider
   warnings); its width is included in `places()` alongside `lights`.
   **A count is never left unexplained:** `badge_tips(tips)` says what
@@ -5678,7 +5791,11 @@ it.
   says its menus when its body runs, so whatever an item's `enabled`
   goes by must ask for that body when it changes (Terminal's Copy goes
   by the selection, which draws the screens alone: `Panes` says
-  `Cx.redraw(window)` when there being a selection changes).
+  `Cx.redraw(window)` when there being a selection changes). From a
+  view's key handler they're as said when the chord came, before the
+  view had it (`menu::chord_coming`); a key without Ctrl, Alt or Super
+  finds them as last said, so a view that looks one up says them first
+  (`menus_beginning`, below).
 - `menu::menus_beginning(cx, menus)`: the bar's menus as things are
   now, said outside a body and without drawing it (BeOS's
   `MenusBeginning`), for just before `shortcut_command`: asking for
@@ -6412,7 +6529,10 @@ Mesa's DRI and Vulkan drivers and the Vulkan loader, the session's
 services, the fonts, Pillow for the dev tools, bubblewrap for the
 tests' sandboxes; each checked first, so a remix's own builds count;
 a test that needs a program adds it there), fetches Git
-LFS's files (the voice model is built in), installs the toolchain
+LFS's files (the voice model is built in), builds Ghostty's terminal
+library where Git LFS has none for the machine (aarch64's:
+`tools/build-ghostty-vt.sh`, Zig from ziglang.org and Ghostty from
+GitHub, a few minutes), installs the toolchain
 `rust-toolchain.toml` pins through rustup (see "The toolchain"), builds and installs (`tools/install-session.sh`: GDM's and
 SDDM's session menus), and turns on the sweep, the hooks and kache's
 daemon; `--check` only reports. Every package it names was checked
@@ -6429,8 +6549,9 @@ pre-refactor known good build available as a login option in the
 display manager so that if there are any problems i can go back to
 that"). It goes into `~/.local/olo-kept/NAME` (`bin/` and
 `share/olo/`, laid out as the current one is in `~/.local`), each
-program stripped as a release's are (the build from before the kits
-was 13 GB with its line tables and 2.1 without, wallpapers and all:
+program stripped as a release's are, its symbol table kept (the build
+from before the kits was 13 GB with its line tables and 2.1 without,
+wallpapers and all:
 it's there to be fallen back to, not debugged; `--with-symbols` keeps
 them, a clone of each program where the file system can), with an
 entry of its own on the login screen (`olo-kept-NAME.desktop`, which
@@ -6541,67 +6662,111 @@ isn't offered over it), and what it would download (`download_bytes`:
 the archive, and each part whose SHA-256 isn't in the installed
 release's checksum file, `share/olo/release.sha256`: the wallpapers'
 1.6 GB once). A newer one goes in the same file as the build's
-(`Available::release`, `build_made`), and Deskbar's arrow offers it:
-alone, "Olo 2026.11.17 is ready, made today at 12:02 PM (541 MB to
-download). Install it?"; with a build, "Two upgrades are ready: …
-Which do you want?" with a button for each, the newer the default
-(the last), and the choice written to `upgrade-choice-<display>`
-before the signal (`chosen`; `olo-session upgrade build|release` the
-same). Chosen, `olo-release install --prefix ~/.local --retire …`
-downloads into the cache, checks, unpacks and puts it in place
-(`place_prefix`: only programs that differ from those there, each
-renamed over its old self; the keyring's PAM module in `lib/olo`; the
-data copied over; retired programs taken away; what was installed
-recorded), saying how far it has got a line at a time (Deskbar: the
-arrow's tray fills, its tip and question say "downloading, 42%"); what
-it put in place comes back to the session (`release_installed`), which
-switches to it as after a build's (`upgraded`: app_server reloaded if
-it's new, the rest nudged, the session re-executing if it is). The
-download is removed once in place. A release from before 2026.11.17's
-next has no `olo-release`: its session offers nothing until Setup
-installs one that has. Tested: `olo_release`'s
-`a_release_found_and_installed_as_an_upgrade` (a server of the test's
-own as GitHub), the session's `a_release_offered_then_installed` (a
-stand-in `olo-release`), and the real API read (`olo-release latest
---prefix` an empty folder).
+(`Available::release`, `build_made`), along with its sanitized 1 to 3
+sentence summary and repository when from a fork (`~/.config/olo/updates.json`,
+`olo_protocol::updates::UpdateSettings`). Deskbar's arrow shows what is
+ready (or how far an install is) in its tip and opens About Olo
+(`olo-preferences about`) with Software Update in view, starting no
+install from the tray icon itself; if About Olo is already open, it
+comes to the front. From Software Update (or `olo-session upgrade
+build|release|release:TAG`), the choice is written to
+`upgrade-choice-<display>` before `SIGUSR2` (`chosen`). Chosen,
+`olo-release install --prefix ~/.local --retire …` (with `--repo
+OWNER/NAME` when a fork is active) downloads into the cache, checks,
+unpacks and puts it in place (`place_prefix`: only programs that differ
+from those there, each renamed over its old self; the keyring's PAM
+module in `lib/olo`; the data copied over; retired programs taken away;
+what was installed and its repository recorded in `share/olo/release.json`),
+saying how far it has got a line at a time (Deskbar: the arrow's tray
+fills, its tip says "downloading, 42%"); what it put in place comes back
+to the session (`release_installed`), which switches to it as after a
+build's (`upgraded`: app_server reloaded if it's new, the rest nudged,
+the session re-executing if it is). The download is removed once in
+place. A release from before 2026.11.17's next has no `olo-release`:
+its session offers nothing until Setup installs one that has. Installer
+(`apps/installer`), Armada host setup (`apps/armada/src/host_setup.rs`),
+and `crates/rex-link` always use the official repository (`benmyles/olo`).
+Tested: `olo_release`'s `a_release_found_and_installed_as_an_upgrade`,
+`release_summary_reading_and_sanitization`,
+`release_notes_check_validates_summary_and_rejects_bad_notes`,
+`fork_repo_parsing_probing_sanitization_and_host_checks`,
+`olo_release_cli_follows_repo_flag_and_records_fork_install`,
+the session's `a_release_offered_then_installed` and
+`session_watcher_follows_fork_setting_and_switches_back`, and Deskbar's
+`upgrade_tray_click_opens_about_olo_without_installing`.
 
 **About Olo's Software Update** (Ben, 2026-11-24: "add something in
 about olo desktop like a button to check for new releases and also the
-ability to install an older release too when available"). The line
-under About's wordmark names the release installed (its title from
-the list below, else "Olo" and its version's date), or "Built from
-source". The Software Update box says what the session last heard from
-GitHub, which the session now writes for it (`upgrade::Heard`,
-`upgrade-releases-<display>.json`: when, the newest release's title,
-tag and version, whether it's newer, an error, whether it's asking:
-kept apart from Deskbar's file, which offers what it holds) and what it
-is installing (Deskbar's `upgrade-<display>.json`), both followed by
-inotify (`olo_kit::watch` on the state folder, its two files' changes
-taken). The status is two lines in every state (what, and its detail in the
-secondary colour: "Olo is up to date." / "Checked 3 minutes ago"), so
-nothing below moves as it changes; while a release installs, the kit's
-status bar in their place ("Installing Olo … (update 3)…",
-"Downloading, 42%"), and the release pop-up, Install… and Restart Olo
-dimmed. A button at the first line's end, the box's buttons one column
-88 points wide: Upgrade for a newer release (the choice "release", as
-Deskbar's; not the window's default button, so Return in About starts
-nothing), else Check Now ("check": the session asks at its next look,
-`Watcher::install`); none while it looks or installs. Under it,
-Release:, Olo's releases in a pop-up (`olo_release::list`, on a thread:
-GitHub's last 30, drafts and pre-releases and those with nothing for
-this architecture left out, the newest first, the installed one marked)
-and Install…, which asks first (going back, under a warning: "Your
-settings are kept; what Olo gained since then is gone until you
-upgrade again", its button Go Back, Cancel the default; Opus's review)
-and then chooses "release:TAG":
-the session runs `olo-release install --tag TAG` (`by_tag`) and reloads
-in place as for any release. A choice is written to
-`upgrade-choice-<display>` and the session signalled (SIGUSR2), as
-Deskbar does; `olo-session upgrade check` and `upgrade release:TAG`
-the same from a shell (`Choice::read`: a tag of letters, digits, ".",
-"_" and "-" only, since it's passed on). A build from source shows only
-why it has none of this. Pictured from a scratch install folder (a
-version file), the session's files written as each state leaves them.
+ability to install an older release too when available"; and Ben,
+2026-12-10: "we need to start including concise (1-3 sentence) release
+notes with each olo release, and they need to show up in the about olo
+software update section so you know what you're installing. also the
+desktray upgrade icon should not immediately install but should open
+about olo so you can see what's in there and then install from there if
+you want. and, we also have some olo users that like to maintain their
+own forks and do their own releases. add an option in that about olo
+software update panel to enable monitoring an olo github fork for
+releases instead of the main olo repo"). The line under About's
+wordmark names the release installed (its title from the list below,
+else "Olo" and its version's date), or "Built from source". The
+Software Update box shows:
+
+- Any ready or running local build from a build tree, naming the updated
+  programs, build time, and non-Olo apps that will close if `app_server`
+  reloads (queried off the UI thread via `Request::ListWindows`), with
+  an `Upgrade Build` button.
+- When a fork is active (`~/.config/olo/updates.json`), one line naming
+  whose releases are shown (`Releases from owner/name.`).
+- What the session last heard from GitHub (`upgrade::Heard`,
+  `upgrade-releases-<display>.json`: when, title, tag, version, summary,
+  repo, whether newer, error, asking) and any install in progress
+  (`upgrade-<display>.json`), both followed via inotify (`olo_kit::watch`).
+  The status is two lines in every state (what, and its detail in the
+  secondary colour: "Olo is up to date." / "Checked 3 minutes ago"),
+  with a newer release's 1 to 3 sentence summary wrapping between them
+  when present (omitted when a release has none), so rows below move no
+  more than the summary needs. A button sits at the end of the row, the
+  box's buttons one aligned column: `Upgrade & Reload` for a newer
+  release (the choice `"release"`, not the window's default button, so
+  Return in About starts nothing), and `Check Now` (`"check"`: the
+  session asks at its next look, `Watcher::install`). While a release
+  installs, the kit's status bar replaces those two rows (`Installing
+  Olo …`, `Downloading, 42%`), with no button while it installs, and the
+  release chooser, `Install…`, fork controls, and `Reload Olo` disable.
+- Under `Release:`, the active repository's last 30 releases
+  (`olo_release::list_repo`, on a worker thread: drafts, pre-releases,
+  and releases without this architecture's archive left out, newest
+  first, installed marked), the chosen release's summary underneath when
+  present and not already shown under the offer above, and `Install…`.
+  `Install…` asks first (including the summary; going back uses a
+  warning alert: "Your settings are kept; what Olo gained since then is
+  gone until you upgrade again", its button `Go Back`, `Cancel` the
+  default; Opus's review) and then chooses `"release:TAG"`: the session
+  runs `olo-release install --tag TAG` (`by_tag_repo`) and reloads in
+  place as for any release. Going to an older release compares by commit
+  or publish timestamp across repositories too, so switching between
+  official and fork still warns before installing an older release.
+  Choices are written to `upgrade-choice-<display>` before `SIGUSR2`
+  (`olo-session upgrade build|check|release|release:TAG` the same from a
+  shell; `Choice::read` allows only letters, digits, `.`, `_` and `-` in
+  a tag).
+- Under a divider, `Get releases from a fork` (off by default), the note
+  `Olo installs whatever that repository publishes.`, an indented
+  `Repository:` field (`owner/name` or a `github.com` URL; non-GitHub
+  hosts and malformed values are refused inline), and `Use Fork`.
+  Enabling or changing the fork probes GitHub on a worker thread first;
+  if the fork is unreachable, has no releases, or has none for this
+  architecture, Olo keeps the current repository and says why. Titles
+  and summaries from GitHub are sanitized as plain text (every Unicode
+  format `Cf` and control `Cc` character removed, `U+2028`/`U+2029`
+  turned into spaces, capped in length). Turning the checkbox off saves
+  the change first (leaving the check box and fork intact if saving
+  fails), then returns to `benmyles/olo` at once and asks the session to
+  check again.
+
+A build from source shows any ready local build and explains why it
+does not check GitHub releases. Pictured and linted across all Software
+Update states via `OLO_PREFS_DEMO_UPDATE` and `ui_lint_about_states`.
 
 **Agent Screens follow the person's upgrade.** A screen is a headless
 olo-session of the installed programs; it installs nothing (that's the
@@ -7164,20 +7329,24 @@ this machine (a timing, a look at every process) is a measurement:
 `#[ignore]`d and listed in [IGNORED-TESTS.md](IGNORED-TESTS.md), not a
 race.
 
-### The suite's budget, and the loop
+### The suite's goal, and the loop
 
 `tools/dev/test-budget` builds the test binaries (untimed: compiling is
 not the suite's time), then runs the whole suite with every test forced to
-run (no cached pass replayed, and parallel), times the run, prints the
-slowest tests and fails past five minutes (Ben, 2026-11-30: "the test
-suite needs to run in <5 minutes"). Where other work took more than a
-quarter of the cores while it ran, it judges nothing and says so: that is
-the processors' busy time over the run less the run's own processes'
-(`RUSAGE_CHILDREN`), never the suite's own compilers and tests, which it
-once counted and so never enforced the budget (DEVLOOP-2). It runs before
-a release, in the release's own checkout on this host and in the dev profile
-(`tools/publish-release.sh`'s step 1b, before the image is built) — never
-per item. The run has an end of its own (four times the budget, twenty
+run (no cached pass replayed, and parallel), times the run, and prints the
+slowest tests and programs, the time said beside the suite's goal of five
+minutes (Ben, 2026-11-30: "the test suite needs to run in <5 minutes";
+2026-12-10: "omg tests shouldn't fail due to a five minute budget that's
+an spirational goal not a reason to have them fail and re-run"). Over the
+goal is a line of its report, never a failure: it exits 1 only where a
+test or test program failed, the programs didn't build, the run didn't
+end, or (`--run-only`) what it would run isn't what was built. The
+report says how many cores others used meanwhile (the processors' busy
+time over the run less the run's own processes', `RUSAGE_CHILDREN`).
+It runs before a release, in the release's own checkout on this host
+and in the dev profile (`tools/publish-release.sh`'s steps 2 and 2b: its build beside the
+release's, then its run alone) — never
+per item. The run has an end of its own (four times the goal, twenty
 minutes at least): a test that leaves a process running keeps the run's
 output open and `jato test` reading it for good, and a release's run sat
 seven hours on one (2026-12-01: `title_service`'s service, left when a
@@ -7186,6 +7355,42 @@ with everything it started (its own process group), and what was still
 running is named. **A test ends what it starts however it ends**: a
 guard whose `Drop` kills and waits for the child (`title_service.rs`'s
 `Service`), never a `kill` at the end of the happy path.
+
+Its two halves run apart where the caller wants the build beside other
+work and the run beside nothing (the release: its suite's build beside
+the release's own, then both halves alone, the second build compiling
+nothing where Jato's record of the first holds): `--build-only` builds and
+writes down what it made (`target/test-budget-built.json`: the tree's
+HEAD, a digest of `git status` and `git diff HEAD`, each file Git keeps
+or would by size and time written, and each test program by device,
+inode, size and times); `--run-only` builds nothing. It refuses,
+running nothing, where that record isn't there, the tree or a file in it
+isn't as it was (a file touched is one Cargo builds again), or a program
+is missing or another; a line of Cargo's saying it compiles before the
+first test program starts refuses the run and ends what of it still
+runs; and after it each program must be the one made. (On 2026-12-08 a
+release's timed phase built the workspace again, 676 s against its 300,
+and only the time said so.) `--build-only` says where Jato didn't keep
+the build whole (`jato why`'s "not stored"), the likeliest reason a run
+would find it must build again. `--repo PATH` tests another tree (a
+release's copy) with this program. Every run starts its tests with
+Olo's own number of open files, `olo_crash::OPEN_FILES_LIMIT` (a stock
+1,024 failed a release's tests; never more, and never above the hard
+limit, which it leaves as it is), and its summary says what they ran
+under: open files, inotify's instances, watches and queued events. It
+counts and judges each test by the program it ran in and its name, so
+two programs' tests of one name are two tests, and doc tests and
+should-panic tests, whose names have spaces, are counted too. Before
+2026-12-10 it went by the name alone: a release's one failed test,
+`tests::no_path_of_this_computer_is_in_what_goes_to_a_host` in
+`olo_armadad_carried`, was hidden by a passing test of that name in
+`olo_rex_link_carried`: three tries' failed lists were one short, and
+the fourth's verdict was "jato exited 101", naming no test. Each failed
+test is listed with its program, the verdict line names the first three,
+and a program that failed with none of its tests named failing (one that
+crashed) is named itself. Any failure fails the run.
+`tools/dev/test-budget --read OUTPUT` judges a kept output the same way
+and does nothing else.
 
 **An item's run is `tools/dev/test-changed [BASE]`**: it maps what changed
 (the working tree, and the commits since BASE, default HEAD) to its
@@ -12192,126 +12397,117 @@ menus (`team_menu`, `heading_menu`) have Show All and Hide All, Move ▸
 or Move All ▸, Show on AirPlay ▸ and grouping, and Close All last.
 Items' keys stand in a straight column (`style::key_combo_column`).
 
-## Windows snap into place as they're dragged (app_server shell/snap.rs, shell/glide.rs)
+## Drag-time placement guide and gliding (app_server shell/snap.rs, shell/glide.rs)
 
-A window moved by its tab can be let go into a place (Ben, 2026-11-18:
-"if i drag to different areas of the screen it takes that tile location
-while dragging but isn't "saved" until i let go … show each hotspot as a
-semi-transparent overlay with a letter in each … or they can just press
-the letter"). How Windows 11, macOS Sequoia, GNOME, KDE, Rectangle,
-FancyZones and BeOS/Haiku's Stack and Tile do it, and why Olo's is as it
-is: [reports/window-snapping.md](reports/window-snapping.md).
+Ben originally asked for drag hotspots and letters (2026-11-18: "if i drag
+to different areas of the screen it takes that tile location while dragging
+but isn't "saved" until i let go … show each hotspot as a semi-transparent
+overlay with a letter in each … or they can just press the letter"), and
+replaced pointer snapping with a corner guide on 2026-12-10 ("please get
+rid of the auto-snap to hotspot stuff when dragging windows. and, instead
+of showing hotspot regions all over the screen, show a little box in the
+bottom right when dragging with a screen and each region on it with a
+letter. the idea being you drag and press a key to do that instead of
+hotspot snapping (and the thing in the bottom right is just like a guide to
+remind you what key to press)"). The original study and what changed:
+[reports/window-snapping.md](reports/window-snapping.md).
 
-**The places** (`snap::pads`, a pure function of the display, its tiling
-area and the other windows' frames, tested on its own): nine, a map of
-the screen on the nine keys at a keyboard's left, and one for each other
-window there.
+**No pointer hotspots.** While a window is moved by its tab (by pointer or
+finger), the pointer chooses no place: no pads sit on the screen and no
+corner, side, top edge, or other window's middle is hot. In Standard mode
+the window stays under the pointer at its own size for the whole move (one
+taken out of a tile or a zoom returns to its own size under the pointer as
+the move begins), and letting go leaves it where it was let go. In
+Auto-Tiling mode, dragging a tile and letting go with no key pressed runs
+`auto_dropped` (the same path as when Preferences ▸ Windows ▸ Dragging a
+Window is switched off): dropping on the middle of another tile swaps them,
+dropping on an unlocked tile's edge puts it beside that tile, and dropping
+elsewhere returns it to its tile.
+
+**The guide** (`snap::guide_layout`, a pure function of the display's tiling
+area, eligible other windows, auto-tiling state, locked slot, and scale,
+tested on its own): one small non-interactive panel in the bottom right
+corner of the tiling area (`tile_area`, clear of Deskbar on whichever side
+Deskbar sits, inset by `GUIDE_MARGIN = 12` pt). It comes up past a click's
+distance (`MOVE_AFTER` / `TOUCH_MOVE_AFTER`), moves to another display when
+the pointer crosses onto one, takes no pointer input (nothing under it
+loses a click), and disappears when the move ends.
+
+On the guide sits a sunken mini-screen (`180 × 112` pt, four subtle
+quadrant panes) with the nine places marked by keyboard-hint key caps
+(`hints::key_cap`) in reading order:
 
     Q  top left quarter      W  top half          E  top right quarter
     A  left half             S  the whole screen  D  right half
     Z  bottom left quarter   X  bottom half       C  bottom right quarter
 
-Each has a pad where a hand goes for it: the quarters' at the tiling
-area's corners, the halves' at the middle of each side, the whole
-screen's a bar along the very top between the corners ("very top of the
-screen anywhere should be full screen"), the top half's under it in the
-middle. A pad at the area's edge counts out to the display's edge
-(`Pad::hot`): the pointer stops there, past the windows' margin and
-whatever Deskbar takes. Another window's pad is at its middle, not the
-whole of it (a window dragged across a screen of windows passes over
-others all the way), lettered from the right hand's keys (J K L H U I O
-P …, the front window first); one whose middle would lie under a pad
-already there has none, nor has a window of the dragged one's own app
-(let go on one of those, it becomes its tab: `window_drop`). The letters
-are keys' places, as keyboard hints' are (`hints::letter`): the same
-keys on every layout.
+The corner caps (`Q E Z C`) sit inside their quadrants, the side caps
+(`W A D X`) straddle the split between two quadrants, and `S` sits over the
+center intersection. The letters are key positions (`hints::letter`), the
+same physical keys on every keyboard layout.
 
-**What's seen.** The pads come up as the move begins (past a click's
-distance, `PointerMoveSurfaceGrab::started`; a finger's move too) on the
-display the pointer is on, and go as it ends. With the pointer in a pad
-the window itself is in that place, not an outline of it, and the other
-pads step back (`OTHERS`); out of it again, it's under the pointer at
-its own size. On another window's pad the two are shown swapped: the
-other one where the dragged one was. Let go in a pad, it stays, as a
-tiling command would have put it (tiled there, or zoomed; its own frame
-kept for Restore; a swap gives each the other's frame, tile and zoom:
-`Arranged`). Let go anywhere else, it's where it was let go: a window
-taken out of a tile or a zoom is its own size from the moment it's
-taken, its tab still under the pointer, and that is its own frame now.
-Escape puts everything back as it was, the other window of a swap too.
-A letter pressed is the window let go in that pad (`snap_key`: the move
-ends; its letting up types nothing; with ⌃, ⌥ or ⌘ held it's a
-shortcut's key).
+Under the screen picture, below an etched horizontal rule, the guide lists
+up to `MAX_LINES` (6) extra keys (fewer if a very small display has less
+vertical room), one line each with its key cap and label: `U` (`Unlock`,
+with an open padlock glyph) first when dragging a locked auto-tiled window,
+followed by eligible other windows on that display in front-to-back order
+(`J K L H U I O P …`, skipping `U` when Unlock uses it; another window of
+the same app is omitted because dropping on it groups tabs via
+`window_drop`). Titles are ellipsized to fit the panel width.
 
-**Which windows.** Those that tile: not dialogs, alerts, windows of one
-size, full screen ones (`snaps`). Preferences ▸ Windows ▸ Dragging a
-Window turns it off (`TilingSettings::snap`).
+**Keys during a move** (`snap_key`): pressing any letter listed on the
+guide places, zooms, unlocks, or swaps the window immediately and ends the
+move (`pointer.unset_grab` / `touch.unset_grab`; the key release is
+swallowed; chords with ⌃, ⌥ or ⌘ pass through as shortcuts). Pressing
+Escape puts everything back as it was before the drag began (floating
+frame, tile, zoom, or auto-tiled slot). Pressing a letter is the only way
+to place a window into a slot during a drag.
+
+**Which windows.** Resizable windows that tile: not dialogs, alerts,
+fixed-size windows, PiP, or full-screen windows (`snaps`). Preferences ▸
+Windows ▸ Dragging a Window ("Show the places a window can go",
+`TilingSettings::snap`) switches both the guide and its keys on or off.
 
 **In Auto-Tiling mode (locked slots)** (`shell/autotile.rs`, `shell/snap.rs`,
 `shell/deco.rs`, `osd.rs`, `apps/palette/src/window_menu.rs`; Ben,
-2026-11-25): dragging any tiled window brings up the same nine perimeter
-hotspots (`Q W E A S D Z X C`) plus swap pads on other tiles, with each
-slot pad showing subtle slate rest panes around the accent-blue target
-slot and a centered white padlock inside it. Hovering a pad hides the
-other pads cleanly (no floating keycaps over previewed windows) and
-previews both the window's frame and its tab padlock live; letting go on
-a slot pad (or pressing its letter) locks that window into that explicit
-slot (`Tile::Left`, `Right`, `Top`, `Bottom`, `TopLeft`, `TopRight`,
-`BottomLeft`, `BottomRight`) while all remaining unlocked windows on
-that display and workspace automatically tile the residual region using
-the active tiling layout (Halves, Columns, Rows, Grid, Main and Stack,
-Spiral, or Scrolling — including multi-locked slots such as `TopLeft` +
-`TopRight` leaving `Bottom` for unlocked tiles). Dragging an already-locked
-window adds an `Unlock` (`U`) pad centered in its locked slot with a
-matched accent-outlined slot icon and open padlock (no knockout box),
-and shows a compact padlock inside the `S` strip (zooming keeps its lock
-state). Locked windows show a crisp pixel-snapped padlock glyph on their
-title tab (`deco.rs`, `7:9` portrait proportion, parity-aligned keyhole
-at `1×`–`2×`, `4 pt` after the rendered title, olive ink on focused tabs
-and quieter muted ink on unfocused tabs) and a brief `SlotLocked` OSD
-toast (`44 × 30 pt` mini-screen matching the drag pads, window-name
+2026-11-25): the guide shows a crisp pixel-snapped closed padlock (`7 × 9`
+pt, `deco::draw_lock_glyph`) with "Lock to Slot" directly above the
+accent-blue mini-screen. Pressing any of the eight tile letters (`Q W E A D
+Z X C`) locks the window into that slot (`Tile::Left`, `Right`, `Top`,
+`Bottom`, `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`) while
+remaining unlocked windows automatically tile the residual region using the
+active layout (Halves, Columns, Rows, Grid, Main and Stack, Spiral, or
+Scrolling, including multi-locked slots such as `TopLeft` + `TopRight`
+leaving `Bottom` for unlocked tiles). Pressing `S` zooms the window;
+pressing a swap letter (`J K L …`) swaps the two tiles and transfers any
+lock; dragging an already-locked window lists `U` (`Unlock`) first under
+the screen picture to return it to auto-tiling. Locked windows show a
+pixel-snapped padlock glyph on their title tab (`deco.rs`, `7:9` portrait
+proportion, parity-aligned keyhole at `1×` to `2×`, `4 pt` after the
+rendered title, olive ink on focused tabs and muted ink on unfocused tabs)
+and a brief `SlotLocked` OSD toast (`44 × 30 pt` mini-screen, window-name
 attribution, `62 pt` tall with symmetric `16 pt` padding). Right-clicking
-the tab puts `Lock to Slot ▸` and `Unlock from <Slot>` directly at the
-top level under `Tile ▸` (with `Pin ▸` using parallel `Always Open in …`
-wording). Over IPC (`crates/protocol`), `Request::LockSlot { id, tile }`
-sets or clears a lock, `WindowInfo::locked_slot` reports it, and
-`SnapPad::lock` marks slot-locking drag pads. Locks follow layout
-switches, survive window additions/closures, transfer on tile swaps, and
-persist across in-place `app_server` reloads (`Layout`).
+the tab puts `Lock to Slot ▸` and `Unlock from <Slot>` directly under
+`Tile ▸` (with `Pin ▸` using parallel `Always Open in …` wording). Over IPC
+(`crates/protocol`), `Request::LockSlot { id, tile }` sets or clears a
+lock, `WindowInfo::locked_slot` reports it, and `SnapPad::lock` marks
+slot-locking guide keys. Locks follow layout switches, survive window
+additions and closures, transfer on tile swaps, and persist across in-place
+`app_server` reloads (`Layout`).
 
-Measured (release, 3200 × 2000 at 2×, software headless, Kache + Weather
-+ StyledEdit with Left Half locked): settled idle 3 frames in 3 s
-(slowest 334 µs, `tick: auto-tiling` 3.1 µs avg / 23 µs max); active
-drag across 18 pad hovers: `look (whole)` 1.19 ms avg per frame
-(`tick: auto-tiling` 6.2 µs avg / 61 µs max).
-
-**A pad** (`pad_pixmap`) is a plate raised as Olo's panels are, with
-the highlight's edge and a point of shadow; on it a small picture of the
-display in a sunken well, the place filled with the highlight behind a
-line of the screen's white (another window's: a small window, raised,
-its yellow tab and close box on its top edge, and under it that window's
-title, so a pad over a covered window says whose it is), and the
-letter's key cap as keyboard hints draw theirs (`hints::key_cap`). Three
-looks (`Look`): at rest; with the dragged window in it, the selection's
-ground, an edge twice as wide and the cap pressed in; and stepped back,
-while the window is in another: its key cap alone, on a collar of plate,
-where it was. Everything on whole device pixels, a line `floor(scale)`
-of them. The plates are opaque (`PAD_ALPHA`): Ben asked for see-through
-hotspots, and so they were first, but a pad is a small plate over
-whatever is there, a window's words more often than not, and at 80%, 92%
-and 95% those words still read through it as the pad's own (Astra's and
-Opus's reviews, each time). What's see-through now is the screen: with
-the window in a place, every other pad is no more than its letter. The
-other window of a swap glows while it's shown swapped, as a new window
-can (`glow`, at its own place among the windows), and the glow fades
-once it's let go or put back. The pad a move begins in (a window at the
-top is taken by its tab inside the whole screen's bar) counts only once
-the pointer has left it and come back (`Snap::began_in`).
-
-The pictures are made when the pads change (`snap_show`, kept by scale
-and look), not in a frame: a frame places them (`snap::elements`, under
-what `showing` draws). The scale or the look changing while they're up
-makes them again (`snap_tick`).
+**Drawing and idle cost.** Every panel dimension (`204 pt` wide, `12 pt`
+padding, `180 × 112 pt` screen well, `20 pt` lock header, `12 pt` divider
+band, `20 pt` row pitch) stays on the 4-point grid so the bitmap lands on
+whole device pixels at `1×`, `1.25×`, `1.5×`, `1.75×`, and `2×` with zero
+resampling (`render::picture` / `render::Exact`). The panel uses an opaque
+raised BeOS plate (`panel_background` in light, lifted `tint(0.9)` in
+dark, 1 pt drop shadow, crisp bevel) so text behind it never bleeds through.
+The picture is rasterized once per `(scale, theme, guide)` in `snap_show`
+and cached (`DRAWN`): pointer motion on one display makes zero new
+pictures, and `snap::elements` checks an atomic `ACTIVE` flag so idle
+frames do zero locking and place zero elements (`SnapInfo::pictures_made`
+and `SnapInfo::elements_placed` report both counts). Scale or theme changes
+during a drag rebuild the guide in `snap_tick`.
 
 A key cap's letter (keyboard hints' and Twitcher's caps too) that hangs
 below the line, Q's tail and J's hook, is raised until a point of the
@@ -12319,16 +12515,18 @@ cap's face shows under it (`hints::cap_raise`: found by drawing it, as
 the face's metrics say only where capitals stand); every other capital
 is where its capitals' height centres it (tested at every scale).
 
-**For agents**: `{"type":"snap"}` answers the window being dragged, the
-display, and each pad's letter, place (`TopLeft`, `Left`, `Whole`,
-`Window 7`…), rectangle and whether the window is in it; dragging is
-the pointer's (`synthetic` button and moves), a letter a key. Without
-dragging: the tiling shortcuts (`run_shortcut`) and `place`.
+**For agents**: `{"type":"snap"}` answers `SnapInfo`: the dragged window,
+the display, `guide` (the guide panel's global logical rectangle),
+`pictures_made`, `elements_placed`, and `pads` (each key listed on the
+guide with its `letter`, `place`, `lock`, `inside: false`, and global
+logical `(x, y, width, height)` of its cap or row inside `guide`).
+Dragging uses `synthetic` pointer events and placing uses a key press;
+without dragging, use `run_shortcut` or `place`.
 
 **Gliding** (`glide.rs`; Ben: "windows should smoothly animate when they
 move not jarringly just redraw somewhere else"). A window put somewhere
-at the person's word glides there: a place taken while dragging, a drop,
-the other window of a swap, Escape; a tiling shortcut, Zoom (the key,
+at the person's word glides there: a place chosen by a letter during a
+drag, the other window of a swap, Escape; a tiling shortcut, Zoom (the key,
 the tab's box, `toggle_zoom`), Restore, Centre (`glided`, which makes
 `set_frame` a glide for what it wraps). Not what arranges many windows
 at once (auto-tiling, Tile All: those show every window's new size in
@@ -12342,10 +12540,10 @@ its buffers): nothing is stretched. Each step is where the glide has got
 to by the clock, closing on its target as a critically damped spring
 does (`RATE`: half way in 30 ms, there in 0.28 s), so a slow app takes
 fewer steps and arrives when a fast one does, and a target that moves
-(the pointer, as a window goes back under it) is followed without a
-jump. `glide_tick` is each frame's (`pre_repaint`), a test for an empty
-list when nothing glides; frames are asked for only while something
-does.
+(the pointer, as a window returns to its own size under it) is followed
+without a jump. `glide_tick` is each frame's (`pre_repaint`), a test for
+an empty list when nothing glides; frames are asked for only while
+something does.
 
 A gliding window that something else places is that thing's: a layout or
 a drag that asks it a size (`ask_to_follow`, when the asking isn't the
@@ -12356,26 +12554,10 @@ it (`set_frame`) is where it glides to instead. A zoom at the end of a
 glide (`glide_then_zoom`) leaves what the window unzooms to as it was
 (`zoom_there`: `zoom_window` would take the zoom's own frame for it).
 
-Measured (release, 2560 × 1600 at 2×, 120 Hz, Kache and Weather; the
-machine busy with other builds, two runs): at rest 0 ms of CPU and 20
-wakeups in 10 s, before and after; a window dragged in the open for 4 s,
-ten pads up, 230 to 290 ms of app_server's CPU against 240 before, a
-frame's work 0.30 to 0.37 ms (slowest 0.9) against 0.30 (1.05); into the
-left half and back out, eight times: in place 271 to 276 ms after the
-pointer enters the pad, the first step 5 to 10 ms after, Weather
-drawing 26 frames of its own on the way at 0.9 ms each (slowest 1.7),
-app_server's frame 0.25 to 0.28 ms (slowest 2.2) of the 8.3 it has,
-`pre_repaint` with the glide's step in it 25 µs; onto another window's
-pad and off, eight times, the other gliding and glowing: 0.56 to 0.61 ms
-a frame (slowest 3.0). (A stepped-back pad's picture is its collar, no
-bigger: as eleven pad-sized pictures, the frame that first showed a
-place was 5.7 ms, handing them to the GPU.)
-
-`tools/dev/snap-check` drags a window through every way a drag can end
-in a session of its own (a corner, out of a tile, Escape from each
-state, a letter, the whole screen, a swap and its preview, the
-shortcuts' glides and one given while the last still glides, the
-setting off) and reads the frames and tiles back.
+`crates/app_server/tests/drag_guide.rs` and `tools/dev/snap-check` test
+pointer moves through every former hotspot, every guide key (`Q W E A S D
+Z X C`, swap `J`, `U` Unlock, `Escape`) in floating and Auto-Tiling modes,
+the setting switched off, idle and motion counts, and shortcut glides.
 
 ## Keyboard hints (app_server hints.rs, Preferences ▸ Keyboard)
 
@@ -19208,17 +19390,26 @@ and quits by itself, a step every four seconds (`--login-screen`,
 says as JSON whether this computer can have Olo and opens nothing.
 
 The release (`tools/release.sh [OUT]`, from a release build): every
-`olo-*` program stripped (300 MB with line tables to 30 MB; a third of
-that compressed), `pam_olo_keyring.so` and face unlock's
-`libpam_olo_face.so`, Olo's data as an upgrade installs it
+`olo-*` program, `pam_olo_keyring.so` and face unlock's
+`libpam_olo_face.so`, each with its symbol table and without its line
+tables (`strip --strip-debug`), Olo's data as an upgrade installs it
 (`upgrade::sync_data`: the icons' and themes' sizes, the brand, the
 fonts, the models that read text in pictures and that know a face;
 never a data folder whole, which also holds what its pictures are made
 from) and what goes outside the home folder (`system/`: the session
 entry, udev rules, PAM services, the login screen's unit, user and
 folders), and `VERSION` (the date and the commit) in
-`olo-VERSION-ARCH.tar.zst` (zstd -19, 567 MB), and the installer
-stripped beside it, each with its `.sha256`. **The wallpapers are a
+`olo-VERSION-ARCH.tar.zst` (zstd -19, 793 MB on 2026-12-10), and the installer
+beside it, each with its `.sha256`. A released program's crash report
+names each frame's function, and file and line for the panic itself
+only: plain `strip` left every frame of Ben's v2026.12.10.2 report
+`<unknown>`. Measured on 2026-12-10 (78 programs), names made the
+archive 9.0% larger (725.8 MB to 790.9) and the installed programs 27%
+(2.4 GB to 3.1). Line tables too made the archive 116% larger (1.57 GB)
+and the programs 10 GB; as a debug archive of their own they were
+830 MB. Ben chose names alone (request 97), for the installer, the
+AppImage's olo-armada and the daemon and `oa` carried for hosts too
+(6.5 to 8.4 MB more a file). **The wallpapers are a
 part of their own**, `olo-wallpapers-VERSION.tar.zst` (1.67 GB, any
 architecture; `olo/share/olo/wallpapers`): GitHub takes files under
 2 GiB, and with the lossless pack Olo was 2.2 GB (4.7 with the
@@ -19234,10 +19425,16 @@ installs such a release without its wallpapers. `jato test --release
 what the script made as Setup does (into a folder beside it, removed)
 and says what's missing.
 
-**Publishing** (`tools/publish-release.sh NOTES.md [--dry-run]`, run in
+**Publishing** (`tools/publish-release.sh NOTES.md [--dry-run]
+[--from-nothing] [--new-image]`, a switch it doesn't know refused, run in
 the background: Ben, 2026-11-24, "add a script/tool or something to
 publish the release more reliably … make sure you always run it in the
-background"): from a clean HEAD that is on origin, it builds the
+background"): `NOTES.md` must begin with a concise 1 to 3 sentence summary before its
+first heading and contain no hidden format or control characters;
+`publish-release.sh` runs `/usr/bin/python3 -I tools/release-notes-check`
+before building anything and stops if the summary is missing, has more
+than three sentences, or contains hidden characters. From a clean HEAD that is on origin (a dry
+run takes one that isn't yet, and says so), it builds the
 workspace in release in a **Fedora 44 container**
 (`tools/release-image/Dockerfile`: the oldest Fedora a release is for,
 with Olo's build libraries, the pinned toolchain and its musl targets,
@@ -19249,7 +19446,11 @@ where that group is the caller's alone), made 0700 where it isn't
 there, or the script stops before writing anything); makes
 the five files with `tools/release.sh` in the same container; unpacks
 them as Setup does (the test above); unpacks Olo in plain Fedora 44
-and 45 containers and has `ldd` say no program lacks a library;
+and 45 containers and has `ldd` say no program lacks a library, and
+there makes olo-armada and olo-armadad from the bundle, and olo-armadad
+and `oa` as published for x86_64 hosts, panic (`OLO_CRASH_CHECK=panic`, above) and
+reads their crash reports: each must name the function that panicked
+and every frame under it, or the release fails, saying which;
 names it `vYYYY.MM.DD`, "Olo YYYY.MM.DD" (a second on a day
 `.2`, "(update 2)"); publishes it at HEAD's full hash as the latest,
 VERSION in the notes put in as the release's own; sends again what
@@ -19270,20 +19471,22 @@ choice is never a release's (`crates/release`'s test
 fakes alone on its PATH: a docker that hangs, a podman that can't map
 its ids, a `sudo -n` that works). Where no container can run (an agent's session; or
 `OLO_RELEASE_MACHINE=1`, which skips the tries), the suite and the
-container steps run in a Fedora 44 machine of the release's own (`tools/dev/armada-vm up
---packages podman`, as many processors as `CARGO_BUILD_JOBS` says,
-else all, half its memory up to 96 GB, a 200 GB disk), started before
-the suite and going with the script however it ends: the work folder,
-the Git store and this computer's Rust toolchain shared at their own
-paths (the store and the toolchain read-only), the cargo registry
-copied in (`CARGO_HOME`'s, as cargo takes it, else `~/.cargo`'s), what
-`tools/needs.txt` lists installed. **It builds, tests and packs from a
-copy of the commit on the machine's own disk**, the builds' targets and
-Jato's caches there too (over 9p the suite paid cargo's freshness check
-on every file, 117 s of its 337, and Jato's index is a memory map 9p
-can't give): cloned from the shared store (`--shared`, its objects read
-from there), checked out with Git LFS's smudge skipped and its files put
-whole from the release's checkout, then added again (Git takes a file
+container steps run in a Fedora 44 machine of the release's own (`tools/dev/armada-vm up`
+over the release's prepared image, with its kept disk: both below; as
+many processors as `CARGO_BUILD_JOBS` says, else all, half its memory up
+to 96 GB, a 200 GB disk), started before the builds and going with the
+script however it ends: the work folder, the Git store and this
+computer's Rust toolchain shared at their own paths (the store and the
+toolchain read-only), the cargo registry's index and crates copied to
+its kept disk (`CARGO_HOME`'s, as cargo takes it, else `~/.cargo`'s;
+what is newer each time), what `tools/needs.txt` lists installed. **It
+builds, tests and packs from a copy of the commit on the machine's own
+disk**, the builds' targets and Jato's caches on its kept disk (over 9p
+the suite paid cargo's freshness check on every file, 117 s of its 337,
+and Jato's index is a memory map 9p can't give): cloned from the shared
+store (`--shared`, its objects read from there), checked out with Git
+LFS's smudge skipped and its files put whole from the release's
+checkout, then added again (Git takes a file
 whose size isn't its index's as changed, unread). Before anything is
 built the copy's `HEAD` must be the commit and its `git status` empty,
 untracked and ignored files counted, and the log says so ("the commit
@@ -19294,22 +19497,91 @@ out. **Where the build goes, the suite goes**: a build in
 a machine has its suite run in that machine too. It runs there as the
 machine's own user, `sam`, in the commit's copy: a computer as
 people have it, which an agent's session is not (38 of its tests can't run in one:
-ARMADA-HOST-6). Its Jato cache starts empty, so the suite there is
-built from nothing, offline (`CARGO_NET_OFFLINE=true`, from the
-registry's copy: a crate the copy lacks fails the run, named by cargo,
-rather than being fetched), with a Jato budget of half the machine's
-disk (`JATO_MAX_SIZE`; the log says what the test build measured). A
-build that fetched is one Jato doesn't keep, and Jato's default
-budget, a tenth of the disk, evicted the build's own results: either
-way test-budget's timed phase built the workspace again (676 s against
-its 300, 2026-12-08). Its time and its slowest tests and binaries are
-in the log, passed or not (a green suite's own output is deleted); where
-it fails, its own output is copied out to `$WORK/suite`. The
+ARMADA-HOST-6). Its suite is built offline (`CARGO_NET_OFFLINE=true`,
+from the registry's copy: a crate the copy lacks fails the run, named
+by cargo, rather than being fetched), with a Jato budget of its own
+(`JATO_MAX_SIZE`; the log says what the test build measured). A build
+that fetched is one Jato doesn't keep, and Jato's default budget, a
+tenth of the disk, evicted the build's own results: either way
+test-budget's timed phase built the workspace again (676 s against its
+300, 2026-12-08), which its `--run-only` now refuses. Its time and its
+slowest tests and binaries are in the log, passed or not (a green
+suite's own output is deleted); where it fails, its own output is copied
+out to `$WORK/suite`. The
 upload is this computer's. It runs holding every place of the host's
 build slot, which the script doesn't take itself: its caller does, `oa
 slot exec build --places 4 -- tools/publish-release.sh …` (all four at
-once, in turn). Its suite's five minutes measure the suite, and beside four
-builders at once a test of it failed outright.
+once, in turn). Its suite's time is the suite's alone that way, and
+beside four builders at once a test of it failed outright.
+
+**What a release's machine keeps** (Ben, 2026-12-09: "how can we make
+the release go faster?"). Every release made all of it again. On
+2026-12-08 that was 6 minutes for the machine, 2 for its packages, 19
+for the suite's build and 18 for the container image and the release's
+build, of 55. Its order is: the machine; the two builds side by side,
+the suite's test programs (`test-budget --build-only`, in the dev
+profile, as the machine's `sam`) and the release (`jato build --release
+--workspace` in the container), each taking what the other
+leaves of the processors, the log saying for each how many compilations
+its Jato cache gave back and how many it made (`jato stats`' counts
+before and after), the machine's memory at its peak and any that ran
+out; then the suite alone, its two halves (`test-budget`): a build that
+compiles nothing where Jato's record of step 2's holds, and where it
+doesn't (a build script's nested Cargo, until Jato counts that Cargo's
+files as the build's own: dry run 2, 2026-12-10) compiles, untimed, and
+the log says so with Jato's reason; then the timed run, which builds
+nothing and refuses where what it would run isn't what was built; then
+the files and their checks as before. The log's `times:`
+line, before its last, says how long each part took. What is kept:
+- **A prepared image**: Fedora 44 with podman and what
+  `tools/needs.txt` lists, the release's container image made in it
+  (`tools/release-image`), and the limits below set in it, kept as
+  `armada-vm`'s image `fedora44-release-KEY` beside its base images
+  (`armada-vm keep`, `images`). KEY is a digest of what it is made from
+  (the base image's pin, the list, the container image's files, the
+  account's ids, the limits, how it is made), so a change to any of them
+  makes another image. It is made where there is none for its KEY,
+  where it is older than `OLO_RELEASE_IMAGE_DAYS` (7: what dnf and the
+  container's `FROM` fetched is a week old at most; "the prepared image
+  was N days old: made again"), or with `--new-image`; one made for
+  another KEY is removed. The machine must say its KEY
+  (`/etc/olo-release-image`) and have the packages, or it is made again,
+  once.
+- **A kept disk**: `armada-vm`'s `kept/release.img` (`up --attach
+  release:256`), raw and sparse here, btrfs in the machine at
+  `/home/sam/olo-release`: the suite's Jato cache (70 GiB budget), the
+  release's (60 GiB), the registry's copy (two: the suite's, and the
+  release's own from the same blocks, since two Cargo homes on one
+  registry unpack one crate at once and one fails), and the two builds'
+  targets (subvolumes, made empty at each start and removed at each end,
+  the freed space given back here by `fstrim`). The suite's target is bound
+  at the copy's own `target/`, so its tests find what they built where
+  they always have. At rest it holds the caches and the registry, and the
+  log's last lines say what it takes ("kept cache: PATH, N GB"). **To
+  empty it**, with no release running: `tools/dev/armada-vm drop-kept
+  release` (with the release's `OLO_ARMADA_VM_ROOT`, where it sets one);
+  the next release builds from nothing. One release at a time has it
+  (QEMU's lock; the script checks first). A build that fails with the
+  cache in use says so in the log, and `--from-nothing` empties the two
+  Jato caches first.
+- **The limits** (request 84): olo-crash's own, which the script writes
+  as numbers, each named by its constant (`crates/release`'s test
+  `the_release_machines_limits_are_olo_crashs` fails where they differ):
+  open files 1,048,576 to start with, soft, and as many or the
+  machine's own more at most, hard (pam's `limits.d`, systemd's
+  `DefaultLimitNOFILE`, containers' `default_ulimits`, and `--ulimit` on
+  each container), never above the machine's `fs.nr_open`; inotify's
+  instances and watches at the most, its queued events 1,048,576;
+  `fs.file-max` at the most; no hard limit or kernel limit the machine
+  has higher lowered. In the image and again at each start, then read
+  back in a new login and in a container, the log saying what was seen
+  (`user.max_inotify_*` too, which in the first user namespace are
+  `fs.inotify`'s own two numbers); short of them, or a soft limit that
+  isn't Olo's, and nothing is built.
+The script, `tools/dev/armada-vm` and `tools/dev/test-budget` make the
+release, so a release's must be the commit's (it stops where they
+differ here); a `--dry-run` may try them as they are, against an older
+commit, and says so.
 Then it keeps **the latest release and the two before it** on GitHub
 and deletes the older ones (`tools/release-prune.sh [--dry-run]
 [KEEP]`; Ben, 2026-11-26: "for the releases in github let's just keep
@@ -24570,7 +24842,13 @@ by the hub. What changes files (ops.rs, undo.rs), the desktop, the
 panels, Quick Look, thumbnails, backups and archives stay Tracker's; the
 progress, Stop, copy loop and copy names they run on are `olo-files'`
 (see the crates' table), and Find's engine is `olo-find` (a hit made an
-`Entry` by `fs::entry`). Its tests run in the
+`Entry` by `fs::entry`). An app that shows a view in another's place
+gives it the keyboard with `FolderWin::take_keyboard` (where a click
+would leave it: a field being edited, else List view's list), never by
+focusing the view as a whole, whose first element is its root: given
+there, the list never had it (request 89, path-click: Armada's file
+managers showed their selection in the colour of a list without the
+keyboard, and the arrows went nowhere). Its tests run in the
 crate they test (`jato test -p olo-folder-view`); Tracker's own tests
 make their folders with `olo_folder_view::fs::testing::fresh_test_dir`
 (feature `testing`, a dev-dependency). The words its windows say are
@@ -26222,6 +26500,22 @@ names as X11 and the web write them (`Page_Down`), points as `X,Y` and
 `--at`, scroll's `--dy` alone, `stop` of a screen already gone.
 
 ## Google Chrome (apps/chrome)
+
+On NixOS (`/etc/NIXOS`), Chrome comes from the Nix package instead of
+Olo's RPM downloader. `olo-chrome` finds `google-chrome-stable` or
+`google-chrome` on PATH and executes the package's wrapper unchanged,
+with Olo's Wayland arguments and profile defaults. A previous private
+RPM install is ignored. Add `pkgs.google-chrome` to NixOS or Home
+Manager packages (with unfree packages allowed) if no launcher is found;
+Olo shows those instructions instead of offering a download.
+`--olo-install` reports the existing package or a JSON error, and
+`--olo-update` does nothing: Nix owns updates. The automatic Passwords
+extension installer is disabled for this browser because it writes into
+the browser's installation directory, which is immutable in the Nix
+store. This change does not install or configure that extension through
+NixOS. The normal RPM installation behavior on other distributions is
+unchanged. The opt-in `apps/chrome/tests/nixos.rs` tests use a private
+HOME and a stand-in package wrapper, never the person's browser.
 
 `olo-chrome` is Google Chrome in Olo's applications (`OUR_APPS`).
 With Chrome installed it execs Chrome's own launcher
@@ -38988,7 +39282,16 @@ touching it:
   A release's files for it (`tools/release.sh`): the app as an AppImage
   (`Olo-Agent-Armada-x86_64.AppImage`), and the daemon and `oa` for
   hosts, static, for both machines (`olo-armadad-linux-{x86_64,aarch64}`,
-  `oa-linux-{x86_64,aarch64}`). There is no macOS client: the workflow
+  `oa-linux-{x86_64,aarch64}`). The standalone AppImage targets `x86_64`
+  Wayland desktops with `glibc` 2.39 or newer (Ubuntu 24.04, Debian 13,
+  Fedora 40): on `x86_64` GNU Linux only, `apps/armada/build.rs` passes
+  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes the six
+  glibc 2.43 `libm` symbols (`acosf`, `acoshf`, `asinf`, `atan2f`,
+  `coshf`, `sinhf`) to `NAME@GLIBC_2.2.5`. `tools/glibc-floor-check`
+  keeps the 2.39 floor in one place, runs inside
+  `tools/package-armada-appimage.sh` before packing (exiting 3 with each
+  offending symbol), and `tools/release.sh` stops the release on exit 3.
+  There is no macOS client: the workflow
   that should build one (`.github/workflows/agent-armada-release.yml`)
   has never passed (docs/TODO.md, AF-REAL).
 
@@ -39056,6 +39359,44 @@ skill says it once.
   is its named owner (`name_first_lead`). The app asks the same of its
   list (`project_lead`): Show Lead, and Launch Lead Agent… greyed, go to
   that one.
+- **Lead to lead** (request 100, 2026-12-10; Ben: "make it so that any
+  lead agent can message any other lead agent"). An agent acts in its
+  own project alone, but for one request: a project's lead may `oa
+  tell` another project's lead (`access::may_tell_across`, the `Tell`
+  arm of `authorize`, asked again in the engine of the agent a
+  `--reply-to` session finds). Each other case is refused, in words
+  that say what is allowed: an agent that isn't its project's lead (a
+  builder, a fork), told to ask its own; a person's terminal, told a
+  person writes from the app or an `oa` outside Armada; another
+  project's agent that isn't its lead, told who is; a project with no
+  lead, or none of that name; and `--relayed-from`, since a person's
+  words reach another project from the person. The message comes under
+  the sender's line as a peer's in its project does ("[Message from the
+  agent olo/olo-lead, …"). A project's lead is told at its start, with
+  its rules and by each harness's road (Claude Code's `SessionStart`,
+  Codex's developer instructions, Antigravity's rules folder, the first
+  message typed into Pi or a harness given them no other way), that
+  another project's lead is a peer whose requests it weighs and who
+  directs nothing (`hooks::PEERS_RULE`, in `agent_rules` when the agent
+  leads its project as it starts); no other agent is. It is told in
+  both projects' events (`peer_message`, the sender's naming `to_project` and `to`),
+  listed in the app's fleet with the other project named and nothing
+  drawn, and kept in the audit log (`tell_across`, both projects named).
+  Two leads answering each other for ever are held at
+  `LEADS_TALK_MOST` (20) messages between them, both ways, since a
+  person last wrote to either, counted in their inboxes whole by a
+  query of its own (`Db::messages_between_since_a_person`;
+  `leads_talk_left`, refused `leads_talk_bound`). A listing of an inbox
+  keeps its newest 200 entries, and a lead's builders fill that, so a
+  count from it lost both the other lead's messages and the person's.
+  Retention takes given entries older than each project's
+  `retention_days` out of the inbox (`purge_retention`): a message taken
+  out is no longer counted, and a person's message taken out no longer
+  lifts the hold. Messages within a project have no such bound. `oa project list` (`TreeList`) names each
+  project's lead (`TreeSummary::lead`, from `access::lead_of`, the rule
+  `tree_owner` keeps); to a lead it lists every project, another's
+  without its folder or what needs a person there, and to any other
+  agent its own alone.
 - **The news**: every app of the people's is told the projects again
   (`ServerPush::TreesUpdated`) when one is made, renamed, given another
   folder or a lead, or taken away; an older app skips the push. An
@@ -39100,6 +39441,15 @@ skill says it once.
   folders are by their agent's id, endpoints by their run's name. At
   most 40 letters of at most four bytes: 160 bytes (120 in a three-byte
   script).
+- **The other projects that need the person, on the closed picker**
+  (request 94): an amber count (`MenuField::mark`) of their agents and
+  pins that want the person (`attention_count` + `pins_wanting`), the
+  project the field shows left out, its tip naming the one project
+  ("“billing” needs you") or saying how many ("2 other projects need
+  you") (`projects::others_need`); each project's row in the open menu
+  says its own ("1 needs you"), as `oa project list` does. A lead's list
+  of the projects says none of another's (`access`: its folder, its
+  owner, both counts cleared).
 - **The window's project is its host's own**: asked for again only of
   the host it was shown on (`make_connection`), another host showing the
   one its person chose there (their profile's `active_tree`); saved
@@ -40138,13 +40488,36 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
 - **Pages:** the app asks for 100 items (as many as it has, asked
   again: past a page's most, 500, the rest after it a page at a time, so
   a list scrolled far down stays as it was), the rest as the list is
-  scrolled to its end. A page that brings nothing older than the last
-  item had ends the paging till the list is asked again, whatever its
-  `more` says (`filled`, `older_part`): asked again by itself, it would
+  scrolled to its end. A page that brings nothing new ends the paging
+  till the list is asked again, whatever its
+  `more` says (`filled`, `next_part`): asked again by itself, it would
   be the same page, as fast as the host answers; and a refresh asks at
   most a page more than the list's length takes. And, with
   `news_after`, what is new since the event it last heard of, of every
   kind whatever its filter shows (`ActivityPage.news`): its notes.
+- **In the order a person chose** (`ActivityList.sort`, `ActivitySort`,
+  activity-sort, 2026-12-10): by When, oldest first or newest as it
+  comes; by Who, by name (an agent's handle, a person's name as the host
+  knows them, which their display name while they are connected can
+  sort apart from); by What, by kind in the Show menu's order (files,
+  pins, wants you, agents, jobs, people) then by its line; items alike,
+  newest first either way, and one with no one under Who after the rest
+  either way (a person's job). Names and lines go in natural order
+  ("b-web2" before "b-web10", case aside: `natural_cmp`, the kit's,
+  copied into the protocol's crate, which the static daemon builds with
+  none of the kit). The host sorts the whole list, not a page of it: by
+  When it turns its own order; by Who or What it reads every listed
+  item's events whole first (at most the 5,000 it reaches, and what is
+  still asked) to say each, then pages. It reads no file's delivery to
+  sort (a read for each): a file's note, which its line on the page
+  ends with, is no part of the order, and two files alike but for their
+  notes go newest first. A sorted list's pages go by
+  place (`skip`, the items before the page), since `before_seq` means
+  nothing out of newest-first order: the app's next page dedups what a
+  new item at the top moved on into it. A daemon that sorts says so
+  (`DaemonStatus.activity_sort`); on an older one the app's titles take
+  no press and the list comes newest first. `oa activity TREE --sort
+  when|who|what [--down] [--skip N]` asks for the same.
 - **Marks are a person's** (`activity_marks`: seen, archived; at most
   `ACTIVITY_REACH` events a request, refused in words past it), by the
   person the daemon knows the connection as (`person_of`): the one a
@@ -40271,7 +40644,15 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   the kind's icon (`icons::paint_grey`), What, Who (the agent, or the
   person by their mark, `olo_kit::person::mark`, and name, the mark's
   tip saying how the host knew them: `ActivityItem.person`,
-  `known_by`) and When (Who, then When, go as it narrows); a
+  `known_by`) and When (Who, then When, go as it narrows), each title
+  sorting the list on the host as the person chose (the arrow on When,
+  down, as it comes; a click turns it; the dot's and the icon's columns
+  take no press), that order kept with the window (`SavedWindowState.
+  activity_sort`, beside the Jobs view's) for every project and filter.
+  The row the keyboard is on (else the first selected) stays selected
+  through a sort: the list is asked on till it comes, and it is shown
+  there (`ActivityPane.resort`); with none selected the list shows from
+  its top; a
   `MenuField` filter (All, Files, Pins, Wants You, Agents & Jobs,
   People, Archived); the count right-aligned on the heading ("3 new ·
   41": unseen, or seen since the tab was shown; what people did is
@@ -40312,10 +40693,39 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   (`transfers::put_for_message`, all or none, its progress on the bar;
   each file read as it is then),
   then named in `Send { files }`, and taken away again where the daemon
-  refuses it. Off, saying why, for a program or where
-  `DaemonStatus.message_files` is false. Files with no words are a
+  refuses it. Off, saying why, with nobody to write to, for a program,
+  where `DaemonStatus.message_files` is false, or while the last
+  message's files go (`bar_refuses_files`; a drop on the bar says the
+  same in its line). Files with no words are a
   message too: Send is on for them, and the daemon says them by their
   names where words would be (the event, a quiet line: `files_named`).
+- **The message bar's history** (`message_row.rs`, request 115): a pair
+  of `ArrowButton`s (`Earlier message`, `Later message`) beside `Attach…`
+  steps through what this person sent from this bar (the Agent tab's to
+  the agent shown; Status's and Agent Pins' in this project), backed by
+  the daemon's `inbox` (`Request::MessageHistory`, `DaemonStatus::message_history`,
+  up to `MESSAGE_HISTORY_MAX` = 100 entries per bar, filtered by the
+  calling person's handle and `inbox.from_bar`, excluding pin presses
+  and empty file-only sends, collapsing consecutive duplicate texts,
+  refused to agents). History lasts as long as the daemon keeps a
+  project's messages (its retention, 30 days unless changed); messages
+  sent before this build are found by their place line (using the shared
+  `PLACE_*_TAB` constants in `olo-armada-proto`). On an older daemon
+  the app asks no `MessageHistory` and keeps what this session sends in
+  memory; nothing new is written to disk on the client. Stepping only
+  fills and focuses the field, restores the unsent draft past the newest
+  entry, keeps edits made to recalled entries until the bar is left or a
+  message is sent, and shows a small line above the bar when a recalled
+  message had files attached. A refresh reply that arrives while browsing
+  is kept aside without re-asking on draws and applied once browsing
+  ends. `Edit ▸ Earlier Message` and `Edit ▸ Later Message` carry the
+  shortcuts (`Alt+Up`/`Down` on Mac, `Ctrl+Alt+Up`/`Down` on Windows,
+  `Cmd+Up`/`Down` on BeOS); plain `Up` steps back when the field is
+  empty (only the message bar opts into `TextField::pass_empty_up_down`)
+  and moves the caret once the field has text. Where keeping the pair
+  would squeeze the field below `HISTORY_FIELD_MIN_W` (110 pt, at the
+  window's least width or narrow wide-language layouts), the pair gives
+  way while the shortcuts and `Edit` menu items stay active.
 
 **A person's message can carry files** (`Send { files }`), named bare
 (no `/`, not `.` or `..`, not empty, at most 20) in the agent's own
@@ -40755,6 +41165,42 @@ Seen on Codex 0.174 against `tools/dev/mock-openai` and on Antigravity
   merged: the run trusts its own folder alone, and nothing is saved.
   Where its manifest gives `--settings` of its own, none are added.
   Antigravity has no hooks for one run (`--settings` refuses `hooks`).
+- **Antigravity's feedback survey answered with Skip, and unknown screens
+  holding messages reported** (agy-survey, request 144): when a turn ends,
+  Antigravity sometimes replaces its ruled input box with its feedback
+  survey (`How's the CLI experience so far? Help us improve:` / `[1] Good
+  [2] Fine  [3] Bad  [0] Skip`). Because its input box is gone, `classify`
+  reads `Idle` and `at_prompt` is false, so kept messages sit behind
+  `KeptBecause::NoPrompt`. `olo_agent_screen::parse_survey(Agent::Antigravity,
+  screen)` matches only those exact lines when `agy_input_box` is absent and
+  only Antigravity's own footer chrome sits under them (an answer quoting
+  the survey above its live prompt, or in bulleted/markdown prose, returns
+  `None`). When Antigravity draws a background task box (`● [HH:MM:SS] …
+  running` / `done` / `failed` between rules directly above a `N task(s) ·
+  /tasks` footer) under its input box, `agy_input_box` stops at the rule
+  above the task box so an empty field is still read as empty (not as a
+  person's draft), real drafts containing dashes remain intact, and footer
+  hints are read below the task box. The watch loop (`ArmadaEngine::agy_survey_look`) sends `0`
+  (Skip, never sending feedback) once per showing after re-checking a fresh
+  full screen, records one `daemon_notice` with no Activity item, and falls
+  back to Esc once if `0` leaves the survey on screen for 3 subsequent
+  looks (`AGY_SURVEY_ESC_AFTER`). Dismissal re-arms only on positive
+  non-survey foreground evidence. Applies to Antigravity alone; Pi, Codex,
+  and Claude Code are untouched. For any harness read by the shared reader
+  (Antigravity, Codex, Claude Code), when kept messages wait for
+  `UNKNOWN_SCREEN_TRIES` (100) consecutive watch-loop delivery tries behind
+  an unrecognized screen (not working, not at prompt, no known box or
+  person dialog), `deliver::kept_on_unknown_screen` raises one
+  `daemon_notice` (`unknown_screen_hold: true`, waking `oa wait` as
+  `asking`, with a bounded redacted screen tail stripped for non-lead
+  subagents in `access::narrow`) and sends one daemon inbox message
+  (`InboxKind::AgentScreenStalled`, skipped for plain-command leads) to the
+  agent's lead with `oa read` and `oa key ... esc` commands; agents with no
+  lead get a person-facing Activity item (`no_lead: true`), shown as `Open`
+  while the stall stands and `AsItStood` once the agent moves (held
+  `msg_ids` delivered, prompt back, or a later delivery, state, or lifecycle
+  event). Re-arms only
+  after the agent moves (prompt seen, working, or a message delivered).
 - **A message by its id: `oa inbox TREE ME --id ID`**
   (`Request::InboxGet`, `ResponseData::InboxEntry`): who sent it, its
   words whole, when it was kept, when and by which road it was given,
@@ -40817,6 +41263,35 @@ carries them (`crates/armada-core/src/skills.rs`):
   (the session at its own start, the daemon at an agent's), never in a
   loop. An older session can put an older text back until both are of
   one release.
+- **Its tables sort by the title clicked** (request 99, 2026-12-10).
+  Providers' programs and the pool's accounts, the Vault, Status's list,
+  a pin's table and Import into the Vault's list each sort with the
+  kit's `ListModel::sort_rows`: names as names, a quota, a count or a
+  pin's column of numbers as numbers, Added and Updated as times, a
+  state by how much it wants the person (a fault, a warning, work under
+  way, what is well, what is off: `StatusMark::sort_key`), Status's
+  sections in the board's order; a cell showing nothing ("—") last
+  either way. The window keeps each sort by its list's id and its
+  column's English title (`SavedWindowState.table_sorts`, a pin's
+  table's by the title its agent gave, under its project and pin, gone
+  when the project's pins come without it; Import's while it is open), so
+  it is the same column in another language and at another width
+  (`ArmadaApp::sorted`, `sorts`). Each column is as wide as its title
+  is drawn when the list is sorted by it, bold with the arrow, the
+  column with the table's other room giving it up (`fit_titles`, on
+  `Column::fits_title`; a pin's table's columns too, the agent's widths
+  and the shared ones): "Req/hr" read "Req…" sorted, a burndown's
+  "Points" "Poi…". A row chosen by its id (the Vault's
+  item, Status's entries) is selected again in the new order. The lists
+  of one column show no titles, so nothing in them is pressed to sort:
+  the agents' tree (the tree's order), the board's columns (the person
+  orders a card by dragging it), Screens (running first, then by name),
+  Manage Hosts (the person's hosts as they added them), a host's folders
+  (by name), Reminders (as they were made) and Conversations (the one
+  resumed first, then the newest). A pin's grid (a `WrapTable`, as
+  Decisions is drawn: each row with its own buttons) keeps the order its
+  agent gave, and its titles are labels that take no press. Activity
+  sorts on the host, Jobs as its own view does.
 - **The Providers tab** (`apps/armada/src/providers.rs`). A Skills column
   (Up to date, Out of date, Not installed, Your own; "—" where the
   program isn't on the host, as its sign-in is; empty where the daemon
@@ -41305,11 +41780,20 @@ the words in `armada-proto`'s `wait.rs`):
 The Armada app has a file manager of a host's home: Tracker's folder
 view (`olo-folder-view`, "Tracker", "A folder's view") over the
 connected host's account, opened by Armada ▸ New File Manager (⌘N) or
-the third of the tools at the side list's foot (New Terminal, Launch
-Lead Agent…, New File Manager: the menus' own commands, dimmed together
-with no host; a `ToolBar::at_foot`, folded away where the agents' list
-wouldn't keep its three rows beside it and the host's warnings,
-`sidebar_fixed_h`). New File Manager needs a host, never a project: a
+New ▾ at the side list's foot. New ▾ is a menu button right under the
+list's well, at its inset and as wide as its word, whose menu is the
+menu bar's own New File Manager, New Terminal, New Terminal in Folder…
+and, after a line, the Project menu's Launch Lead Agent…: each the
+bar's item as it is (its words, keys and whether it can be chosen),
+with its icon, in the bar's order, from one list (`SIDE_NEW`,
+`side_new_menu`); the list's context menu past its rows is the same
+menu. New is dimmed with no host, and folded away where the agents'
+list wouldn't keep its three rows beside it and the host's warnings
+(`sidebar_fixed_h`). In a short window, with no status line under it,
+it keeps the window's inset under it. (It was three 16-point icons with no words, in a
+corner of their own, until Ben's "we need some other kind of widget
+here for this that's actually intuitive", 2026-12-10.) New File
+Manager needs a host, never a project: a
 file manager is the host's home, no project's. Each is a row of the
 side list after the agents of whichever project is shown (a folder in
 the row's secondary ink, its folder's name, where it is in the home),
@@ -41439,7 +41923,9 @@ inotify watch, read from `/proc/self/fdinfo`), `relative_to_home`
 as it was (a link out said as one), one whose host connects again, a
 file opened (a copy checked by its SHA-256, kept to its owner; a link
 out, a program, a bent copy and one bigger than the room refused), the
-copies' bounds, the three tools as the menus' commands, an older
+copies' bounds, New ▾'s menu and the list's own as the menu bar's
+commands (whole at the list's narrowest in English, German and
+Russian), an older
 daemon, no agent's place with a file manager shown, a notification of
 the agent behind one, a terminal opened in its place, no drag out, its
 keys a terminal's program's while a terminal is in front, and its row
@@ -41708,6 +42194,69 @@ it runs on, and Open Token Pool opens nothing (`test_roads::program`).
 probe through `/bin/sh` as the account wherever `olo-pool` wasn't on
 PATH, and the probe's first answer listed the host again under the
 tests' asserts: heard-left-test, in the release's third try.)
+
+### An agent's entry from `oa`: `oa agent add` and `oa agent set` (request 101, 2026-12-10)
+
+Asked by the lead of another project on this host, through Ben: how its
+launcher adds agents with environment variables, denied tools and
+harness flags. `oa agent add` read one `--tag` (a second was dropped
+without a word), no environment and no denied tools, and took `--`'s
+flags for options too (`-- --model x` set its model).
+
+- **`oa agent add`** (`cli::agent_add`, read by `options_given`): each
+  `--tag`, `--env KEY=VALUE` and `--deny-tool NAME` is kept, in the
+  order given; `--token-pool on|off`; what follows `--` is its
+  harness's own flags, given after the daemon's. An option it doesn't
+  take is refused by name, as one given twice or with no value is, and
+  so is a `--cli` or `--effort` it doesn't know (a typo made a Claude
+  Code agent).
+- **A variable that is the daemon's to give each run** is no entry's
+  (`harness::env_name_refused`, refused by name in `oa` and by the
+  daemon in an agent's `AgentUpsert` and anyone's `AgentSetEntry`): its
+  sockets and ids and its home (`OLO_ARMADA_*`, `SSH_AUTH_SOCK`,
+  `XDG_RUNTIME_DIR`, `HOME`, set over whatever an entry says), its
+  temporary folder (`temp::TEMP_VARS`) and containers' socket
+  (`CONTAINER_HOST`), and the Token Pool's (`OLO_POOL_*` and
+  `armada-pty`'s `TOKEN_POOL_ENV_VARS`: the providers' addresses,
+  proxies and certificate, given or taken away by `--token-pool`).
+  Named by an agent, the pool's address could take a child's provider
+  key where the agent said. A person's tree file may still name the
+  temporary folder or containers' socket, as `give_temp` and
+  `give_containers` let it; a kind's environment is a person's too. The
+  screens' folder and `ENABLE_CLAUDEAI_MCP_SERVERS` stay an entry's to
+  name: the first yields to a manifest by design, and the second is
+  given as the entry says only where a person switched the connectors
+  on.
+- **A value is never told back.** The view names the variables
+  (`AgentView::env_names`, with `deny_tools` and `flags`), as `oa agent
+  show` does; the audit names them too, and Activity's line says what
+  changed ("changed b-2's environment and denied tools"), never a
+  value. `TreeGet` and `TreeExport` give a person the whole entry, as
+  before, and an agent its own environment alone (`access`'s narrowing
+  of a tree it reads): a lead that sets a variable can't read it back.
+- **Held to the maker.** An agent's entry for another holds each tool
+  it is denied itself (`narrow_to_maker`), and no flags that name a
+  permission mode or set it aside (`harness::flags_name_a_mode`:
+  `--permission-mode`, `--dangerously-skip-permissions`, Codex's
+  `-a`/`-s`/`--yolo` and its `approval_policy`…) unless it has Full
+  Permissions or they are the entry's already (`access::flags_held_to`).
+  Such flags stand as given, the daemon's auto mode not given with them:
+  before, an agent without Full Permissions could make one with
+  `--dangerously-skip-permissions`.
+- **Changed later: `oa agent set`** (`Request::AgentSetEntry`): variables
+  set or taken away, tools denied or given back, tags added or taken
+  away, and its flags replaced (`--` alone takes them away). Chosen over
+  widening `oa assist`, whose words are the Advanced window's settings
+  and switches: these are what the entry holds for its runs. A person's;
+  an agent's on one below it, never itself, giving back no tool it is
+  denied itself. It never restarts the agent: a change to its
+  environment, denied tools or flags marks the run going on
+  (`StartedWith::entry_changed`, set by `oa agent add` of an agent
+  there as well), its view says `restart_pending`, and its next start
+  clears it. Tags change no run.
+- **Tested** by `armada-core`'s tests of who may and what is held (a
+  person, a lead, a builder, the agent itself), of `restart_pending`,
+  and of the values never told; and by `oa`'s of the parsing.
 
 ### Tested for real (`tools/dev/armada-live`, 2026-12-08)
 
@@ -42844,7 +43393,8 @@ in it is a fixture, a demo or a painted stand-in):
   as another tree's agent, a run's screen, a slot's holder). What an
   agent makes gets no more than it has, its kind's template applied
   first (`access::narrow_to_maker`: full permissions and the Token Pool
-  only where it has them, and no brief named by path); an agent's
+  only where it has them, each tool it is denied denied too, and no
+  brief named by path); an agent's
   upsert makes only, or changes only what it may, so one made meanwhile
   is refused, not written over. (What this review left of the sandbox,
   its folder holds and Landlock's, went with it in ARMADA-HOST-15.)
@@ -43447,7 +43997,7 @@ in it is a fixture, a demo or a painted stand-in):
   builds the app without them (it then sends this computer's own). It
   fails where a daemon it built doesn't say it takes the people's socket
   (its `.olo.handover` section, read as the daemon reads it: kept through
-  the release profile's `strip = "symbols"`, which strips no section). The
+  the carried build's `strip = "debuginfo"`, which strips no other section). The
   app writes the one for a host's machine once under
   `$XDG_CACHE_HOME/olo-agent-armada/daemon` and sends that
   (`find_local_armadad_binary`). **Its terminal library is built for
@@ -43584,6 +44134,44 @@ in it is a fixture, a demo or a painted stand-in):
   messages (never one still to give, nor a reminder) go once older than
   its `retention_days` (`keep_by_retention`: one thread,
   asleep a day between), one `daemon_notice` saying what went.
+- **Archived jobs** (request 87, 2026-12-10). An ended job is archived
+  or put back by `Request::JobArchive { job_ids, archived }` (`oa job
+  archive|unarchive`, the Jobs view's Archive) and every ended one by
+  `JobArchiveEnded { tree_id }` (`oa job archive --ended`, Archive All
+  Ended): its record's `archived_at` and `archived_by` (`@NAME` or an
+  agent's handle) set, or taken out, in one transaction for all asked
+  (`Db::archive_jobs`: a job not there or not ended refuses the lot, in
+  words), its `updated_at` and everything else as it was, so retention
+  removes it as it would have. Who may is cancel's rule
+  (`access::authorize`; `JobArchiveEnded` archives those `may_read_job`
+  lets the asker have). What changed is one `job_archived` event a
+  project (nobody's news; only a reader that states a wire level is sent
+  it) and an audit line. `JobList` takes `listed` (`JobsListed`: not
+  archived, the default an older client sends; archived; both): the jobs
+  not ended and the newest 200 of each kind asked, through
+  `idx_jobs_archived` and `idx_jobs_not_archived` (partial indexes whose
+  `WHERE` is the query's own words, `JOB_ARCHIVED`). The app asks for
+  both and lists the archived only where its Status filter names
+  Archived. Activity counts an archived job's line as seen for every
+  person (`activity_page`). `DaemonStatus::job_archive` says a daemon
+  archives: the app and `oa` refuse in words where it doesn't, and an
+  older daemon reads the app's `listed` as nothing (it has none
+  archived).
+- **Who holds a slot or a lock** (request 93). `SlotList` and
+  `LockList` answer with `holders` and `waiting` (`Holder`), made for
+  the reader (`ArmadaEngine::holders_seen`): a job by its record (its
+  id and asker; since it started, or since it asked; its name to a
+  person and to its own project's agents alone, since a host's slot is
+  every project's and `oa job show` refuses another project's agent
+  the job; its command and folder by `may_read_job`), someone's own command (`oa slot exec`,
+  `oa lock exec`) by what its `oa` sent in `HoldAsk`'s `command` and
+  `cwd` (`command_told`: 1 KiB at most), kept by the runner while it
+  holds or waits (`HoldSaidOf`, forgotten before its places are given
+  back), read by a person, the agent itself, those above it and its
+  tree's lead (`may_read_hold`). An `oa` from before sends none, and
+  its row says only who. `oa slot list` and `oa lock list` print a line
+  a holder; the app shows a slot or lock chosen under the Jobs list in
+  a job's place, a job holder chosen in the list by a click.
 - **A job on a terminal** (ARMADA-HOST-8 B-2). `oa job run` gives a
   job a terminal of its own, a person's and an agent's alike;
   `--no-tty` keeps the way before (its output to its log through a
@@ -43785,12 +44373,14 @@ in it is a fixture, a demo or a painted stand-in):
   the field's, on and off as its own Edit menu has them
   (`ArmadaApp::edit_field`, which counts only the fields drawn now: the
   kit leaves the keyboard in a view taken out of the window, docs/TODO.md).
-  The selection is said to the
-  window's menus by a
-  flag the view keeps (`TerminalView::selection_flag`): the menus are
-  asked while the view is in use, and can't read it.
-  `tools/dev/armada-copy-check` presses ⌘A, ⌘C and ⌘V through
-  app_server.
+  The selection and the lock are said to the window's menus by what the
+  view shares (`TerminalView::selection_flag`, `lock_flag`): Edit ▸ Copy
+  and Agent ▸ Unlock Terminal… go by those, and the menus never read the
+  terminal itself. `command_keys` in `main.rs` presses every chord of the
+  bar in the terminal, in each of its locks, and Edit's chords as a
+  person does, with a Mac's keys (⌘ as app_server sends it, the right
+  Ctrl with Shift: `WindowCx::headless_command_key`) and with Windows'.
+  app_server's own sending is its `keymap` tests' (`terminals_keep_ctrl`).
   **The daemon's terminal is the PTY's own and answers what a program asks
   of it** (`GhosttyTerminal::vt_write_answering`: where the cursor is,
   what the terminal is, a mode, a colour); the app's is a mirror and
@@ -43887,8 +44477,38 @@ in it is a fixture, a demo or a painted stand-in):
   (`file:`, `olo:`, an app's own) is said and refused; an address of the
   host's own (`localhost`, loopback or any-address, however written:
   the `url` crate reads it as a browser would) opens only where the host
-  is this computer (`set_host_here`), and a path in the text is the
-  host's and isn't opened. Nothing is looked for while the key is up.
+  is this computer (`set_host_here`). Nothing is looked for while the key is up.
+  **A path in an agent's, a person's or a job's terminal is shown in a
+  file manager** (request 89, path-click; `TerminalView::finds_paths`):
+  a full path, one from home or from a folder named in it (`~/…`,
+  `./…`, `../…`), any word with a slash (`src/main.rs:12:5`, its line
+  and column taken off; the finder's `Paths::Relative`, which Rex's
+  panes don't use) and a `file:` address are links only once the host
+  says something is there. While the key is held the view asks
+  (`TerminalEvent::LookPath`); the app reads a relative path against
+  the agent's folder (`cwd`) or the job's, and asks the host on the
+  file managers' own stream, as the person (`file_manager::look`, a
+  `Stat`; a `file:` address naming another host is nothing). The answer
+  comes back to the view (`TerminalView::path_looked`): there, the path
+  is underlined and its `Link` node names it as the file managers do
+  (`~/proj/src/main.rs`); not there, it is no link and a click does
+  nothing; not asked (the daemon older than file managers, a path out
+  of home, no host), a click says why. A click before the answer is
+  kept and acted on when it comes. What the host said is forgotten when
+  the key goes up, and when the terminal shows another's text. A click
+  shows the path (`TerminalEvent::OpenPath`, `ArmadaApp::show_path`):
+  a file manager of the host's at the file's folder (the one in front
+  if it is there, else the last opened there, else a new one), the file
+  selected and scrolled to; a folder is opened itself. The terminal's
+  menu has Show in File Manager on a path, for a person who doesn't use
+  the key; chosen on a path the host hasn't got, it says so. Only a
+  person's click or choice shows anything, and only in a file manager:
+  nothing a program prints opens anything, and an OSC 8 `file:` link's
+  tip says the path it shows. A host's stream opened by a look is let go
+  as a closed file manager's is (`FILES_LINGER`). The kit's text views
+  (Activity's messages, pins, the Jobs view's facts, the board) find
+  only web, mail and phone links and open them on this computer, so a
+  path there is not a link yet.
   **The kit's slim bar scrolls a terminal's history**
   (`terminal_view/scroll_bar.rs`), from what the terminal says of it,
   so it moves with the wheel and Shift+Page Up; inside the pane's
@@ -43985,8 +44605,20 @@ in it is a fixture, a demo or a painted stand-in):
   is when it goes. A drop (`AttachMsg::Dropped`) and a paste of files or
   a picture (`AttachMsg::Paste`, `transfers::read_files_or_picture`:
   files, else a picture, never words) attach to the bar's draft as to a
-  pin's block; the bar sending them (a drop on it, Edit ▸ Paste of
-  files while its field has the keyboard) is ARMADA-HOST-2 B's. **A message goes to the agent the bar named when Send
+  pin's block. Files dropped anywhere on the bar are attached: its
+  field, Attach…, Send, the row of files, the gaps (its `on_drop`, on
+  the whole bar; nothing on it took a drop until 2026-12-10, Ben: "i
+  tried to drag and drop an image to attach in the message bar and it
+  didn't attach"), a picture dragged out of a web page as a file
+  (`olo_kit::dropped`). While files are over it, it outlines itself
+  (`dnd::taking`, 4 points outside its controls); what it won't take is
+  said in its line, over the rest: text or a link while it is over it,
+  and, dropped, a folder or what can't be read (by name, as a pin's
+  block says it), and files where Attach… is off (`bar_refuses_files`,
+  Attach…'s tip in the same words: nobody to write to, the connection,
+  an older daemon, the last message's files still going), until the
+  person writes, sends or drags again. The bar's Edit ▸ Paste of files
+  while its field has the keyboard is ARMADA-HOST-2 B's. **A message goes to the agent the bar named when Send
   was pressed**, whose draft it is (`draft_owner`), whoever a row
   pressed since shows. **Nothing loses what a person wrote**: a send the
   daemon refuses, or that no answer comes for, puts the words back (and
@@ -44123,7 +44755,36 @@ in it is a fixture, a demo or a painted stand-in):
   laid whichever project is shown. A listing of a project taken away since is set aside: told,
   the window chose another and asked a listing of that. Test:
   `heard_while_listed::what_a_host_pushes_while_it_is_listed_again_is_shown`
-  (today's daemon and an older one). **An app from before channels (v2026.12.08.2 and older) on a
+  (today's daemon and an older one). **A project chosen shows that
+  project alone, from the frame it is chosen in** (project-switch,
+  2026-12-10). Every change of the project shown goes through
+  `ArmadaApp::set_active_tree`, which keeps what the window showed of
+  the project left (its agents, the agent in front, its board, jobs,
+  Vault and pins: `ProjectLeft`, by host and project) and shows the
+  chosen one as the window last had it; with nothing of it yet, the
+  side list and the Agent tab say "Reading Project…" with the kit's
+  turning ring (`reading_project`), and "Connecting to Host…" while a
+  host is reached. The last project's rows had stayed under the chosen
+  one's name until its listing came, and news of the chosen one's agents
+  heard meanwhile was added to them, so one list held two projects'
+  agents. A project chosen is read by its own five requests
+  (`fetch_project`: its agents, board, jobs, Vault and pins) where a
+  listing makes fourteen, nine of them the host's, which the window
+  keeps current by its news. A listing carries the project it was asked
+  for (`FullSnapshot::asked_for`), and one of a project no longer shown
+  is dropped as it comes (`Msg::Refreshed`): applied, a listing of the
+  last project that came after the choice put the window back on it.
+  While another host is reached, the last one's answers and news change
+  nothing (`ArmadaApp::leaving_host`). A read of the project shown that
+  fails, while the window has nothing of it, stops the ring: the list
+  and the Agent tab say "Couldn’t Read Project", the Agent tab why (the
+  connection's words, as the status line says them) and Try Again
+  (`project_unread`, `Msg::ReadProjectAgain`). A call waits 30 s for its
+  answer (`transport::ANSWER_WAIT`). Tests:
+  `projects_shown::a_project_chosen_shows_nothing_of_the_last`,
+  `projects_shown::a_late_listing_of_the_last_project_changes_nothing`
+  and `projects_shown::a_project_not_read_says_so_and_is_read_again`.
+  **An app from before channels (v2026.12.08.2 and older) on a
   daemon that has them is shown to no one** (its hello makes no one
   present), and lists only the people on apps that have channels, its
   "N other clients online" one fewer than they are (it takes itself to
@@ -44660,12 +45321,11 @@ in it is a fixture, a demo or a painted stand-in):
   (`PinInfo::wide`, its agent's `oa pin set --wide`; `wide_by_person`,
   the person's Full Width in its menu, `Request::PinPlace`, refused to
   agents, which wins and is kept). A `grid` is the kit's `WrapTable`:
-  a button in a row says the row's `key` (`values.row`); its row's
-  buttons are off while the daemon is asked, and once it says the
-  agent was told the row says "✓ Approve: told b-x" until the pin is
-  set again (`PinsPane::pressed`, by the pin's stamps: this app's own,
-  gone at its restart, unseen by a second app); a refusal leaves the
-  row as it was and is said. A row pressed again before it is drawn
+  a button in a row says the row's `key` (`values.row`) and its grid's
+  place (`PinAction::grid`); the row is held, its buttons off, while
+  its press stands (*A press's fate*, below), and what became of it is
+  said in its last cell; a refusal is said there in the error's ink,
+  the row's buttons on again. A row pressed again before it is drawn
   off (two clicks in one frame) is asked once. Every button of a pin
   has an id of its own (the pin, its grid's place among the pin's
   grids, the row's key and its place in it; or its place in the pin),
@@ -45011,11 +45671,10 @@ in it is a fixture, a demo or a painted stand-in):
   kind: it reads Rust). The `tick` block (`PinsPane::pin_tick`) is a
   check box that is a press of its own: `PinsMsg::Tick` sends its
   `action` with `{ID: on}` alone (never the pin's fields, which it
-  leaves as they are), one press at a time a pin as buttons; its mark
-  (`PinsPane::ticked`, keyed by pin and id, the pin's stamps then)
-  shows the person's tick, off, until the pin is set again, and goes
-  where `PinsMsg::Sent` (its `tick`) says the press wasn't given its
-  agent. A pin drawn for its agent (`PinDrawing`, a pane of its own) is
+  leaves as they are), and the value given (`PinAction::ticked`, kept
+  on the press), one press at a time a pin as buttons; it holds the
+  person's tick, off, while its press stands, and what became of the
+  press is said under it. A pin drawn for its agent (`PinDrawing`, a pane of its own) is
   as its data says. An app older than `tick` draws a note in its place.
   A gallery fixture may say what happened to its pin once set: a
   `"press"` (the person's own `oa pin press`, as dana), an `"answer"`
@@ -45037,21 +45696,63 @@ in it is a fixture, a demo or a painted stand-in):
   Activity's (`arrivals.rs`), each of a pin's taking the person to the
   Pins tab with that pin brought into view (`pin_reveal`: its holder,
   laid out anew, says where it is, `on_bounds_changed`). *A press's fate*
-  (`PinInfo::presses`, the last `PIN_PRESSES_KEPT`): the daemon keeps each
-  press of a pin's button (not a grid row's alone) with its receipt, or
-  why it wasn't given its agent (the answer's code then
-  `PIN_PRESS_NOT_SENT`, so the app pressed says it once, on the pin), for
-  every app: kept as it is given its agent and its fate put on it once
-  known, as an agent may answer the moment it reads it (kept only after,
-  a quick one's answer was refused). The agent answers with `oa pin
-  answer TREE NAME TEXT [--press ID]` (its own pin's, or the lead's: one
-  line, `pin_words`), and the message it was given says so. In the app, pressed, every button of the
-  pin is off and the one pressed says "Sending…" (a second click sends
-  nothing); sent, its fields' words are emptied but where the view says
-  `"keep": true`; a line under its blocks says the latest press's fate:
-  the agent's answer, "b-api updated this pin at 23:27.", the receipt's
-  words (`message_row::receipt_said`), or why it wasn't sent, in the
-  error's ink. *An ask* (`PinInfo::attention`; `oa pin set|data …
+  (`PinInfo::presses`, the last `PIN_PRESSES_KEPT`; request 109): the
+  daemon keeps each press, a grid row's (`row`, `grid`) and a tick's
+  (`ticked`) too, with its receipt, or why it wasn't given its agent (the
+  answer's code then `PIN_PRESS_NOT_SENT`, so the app pressed says it
+  once, on the pin), for every app: kept as it is given its agent and
+  its fate put on it once known, as an agent may answer the moment it
+  reads it (kept only after, a quick one's answer was refused). Then,
+  on the press, all kept by the host (`pin_press.rs`): `taken`, as its
+  agent is given it, by whichever road (`ArmadaEngine::given`); `working`
+  (`oa pin answer TREE NAME --working TEXT [--progress N/M]`, a host of
+  `PINS_FEEDBACK` alone: an older one would keep it as the answer, so
+  `oa` asks the status first and refuses in words), until the answer;
+  `answer` (`oa pin answer TREE NAME TEXT [--press ID]`, its own pin's
+  or the lead's: one line, `pin_words`; it ends the press, and work is
+  refused after it); and `reminded`: at the agent's turn's end (at
+  rest, `presses_unanswered`), each press it was given and left with no
+  answer, no work and its pin not set since is marked, and the agent
+  told once in the daemon's own words (`InboxKind::PressUnanswered`).
+  Which agents may owe one is kept in memory (`Owed`), so a turn's end
+  reads the project's pins only after a press was given; no clock
+  decides either, and the app says "b-api has had this since 10:04 and
+  hasn't answered." from `reminded` alone. The message the agent is
+  given names the steps in order (answer at once, or say what it is
+  doing where the work is long; how far; then the data). A press ends
+  (`PinPress::ended`) with its answer, not sent, or a set of the pin
+  after it and after its work; a grid row's or a tick's
+  (`PinPress::of_an_item`) not by a set of another item: by its own
+  item acted on (its pressed button gone from the row, or the row; the
+  tick's item at the value given, or the tick), or a set after its
+  answer. That its item was acted on is a fact kept on the press
+  (`acted`), marked once by the host at the set, or the press, where the
+  item first shows it (`pin_press::items_acted`, reading the view with
+  its data as the app draws it: `pin_view::item_acted`, the grids
+  numbered as the app numbers them, each counted, a folded section's
+  and an empty one's too), and as the daemon starts for presses an
+  older one kept (`take_up_acted`, before it takes apps), so the press
+  stays ended as the item changes again (a checklist reset, a question
+  asked again); an app reads it from a host of `PINS_FEEDBACK`, and
+  from an older one what the item shows now. In the app (`pins/press.rs`)
+  the press is said at the control pressed, in its row for a grid's:
+  "Sending…" with a turning ring (`press::Local`, this app's own record
+  until its host shows the press or the pin's stamps change, the only
+  state the app keeps); the receipt's words
+  (`message_row::receipt_said`), or why it wasn't sent in the error's
+  ink, the control on again; "b-api has had this since 10:04." with a
+  still ring once taken; the work, with a turning ring or a bar ("2 of
+  5"); the answer. A button with `pressed` gives way to its words while
+  the press stands ("You chose {}", the label at `{}`; a row of such
+  buttons whole; the app's words where the block is marked so, and in
+  every kind's view, the host's: a decision's choices are the agent's
+  words, so they aren't marked); a plain button comes on again once sent. Sent, the
+  fields' words are emptied but where the view says `"keep": true`. The
+  line under the pin's blocks says the latest press only where no
+  control said it (`said_at`): an item's acted on is said there, not at
+  its item, once the pin is set after that (the item may have been
+  reset since). An app older than `PINS_FEEDBACK` reads
+  none of the new keys and says the line under the blocks as before. *An ask* (`PinInfo::attention`; `oa pin set|data …
   --attention WHY|off`, `oa pin attention TREE NAME WHY|off`, sent as
   `Request::PinAttention` after the set): an agent's alone (its own pin's,
   or the lead's), an Activity Wants You item (`EventKind::PinAsked`, keyed
@@ -45065,7 +45766,41 @@ in it is a fixture, a demo or a painted stand-in):
   `beos_alert_card`: the warning icon, amber's line, the why, Got It),
   folded or open; the tab's badge counts asking pins in amber over the
   slate. All of it from a daemon at `PINS_ASK` (4), the level `PINS_LEVEL`
-  is; folding from `PINS_FOLD` (2): the app checks each by name. A pin's
+  is; folding from `PINS_FOLD` (2): the app checks each by name.
+  *A pin that waits* (`PinInfo::waits`, request 94, Ben 2026-12-10: "when
+  there's an agent pin that wants my attention (e.g. an outstanding
+  decision) it's not putting a notification badge on the tab"): a
+  `decision` with a question that has no `answer`, or a `plan` not
+  `approved` (`pin_kinds::waiting`; a checklist, a job, an alert never),
+  worked out by the daemon wherever a kind's view is made
+  (`pin_kind::waits_set`: `PinSet`, `PinData`, a source's run) and as it
+  starts for pins an older one kept (`take_up_waits`, counted as told), so
+  `oa pin list`, the tab and the project's row agree whatever the app's
+  version. The tab counts each pin that asks or waits once
+  (`PinInfo::wants_person`), till its agent sets the answer: a press
+  doesn't end it. The person is told once as it starts to wait, and for
+  each question added later (`waits.told`, each question by its `id`,
+  else its words, with the ask that told it): `pin_waits_told`, a
+  `PinAsked` with `waits` in its payload ("waits for your answer on the
+  pin …"), held to an ask's limits (`pin_ask_counted`, `PinAttention`'s
+  own); where they hold it, the daemon tells it by itself once they
+  allow (`pin_tell_held_later`: a thread a pin on the engine's clock,
+  till `pin_may_ask_at`, kept as `waits.tell_at` for `oa pin list` to
+  say "in 7 min", then all held on the pin in one ask, by its agent; at
+  its start too, for what was held as the last one ended), or a set
+  before then does; an agent's ask from
+  the last `PIN_ASK_EVERY_MS` covers it, a person's own set tells nobody,
+  and an `--attention` right after the set takes its tell over
+  (`waits.asked`): `oa pin set … --attention` tells once. Its Activity item
+  is open while a question it told of waits (`Db::pin_asks` reads
+  `$.waits.told`), and a press of a question's choice is answered under
+  that tell (`pin_kinds::waiting_answered_by`). Each app says a pin's ask
+  in a note as it says Activity's news, a pin with its ask in one note
+  saying the ask alone (`Arrival::asks`); one of a project not shown,
+  which Activity doesn't list, from the event itself
+  (`pin_asked_elsewhere`). The project's row counts its pins that want
+  the person with its agents that do (`TreeSummary::pins_wanting`), told
+  every app again as that number changes (`pins_pushed`). A pin's
   drawing for its agent at two widths, one not sent, says why with the
   picture that is, naming the width (`pin_draw`; neither: why each, as the
   answer's error).
@@ -45087,8 +45822,8 @@ in it is a fixture, a demo or a painted stand-in):
   takes more than one) and, beside it where it fits whole, else under
   it, who gets what is attached ("For b-api, sent with this pin’s next press": no "you", as
   the agent's picture shows it too);
-  each file attached. A drop counts on the block alone (its `on_drop`:
-  nothing else in the tab takes one); Edit ▸ Paste attaches files or a
+  each file attached. A drop on the block counts for it alone (its
+  `on_drop`; the bar at the tab's foot takes its own); Edit ▸ Paste attaches files or a
   picture while the keyboard is in the block (`on_focus_changed`,
   `PinsPane::attach_keyboard`). Past what it takes, a folder, or a file
   that can't be read: said, not attached. What is attached is this
@@ -45256,7 +45991,33 @@ in it is a fixture, a demo or a painted stand-in):
   is the account's (the daemon's own, unset where it has none), a
   harness's sign-in and locks among it. A manifest that gives an agent
   an `XDG_STATE_HOME` of its own keeps its screens under that; a
-  person's terminal's are the account's. The daemon lists them with the agent's own `olo-screen list`,
+  person's terminal's are the account's. Each screen in the account's
+  folder is listed once in `all_screens`: a screen running in a
+  person's terminal's run is listed under that terminal as running
+  (replacing its stopped account entry), and every other screen in the
+  account's folder is listed once, stopped, as no one's ("Not in a
+  project"), never duplicated under a terminal or an agent. **The
+  daemon checks that the installed `olo-screen` honours
+  `OLO_SCREENS_STATE`** (`screens::ScreenManager::tool_caps`, a single
+  cached probe shared with `types_from_input`, keyed by file length and
+  mtime). If the installed desktop bundle predates `5fcf3ed2f`
+  (2026-12-08) and lacks `OLO_SCREENS_STATE`, the daemon fails closed
+  for per-agent screens: `bin_dir()` returns `None` so stale
+  `desktop/bin` stays off agents' `PATH`, `list_for` returns empty so
+  account screens are never duplicated under every agent, and
+  `run_for`/`create_for`/`stop_for`/`paste_secret_for` refuse with a
+  plain-words error naming the installed build. `olo-rex-link screen
+  --protocol` advertises `"screens-state"` only when `bin/olo-screen`
+  carries `OLO_SCREENS_STATE`, `ScreensTab` shows **Set Up Again** and
+  a footer warning when `"screens-state"` is absent, `host_setup` plans
+  **Update Agent Screens** (`olo-rex-link screen install --no-chrome`,
+  run as the target account, never replacing `olo-app-server` while any
+  account or Armada agent screen is running under `run/r/*/olo-screens`)
+  only when the bundle is installed and stale, and
+  `list_for`/`run_for`/`helper_for` explicitly pass the agent's
+  `OLO_SCREENS_STATE` environment so runs handed over from older
+  daemons isolate too. The daemon lists each agent's screens with
+  `olo-screen list`,
   watches each run's `olo-screens` folder (inotify, `IN_DONT_FOLLOW`) and
   pushes `ScreensUpdated`, which the app merges into the tab
   (`ScreensTab::screens_listed`). The app views one through
@@ -45276,14 +46037,14 @@ in it is a fixture, a demo or a painted stand-in):
   again before anything is refused for it** (Ben, 2026-12-07: a screen
   that couldn't be stopped on a host just set up). The helper answers
   `screen --protocol` with five things it can do before Set Up Agent
-  Screens, and eleven after (six are read off the `olo-screen` the
-  set-up puts). The tab keeps one answer for the host
-  (`HostProtocolCache`, `ScreensPane::caps`) that every screen shown
-  shares (`StreamScreenSource::with_host_cache`); builds no screen's
-  source before the helper is `Ready` (one built from the answer of a
-  helper still being put kept "can't stop" for good); and asks again
-  when a set-up ends however it ended, on reconnecting, when the
-  helper is put, and when the host's `installed` changes. A Stop,
+  Screens, and twelve after (seven are read off the `olo-screen` the
+  set-up puts, including `"screens-state"`). The tab keeps one answer
+  for the host (`HostProtocolCache`, `ScreensPane::caps`) that every
+  screen shown shares (`StreamScreenSource::with_host_cache`); builds no
+  screen's source before the helper is `Ready` (one built from the
+  answer of a helper still being put kept "can't stop" for good); and
+  asks again when a set-up ends however it ended, on reconnecting, when
+  the helper is put, and when the host's `installed` changes. A Stop,
   Delete, Clear History or an export of actions apart that the answer
   says the host can't do asks the host once more first
   (`StreamScreenSource::capabilities_for`: not if the answer came
@@ -45291,7 +46052,8 @@ in it is a fixture, a demo or a painted stand-in):
   (`ScreenSource::remedy`, `Remedy::SetUpAgentScreens`: "Set Up Agent
   Screens on “HOST” again to stop a screen from here."; Rex keeps
   "Update Olo …"). Take Control is off with that reason in its tip
-  while the host can't, and **Set Up Again** is in the foot then (not
+  while the host can't, and **Set Up Again** is in the foot when any of
+  `can_control`, `stop_expected` or `screens_state` is missing (not
   while a set-up runs, nor with no connection). The app follows each running agent's screens
   as it follows the account's (`screens_follow_agents`: one `screen
   follow` through the relay a run, stopped when the run is no longer
@@ -45313,6 +46075,40 @@ in it is a fixture, a demo or a painted stand-in):
   agent's from its start: one of the account's is never given to an
   agent, and a password is typed with `olo-screen type NAME --stdin`,
   in the agent's run for an agent's.
+  **The tab lists the project shown's screens** (Ben, 2026-12-10: "the
+  agent screens tab should scope the screens to those in the project
+  not all projects"): its agents' (the `tree_id` the daemon gives each
+  agent's screen), then, under a heading of their own, "Not in a
+  project": the account's own (New Screen's, a person's `olo-screen
+  start`) and an older daemon's agents', which name none. Hidden, a
+  screen New Screen started would be running where nobody could find
+  it. Another project's are counted and never named ("3 screens in
+  other projects": in the empty state, and over those in no project
+  where the project has none of its own). The heading and that line
+  are rows of the list that are never selected (`ScreenRow`): a press
+  on one is taken, and the keyboard goes on past it the way it was
+  going. The selection is kept by name, for each project while another
+  is shown (`ScreensKept`, in `ProjectLeft`), so a project chosen never
+  leaves another's screen in the watch pane, and the Fleet tows behind
+  a ship its own project's screens alone (a handle names an agent in
+  its project only). **Several are selected as the Jobs view's are**
+  (⇧-click, ⌘-click, ⇧↑↓, Edit ▸ Select All): with several, the
+  screen's place says how many, with Stop and Delete…, the commands of
+  a row's menu and of the menu bar's Screen menu, each naming how many
+  it acts on ("Stop 2 of 3 Screens", off where it fits none). Stop
+  takes those running that nobody has taken over: the host refuses to
+  stop one a person controls (`olo-screen stop`, whoever asks) until it
+  is handed back, so it is not asked, and the outcome says so of it.
+  Delete… takes the stopped ones, asks once, naming five and how many
+  more, and checks each again as it goes (started since, or another
+  project's by then: refused and said). Each command is asked of the
+  host's helper in turn on a worker, one refused not stopping the rest,
+  and what became of each is said once all are done. A right-click
+  outside the selection selects that row alone first (the kit's list
+  does it); one on a heading changes nothing and opens no menu.
+  `oa screen list --tree TREE` lists one project's agents' screens to
+  a person, and `oa screen stop` takes several names, one refused not
+  stopping the rest (deleting stays `olo-screen delete NAME`).
 - **A tab's badge** (`badges.rs`; Ben, 2026-12-07, of a "(1)" stuck on
   the Providers tab: "i have no idea what it even is there for"). One
   rule for every tab: **an amber count is of faults that stand**: it
@@ -45506,8 +46302,17 @@ for it, least needed first to go:
   "Section", `tabs_folded`), the way back beside it and "Providers (3)"
   where a tab had a count. (Guessed at 500 and 760 points, the short
   names with two counts were cut at 1.5× in a vertical third, "Provi…",
-  "Activ…": found-3.) Each page is told the tab view's width less the
-  window's insets, of which the panel round it takes `PAGE_INSETS`;
+  "Activ…": found-3.) At one room the form only gets shorter
+  (`tabs_form`): a count that comes shortens the names or folds them at
+  once, and one that goes, as choosing its tab clears it, lengthens them
+  only when the room changes (the window resized, the agents' list
+  shown, hidden or moved) or the names' own measure does (a language or
+  a look changed). Lengthened in place, every tab was renamed and moved
+  under the pointer: in Russian at 1060 points, Закрепы chosen after
+  Активность became "Закрепы агентов" and Экраны moved 26 points (found-6
+  c; ui-lint's walk, which waits for a tab by its name, lost both). Each
+  page is told the tab view's width less the window's insets, of which
+  the panel round it takes `PAGE_INSETS`;
   folded, with no panel, it is told its own. So a page takes off what
   `ArmadaApp::page_insets` says, never a flat 16: taken off folded too,
   the Activity, Status, Vault and Screens pages were laid out 16 points
@@ -45662,7 +46467,10 @@ named by its title.
 demo data. The layout lint's "Armada" is the real app on a real daemon
 of its own, in the lint's made-up home, seeded with a made-up tree (a
 lead waiting for three builders by `oa wait`, builders, a board, jobs,
-slots, a vault, two pins in the columns and a wide one of decisions):
+slots, a vault, two pins in the columns and a wide one of decisions),
+and a second project, Billing, whose decision waits on the person (the
+closed project picker's amber count; dana's profile names Website,
+which Billing comes before by name, so the window opens on Website):
 `armada-lint seed` starts and seeds it and says its process id,
 `armada-lint end PID` ends it and its agents and cancels its jobs (a
 daemon's jobs outlive it, as they're meant to: each lint left its seed's
@@ -45672,17 +46480,28 @@ does both around the app for pictures of your own (`tsession start NAME
 --home DIR`, then `tsession run NAME tools/dev/armada-lint`: it refuses
 the account's own home, where it would make its state and its tree's
 folder). Its daemon has a runtime folder of its own
-(`$HOME/.al-run`, mode 0700): its screens' sockets, and its agents' (in
+(`$HOME/.al-run` where it fits, mode 0700): its screens' sockets, and its agents' (in
 `olo-armada` there), are never in the account's `/run/user/UID`, where
 the account's own `olo-screen` lists screens. Every scratch daemon is
 given an `XDG_RUNTIME_DIR` of its own beside its `OLO_ARMADA_STATE_DIR`
 and `OLO_ARMADA_SOCK`. Its agents' sockets are made 37 bytes past that
-folder (`olo-armada/e/RUN/d.sock`), and a socket's path has at most 107:
-in a deeper HOME the seed refuses before it starts anything, saying how
-many bytes shorter it must be. (Deeper, the daemon started no agent and
-the seed went on without them, saying so in lines nobody read: lints in
-a deep folder looked at hosts none of whose agents had started,
-2026-12-09.)
+folder (`olo-armada/e/RUN/d.sock`), and a socket's path has at most 107.
+Where they or the daemon's own socket wouldn't fit under HOME, the seed
+makes a folder of its own named for HOME (`al-` and 8 hex of its hash)
+in the first of `$XDG_RUNTIME_DIR`, `$TMPDIR` and `/run/user/UID` where
+they do: the daemon's socket and its runtime folder at once. It says
+which in `.armada-lint/sock` (the socket, which ui-lint hands the app)
+and `.armada-lint/run` (which `end` removes once the daemon has gone).
+An agent's own `TMPDIR` and `XDG_RUNTIME_DIR` under Olo Agent Armada are
+49 and 68 bytes, and ui-lint's homes 33 more under its work folder:
+from an agent's `TMPDIR` every seed stopped, and the lint said "29
+errors", each window "not linted" (2026-12-10). `armada-lint fits` says
+where the sockets would go for this HOME, or why no folder keeps them
+short enough; where none does, the seed refuses before it starts
+anything, and ui-lint refuses the run once, in those words, before it
+starts anything. (Deeper, the daemon started no agent and the seed went
+on without them, saying so in lines nobody read: lints in a deep folder
+looked at hosts none of whose agents had started, 2026-12-09.)
 The seed waits for its daemon to take a connection at its socket (not
 for the socket's file: the daemon binds it at its path, then listens,
 and an `oa` between the two is refused; a seed's first was, once in
@@ -45782,8 +46601,17 @@ started before it goes.
 at random, `/var/tmp/olo-live-lint-RUN` (by its pid, two lints in PID
 namespaces of their own had the same name and removed each other's),
 and so are its sessions (`uilintRUNsN`); `UI_LINT_WORK_IN` puts the
-folder elsewhere (short: Armada's seeds' agents' sockets are made
-under it). Stopped by SIGTERM, SIGINT or SIGHUP, it ends what
+folder elsewhere. How deep it is matters little: Armada's seeds put
+their sockets in a short folder of their own where its homes are too
+deep for them (`armada-lint`), and where even that can't be, or where
+the sound servers' sockets (`pulseN.sock` in it) would pass 107 bytes,
+the run says so in one line and starts nothing. Where it is matters to
+Armada: its windows show their project's folder, made under the work
+folder, and a path that names the account (a folder in the account's
+home, as an agent's `$TMPDIR` under Olo Agent Armada is) failed every
+window for that one cause, 30 errors (2026-12-10); a run with Armada's
+windows refuses such a folder in one line, before it starts anything.
+Stopped by SIGTERM, SIGINT or SIGHUP, it ends what
 it started before it goes (each seed by `armada-lint end`, a seed
 still seeding by its own stop, the fake sound and update servers),
 each process signalled through a pidfd once it is seen to be the one

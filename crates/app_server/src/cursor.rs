@@ -154,7 +154,10 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(40);
 const LATENCY: std::time::Duration = std::time::Duration::from_millis(4);
 /// At most this far past the last report, along its motion.
 const AHEAD: std::time::Duration = std::time::Duration::from_millis(4);
-const KEPT: usize = 16;
+const KEPT: usize = 256;
+/// Number of recent intervals sampled for `Track::usual` (keeps median O(1)
+/// even when `KEPT` holds 32 ms of an 8 kHz mouse).
+const USUAL_SAMPLE: usize = 32;
 /// The velocity is taken over at least this span of reports: two reports
 /// a millisecond apart say little (a 1 kHz mouse's noise).
 const VELOCITY_SPAN: std::time::Duration = std::time::Duration::from_millis(6);
@@ -207,11 +210,12 @@ impl Track {
     /// motion (under `STALE`): their median, once there are `USUAL_FROM`.
     /// Whichever device is moving it sets it (one at a time, as hands go).
     fn usual(&self) -> Option<std::time::Duration> {
-        let mut iv = [std::time::Duration::ZERO; KEPT];
+        let mut iv = [std::time::Duration::ZERO; USUAL_SAMPLE];
         let mut n = 0;
-        for (a, b) in self.reports.iter().zip(self.reports.iter().skip(1)) {
+        let skip = self.reports.len().saturating_sub(USUAL_SAMPLE + 1);
+        for (a, b) in self.reports.iter().skip(skip).zip(self.reports.iter().skip(skip + 1)) {
             let d = b.0.saturating_sub(a.0);
-            if d < STALE {
+            if d < STALE && n < USUAL_SAMPLE {
                 iv[n] = d;
                 n += 1;
             }
@@ -276,8 +280,9 @@ impl Track {
             return Point::from((p1.x + (p1.x - p0.x) / dt * lead, p1.y + (p1.y - p0.y) / dt * lead));
         }
         // Between two reports: where it was then.
-        for w in self.reports.iter().rev().collect::<Vec<_>>().windows(2) {
-            let ((tb, pb), (ta, pa)) = (*w[0], *w[1]);
+        for i in (1..n).rev() {
+            let (ta, pa) = self.reports[i - 1];
+            let (tb, pb) = self.reports[i];
             if ta <= t && t <= tb {
                 if tb == ta {
                     return pb;
@@ -368,6 +373,27 @@ mod track_tests {
         new.note(us(0), Point::from((0.0, 0.0)));
         new.note(us(20_000), Point::from((0.0, 0.0)));
         assert_eq!(new.health().gaps_minute, 0);
+    }
+
+    #[test]
+    fn interpolates_and_extrapolates_at_8khz() {
+        let us = Duration::from_micros;
+        let mut t = Track::default();
+        // 80 reports at 8 kHz (125 µs apart) = 10 ms of history, moving at 1 px/ms.
+        for i in 0..=80u64 {
+            t.note(us(100_000 + 125 * i), Point::from((0.125 * i as f64, 0.0)));
+        }
+        let now = Point::from((10.0, 0.0));
+        // Frame target at 110 ms wants 106 ms (4 ms behind latest report): must interpolate
+        // cleanly at 6.0 instead of falling back to `now` (10.0).
+        let p = t.at(us(110_000), now);
+        assert!((p.x - 6.0).abs() < 1e-6, "expected 6.0, got {}", p.x);
+        // Frame target at 116 ms wants 112 ms (2 ms ahead of latest report at 110 ms):
+        // must extrapolate smoothly at 12.0 using >= VELOCITY_SPAN (6 ms) of 8 kHz history.
+        let p = t.at(us(116_000), now);
+        assert!((p.x - 12.0).abs() < 1e-6, "expected 12.0, got {}", p.x);
+        assert_eq!(t.health().interval_us, 125);
+        assert_eq!(t.health().gaps_minute, 0);
     }
 
     /// What a report costs to note (release: `cargo test --release -p

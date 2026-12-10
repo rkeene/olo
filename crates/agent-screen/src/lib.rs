@@ -192,18 +192,195 @@ fn agy_status(l: &str) -> Option<&str> {
     (said.len() < rest.len() && said.starts_with(|c: char| !('\u{2800}'..='\u{28ff}').contains(&c))).then_some(said)
 }
 
+/// Whether `line` starts an Antigravity background-task row (`● [HH:MM:SS] …`).
+fn agy_task_row_head(line: &str) -> bool {
+    let t = line.trim_start();
+    let mut chars = t.chars();
+    let Some(glyph) = chars.next() else { return false };
+    let is_glyph = matches!(glyph, '●' | '•' | '○' | '◯' | '✓' | '✔' | '✗' | '✘' | '×' | '✕' | '⚠') || ('\u{2800}'..='\u{28ff}').contains(&glyph);
+    if !is_glyph {
+        return false;
+    }
+    let rest = chars.as_str();
+    let after_gap = rest.trim_start();
+    if after_gap.len() == rest.len() {
+        return false;
+    }
+    let b = after_gap.as_bytes();
+    if b.len() < 11
+        || b[0] != b'['
+        || !b[1].is_ascii_digit()
+        || !b[2].is_ascii_digit()
+        || b[3] != b':'
+        || !b[4].is_ascii_digit()
+        || !b[5].is_ascii_digit()
+        || b[6] != b':'
+        || !b[7].is_ascii_digit()
+        || !b[8].is_ascii_digit()
+        || b[9] != b']'
+        || !b[10].is_ascii_whitespace()
+    {
+        return false;
+    }
+    !after_gap[10..].trim().is_empty()
+}
+
+/// Whether `line` ends with an Antigravity background-task status word (`running`, `done`,
+/// `failed`, `cancelled`, `exit N`, etc.).
+fn agy_task_status_tail(line: &str) -> bool {
+    const STATES: &[&str] = &[
+        "running", "done", "completed", "finished", "failed", "error", "cancelled", "canceled", "stopped", "killed", "exited", "queued", "pending", "waiting",
+    ];
+    let t = line.trim().trim_end_matches(['.', '…']).trim_end();
+    let base = t
+        .rsplit_once('(')
+        .and_then(|(before, paren)| {
+            let inner = paren.strip_suffix(')')?.trim().to_ascii_lowercase();
+            (inner.starts_with("exit ") || inner.starts_with("code ")).then_some(before.trim_end())
+        })
+        .unwrap_or(t);
+    let last = base.split_whitespace().last().unwrap_or_default().to_ascii_lowercase();
+    if STATES.contains(&last.as_str()) {
+        return true;
+    }
+    let words: Vec<&str> = base.split_whitespace().collect();
+    if words.len() >= 2 && words[words.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        let prev = words[words.len() - 2].to_ascii_lowercase();
+        if prev == "exit" || prev == "exited" {
+            return true;
+        }
+        if words.len() >= 3 && prev == "code" && words[words.len() - 3].eq_ignore_ascii_case("exit") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `line` is an Antigravity task-box overflow row (`… 2 more`, `⋮ 3 more`, `+2 more`).
+fn agy_task_overflow_row(line: &str) -> bool {
+    let t = line.trim();
+    let Some(rest) = t.strip_prefix(['…', '⋮', '+']).or_else(|| t.strip_prefix("...")) else { return false };
+    let mut parts = rest.split_whitespace();
+    let Some(n) = parts.next() else { return false };
+    let Some(word) = parts.next() else { return false };
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && word.eq_ignore_ascii_case("more")
+}
+
+/// Whether Antigravity's footer below its lowest rule advertises background tasks
+/// (`N task(s) · /tasks`, even when wrapped onto a second footer line).
+fn agy_footer_has_tasks(footer: &[&str]) -> bool {
+    let mut has_count = false;
+    let mut has_cmd = false;
+    for line in footer {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || agy_task_row_head(trimmed) {
+            continue;
+        }
+        for col in trimmed.split("  ") {
+            for seg in col.split(" · ") {
+                let seg = seg.trim().trim_matches('·').trim();
+                if let Some(num) = seg.strip_suffix(" task(s)")
+                    && !num.is_empty()
+                    && num.bytes().all(|b| b.is_ascii_digit())
+                    && num.parse::<u32>().is_ok_and(|n| n > 0)
+                {
+                    has_count = true;
+                }
+                if seg == "/tasks" {
+                    has_cmd = true;
+                }
+            }
+        }
+    }
+    has_count && has_cmd
+}
+
+/// Whether `inside` (rows between two Antigravity rules directly above a `N task(s) · /tasks`
+/// footer) has strictly the shape of Antigravity's background task box: one or more
+/// `● [HH:MM:SS] … <state>` rows (with optional indented wrapped continuations and an optional
+/// `… N more` overflow row), and nothing else.
+fn agy_task_box_inside(inside: &[&str]) -> bool {
+    let rows: Vec<&str> = inside.iter().copied().filter(|l| !l.trim().is_empty()).collect();
+    if rows.is_empty() || rows.len() > 24 {
+        return false;
+    }
+    let mut in_task = false;
+    let mut head_indent = 0usize;
+    let mut last_task_row: Option<&str> = None;
+    let mut task_count = 0usize;
+    for row in rows {
+        if agy_task_row_head(row) {
+            if let Some(prev) = last_task_row
+                && !agy_task_status_tail(prev)
+            {
+                return false;
+            }
+            in_task = true;
+            head_indent = row.bytes().take_while(|&b| b == b' ').count();
+            last_task_row = Some(row);
+            task_count += 1;
+            continue;
+        }
+        if !in_task {
+            return false;
+        }
+        if agy_task_overflow_row(row) {
+            if let Some(prev) = last_task_row
+                && !agy_task_status_tail(prev)
+            {
+                return false;
+            }
+            last_task_row = None;
+            in_task = false;
+            continue;
+        }
+        let indent = row.bytes().take_while(|&b| b == b' ').count();
+        let t = row.trim_start();
+        if indent > head_indent && !t.starts_with(['>', '!', ':']) {
+            last_task_row = Some(row);
+            continue;
+        }
+        return false;
+    }
+    task_count > 0 && last_task_row.is_none_or(agy_task_status_tail)
+}
+
+/// Antigravity's background task box directly under its input field:
+/// `────` / `● [HH:MM:SS] … running` (one or more task rows) / `────` above a footer carrying
+/// `N task(s) · /tasks`. Returns `(top_rule, bottom_rule)`.
+fn agy_trailing_task_box(lines: &[&str]) -> Option<(usize, usize)> {
+    let bottom = lines.iter().rposition(|l| agy_rule(l))?;
+    if !agy_footer_has_tasks(&lines[bottom + 1..]) {
+        return None;
+    }
+    let top = lines[..bottom].iter().rposition(|l| agy_rule(l))?;
+    agy_task_box_inside(&lines[top + 1..bottom]).then_some((top, bottom))
+}
+
+/// First row of Antigravity's footer under `field_bottom`: past its trailing task box when one
+/// sits immediately below the field, else right after `field_bottom`.
+fn agy_footer_start(lines: &[&str], field_bottom: usize) -> usize {
+    match agy_trailing_task_box(lines) {
+        Some((task_top, task_bottom)) if task_top == field_bottom => task_bottom + 1,
+        _ => field_bottom + 1,
+    }
+}
+
 /// Locates Antigravity's input field (`────` / `> …` / `────`) at the
 /// bottom of `lines`, returning `(top_rule, bottom_rule)` and whether it
 /// is its chat field (`>`; `!` is its shell mode's, `:` its search's).
 /// Pre-chat screens (such as its `"Welcome to the Antigravity CLI ... ⣷
 /// Signing in..."` startup splash) have no input field and return
-/// `None`. The upper rule is the nearest above the lower whose first
-/// line is a field's own: lines of dashes pasted into a draft, however
-/// many, are passed over. One reading for whoever asks where the field
-/// is ([`classify`], [`at_prompt`]): two that differed made a working
-/// agy idle.
+/// `None`. When Antigravity draws a background task box (`● [HH:MM:SS] …
+/// running` above a `N task(s) · /tasks` footer) immediately under the
+/// field, `bottom_rule` stops at the rule above that task box so the task
+/// box is never read as part of the field. The upper rule is the nearest
+/// above the lower whose first line is a field's own: lines of dashes
+/// pasted into a draft, however many, are passed over. One reading for
+/// whoever asks where the field is ([`classify`], [`at_prompt`]): two
+/// that differed made a working agy idle.
 fn agy_input_box(lines: &[&str]) -> Option<(usize, usize, bool)> {
-    let bottom = lines.iter().rposition(|l| agy_rule(l))?;
+    let bottom = agy_trailing_task_box(lines).map(|(task_top, _)| task_top).or_else(|| lines.iter().rposition(|l| agy_rule(l)))?;
     let mut under = bottom;
     // (No further up than a field is tall.)
     while bottom - under <= 60 {
@@ -319,7 +496,8 @@ pub fn agy_quota_line(screen: &str) -> Option<AgyQuota> {
     }
     // (Else its chat field, at rest, with nothing but its line's own rows above it.)
     let (top, bottom, chat) = agy_input_box(&lines)?;
-    if !chat || lines[bottom + 1..].iter().any(|l| agy_work_hint(l)) {
+    let footer_from = agy_footer_start(&lines, bottom);
+    if !chat || lines[footer_from..].iter().any(|l| agy_work_hint(l)) {
         return None;
     }
     let at = lines[..top].iter().rposition(|l| l.starts_with('⚠'))?;
@@ -831,7 +1009,8 @@ pub fn classify(agent: Agent, screen: &str) -> State {
         let Some((top, bottom, chat)) = agy_input_box(&lines) else {
             return State::Idle;
         };
-        let hinted = chat && lines[bottom + 1..].iter().any(|l| agy_work_hint(l));
+        let footer_from = agy_footer_start(&lines, bottom);
+        let hinted = chat && lines[footer_from..].iter().any(|l| agy_work_hint(l));
         let spinning = agy_spinner_above(&lines, top);
         return if hinted || spinning { State::Working } else { State::Idle };
     }
@@ -1732,12 +1911,14 @@ pub struct Survey {
 /// after the other at the screen's foot, each from its line's start. (A
 /// message that quotes the survey in its prose isn't one.)
 pub fn parse_survey(agent: Agent, screen: &str) -> Option<Survey> {
+    let lines: Vec<&str> = screen.lines().collect();
+    if agent == Agent::Antigravity {
+        return parse_agy_survey(&lines);
+    }
     let (asks, first, last) = match agent {
         Agent::Claude => ("How is Claude doing this session?", "1: Bad", "0: Dismiss"),
-        Agent::Antigravity => ("How's the CLI experience so far?", "[1] Good", "[0] Skip"),
-        Agent::Codex => return None,
+        Agent::Antigravity | Agent::Codex => return None,
     };
-    let lines: Vec<&str> = screen.lines().collect();
     let input_spans = ruled_input_box_spans(&lines);
     let foot: Vec<&str> = lines.iter().enumerate().rev().filter(|(i, l)| !l.trim().is_empty() && !line_in_spans(*i, &input_spans)).take(12).map(|(_, l)| *l).collect();
     foot.windows(2).find_map(|pair| {
@@ -1746,6 +1927,86 @@ pub fn parse_survey(agent: Agent, screen: &str) -> Option<Survey> {
         let question = pair[1].trim().trim_start_matches(['●', '•', '*']).trim();
         (choices.starts_with(first) && choices.ends_with(last) && question.starts_with(asks)).then(|| Survey { question: question.to_owned(), dismiss: "0" })
     })
+}
+
+/// Antigravity's feedback survey at the foot of `lines`, replacing its input box:
+/// `How's the CLI experience so far? Help us improve:` directly above
+/// `[1] Good  [2] Fine  [3] Bad  [0] Skip`, followed by nothing or Antigravity's
+/// own rules/footer chrome. Returns `None` whenever Antigravity's ruled input box
+/// is on screen (an answer quoting those lines above its prompt, or a draft holding
+/// them, is never a live survey).
+fn parse_agy_survey(lines: &[&str]) -> Option<Survey> {
+    if agy_input_box(lines).is_some() {
+        return None;
+    }
+    fn strip_box(line: &str) -> &str {
+        let t = line.trim();
+        t.strip_prefix('│').and_then(|rest| rest.strip_suffix('│')).map_or(t, str::trim)
+    }
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let agy_footer = |line: &str| -> bool {
+        if drawn_only(line) || agy_work_hint(line) {
+            return true;
+        }
+        if agy_chooser_foot(line) {
+            return false;
+        }
+        let t = line.trim();
+        if t.starts_with(['●', '•', '*', '>', '"', '\'', '`']) {
+            return false;
+        }
+        let low = t.to_ascii_lowercase();
+        low.starts_with("? for shortcuts") || low.starts_with("esc to ") || (t.contains(" · ") && !t.contains(". "))
+    };
+    let scan_lines = agy_trailing_task_box(lines).map_or(lines, |(task_top, _)| &lines[..task_top]);
+    let non_empty: Vec<&str> = scan_lines.iter().copied().filter(|l| !l.trim().is_empty()).collect();
+    let end = non_empty.len();
+    let (mut footer_rows, mut border_rows) = (0usize, 0usize);
+    let mut choices_idx = None;
+    for i in (0..end).rev() {
+        let line = non_empty[i];
+        if norm(strip_box(line)) == "[1] Good [2] Fine [3] Bad [0] Skip" {
+            choices_idx = Some(i);
+            break;
+        }
+        if !agy_footer(line) {
+            return None;
+        }
+        if drawn_only(line) {
+            border_rows += 1;
+            if border_rows > 2 {
+                return None;
+            }
+        } else {
+            footer_rows += 1;
+            if footer_rows > 2 {
+                return None;
+            }
+        }
+    }
+    let idx = choices_idx?;
+    if idx == 0 {
+        return None;
+    }
+    let is_question = |q: &str| q == "How's the CLI experience so far? Help us improve:" || q == "How's the CLI experience so far?";
+    let q1 = strip_box(non_empty[idx - 1]);
+    // Never strip bullet or quote prefixes (`●`, `•`, `*`, `>`, `"`, `'`, `` ` ``): an
+    // assistant message quoting the survey's question line must never match.
+    let q1_norm = norm(q1);
+    if is_question(&q1_norm) {
+        return Some(Survey { question: q1_norm, dismiss: "0" });
+    }
+    // Narrow-pane wrap of the exact question across two consecutive lines directly above choices.
+    if idx >= 2 && !q1.starts_with(['●', '•', '*', '>', '"', '\'', '`']) {
+        let q2 = strip_box(non_empty[idx - 2]);
+        if !q2.starts_with(['●', '•', '*', '>', '"', '\'', '`']) {
+            let joined = norm(&format!("{q2} {q1}"));
+            if is_question(&joined) {
+                return Some(Survey { question: joined, dismiss: "0" });
+            }
+        }
+    }
+    None
 }
 
 /// True when the screen's foot contains independent survey evidence outside
@@ -5203,6 +5464,140 @@ mod tests {
         assert!(parse_survey(Agent::Claude, "● Ratings:\n  1: Bad    2: Fine   3: Good   0: Dismiss\n❯ ").is_none());
         let far = format!("{claude}\n{}", (0..14).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
         assert!(parse_survey(Agent::Claude, &far).is_none());
+    }
+
+    #[test]
+    fn antigravity_survey_matches_own_lines_and_rejects_quoting_answers() {
+        let rule = "─".repeat(60);
+        let survey_lines = " How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip";
+        // Bare survey at end of turn, with idle footer, with working footer, ruled, and narrow-wrapped.
+        for live in [
+            format!("● Done.\n{survey_lines}\n"),
+            format!("  Done.\n{survey_lines}\n? for shortcuts                auto · Gemini 4 Neon · xhigh\n"),
+            format!("● Bash(jato test)\n{survey_lines}\nesc to cancel · accept-edits · Gemini 4 Neon · xhigh\n"),
+            format!("  Done.\n{rule}\n{survey_lines}\n{rule}\n? for shortcuts · auto · Gemini 4 Neon\n"),
+            "  Done.\n How's the CLI experience so far?\n Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n".to_owned(),
+        ] {
+            let found = parse_survey(Agent::Antigravity, &live).unwrap_or_else(|| panic!("expected Antigravity survey:\n{live}"));
+            assert_eq!(found.dismiss, "0");
+            assert!(!at_prompt(Agent::Antigravity, &live));
+        }
+        // Verbatim quote above Antigravity's idle or working input box, or inside a draft: never a survey.
+        let idle_quoting = format!(
+            "  Antigravity sometimes shows:\n{survey_lines}\n{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n{rule}\n? for shortcuts                                 auto · Gemini 4 Neon · xhigh\n"
+        );
+        assert!(parse_survey(Agent::Antigravity, &idle_quoting).is_none());
+        assert!(at_prompt(Agent::Antigravity, &idle_quoting));
+        let working_quoting = format!(
+            "  Antigravity sometimes shows:\n{survey_lines}\n{rule}\n> \n{rule}\nesc to cancel                                   auto · Gemini 4 Neon · xhigh\n"
+        );
+        assert!(parse_survey(Agent::Antigravity, &working_quoting).is_none());
+        let draft_quoting = format!("{rule}\n> How's the CLI experience so far? Help us improve:\n  [1] Good  [2] Fine  [3] Bad  [0] Skip\n{rule}\n? for shortcuts\n");
+        assert!(parse_survey(Agent::Antigravity, &draft_quoting).is_none());
+        // Bulleted, markdown-quoted, fenced with trailing prose, partial choices, or above a chooser: never a survey.
+        for not_survey in [
+            "● How's the CLI experience so far? Help us improve:\n  [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+            "> How's the CLI experience so far? Help us improve:\n> [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+            "```\n How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n```\nEsc dismissed it.\n",
+            " How's the CLI experience so far? Help us improve:\n [1] Good ... [0] Skip\n",
+            " How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n> 1. Yes\n↑/↓ Navigate · enter Select\n",
+        ] {
+            assert!(parse_survey(Agent::Antigravity, not_survey).is_none(), "false positive:\n{not_survey}");
+        }
+    }
+
+    #[test]
+    fn antigravity_task_box_under_field_is_not_part_of_field() {
+        let rule = "─".repeat(60);
+        let footer1 = "? for shortcuts      auto · Gemini 4 Neon · xhigh · 1 task(s) · /tasks";
+        let footer2 = "? for shortcuts      auto · Gemini 4 Neon · xhigh · 2 task(s) · /tasks";
+        let task1 = "  ● [22:12:22] /var/tmp/olo-armada-lead/slot-run build … running";
+        let task2 = "  ✓ [22:11:05] jato check -p olo-armada-core … done";
+
+        // 1. Empty field (bare `>` and mode hint) over a task box with 1 task and with 2 tasks:
+        //    empty field, at_prompt true, field_rows excludes the task box, not a survey.
+        for (prompt, tasks, footer) in [
+            (">", task1.to_owned(), footer1),
+            ("> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", task1.to_owned(), footer1),
+            (">", format!("{task1}\n{task2}"), footer2),
+            ("> ", format!("{task1}\n  ✗ [22:10:01] cargo test … failed"), footer2),
+        ] {
+            let screen = format!("● Started build.\n{rule}\n{prompt}\n{rule}\n{tasks}\n{rule}\n{footer}\n");
+            assert_eq!(classify(Agent::Antigravity, &screen), State::Idle, "not Idle:\n{screen}");
+            assert!(at_prompt(Agent::Antigravity, &screen), "not at_prompt:\n{screen}");
+            assert!(field_empty(Agent::Antigravity, &screen), "not field_empty:\n{screen}");
+            assert!(field_empty_drawn(Agent::Antigravity, &screen, &screen), "not field_empty_drawn:\n{screen}");
+            assert_eq!(field_rows(Agent::Antigravity, &screen), Some((1, 3)), "field_rows included task box:\n{screen}");
+            assert_eq!(field_span(Agent::Antigravity, &screen), Some((1, 3)));
+            assert!(parse_survey(Agent::Antigravity, &screen).is_none());
+            if prompt.trim() == ">" {
+                assert_eq!(field_text(Agent::Antigravity, &screen).as_deref(), Some(""));
+            }
+        }
+
+        // 2. Working footer under a task box still classifies as Working, while a task command
+        //    mentioning "esc to cancel" under an idle footer stays Idle.
+        let working_task = format!(
+            "● Working.\n{rule}\n>\n{rule}\n{task1}\n{rule}\nesc to cancel        auto · Gemini 4 Neon · xhigh · 1 task(s) · /tasks\n"
+        );
+        assert_eq!(classify(Agent::Antigravity, &working_task), State::Working);
+        assert!(!at_prompt(Agent::Antigravity, &working_task));
+        let cmd_with_cancel = format!(
+            "● Done.\n{rule}\n>\n{rule}\n  ✗ [22:12:22] grep \"esc to cancel\" src/ … failed\n{rule}\n{footer1}\n"
+        );
+        assert_eq!(classify(Agent::Antigravity, &cmd_with_cancel), State::Idle);
+        assert!(at_prompt(Agent::Antigravity, &cmd_with_cancel));
+        assert!(field_empty(Agent::Antigravity, &cmd_with_cancel));
+
+        // 3. A draft over a task box (single-line, multi-line, and containing a row of dashes):
+        //    read whole without the task box.
+        let draft_over_task = format!("● Done.\n{rule}\n> check the logs\nand run clippy\n{rule}\n{task1}\n{rule}\n{footer1}\n");
+        assert!(at_prompt(Agent::Antigravity, &draft_over_task));
+        assert!(!field_empty(Agent::Antigravity, &draft_over_task));
+        assert!(!field_empty_drawn(Agent::Antigravity, &draft_over_task, &draft_over_task));
+        assert_eq!(field_text(Agent::Antigravity, &draft_over_task).as_deref(), Some("check the logs\nand run clippy"));
+        assert_eq!(field_rows(Agent::Antigravity, &draft_over_task), Some((1, 4)));
+
+        let dashed_draft_over_task = format!("● Done.\n{rule}\n> part one\n{rule}\npart two\n{rule}\n{task1}\n{rule}\n{footer1}\n");
+        assert!(at_prompt(Agent::Antigravity, &dashed_draft_over_task));
+        assert!(!field_empty(Agent::Antigravity, &dashed_draft_over_task));
+        assert_eq!(field_text(Agent::Antigravity, &dashed_draft_over_task).as_deref(), Some(format!("part one\n{rule}\npart two").as_str()));
+        assert_eq!(field_rows(Agent::Antigravity, &dashed_draft_over_task), Some((1, 5)));
+
+        // 4. A real draft holding a row of dashes with NO task box (even pasting a task-looking
+        //    line below the dashes without a `N task(s) · /tasks` footer): unchanged.
+        let dashed_draft = format!("● Done.\n{rule}\n> heading\n{rule}\nbody line\n{rule}\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n");
+        assert!(at_prompt(Agent::Antigravity, &dashed_draft));
+        assert!(!field_empty(Agent::Antigravity, &dashed_draft));
+        assert_eq!(field_text(Agent::Antigravity, &dashed_draft).as_deref(), Some(format!("heading\n{rule}\nbody line").as_str()));
+        assert_eq!(field_rows(Agent::Antigravity, &dashed_draft), Some((1, 5)));
+
+        let pasted_task_in_draft = format!("● Done.\n{rule}\n>\n{rule}\n{task1}\n{rule}\n? for shortcuts      auto · Gemini 4 Neon · xhigh\n");
+        assert!(at_prompt(Agent::Antigravity, &pasted_task_in_draft));
+        assert!(!field_empty(Agent::Antigravity, &pasted_task_in_draft), "fake task line without footer must stay part of draft");
+        assert_eq!(field_rows(Agent::Antigravity, &pasted_task_in_draft), Some((1, 5)));
+
+        // 5. Callers: survey quoting above field+task box returns None; live survey over a task
+        //    box still matches; approval box over a task box still classifies Blocked.
+        let quoted_survey_over_task = format!(
+            "  Antigravity sometimes shows:\n How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n{rule}\n>\n{rule}\n{task1}\n{rule}\n{footer1}\n"
+        );
+        assert!(parse_survey(Agent::Antigravity, &quoted_survey_over_task).is_none());
+        assert!(at_prompt(Agent::Antigravity, &quoted_survey_over_task));
+        assert!(field_empty(Agent::Antigravity, &quoted_survey_over_task));
+
+        let live_survey_over_task = format!(
+            "● Done.\n How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip\n{rule}\n{task1}\n{rule}\n{footer1}\n"
+        );
+        assert_eq!(parse_survey(Agent::Antigravity, &live_survey_over_task).expect("survey over task box").dismiss, "0");
+        assert!(!at_prompt(Agent::Antigravity, &live_survey_over_task));
+
+        let approval_over_task = format!(
+            "● Bash(cargo test)\n{rule}\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n  ↑/↓ Navigate · enter Select\n{rule}\n{task1}\n{rule}\n{footer1}\n"
+        );
+        assert_eq!(classify(Agent::Antigravity, &approval_over_task), State::Blocked);
+        assert!(!at_prompt(Agent::Antigravity, &approval_over_task));
+        assert!(parse_approval(Agent::Antigravity, &approval_over_task).is_some());
     }
 
     /// The words of a failure, where an agent that says it failed has them on its screen.

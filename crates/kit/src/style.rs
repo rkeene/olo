@@ -1716,6 +1716,36 @@ pub fn pill_on_baseline(g: &mut Painter, x: Pixels, baseline: Pixels, text: &str
     r
 }
 
+/// How wide a count's disc `height` tall is for `figures` in bold
+/// `font_size` (a tab's count, a segment's): round for one figure, longer
+/// by each figure more, so the room at its ends is a lone figure's.
+pub fn count_width(figures: &str, height: f32, font_size: f32) -> f32 {
+    let bold = ui_font(FontWeight::BOLD);
+    let wide = |t: &str| f32::from(text_width(t.to_owned(), font_size, bold.clone()));
+    (height + wide(figures) - wide("0")).max(height).ceil()
+}
+
+/// A count beside a name (a tab's, a segment's): `figures` in bold
+/// `font_size`, in a disc `height` tall and [`count_width`] wide, its left
+/// edge at `x` and its middle on `caps_middle` (the middle of the name's
+/// capitals), on device pixels; the figures in the disc's middle by their
+/// own height, as [`label`] centres capitals (figures have no descender).
+/// `line` is the top and foot of the row it is in: the disc is a box of
+/// its own that tall to the layout review, which would else hold the
+/// smaller figures to the name's baseline, where they sit low in the disc
+/// (Agent Armada's tabs had a point more of the disc over a figure than
+/// under it, Ben, 2026-12-10). Returns where the disc is.
+#[allow(clippy::too_many_arguments)]
+pub fn count(g: &mut Painter, x: Pixels, caps_middle: Pixels, figures: &str, height: f32, font_size: f32, fill: Hsla, ink: Hsla, line: (Pixels, Pixels)) -> Bounds<Pixels> {
+    let w = count_width(figures, height, font_size);
+    let disc = snap_centred(g, point(x + px(w / 2.0), caps_middle), w, height);
+    g.paint_quad(olo_interface::fill(disc, fill).corner_radii(disc.size.height / 2.0));
+    crate::review::fill(g, disc);
+    crate::review::container(g, Bounds::from_corners(point(disc.left(), line.0), point(disc.right(), line.1)));
+    label(g, disc.center().x, disc.center().y, Align::Center, figures.to_owned(), font_size, ui_font(FontWeight::BOLD), ink);
+    disc
+}
+
 /// A card's colours: the gutter it sits
 /// in, the card, its edge, a well in it, the card under the pointer, and
 /// text on it (the document's, and quieter).

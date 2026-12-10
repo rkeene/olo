@@ -80,9 +80,10 @@ impl ArmadaApp {
     /// The Agent tab's keyboard to where the person writes: the terminal, or the message
     /// bar where the terminal is locked.
     pub(crate) fn give_agent_keyboard(&mut self, cx: &mut Cx<Self>) {
-        // (A file manager shown in the agent's place: its view has it.)
+        // (A file manager shown in the agent's place: its view has it, where it would take it
+        // itself, its list. Its view as a whole was its root's: the list never had it.)
         if let Some(fm) = self.shown_file_manager() {
-            fm.view.focus(cx);
+            fm.view.update(cx, |v, cx| v.take_keyboard(cx));
             return;
         }
         if self.terminal.read(cx).is_locked() && self.current_agent().is_some_and(|a| a.cli != CliKind::Command) {

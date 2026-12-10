@@ -93,6 +93,19 @@ struct CoordState {
     /// Keeps the notice of a job on a terminal that may be asking, once a spell: the
     /// engine's, which tells its asker ([`JobRunner::on_job_asking`]).
     told_asking: Option<JobAsking>,
+    /// What each `oa slot exec` and `oa lock exec` said it runs, and since when it has waited
+    /// and held, by its holder (`WHO:PID`): told with who holds ([`JobRunner::holds_said`]),
+    /// its own till its hold ends.
+    hold_said: HashMap<String, HoldSaidOf>,
+}
+
+/// What a hold's client said it runs, and since when it waited and held ([`CoordState::hold_said`]).
+#[derive(Clone, Debug, Default)]
+pub struct HoldSaidOf {
+    pub command: Vec<String>,
+    pub cwd: Option<String>,
+    pub asked_at: i64,
+    pub held_at: Option<i64>,
 }
 
 /// What is told of a job's end ([`JobRunner::on_job_end`]): kept for whoever is told, as its
@@ -470,9 +483,14 @@ impl JobRunner {
             cv.notify_all();
         }
         let mut out: Vec<SlotInfo> =
-            st.slots.iter().map(|(name, (cap, held, q))| SlotInfo { name: name.clone(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect() }).collect();
+            st.slots.iter().map(|(name, (cap, held, q))| SlotInfo { name: name.clone(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect(), holders: Vec::new(), waiting: Vec::new() }).collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
+    }
+
+    /// What each hold's client said it runs, and since when, by its holder (`WHO:PID`).
+    pub fn holds_said(&self) -> HashMap<String, HoldSaidOf> {
+        self.coord.0.lock().unwrap_or_else(|e| e.into_inner()).hold_said.clone()
     }
 
     /// Acquire a counted slot for an external caller (`oa slot exec NAME -- CMD`),
@@ -700,6 +718,8 @@ impl JobRunner {
             cancel_asked: false,
             tty: on_terminal.is_some(),
             asking: false,
+            archived_at: None,
+            archived_by: None,
         };
         // (An agent's job saved only while the agent is: one asked as its agent was pruned
         // either is there when the prune reads its jobs, which refuses it, or finds the agent
@@ -1216,7 +1236,7 @@ impl JobRunner {
             .locks
             .iter()
             .filter(|(_, (held, q))| held.is_some() || !q.is_empty())
-            .map(|(name, (held, q))| LockInfo { name: name.clone(), held_by: held.clone(), queued: q.iter().cloned().collect() })
+            .map(|(name, (held, q))| LockInfo { name: name.clone(), held_by: held.clone(), queued: q.iter().cloned().collect(), holders: Vec::new(), waiting: Vec::new() })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out
@@ -1328,6 +1348,13 @@ impl JobRunner {
             return refused(say, "the daemon couldn't watch the connection (no thread)".into());
         };
         let stop = |_: &CoordState| gone.load(Ordering::SeqCst);
+        // (What it runs and since when, for those who see who holds: its own till it ends.
+        // Its folder, as its command, no longer than a hold's command is told.)
+        {
+            let cwd = ask.cwd.as_deref().map(|c| olo_armada_proto::holds::command_told(&[c.to_owned()]).concat());
+            let said = HoldSaidOf { command: olo_armada_proto::holds::command_told(&ask.command), cwd, asked_at: olo_armada_proto::now_ms(), held_at: None };
+            self.coord.0.lock().unwrap_or_else(|e| e.into_inner()).hold_said.insert(holder.to_owned(), said);
+        }
 
         // (Asked again after the daemon went while it held: what it held, kept for it.)
         let key = |n: &String| (ask.kind, n.clone(), holder.to_owned());
@@ -1370,6 +1397,14 @@ impl JobRunner {
                 taken.push(name.clone());
             }
         }
+        if matches!(outcome, Waited::Taken) {
+            // (Held from now: told before its holder hears it, so a list asked as it starts
+            // says since when.)
+            let mut st = self.coord.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(said) = st.hold_said.get_mut(holder) {
+                said.held_at = Some(olo_armada_proto::now_ms());
+            }
+        }
         let held = match outcome {
             Waited::Taken => say(HoldSaid::Held { holder: holder.to_owned(), kept }),
             Waited::TimedOut => {
@@ -1386,6 +1421,9 @@ impl JobRunner {
             let _ = conn.shutdown(std::net::Shutdown::Both);
         }
         let _ = watcher.join();
+        // (Forgotten before what it held is given back: the list the change is told by says
+        // nothing of it.)
+        self.coord.0.lock().unwrap_or_else(|e| e.into_inner()).hold_said.remove(holder);
         for name in taken.iter().rev() {
             match ask.kind {
                 HoldKind::Slot => release_slot(&self.coord, &self.db, name, holder),
@@ -1804,7 +1842,7 @@ fn distinct<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
 }
 
 fn slot_info(name: &str, (cap, held, q): &(u32, Vec<String>, VecDeque<String>)) -> SlotInfo {
-    SlotInfo { name: name.to_owned(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect() }
+    SlotInfo { name: name.to_owned(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect(), holders: Vec::new(), waiting: Vec::new() }
 }
 
 fn lock_name_ok(name: &str) -> bool {
@@ -2858,7 +2896,7 @@ fn free_askers_gone(st: &mut CoordState, db: &Db) -> bool {
         if let Some((cap, held, q)) = st.slots.get_mut(slot_name) {
             held.retain(|h| h != holder);
             q.retain(|h| h != holder);
-            let _ = db.save_slot(&SlotInfo { name: slot_name.clone(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect() });
+            let _ = db.save_slot(&SlotInfo { name: slot_name.clone(), capacity: *cap, held_by: held.clone(), queued: q.iter().cloned().collect(), holders: Vec::new(), waiting: Vec::new() });
         }
         tracing::info!("slot `{slot_name}`: {holder}'s process has ended; its place given back");
     }
@@ -3017,7 +3055,7 @@ mod tests {
             quiet: false,
             pid: None,
             pid_started: None,
-            end_unknown: None, rerun_by: None, rerun_of: None, cancel_asked: false, tty: false, asking: false,
+            end_unknown: None, rerun_by: None, rerun_of: None, cancel_asked: false, tty: false, asking: false, archived_at: None, archived_by: None,
         }
     }
 
@@ -3079,11 +3117,11 @@ mod tests {
         let out = Command::new("sh").args(["-c", "sleep 1.5 </dev/null >/dev/null 2>&1 & echo $!"]).output().unwrap();
         let outlived: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
         db.save_job(&JobRecord { pid: Some(outlived), pid_started: proc_start(outlived).map(|(at, _)| at), started_at: Some(now_ms()), slot_name: Some("build".into()), ..a_job("outlived", "@olo-test", JobStatus::Running) }).unwrap();
-        db.save_slot(&SlotInfo { name: "build".into(), capacity: 4, held_by: vec!["outlived".into()], queued: Vec::new() }).unwrap();
+        db.save_slot(&SlotInfo { name: "build".into(), capacity: 4, held_by: vec!["outlived".into()], queued: Vec::new(), holders: Vec::new(), waiting: Vec::new() }).unwrap();
         // (One that had ended as the daemon went, its place not given back yet: saved ended,
         // then given back, and the exec came between.)
         db.save_job(&JobRecord { slot_name: Some("done".into()), ..a_job("ended", "@olo-test", JobStatus::Succeeded) }).unwrap();
-        db.save_slot(&SlotInfo { name: "done".into(), capacity: 1, held_by: vec!["ended".into()], queued: Vec::new() }).unwrap();
+        db.save_slot(&SlotInfo { name: "done".into(), capacity: 1, held_by: vec!["ended".into()], queued: Vec::new(), holders: Vec::new(), waiting: Vec::new() }).unwrap();
         // (And one whose process ended while no daemon was there to see it.)
         let gone = Command::new("true").spawn().unwrap();
         let gone_pid = gone.id() as i32;
@@ -3239,7 +3277,7 @@ mod tests {
         let cancelled = db.get_job(&cancelled.job_id).unwrap().unwrap();
         assert_eq!(cancelled.status, JobStatus::Cancelled);
         assert_eq!((lines(&ran("gone")), lines(&ran("cancelled"))), (0, 0), "a job that wasn't to start ran");
-        assert_eq!(db.list_jobs("t1").unwrap().len(), 6, "a job was saved again");
+        assert_eq!(db.list_jobs("t1", Default::default()).unwrap().len(), 6, "a job was saved again");
         let said = db.list_events_since("t1", 0, &[EventKind::DaemonNotice], 10).unwrap();
         assert!(said.iter().any(|e| e.summary.starts_with("job `starting` was starting as the daemon was updated") && e.summary.contains("nothing of this start of it ran")), "{said:?}");
     }

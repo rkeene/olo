@@ -15,7 +15,7 @@ pub use self::wayland::*;
 /// on the number of times something has changed.
 /// It provides an easy way to obtain the distance
 /// between two instances of a [`CommitCounter`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct CommitCounter(usize);
 
 impl CommitCounter {

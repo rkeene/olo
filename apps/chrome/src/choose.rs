@@ -620,7 +620,7 @@ mod tests {
         serve(
             "700-1.sock",
             crate::host::ProfileWindows {
-                email: "ben@shiftup.ai".into(),
+                email: "kim@example.org".into(),
                 name: "Work".into(),
                 windows: vec![crate::host::ProfileWindow { title: "ShiftUp, Inc. - Calendar".into(), width: 1200, height: 800, focused: true }],
             },
@@ -628,7 +628,7 @@ mod tests {
         serve(
             "700-2.sock",
             crate::host::ProfileWindows {
-                email: "ben@gmail.com".into(),
+                email: "kim.home@example.org".into(),
                 name: "Personal".into(),
                 windows: vec![crate::host::ProfileWindow { title: "Usage".into(), width: 1000, height: 700, focused: false }],
             },
@@ -649,8 +649,8 @@ mod tests {
         ];
         let emails = window_emails_at(&dir, 700, &wins);
         assert_eq!(emails.get(&10), None, "unsigned profile falls back to window title");
-        assert_eq!(emails.get(&11).map(String::as_str), Some("ben@gmail.com"));
-        assert_eq!(emails.get(&12).map(String::as_str), Some("ben@shiftup.ai"));
+        assert_eq!(emails.get(&11).map(String::as_str), Some("kim.home@example.org"));
+        assert_eq!(emails.get(&12).map(String::as_str), Some("kim@example.org"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

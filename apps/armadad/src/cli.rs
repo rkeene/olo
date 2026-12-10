@@ -11,17 +11,17 @@ use olo_armada_proto::{
     AgentManifest, AgentState, AgyLoginState, AuthLevel, BoardSection, CallerContext, CliKind, DEFAULT_HOST_USER, ENV_AGENT, ENV_SESSION, ENV_TREE, Effort, MessageEnvelope, Request, ResponseData, RpcEnvelope, RpcReply,
     TargetSelector, TreeManifest, UserIdentity, VaultFieldPayload, WaitState, new_id, now_ms,
 };
-use olo_armada_proto::activity::{ActivityKind, ActivityState};
+use olo_armada_proto::activity::{ActivityKind, ActivitySort, ActivitySortBy, ActivityState};
 
 use crate::provision::{format_authorized_key, setup_host};
 use crate::quic_server::run_quic_bridge;
 use crate::server::{default_socket_path, default_state_dir, run_daemon, unix_rpc};
 use crate::stdio_bridge::run_stdio_bridge;
 
-/// `oa --help`, its days from the rule they are said of ([`olo_armada_core::temp::RUNS_DAYS`]),
-/// so the words can't drift from it.
+/// `oa --help`, its numbers from the rules they are said of ([`olo_armada_core::temp::RUNS_DAYS`],
+/// [`olo_armada_core::engine::LEADS_TALK_MOST`]), so the words can't drift from them.
 fn help() -> String {
-    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string())
+    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string()).replace("{LEADS_TALK_MOST}", &olo_armada_core::engine::LEADS_TALK_MOST.to_string())
 }
 
 const HELP: &str = "\
@@ -68,7 +68,9 @@ DAEMON & IDENTITY:
                                                  folder is cleaned after {RUNS_DAYS} days whatever N is)
 
 PROJECTS (every agent and terminal is in one; `oa` calls a project a tree, and TREE is its id):
-  oa project list                                The host's projects: name, id, agents running, folder
+  oa project list                                The host's projects: name, id, agents running, lead, folder.
+                                                 To an agent its own; to a lead every one, with the lead
+                                                 it may write to (oa tell TREE/LEAD), never another's folder
   oa project create NAME --folder DIR [--make-folder]
                                                  Make a project (a person's alone): its id is made from
                                                  its name; --make-folder makes a folder that isn't there
@@ -91,8 +93,26 @@ PERSISTENT AGENT TREE (a project by its manifest):
 AGENTS:
   oa list [--tree TREE] [--tag TAG]              List agents with state, CPU/RAM, context% & notes
   oa agent show TREE HANDLE                      One agent whole: what auto mode refused it this turn too
-  oa agent add TREE HANDLE --cli CLI --cwd DIR [--model M] [--effort E] [--parent P] [--tag T]
-               [--full-permissions] [--auto-approve] [--keep-going] [--start]
+  oa agent add TREE HANDLE --cli CLI --cwd DIR [--model M] [--effort E] [--parent P] [--role R]
+               [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]…
+               [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start]
+               [-- FLAG…]
+                                                 Save an agent's entry (--start: and start it). Each --tag,
+                                                 --env and --deny-tool given is kept. An env value is never
+                                                 shown again: oa agent show names the variable. What follows
+                                                 -- is given to its harness as written, after the daemon's
+                                                 own flags. A variable that is the daemon's to give each
+                                                 run (OLO_ARMADA_*, TMPDIR, HOME, SSH_AUTH_SOCK, CONTAINER_HOST,
+                                                 the Token Pool's) is refused by name; so is an option it
+                                                 doesn't take. An agent's entry for another holds no more
+                                                 than its own: no Token Pool, Full Permissions or permission
+                                                 flag it lacks, and each tool it is denied is denied there
+  oa agent set TREE HANDLE [--env KEY=VALUE]… [--unset-env KEY]… [--deny-tool NAME]…
+               [--allow-tool NAME]… [--tag T]… [--untag T]… [-- FLAG…]
+                                                 Change an entry's env, denied tools, tags and flags for its
+                                                 next start (-- replaces its flags; -- alone takes them
+                                                 away). Never restarts it: oa agent show says while it runs
+                                                 with what it started with
   oa lead launch TREE --cli CLI --cwd DIR [--handle lead] [--model M] [--effort E]
                [--full-permissions] [--auto-approve] [--keep-going]
   oa assist TREE HANDLE [--auto-approve on|off] [--keep-going on|off] [--full-permissions on|off]
@@ -162,7 +182,10 @@ INBOX, MESSAGING & APPROVALS:
   oa tell TREE/HANDLE TEXT|--file PATH [--reply-to SID] [--relayed-from PERSON]
                                                  A message by durable identity, marked as its sender's:
                                                  an agent's own, or a person's it passes on (--relayed-from,
-                                                 agents only); from a person's shell, the person's
+                                                 agents only); from a person's shell, the person's.
+                                                 An agent writes in its own project; its lead to another
+                                                 project's lead too, as itself, {LEADS_TALK_MOST} messages
+                                                 between the two at most till a person writes to either
   oa inbox TREE HANDLE [--pinned]                List agent durable inbox (--pinned: its reminders)
   oa inbox unpin TREE HANDLE ITEM_ID             Remove a reminder (as oa reminder rm)
   oa reminder list TREE HANDLE                   An agent's reminders: given to it again, under the
@@ -226,7 +249,13 @@ SLOTS, LOCKS AND JOBS (the skill says when to use which, with a worked line for 
   oa job log JOB_ID [--tail N] [--follow] [--raw]
                                                  Its output (escapes taken out unless --raw); --follow
                                                  until it ends, exiting with its code
-  oa job list TREE [--running] [--last N]
+  oa job list TREE [--running] [--last N] [--archived | --all]
+                                                 Every job still running, and the newest 200
+                                                 not archived (--archived: the archived alone,
+                                                 --all: both)
+  oa job archive JOB_ID... | oa job archive --ended TREE | oa job unarchive JOB_ID...
+                                                 An ended job out of the list, kept as it was;
+                                                 who may is who may cancel it
 
 STATUS BOARD:
   oa board get TREE | oa board add TREE SECTION TEXT [--owner H]
@@ -275,8 +304,10 @@ AGENT PINS (small windows of an agent's own making, pinned in the app; the skill
                                                  once in 10 min, you 3 times in any 10 min, with 3
                                                  asking pins at most; it ends when they press it or
                                                  say Got It, or you say off
-  oa pin answer TREE NAME TEXT [--press ID]      Answer a press on your pin, shown under its buttons
-                                                 (the latest press, or ID's: oa pin list says them)
+  oa pin answer TREE NAME TEXT [--press ID]      Answer a press on your pin, shown at the button pressed
+                                                 (the latest press, or ID's: oa pin list says them); it ends the press
+  oa pin answer TREE NAME --working TEXT [--progress N/M] [--press ID]
+                                                 Say what you are doing for a press, and how far, till your answer
   oa pin press TREE NAME ACTION [--fields JSON] [--attach [BLOCK=]PATH]…
                                                  Press a pin's button, as the person does in the app:
                                                  a person's alone (an agent is refused). --attach:
@@ -307,6 +338,10 @@ an agent stopped or out of quota, a failed job, and what each person did; the ap
                                                  Newest first (the lead: the tree's; an agent: its own
         and its agents'); each item's SEQ, when, what, and answered (by whom) or removed where it
         is now. What people did is listed, never counted as new; --json says how the host knew each
+  oa activity TREE --sort when|who|what [--down] [--skip N] [--kind K]… [--archived] [--limit N]
+                                                 In the order of a column of the app's: oldest first,
+        by name, or by kind (files, pins, wants, agents, jobs, people) then words; --down the
+        other way; alike, newest first. Pages past the first N with --skip
   oa activity TREE mark SEQ… --seen|--unseen|--archive|--unarchive
                                                  A person's own marks (an agent has none)
 
@@ -325,10 +360,12 @@ FILES BOTH WAYS (send a file to the person; a file the person pasted):
 REMOTE TOKEN POOL & AGENT SCREENS:
   oa pool status                                 The host's Token Pool: accounts, quota left, use
   oa pool enable ID | oa pool disable ID | oa pool rm ID
-  oa screen list | oa screen start NAME [--width W] [--height H] [--assign HANDLE] [-- CMD...]
+  oa screen list [--tree TREE] | oa screen start NAME [--width W] [--height H] [--assign HANDLE] [-- CMD...]
         a real Olo screen on this host (Agent Screens, set up from the app); started by an
-        agent it is that agent's. Drive it with olo-screen (look, tree, click, type, run: olo-screen --help)
-  oa screen stop NAME | oa screen assign NAME [HANDLE] | oa screen paste-secret TREE HANDLE NAME op://...
+        agent it is that agent's. Drive it with olo-screen (look, tree, click, type, run: olo-screen --help).
+        An agent lists its own; a person every project's and the account's, or one project's with --tree
+  oa screen stop NAME... | oa screen assign NAME [HANDLE] | oa screen paste-secret TREE HANDLE NAME op://...
+        stop: each screen named, one refused not stopping the rest (deleting one is olo-screen delete NAME)
   oa screen vault NAME | oa screen fill NAME ITEM_ID [FIELD]     an item of the project's Vault typed into the screen
 
 A PROJECT'S VAULT (EVERY AGENT OF THE PROJECT READS AND USES WHAT IS IN IT):
@@ -458,6 +495,10 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     if matches!(clean[0].as_str(), "job" | "slot" | "lock") {
         return crate::job_cmd::run(&clean, json_out);
     }
+    // (Several screens stopped, and one project's listed.)
+    if clean[0] == "screen" && ((clean.get(1).map(String::as_str) == Some("stop") && clean.len() > 3) || (clean.get(1).map(String::as_str) == Some("list") && clean.iter().any(|a| a == "--tree"))) {
+        return screen_cmd(&clean, json_out);
+    }
 
     // (`--allow-sudo` of `oa agent add`, `lead launch` and `assist`, before ARMADA-HOST-15
     // (2026-12-08): taken, and said to do nothing.)
@@ -507,10 +548,10 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             let put = if as_agent { Vec::new() } else { names.clone() };
             ((Request::Send { selector, text, envelope, pin, place, about, files: names }), put)
         }
-        Request::PinAction { tree_id, name, action, values, attached: Some(asked) } => match crate::pin_cmd::put_for_press(&sock, caller.user.as_ref(), &tree_id, &name, asked) {
+        Request::PinAction { tree_id, name, action, values, attached: Some(asked), grid, ticked } => match crate::pin_cmd::put_for_press(&sock, caller.user.as_ref(), &tree_id, &name, asked) {
             Ok(put) => {
                 let names = put.files.values().flatten().cloned().collect();
-                (Request::PinAction { tree_id, name, action, values, attached: Some(put) }, names)
+                (Request::PinAction { tree_id, name, action, values, attached: Some(put), grid, ticked }, names)
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -550,7 +591,9 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             if let Some(ResponseData::Last(h)) = &reply.data {
                 crate::cli_wait::print_happening(&clean[1], h);
             } else if let Some(data) = reply.data {
-                print_human(&data, clean.iter().any(|a| a == "--toml"), clean.iter().any(|a| a == "--full"));
+                // (A sorted Activity's next page is past the items listed: its --skip.)
+                let sorted_past = clean.iter().any(|a| a == "--sort").then(|| number::<u32>(&clean, "--skip").ok().flatten().unwrap_or(0));
+                print_human(&data, clean.iter().any(|a| a == "--toml"), clean.iter().any(|a| a == "--full"), sorted_past);
                 // (What a fork answers to what Claude Code keeps for a person: a fork an
                 // agent makes starts with No, a person's keeps its source's. Where the daemon
                 // answers a fork in words, its words say it.)
@@ -615,15 +658,27 @@ fn show_projects(data: Option<ResponseData>) {
     }
     let name_w = trees.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(4);
     let id_w = trees.iter().map(|t| t.tree_id.chars().count()).max().unwrap_or(0).max(2);
-    for t in &trees {
+    // (Its lead, who a lead of another project writes to: `oa tell TREE/LEAD`.)
+    let lead = |t: &olo_armada_proto::TreeSummary| t.lead.as_ref().map_or_else(|| "no lead".to_owned(), |l| format!("lead {l}"));
+    let lead_w = trees.iter().map(|t| lead(t).chars().count()).max().unwrap_or(0);
+    // (How many of its agents run, and how many need the person: its agents and its pins.)
+    let state = |t: &olo_armada_proto::TreeSummary| {
         let running = match (t.live_agents, t.total_agents) {
             (_, 0) => "no agents".to_owned(),
             (0, _) => "none running".to_owned(),
             (live, total) if live == total => format!("{live} running"),
             (live, total) => format!("{live} of {total} running"),
         };
-        let need = if t.attention_count > 0 { format!(", {} need you", t.attention_count) } else { String::new() };
-        println!("{:<name_w$}  {:<id_w$}  {:<16} {}", t.name, t.tree_id, format!("{running}{need}"), t.root_cwd);
+        match t.attention_count + t.pins_wanting {
+            0 => running,
+            1 => format!("{running}, 1 needs you"),
+            n => format!("{running}, {n} need you"),
+        }
+    };
+    let state_w = trees.iter().map(|t| state(t).chars().count()).max().unwrap_or(0);
+    for t in &trees {
+        let line = format!("{:<name_w$}  {:<id_w$}  {:<state_w$}  {:<lead_w$}  {}", t.name, t.tree_id, state(t), lead(t), t.root_cwd);
+        println!("{}", line.trim_end());
     }
 }
 
@@ -672,6 +727,15 @@ fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 
     let modes: Vec<&str> = [(a.full_permissions, "Full Permissions"), (a.auto_approve, "Auto Approve"), (a.keep_going, "Keep Going")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
     if !modes.is_empty() {
         println!("  with:    {}", modes.join(", "));
+    }
+    // (What its entry holds for its runs: its variables by name alone, a value never shown.)
+    for (label, said) in [("tags:   ", a.tags.join(", ")), ("env:    ", a.env_names.join(", ")), ("denied: ", a.deny_tools.join(", ")), ("flags:  ", a.flags.join(" "))] {
+        if !said.is_empty() {
+            println!("  {label} {said}");
+        }
+    }
+    if a.restart_pending {
+        println!("  running with what it started with: its next start takes its entry as it is now");
     }
     if let Some(why) = &a.kept_off {
         println!("  off:     {why}");
@@ -772,6 +836,80 @@ fn send_with_files(sock: &Path, env: &RpcEnvelope, put: Vec<String>) -> Result<o
         Err(e) => Err(format!("{e}\nthe {what} may or may not have been taken: its files are in {handle}'s folder ({}); {shows} shows whether it was", put.join(", "))),
         ok => ok,
     }
+}
+
+/// `oa screen stop NAME…`: each screen asked to stop in turn, what became of each said (the
+/// daemon's refusal in its words, one refused not stopping the rest), exit 1 where any was
+/// refused. `oa screen list --tree TREE`: the screens of that project's agents alone (the
+/// daemon lists a person every project's, and the account's, which are in none).
+fn screen_cmd(clean: &[String], json_out: bool) -> i32 {
+    let sock = match crate::server::client_socket_path() {
+        Ok(sock) => sock,
+        Err(why) => {
+            eprintln!("error: {why}");
+            return 2;
+        }
+    };
+    let caller = local_caller();
+    let ask = |request: Request| unix_rpc(&sock, &RpcEnvelope { id: 1, caller: caller.clone(), request });
+    if clean[1] == "list" {
+        let tree = match flag_val(clean, "--tree") {
+            Some(tree) if !tree.is_empty() && !tree.starts_with('-') => tree,
+            _ => {
+                eprintln!("error: --tree takes a project's id");
+                return 2;
+            }
+        };
+        return match ask(Request::ScreenList) {
+            Ok(mut reply) if reply.ok => {
+                if let Some(ResponseData::Screens(screens)) = reply.data.as_mut() {
+                    screens.retain(|s| s.tree_id.as_deref() == Some(tree.as_str()));
+                }
+                if json_out {
+                    println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
+                } else if let Some(data) = &reply.data {
+                    print_human(data, false, false, None);
+                }
+                0
+            }
+            Ok(reply) => {
+                eprintln!("error ({}): {}", reply.error_code.as_deref().unwrap_or("error"), reply.error.as_deref().unwrap_or("unknown error"));
+                1
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        };
+    }
+    let mut refused = false;
+    let mut replies = Vec::new();
+    for name in &clean[2..] {
+        match ask(Request::ScreenStop { screen_id: name.clone() }) {
+            Ok(reply) if json_out => {
+                refused |= !reply.ok;
+                replies.push(reply);
+            }
+            Ok(reply) if reply.ok => {
+                if let Some(data) = &reply.data {
+                    print_human(data, false, false, None);
+                }
+            }
+            Ok(reply) => {
+                refused = true;
+                eprintln!("error ({}): {name}: {}", reply.error_code.as_deref().unwrap_or("error"), reply.error.as_deref().unwrap_or("unknown error"));
+            }
+            // (No answer: the daemon may have stopped it, and the rest are asked all the same.)
+            Err(e) => {
+                refused = true;
+                eprintln!("error: {name}: {e}");
+            }
+        }
+    }
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&replies).unwrap_or_default());
+    }
+    i32::from(refused)
 }
 
 /// `oa session list`: each conversation on a line (the one it resumes marked `*`), its first
@@ -1338,35 +1476,8 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             a(3).ok_or("usage: oa agent show TREE HANDLE")?;
             Ok(Request::AgentList { tree_id: Some(a(2).ok_or("usage: oa agent show TREE HANDLE")?.into()), tag: None })
         }
-        Some("agent") if a(1) == Some("add") || a(1) == Some("upsert") => {
-            let tree_id = a(2).ok_or("missing TREE")?;
-            let handle = a(3).ok_or("missing HANDLE")?;
-            let cli = flag_val(args, "--cli").and_then(|s| CliKind::parse(&s)).unwrap_or(CliKind::Claude);
-            let cwd = flag_val(args, "--cwd").unwrap_or_else(|| ".".into());
-            let mut m = AgentManifest::minimal(tree_id, handle, cli, cwd);
-            m.model = flag_val(args, "--model");
-            m.effort = flag_val(args, "--effort").and_then(|s| Effort::parse(&s));
-            m.parent_handle = flag_val(args, "--parent");
-            m.role = flag_val(args, "--role");
-            m.kind = flag_val(args, "--kind");
-            m.provider_account = flag_val(args, "--account");
-            if let Some(t) = flag_val(args, "--tag") {
-                m.tags.push(t);
-            }
-            if args.iter().any(|x| x == "--full-permissions") {
-                m.policy.full_permissions = true;
-            }
-            if args.iter().any(|x| x == "--auto-approve") {
-                m.policy.auto_approve = true;
-            }
-            if args.iter().any(|x| x == "--keep-going") {
-                m.policy.keep_going = true;
-            }
-            if let Some(pos) = args.iter().position(|x| x == "--") {
-                m.flags = args[pos + 1..].to_vec();
-            }
-            Ok(Request::AgentUpsert { manifest: m, start_now: args.iter().any(|x| x == "--start") })
-        }
+        Some("agent") if a(1) == Some("add") || a(1) == Some("upsert") => agent_add(&args[2..]),
+        Some("agent") if a(1) == Some("set") => agent_set(&args[2..]),
         Some("lead") if a(1) == Some("launch") => {
             let tree_id = a(2).ok_or("missing TREE")?;
             let handle = flag_val(args, "--handle").unwrap_or_else(|| "lead".into());
@@ -1703,13 +1814,33 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     None => Err("--kind takes a kind: file, pin, wants, agent, job or people".to_owned()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // (In an order of the app's columns: oldest first and A to Z, or --down the
+            // other way; its pages by --skip, the newest-first list's by --before.)
+            let by = match args.windows(2).find(|w| w[0] == "--sort").map(|w| w[1].as_str()) {
+                Some("when") => Some(ActivitySortBy::When),
+                Some("who") => Some(ActivitySortBy::Who),
+                Some("what") => Some(ActivitySortBy::What),
+                Some(other) => return Err(format!("no order `{other}`: when, who or what")),
+                None if args.last().is_some_and(|x| x == "--sort") => return Err("--sort takes an order: when, who or what".into()),
+                None => None,
+            };
+            let sort = by.map(|by| ActivitySort { by, up: !has("--down") });
+            let (before_seq, skip) = (number(args, "--before")?, number::<u32>(args, "--skip")?);
+            match (sort.is_some(), before_seq.is_some(), skip.is_some(), has("--down")) {
+                (true, true, _, _) => return Err("--before pages the newest-first list; a sorted one's pages go by --skip N".into()),
+                (false, _, true, _) => return Err("--skip pages a sorted list: give --sort when|who|what".into()),
+                (false, _, _, true) => return Err("--down turns a sorted list: give --sort when|who|what".into()),
+                _ => {}
+            }
             Ok(Request::ActivityList {
                 tree_id,
                 kinds,
                 archived: has("--archived"),
-                before_seq: number(args, "--before")?,
+                before_seq,
                 limit: number::<u64>(args, "--limit")?.map_or(0, |n| n.min(u64::from(u32::MAX)) as u32),
                 news_after: None,
+                sort,
+                skip: skip.unwrap_or(0),
             })
         }
         Some("pin") => {
@@ -1795,13 +1926,40 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     // (Local paths by block, "" where none is named: put in the owner's folder
                     // and named by what the host answers, before it is sent.)
                     attached: crate::pin_cmd::press_attached(args)?,
+                    grid: None,
+                    ticked: None,
                 }),
-                Some("answer") => Ok(Request::PinAnswer {
-                    tree_id: tree_id()?,
-                    name: name()?,
-                    text: a(4).ok_or("missing TEXT (your answer, shown on the pin under its buttons)")?.to_owned(),
-                    press: flag_val(args, "--press"),
-                }),
+                Some("answer") => {
+                    // (Your answer, which ends the press; or, with --working, what you are
+                    // doing for it and how far, shown at the button till your answer.)
+                    let working = flag_val(args, "--working");
+                    if args.iter().any(|x| x == "--working") && working.as_deref().is_none_or(|w| w.trim().is_empty()) {
+                        return Err("--working wants what you are doing for the press, in a line".into());
+                    }
+                    let progress = flag_val(args, "--progress");
+                    if args.iter().any(|x| x == "--progress") && progress.is_none() {
+                        return Err("--progress wants how far, as N/M (2/5: 2 done of 5)".into());
+                    }
+                    if progress.is_some() && working.is_none() {
+                        return Err("--progress goes with --working: an answer ends the press".into());
+                    }
+                    let (done, of) = match progress.as_deref() {
+                        None => (None, None),
+                        Some(p) => match p.split_once('/').map(|(d, o)| (d.trim().parse::<u32>(), o.trim().parse::<u32>())) {
+                            Some((Ok(done), Ok(of))) if (1..=olo_armada_proto::PIN_WORKING_MOST).contains(&of) && done <= of => (Some(done), Some(of)),
+                            _ => return Err(format!("--progress {p}: say how far as N/M, N done of M steps (as 2/5), M from 1 to {}", olo_armada_proto::PIN_WORKING_MOST)),
+                        },
+                    };
+                    // (Its words in TEXT's place, but where a flag of its own stands there: an
+                    // answer may begin with "--", as "--no-verify was the cause".)
+                    let (text, working) = match (a(4).filter(|t| !matches!(*t, "--working" | "--progress" | "--press")), working) {
+                        (Some(_), Some(_)) => return Err("your answer, or --working with what you are doing: not both (an answer ends the press)".into()),
+                        (None, None) => return Err("missing TEXT (your answer, shown on the pin at the button pressed), or --working TEXT (what you are doing for it)".into()),
+                        (Some(text), None) => (text.to_owned(), false),
+                        (None, Some(doing)) => (doing, true),
+                    };
+                    Ok(Request::PinAnswer { tree_id: tree_id()?, name: name()?, text, press: flag_val(args, "--press"), working, done, of })
+                }
                 Some("attention") => Ok(Request::PinAttention {
                     tree_id: tree_id()?,
                     name: name()?,
@@ -1810,7 +1968,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                         why => Some(why.to_owned()),
                     },
                 }),
-                _ => Err("usage: oa pin list TREE | set TREE NAME [--title T] [--view JSON|FILE|-] [--data JSON|FILE|-] [--owner H] [--wide on|off] [--picture KEY=PATH]… [--attention WHY|off] [--no-look] | data TREE NAME JSON|FILE|- [--merge] [--attention WHY|off] [--no-look] | look TREE NAME [--out FILE] | collapse|expand|unfold TREE NAME…|--all | attention TREE NAME WHY|off | answer TREE NAME TEXT [--press ID] | press TREE NAME ACTION [--fields JSON] | rm TREE NAME | source TREE NAME [--every S [--cwd DIR] [--merge] [--always] -- COMMAND… | --pause | --resume | --run | --off]".into()),
+                _ => Err("usage: oa pin list TREE | set TREE NAME [--title T] [--view JSON|FILE|-] [--data JSON|FILE|-] [--owner H] [--wide on|off] [--picture KEY=PATH]… [--attention WHY|off] [--no-look] | data TREE NAME JSON|FILE|- [--merge] [--attention WHY|off] [--no-look] | look TREE NAME [--out FILE] | collapse|expand|unfold TREE NAME…|--all | attention TREE NAME WHY|off | answer TREE NAME TEXT|--working TEXT [--progress N/M] [--press ID] | press TREE NAME ACTION [--fields JSON] | rm TREE NAME | source TREE NAME [--every S [--cwd DIR] [--merge] [--always] -- COMMAND… | --pause | --resume | --run | --off]".into()),
             }
         }
         Some("board") => match a(1) {
@@ -2036,7 +2194,23 @@ fn words_of_file(path: &str) -> Result<String, String> {
 /// with no value (the last word, or another option after it) is an error. (Read as not
 /// given, a vault share's `--ttl` at the end, when there were shares, made one till revoked.)
 fn options_of(words: &[String], valued: &[&str], bare: &[&str]) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut out = std::collections::BTreeMap::new();
+    options_given(words, valued, &[], bare).map(|given| given.once)
+}
+
+/// The options of a command, as [`options_given`] reads them.
+#[derive(Default)]
+struct Given {
+    /// Each option taken once (`valued` and `bare`): its value, a bare one's "".
+    once: std::collections::BTreeMap<String, String>,
+    /// Each of `repeated`'s: its values, as often and in the order given.
+    many: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// The options in `words`: `valued` and `bare` at most once, `repeated` kept each time given
+/// (a value as the next word, or after `=`). One the command doesn't take is refused by
+/// name, as is one given twice or with no value.
+fn options_given(words: &[String], valued: &[&str], repeated: &[&str], bare: &[&str]) -> Result<Given, String> {
+    let mut given = Given::default();
     let mut words = words.iter();
     while let Some(word) = words.next() {
         let (name, value) = match word.split_once('=') {
@@ -2045,7 +2219,7 @@ fn options_of(words: &[String], valued: &[&str], bare: &[&str]) -> Result<std::c
         };
         let value = if bare.contains(&name) && value.is_none() {
             String::new()
-        } else if valued.contains(&name) {
+        } else if valued.contains(&name) || repeated.contains(&name) {
             match value {
                 Some(value) => value,
                 None => match words.next() {
@@ -2054,13 +2228,112 @@ fn options_of(words: &[String], valued: &[&str], bare: &[&str]) -> Result<std::c
                 },
             }
         } else {
-            return Err(format!("`{word}` isn’t one of this command’s options ({})", valued.join(", ")));
+            let all: Vec<&str> = valued.iter().chain(repeated).chain(bare).copied().collect();
+            return Err(format!("`{word}` isn’t one of this command’s options ({})", all.join(", ")));
         };
-        if out.insert(name.to_owned(), value).is_some() {
+        if repeated.contains(&name) {
+            given.many.entry(name.to_owned()).or_default().push(value);
+        } else if given.once.insert(name.to_owned(), value).is_some() {
             return Err(format!("{name} is given twice"));
         }
     }
-    Ok(out)
+    Ok(given)
+}
+
+/// `words` up to `--`, and what follows it (a harness's own flags), where it is given.
+fn before_flags(words: &[String]) -> (&[String], Option<&[String]>) {
+    match words.iter().position(|w| w == "--") {
+        Some(at) => (&words[..at], Some(&words[at + 1..])),
+        None => (words, None),
+    }
+}
+
+/// `--env KEY=VALUE`s as an entry's environment: a KEY an entry may not set refused by name
+/// ([`olo_armada_core::harness::env_name_refused`]), as is one given twice. A value is never
+/// said back, in a refusal either.
+fn env_given(pairs: &[String]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut env = std::collections::BTreeMap::new();
+    for pair in pairs {
+        let (name, value) = pair.split_once('=').ok_or_else(|| format!("--env takes KEY=VALUE: `{pair}` has no `=`"))?;
+        if let Some(why) = olo_armada_core::harness::env_name_refused(name) {
+            return Err(why);
+        }
+        if env.insert(name.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("--env {name} is given twice"));
+        }
+    }
+    Ok(env)
+}
+
+/// `oa agent add TREE HANDLE [OPTION…] [-- FLAG…]` (`args` from TREE on): an agent's whole
+/// entry. Each `--tag`, `--env` and `--deny-tool` is kept (a second `--tag` was dropped
+/// without a word), an option it doesn't take is refused by name, and what follows `--` is
+/// its harness's own flags (read as options before: `-- --model x` set its model).
+fn agent_add(args: &[String]) -> Result<Request, String> {
+    const USAGE: &str = "usage: oa agent add TREE HANDLE --cli CLI --cwd DIR [OPTION…] [-- FLAG…] (oa --help lists them)";
+    let (words, flags) = before_flags(args);
+    let [tree_id, handle, options @ ..] = words else { return Err(USAGE.into()) };
+    if tree_id.starts_with("--") || handle.starts_with("--") {
+        return Err(USAGE.into());
+    }
+    let given = options_given(
+        options,
+        &["--cli", "--cwd", "--model", "--effort", "--parent", "--role", "--kind", "--account", "--token-pool"],
+        &["--tag", "--env", "--deny-tool"],
+        &["--full-permissions", "--auto-approve", "--keep-going", "--start"],
+    )?;
+    let once = |name: &str| given.once.get(name).cloned();
+    let many = |name: &str| given.many.get(name).cloned().unwrap_or_default();
+    let cli = match once("--cli") {
+        Some(cli) => CliKind::parse(&cli).ok_or_else(|| format!("--cli takes claude, codex, agy, pi or command, not `{cli}`"))?,
+        None => CliKind::Claude,
+    };
+    let mut m = AgentManifest::minimal(tree_id, handle, cli, once("--cwd").unwrap_or_else(|| ".".into()));
+    m.model = once("--model");
+    m.effort = once("--effort").map(|e| Effort::parse(&e).ok_or_else(|| format!("--effort takes low, medium, high, xhigh or max, not `{e}`"))).transpose()?;
+    m.parent_handle = once("--parent");
+    m.role = once("--role");
+    m.kind = once("--kind");
+    m.provider_account = once("--account");
+    m.tags = many("--tag");
+    m.env = env_given(&many("--env"))?;
+    m.policy.deny_tools = many("--deny-tool");
+    if let Some(on) = once("--token-pool") {
+        m.policy.allow_token_pool = parse_on_off(&on).ok_or("--token-pool takes on or off")?;
+    }
+    m.policy.full_permissions = given.once.contains_key("--full-permissions");
+    m.policy.auto_approve = given.once.contains_key("--auto-approve");
+    m.policy.keep_going = given.once.contains_key("--keep-going");
+    m.flags = flags.map(<[String]>::to_vec).unwrap_or_default();
+    Ok(Request::AgentUpsert { manifest: m, start_now: given.once.contains_key("--start") })
+}
+
+/// `oa agent set TREE HANDLE [OPTION…] [-- FLAG…]` (`args` from TREE on): what an agent's
+/// entry holds for its next start, changed; `--` replaces its flags with those after it
+/// (none: no flags).
+fn agent_set(args: &[String]) -> Result<Request, String> {
+    const USAGE: &str = "usage: oa agent set TREE HANDLE [--env KEY=VALUE]… [--unset-env KEY]… [--deny-tool NAME]… [--allow-tool NAME]… [--tag T]… [--untag T]… [-- FLAG…]";
+    let (words, flags) = before_flags(args);
+    let [tree_id, handle, options @ ..] = words else { return Err(USAGE.into()) };
+    if tree_id.starts_with("--") || handle.starts_with("--") {
+        return Err(USAGE.into());
+    }
+    let given = options_given(options, &[], &["--env", "--unset-env", "--deny-tool", "--allow-tool", "--tag", "--untag"], &[])?;
+    if given.many.is_empty() && flags.is_none() {
+        return Err(format!("nothing to change: {USAGE}"));
+    }
+    let many = |name: &str| given.many.get(name).cloned().unwrap_or_default();
+    Ok(Request::AgentSetEntry {
+        tree_id: tree_id.clone(),
+        handle: handle.clone(),
+        env: env_given(&many("--env"))?,
+        env_unset: many("--unset-env"),
+        deny_tools: many("--deny-tool"),
+        allow_tools: many("--allow-tool"),
+        tags: many("--tag"),
+        untag: many("--untag"),
+        flags: flags.map(<[String]>::to_vec),
+    })
 }
 
 /// What is removed from the temporary folder `folder` by age, as `days` (a person's choice,
@@ -2087,7 +2360,7 @@ fn shown_bytes(bytes: u64) -> String {
     if unit == 0 { format!("{bytes} bytes") } else { format!("{size:.1} {}", UNITS[unit]) }
 }
 
-fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool) {
+fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_past: Option<u32>) {
     match data {
         ResponseData::Ok => println!("ok"),
         ResponseData::DaemonStatus(st) => {
@@ -2231,7 +2504,7 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool) {
         },
         ResponseData::Trees(trees) => {
             for t in trees {
-                println!("{:<18} {:<22} live={}/{} attention={} root={}", t.tree_id, t.name, t.live_agents, t.total_agents, t.attention_count, t.root_cwd);
+                println!("{:<18} {:<22} live={}/{} attention={} pins_wanting={} root={}", t.tree_id, t.name, t.live_agents, t.total_agents, t.attention_count, t.pins_wanting, t.root_cwd);
             }
         }
         ResponseData::TreeManifest(m) => {
@@ -2298,7 +2571,12 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool) {
                 );
             }
         }
-        ResponseData::Agent(a) => println!("{} [{}] state={}", a.handle, a.cli.as_str(), a.state.short_label()),
+        ResponseData::Agent(a) => {
+            println!("{} [{}] state={}", a.handle, a.cli.as_str(), a.state.short_label());
+            if a.restart_pending {
+                println!("running with what it started with: its next start takes what was changed (restart_pending)");
+            }
+        }
         ResponseData::Conversations(list) => print_conversations(list),
         ResponseData::Waited(waited) => crate::cli_wait::print_waited("TREE", waited),
         ResponseData::Last(h) => crate::cli_wait::print_happening("TREE", h),
@@ -2430,7 +2708,11 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool) {
                 let new = if !page.marked || i.seen || i.archived { ' ' } else { '•' };
                 println!("{new} {:>7}  {:<11} {:<5}  {}{now}", i.seq, ago(i.at_ms), kind, i.line);
             }
-            let more = if page.more { format!(" (older ones: --before {})", page.items.last().map_or(0, |i| i.seq)) } else { String::new() };
+            let more = match sorted_past {
+                _ if !page.more => String::new(),
+                Some(past) => format!(" (more: --skip {})", past as usize + page.items.len()),
+                None => format!(" (older ones: --before {})", page.items.last().map_or(0, |i| i.seq)),
+            };
             let unseen = if page.marked { format!(", {} not seen", page.unseen_here) } else { String::new() };
             println!("{} listed of {}{unseen}{more}", page.items.len(), page.total);
         }
@@ -2763,6 +3045,89 @@ fn run_interactive_provider_login(cli: CliKind) -> i32 {
 mod tests {
     use super::*;
 
+    fn parse(words: &[&str]) -> Result<Request, String> {
+        parse_request(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+    }
+
+    /// `oa pin answer` takes an answer whose words begin with "--" as the answer, and
+    /// `--working` (before the press's flags or after) as words of work, never as an
+    /// answer, which would end the press. (Faults: "missing TEXT" for an agent's answer
+    /// "--no-verify was the cause"; the words of work sent as the answer.)
+    #[test]
+    fn oa_pin_answer_tells_an_answer_from_words_of_work() {
+        let answer = |words: &[&str]| match parse(words) {
+            Ok(Request::PinAnswer { text, working, done, of, press, .. }) => (text, working, done, of, press),
+            other => panic!("{words:?}: {other:?}"),
+        };
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--no-verify was the cause"]), ("--no-verify was the cause".into(), false, None, None, None));
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--working", "Building", "--progress", "2/5"]), ("Building".into(), true, Some(2), Some(5), None));
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--press", "p-1", "--working", "Building"]), ("Building".into(), true, None, None, Some("p-1".into())));
+        assert!(parse(&["pin", "answer", "site", "release", "Shipped", "--working", "Building"]).is_err(), "an answer and words of work at once");
+    }
+
+    /// `oa agent add` keeps each `--tag` given: the second was dropped without a word.
+    #[test]
+    fn oa_agent_add_keeps_each_tag() {
+        match parse(&["agent", "add", "website", "b-1", "--tag", "night", "--tag", "api"]) {
+            Ok(Request::AgentUpsert { manifest, .. }) => assert_eq!(manifest.tags, ["night", "api"]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `oa agent add` keeps each `--env` and `--deny-tool`, takes what follows `--` as the
+    /// harness's flags alone (`-- --model x` set its model), and refuses by name an option it
+    /// doesn't take, one given twice, a variable that is the daemon's to give each run and a
+    /// `--cli` it doesn't know (a typo made a Claude Code agent), never saying a value back.
+    /// `oa agent set` says what changes, `--` alone taking the flags away.
+    #[test]
+    fn oa_agent_add_and_set_take_an_entry_whole_and_refuse_what_they_dont_take() {
+        let words = [
+            "agent", "add", "website", "b-1", "--cli", "codex", "--cwd", "/srv/site", "--env", "API_TOKEN=a=b", "--env", "REGION=eu", "--deny-tool", "Agent",
+            "--deny-tool", "Workflow", "--token-pool", "off", "--start", "--", "--model", "x", "--tools", "Read",
+        ];
+        match parse(&words) {
+            Ok(Request::AgentUpsert { manifest: m, start_now }) => {
+                assert!(start_now);
+                assert_eq!((m.cli, m.cwd.as_str(), m.model.as_deref()), (CliKind::Codex, "/srv/site", None), "a flag after -- was read as an option");
+                assert_eq!(m.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), ["API_TOKEN=a=b", "REGION=eu"]);
+                assert_eq!(m.policy.deny_tools, ["Agent", "Workflow"]);
+                assert!(!m.policy.allow_token_pool);
+                assert_eq!(m.flags, ["--model", "x", "--tools", "Read"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let add = |rest: &[&str]| parse(&[&["agent", "add", "website", "b-1"][..], rest].concat());
+        for (rest, said) in [
+            (&["--tags", "night"][..], "`--tags` isn’t one of this command’s options"),
+            (&["--cwd", "/a", "--cwd", "/b"], "--cwd is given twice"),
+            (&["--cli", "codx"], "--cli takes claude, codex, agy, pi or command, not `codx`"),
+            (&["--env", "TMPDIR=/var/tmp/x"], "`TMPDIR` is the daemon’s to give each run"),
+            (&["--env", "OLO_ARMADA_TREE=billing"], "`OLO_ARMADA_TREE` is the daemon’s to give each run"),
+            (&["--env", "ANTHROPIC_BASE_URL=http://127.0.0.1:9"], "the Token Pool’s"),
+            (&["--env", "REGION"], "--env takes KEY=VALUE"),
+            (&["--env", "9LIVES=x"], "`9LIVES` isn’t a variable’s name"),
+        ] {
+            let refused = add(rest).expect_err(&format!("{rest:?} was taken"));
+            assert!(refused.contains(said), "{rest:?}: {refused}");
+        }
+        let refused = add(&["--env", "HOME=sk-made-up-0123"]).unwrap_err();
+        assert!(!refused.contains("sk-made-up-0123"), "a value was said back: {refused}");
+
+        match parse(&["agent", "set", "website", "b-1", "--env", "REGION=us", "--unset-env", "OLD", "--allow-tool", "Agent", "--untag", "night", "--"]) {
+            Ok(Request::AgentSetEntry { env, env_unset, allow_tools, untag, flags, deny_tools, tags, .. }) => {
+                assert_eq!((env.get("REGION").map(String::as_str), env_unset, allow_tools, untag), (Some("us"), vec!["OLD".to_owned()], vec!["Agent".to_owned()], vec!["night".to_owned()]));
+                assert!(deny_tools.is_empty() && tags.is_empty());
+                assert_eq!(flags, Some(Vec::new()), "-- alone didn't take the flags away");
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse(&["agent", "set", "website", "b-1", "--tag", "api"]) {
+            Ok(Request::AgentSetEntry { flags, .. }) => assert_eq!(flags, None, "flags changed with no --"),
+            other => panic!("{other:?}"),
+        }
+        assert!(parse(&["agent", "set", "website", "b-1"]).unwrap_err().contains("nothing to change"));
+    }
+
     /// A reminder's words and `--now` are read in either order: "--now" before the words
     /// was "missing TEXT", and a word it doesn't know, two TEXTs or a TEXT beside `--file`
     /// are refused, not taken for some of them.
@@ -2827,14 +3192,14 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("attach-test");
         let sock = dir.join("d.sock");
         let daemon = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        let ben = UserIdentity { handle: "ben".into(), email: String::new(), display_name: "ben".into(), auth_level: AuthLevel::LocalPeer { uid: 1000 } };
+        let kim = UserIdentity { handle: "kim".into(), email: String::new(), display_name: "kim".into(), auth_level: AuthLevel::LocalPeer { uid: 1000 } };
         let send = RpcEnvelope {
             id: 1,
             caller: CallerContext::default(),
             request: Request::Send {
                 selector: olo_armada_proto::TargetSelector { tree_id: "site".into(), handles: vec!["b-1".into()], ..Default::default() },
                 text: "Here.".into(),
-                envelope: olo_armada_proto::MessageEnvelope::Human { user: ben, place: None },
+                envelope: olo_armada_proto::MessageEnvelope::Human { user: kim, place: None },
                 pin: false,
                 place: None,
                 about: None,
@@ -2881,7 +3246,7 @@ mod tests {
         let press = RpcEnvelope {
             id: 1,
             caller: CallerContext::default(),
-            request: Request::PinAction { tree_id: "site".into(), name: "bug".into(), action: "send".into(), values: serde_json::Value::Null, attached: Some(attached) },
+            request: Request::PinAction { tree_id: "site".into(), name: "bug".into(), action: "send".into(), values: serde_json::Value::Null, attached: Some(attached), grid: None, ticked: None },
         };
         let asked = serve(vec![Some(r#"{"id":1,"ok":false,"error":"no","error_code":"pin_owner_changed"}"#), Some(r#"{"id":2,"ok":true}"#)]);
         assert!(!send_with_files(&sock, &press, vec!["shot.png".into()]).unwrap().ok);
@@ -2904,6 +3269,25 @@ mod tests {
         match parse_request(&args(&["--kind", "pin", "--archived"])) {
             Ok(Request::ActivityList { kinds, archived, .. }) => assert_eq!((kinds, archived), (vec![ActivityKind::Pin], true)),
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// `oa activity TREE --sort who --down --skip 50` asks for the list in that order, past
+    /// its first 50; a sorted list paged by `--before`, or `--skip` and `--down` with no
+    /// order, is refused rather than listed newest first.
+    #[test]
+    fn activity_sorted_is_asked_so() {
+        let args = |rest: &[&str]| ["activity", "site"].iter().chain(rest).map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        match parse_request(&args(&["--sort", "who", "--down", "--skip", "50"])) {
+            Ok(Request::ActivityList { sort, skip, before_seq, .. }) => assert_eq!((sort, skip, before_seq), (Some(ActivitySort { by: ActivitySortBy::Who, up: false }), 50, None)),
+            other => panic!("{other:?}"),
+        }
+        match parse_request(&args(&["--sort", "when"])) {
+            Ok(Request::ActivityList { sort, skip, .. }) => assert_eq!((sort, skip), (Some(ActivitySort { by: ActivitySortBy::When, up: true }), 0)),
+            other => panic!("{other:?}"),
+        }
+        for refused in [&["--sort", "size"][..], &["--sort"], &["--sort", "who", "--before", "9"], &["--skip", "5"], &["--down"]] {
+            assert!(parse_request(&args(refused)).is_err(), "{refused:?}");
         }
     }
 }

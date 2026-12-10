@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use olo_kit::{Cx, View as _};
-use olo_kit_base::notify::{Note, NoteEvent, NoteId, Notifier};
+use olo_kit_base::notify::{NoteEvent, NoteId, Notifier};
 
 use crate::{ArmadaApp, MainTab, Msg};
 
@@ -36,6 +36,9 @@ pub struct Arrival {
     pub from: String,
     pub title: String,
     pub body: String,
+    /// It asks for the person (a Wants You item): with other news of its item in one note
+    /// (a pin pinned as it asks), it alone is said.
+    pub asks: bool,
 }
 
 /// What a note of several says (its title and body), of the arrivals (two or more, of one
@@ -58,6 +61,10 @@ pub struct Arrivals {
     waiting: Vec<(Arrival, Many)>,
     gathering: bool,
     shown: HashMap<NoteId, Shows>,
+    /// What a test's window would have said, each note's title and body: a test sends no
+    /// note to the desktop it runs on.
+    #[cfg(test)]
+    pub(crate) said: Vec<(String, String)>,
 }
 
 impl Arrivals {
@@ -106,6 +113,25 @@ impl ArmadaApp {
         if groups.is_empty() {
             return;
         }
+        for (group, _) in &mut groups {
+            let asking: Vec<String> = group.iter().filter(|a| a.asks).map(|a| a.item_id.clone()).collect();
+            group.retain(|a| a.asks || !asking.contains(&a.item_id));
+        }
+        self.arrivals_said(groups, cx);
+    }
+
+    /// A test window's notes, each group's title and body, kept for it to read.
+    #[cfg(test)]
+    fn arrivals_said(&mut self, groups: Vec<(Vec<Arrival>, Many)>, _cx: &mut Cx<Self>) {
+        for (group, many) in groups {
+            let said = if group.len() == 1 { (group[0].title.clone(), group[0].body.clone()) } else { many(&group) };
+            self.arrivals.said.push(said);
+        }
+    }
+
+    /// A note for each group, pressed, showing its first.
+    #[cfg(not(test))]
+    fn arrivals_said(&mut self, groups: Vec<(Vec<Arrival>, Many)>, cx: &mut Cx<Self>) {
         let to = cx.messenger();
         let notifier = self.arrivals.notifier.get_or_insert_with(|| {
             Notifier::with_events("Olo Agent Armada", "olo-armada", move |e| {
@@ -117,7 +143,7 @@ impl ArmadaApp {
             // (Pressed, the first of them: the list shows the rest about it.)
             let first = &group[0];
             let shows = Shows { host: first.host.clone(), tree_id: first.tree_id.clone(), tab: first.tab, item_id: first.item_id.clone() };
-            let id = notifier.show(None, Note::new(title).body(body).icon("agent-armada").action("default", olo_kit::tr!("Show")));
+            let id = notifier.show(None, olo_kit_base::notify::Note::new(title).body(body).icon("agent-armada").action("default", olo_kit::tr!("Show")));
             self.arrivals.shown.insert(id, shows);
         }
     }

@@ -186,7 +186,7 @@ pub fn report() -> Report {
         ("The Wi-Fi heals itself", "Olo's Wi-Fi healer is running."),
         ("Bluetooth's hardware answers", ""),
         ("The power modes are set as Olo plans them", "Balanced: the processors at most 75%; the disk's deepest sleep allowed."),
-        ("Temporary files are on disk", "TMPDIR is /var/tmp/ben."),
+        ("Temporary files are on disk", "TMPDIR is /var/tmp/kim."),
         ("Token Pool's gateway is running", "On port 17891."),
         ("Backed up 40 minutes ago", "To “Archive”, encrypted, its key kept in Passwords."),
         ("just is installed", "just runs a project's commands. It's in /usr/bin."),

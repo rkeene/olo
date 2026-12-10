@@ -287,8 +287,53 @@ pub struct HostProbe {
     pub agents_sudo: AgentsSudo,
     /// What agents' containers need, as found ([`ContainersProbe`]).
     pub containers: ContainersProbe,
+    /// What the probe found of the target account's installed Agent Screens bundle
+    /// (`~/.local/share/olo/desktop/bin/olo-screen`).
+    pub agent_screens_desktop: AgentScreensDesktop,
+    /// Whether the carried `olo-rex-link` helper for this build is already installed
+    /// in the target account's `~/.local/share/olo/rex-link`.
+    pub carried_helper_present: bool,
     /// The host's limits on open files and file watches, as found ([`LimitsProbe`]).
     pub limits: LimitsProbe,
+}
+
+/// What the probe found of the account's installed Agent Screens bundle
+/// (`~/.local/share/olo/desktop/bin/olo-screen`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AgentScreensDesktop {
+    /// Not installed (`~/.local/share/olo/desktop/bin/olo-screen` absent).
+    #[default]
+    Absent,
+    /// Installed and honours `OLO_SCREENS_STATE` (keeps each agent's screens apart).
+    Current,
+    /// Installed, but predates per-agent screen isolation (`OLO_SCREENS_STATE` absent).
+    Stale { version: Option<String> },
+}
+
+impl AgentScreensDesktop {
+    fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed == "current" {
+            return Self::Current;
+        }
+        if trimmed == "stale" {
+            return Self::Stale { version: None };
+        }
+        if let Some(ver) = trimmed.strip_prefix("stale\t") {
+            let v = ver.trim();
+            let short = if v.is_empty() {
+                None
+            } else {
+                let shown = match v.rsplit_once('-') {
+                    Some((head, tail)) if !head.is_empty() && tail.len() >= 7 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => head,
+                    _ => v,
+                };
+                Some(shown.to_owned())
+            };
+            return Self::Stale { version: short };
+        }
+        Self::Absent
+    }
 }
 
 /// What the probe found of what the account's agents need to run containers (ARMADA-HOST-9
@@ -932,6 +977,16 @@ pub enum StepAction {
         as_dedicated: bool,
         days: u32,
     },
+    /// Update the account's installed Agent Screens bundle (`~/.local/share/olo/desktop`)
+    /// when it is present and older than per-agent screen isolation (`olo-rex-link screen
+    /// install --no-chrome`, run as `target_user`). Running screens are never replaced;
+    /// any failure leaves the old bundle intact.
+    UpdateAgentScreens {
+        target_user: String,
+        as_dedicated: bool,
+        arch: String,
+        helper_present: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1244,6 +1299,38 @@ pub fn plan_setup(probe: &HostProbe, req: &SetupRequest) -> Result<Vec<SetupStep
             id: "verify-daemon",
             title: olo_kit::words::tr("Verify olo-armadad is healthy").into(),
             detail: olo_kit::words::tr("Checks that the daemon socket responds to \u{201c}oa status --json\u{201d} and is ready to accept connections.").into(),
+            needs_root: as_dedicated,
+            preview_cmd: render_step_script(&action, probe.is_local, true),
+            action,
+        });
+    }
+
+    // 5b. Update an already-installed Agent Screens bundle that predates per-agent screen
+    //     isolation (`~/.local/share/olo/desktop/bin/olo-screen` missing `OLO_SCREENS_STATE`).
+    //     Never installs Agent Screens on a host that does not have them, and never runs when
+    //     the installed bundle is already current.
+    if let AgentScreensDesktop::Stale { version } = &probe.agent_screens_desktop {
+        let action = StepAction::UpdateAgentScreens {
+            target_user: target_user.clone(),
+            as_dedicated,
+            arch: probe.arch.clone(),
+            helper_present: probe.carried_helper_present,
+        };
+        let detail = match version {
+            Some(ver) => olo_kit::tr!(
+                "Olo on this host ({}) keeps every agent\u{2019}s screens in the account\u{2019}s folder. Downloads Olo\u{2019}s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.",
+                ver,
+                target_user
+            ),
+            None => olo_kit::tr!(
+                "Olo on this host keeps every agent\u{2019}s screens in the account\u{2019}s folder. Downloads Olo\u{2019}s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.",
+                target_user
+            ),
+        };
+        steps.push(SetupStep {
+            id: "update-agent-screens",
+            title: olo_kit::words::tr("Update Agent Screens").into(),
+            detail,
             needs_root: as_dedicated,
             preview_cmd: render_step_script(&action, probe.is_local, true),
             action,
@@ -2084,7 +2171,17 @@ struct AccountSaid {
 
 impl AccountSaid {
     /// The keys it says once each.
-    const ONCE: [&'static str; 7] = ["DEDICATED_KEY", "KEYS_UNREAD", "CTR_SOCKET", "ACCOUNT_TEMP", "QUIC_WRAP", "SECRET_KEYS", "SSH_UNLOOKED"];
+    const ONCE: [&'static str; 9] = [
+        "DEDICATED_KEY",
+        "KEYS_UNREAD",
+        "CTR_SOCKET",
+        "ACCOUNT_TEMP",
+        "QUIC_WRAP",
+        "SECRET_KEYS",
+        "SSH_UNLOOKED",
+        "AGENT_SCREENS_DESKTOP",
+        "CARRIED_HELPER",
+    ];
 
     fn of(b64: &str) -> AccountSaid {
         let mut said = AccountSaid::default();
@@ -2195,6 +2292,7 @@ fn probe_script(mode: SetupMode, auth_pubkey_blob: Option<&str>) -> String {
     let ctr_lacks = CONTAINER_NEEDS.iter().map(|(need, test)| format!("{test} || CL=\"$CL {need}\"")).collect::<Vec<_>>().join("\n");
     let sudoers = agents_sudoers_read_sh();
     let limits = limits_read_sh(mode);
+    let carried_helper_id = sh_escape(olo_rex_link_carried::ID);
     format!(
         r#"
 echo "OS=$(uname -s 2>/dev/null || true)"
@@ -2340,6 +2438,22 @@ else
 fi
 printf 'ACCOUNT_TEMP=%s\n' "$T"
 if [ -x .local/bin/olo-armadad ] && small .local/bin/olo-armadad {WRAPPER_READ_MOST} 2>/dev/null | grep -q OLO_ARMADA_QUIC_BIND; then echo "QUIC_WRAP=1"; fi
+if [ ! -L .local ] && [ ! -L .local/share ] && [ ! -L .local/share/olo ] && [ ! -L .local/share/olo/desktop ] && [ ! -L .local/share/olo/desktop/bin ] && [ -f .local/share/olo/desktop/bin/olo-screen ] && [ ! -L .local/share/olo/desktop/bin/olo-screen ]; then
+  if grep -a -q -F OLO_SCREENS_STATE .local/share/olo/desktop/bin/olo-screen 2>/dev/null; then
+    echo "AGENT_SCREENS_DESKTOP=current"
+  else
+    sv=$(small .local/share/olo/desktop/share/olo/version 128 2>/dev/null | tr -d '\r\n\t' | tr -cd 'A-Za-z0-9._-')
+    printf 'AGENT_SCREENS_DESKTOP=stale\t%s\n' "$sv"
+  fi
+else
+  echo "AGENT_SCREENS_DESKTOP=absent"
+fi
+h_arch=$(uname -m 2>/dev/null || true)
+if [ -n "$h_arch" ] && [ ! -L .local ] && [ ! -L .local/share ] && [ ! -L .local/share/olo ] && [ ! -L .local/share/olo/rex-link ] && [ -x ".local/share/olo/rex-link/olo-rex-link-{carried_helper_id}-$h_arch" ] && [ ! -L ".local/share/olo/rex-link/olo-rex-link-{carried_helper_id}-$h_arch" ]; then
+  echo "CARRIED_HELPER=1"
+else
+  echo "CARRIED_HELPER=0"
+fi
 {AS_THE_ACCOUNT}
 else
   printf 'CTR_SOCKET=off\nACCOUNT_TEMP=missing\n' | base64 | tr -d '\n'
@@ -2653,6 +2767,8 @@ pub fn parse_probe_output(stdout: &str, is_local: bool, authenticated_pubkey: Op
                 _ => receipt_socket.then_some(true),
             },
         },
+        agent_screens_desktop: AgentScreensDesktop::parse(account.get("AGENT_SCREENS_DESKTOP")),
+        carried_helper_present: account.get("CARRIED_HELPER") == "1",
         limits: LimitsProbe {
             // (A container's kernel is its host's: not Set Up's to change.)
             kernel: KERNEL_LIMITS.map(|(key, _)| limit_said(&get(&format!("LIM_{key}"))).filter(|_| !flag("LIM_SYSCTL_RO"))),
@@ -2988,6 +3104,23 @@ pub fn remote_upload_script() -> String {
 
 /// The upload's folder's name, before `mktemp`'s letters.
 const UPLOAD_FOLDER: &str = "olo-armadad-upload";
+const HELPER_UPLOAD_FOLDER: &str = "olo-helper-upload";
+
+/// Private upload command for the carried `olo-rex-link` helper (same isolation rules as
+/// [`remote_upload_script`]).
+fn helper_upload_script() -> String {
+    format!(
+        "d=$(mktemp -d \"$HOME/tmp/{HELPER_UPLOAD_FOLDER}.XXXXXX\" 2>/dev/null \\\n  || mktemp -d \"$HOME/.cache/{HELPER_UPLOAD_FOLDER}.XXXXXX\" 2>/dev/null \\\n  || mktemp -d \"${{TMPDIR:-/tmp}}/{HELPER_UPLOAD_FOLDER}.XXXXXX\")\ncat > \"$d/olo-rex-link\" || {{ rm -rf \"$d\"; exit 1; }}\nprintf '%s\\n' \"$d\""
+    )
+}
+
+/// Prepend the uploaded helper folder, expected SHA-256, and byte cap to an
+/// [`StepAction::UpdateAgentScreens`] script.
+fn update_agent_screens_from_upload(printed: &str, sha256_hex: &str, len: u64, script: &str) -> Option<String> {
+    let dir = printed.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    let made = dir.starts_with('/') && Path::new(dir).file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{HELPER_UPLOAD_FOLDER}.")));
+    made.then(|| format!("d='{}'\nhelper_sha='{}'\nhelper_cap={}\n{script}", sh_escape(dir), sh_escape(sha256_hex), len + 1))
+}
 
 /// Root's step's first line on a remote host: the folder the upload made (`d`), as
 /// [`remote_upload_script`] printed it, where it is one of its making.
@@ -3592,6 +3725,100 @@ exit 1"#,
             let oa = format!("'{INSTALL_CLI_PATH}' temp clean --days {days}");
             if *as_dedicated { format!("runuser -u '{}' -- {oa}", sh_escape(target_user)) } else { oa }
         }
+        StepAction::UpdateAgentScreens { target_user, as_dedicated, arch, helper_present } => {
+            let helper_name = format!("olo-rex-link-{}-{}", sh_escape(olo_rex_link_carried::ID), sh_escape(arch));
+            let helper_rel = format!(".local/share/olo/rex-link/{helper_name}");
+            let check_links = refuse_links_sh(&[
+                ".local",
+                ".local/share",
+                ".local/share/olo",
+                ".local/share/olo/rex-link",
+                ".local/share/olo/desktop",
+                ".local/share/olo/desktop/bin",
+                ".local/share/olo/desktop/bin/olo-screen",
+            ]);
+            let install_helper = if *helper_present {
+                String::new()
+            } else {
+                format!(
+                    "mkdir -p .local/share/olo/rex-link\n\
+t=\".local/share/olo/rex-link/.put-$$\"\n\
+trap 'rm -f \"$t\"' EXIT\n\
+cp -- \"$1\" \"$t\"\n\
+chmod 0755 \"$t\"\n\
+mv -f \"$t\" '{helper_rel}'\n"
+                )
+            };
+            let clean_env = if *as_dedicated {
+                "unset XDG_RUNTIME_DIR XDG_STATE_HOME XDG_CACHE_HOME XDG_DATA_HOME OLO_SCREENS_STATE OLO_SCREENS_STATE_FOR\n\
+uid=$(id -u)\n\
+if [ -d \"/run/user/$uid\" ]; then export XDG_RUNTIME_DIR=\"/run/user/$uid\"; fi\n"
+            } else {
+                "unset OLO_SCREENS_STATE OLO_SCREENS_STATE_FOR\n"
+            };
+            let account_body = format!(
+                "{check_links}\n\
+{clean_env}\
+{install_helper}\
+rc=0\n\
+out=$('./{helper_rel}' screen install --no-chrome 2>&1) || rc=$?\n\
+printf '%s\\n' \"$out\"\n\
+if [ \"$rc\" -eq 4 ] || printf '%s\\n' \"$out\" | grep -q '\"held\":\\['; then\n\
+  echo \"Agent Screens wasn't updated because screens are currently running; stop them and try again.\" >&2\n\
+  exit 4\n\
+fi\n\
+if [ \"$rc\" -ne 0 ] && [ \"$rc\" -ne 3 ]; then\n\
+  exit \"$rc\"\n\
+fi\n\
+if ! grep -a -q -F OLO_SCREENS_STATE .local/share/olo/desktop/bin/olo-screen 2>/dev/null; then\n\
+  echo \"The updated Agent Screens bundle still lacks per-agent screen isolation.\" >&2\n\
+  exit 1\n\
+fi"
+            );
+            if *as_dedicated {
+                if *helper_present {
+                    as_the_account(target_user, &account_body)
+                } else {
+                    let mut cmds = Vec::new();
+                    if preview {
+                        cmds.push("# Upload Olo's helper into a private temporary folder, then stage it as root".into());
+                    } else {
+                        cmds.push("set -eu".into());
+                    }
+                    cmds.push("src=\"$d/olo-rex-link\"".into());
+                    cmds.push("r=$(mktemp -d /var/tmp/olo-armada-helper.XXXXXX)".into());
+                    if !preview {
+                        cmds.push("trap 'rm -rf \"$r\"' EXIT".into());
+                    }
+                    cmds.push("chmod 0755 \"$r\"".into());
+                    cmds.push(
+                        "if [ -n \"${SUDO_USER:-}\" ]; then\n  timeout 120 runuser -u \"$SUDO_USER\" -- cat -- \"$src\" | head -c \"$helper_cap\" > \"$r/olo-rex-link\"\nelse\n  timeout 120 head -c \"$helper_cap\" -- \"$src\" > \"$r/olo-rex-link\"\nfi"
+                            .into(),
+                    );
+                    cmds.push("printf '%s  %s\\n' \"$helper_sha\" \"$r/olo-rex-link\" | sha256sum -c -".into());
+                    cmds.push("chmod 0644 \"$r/olo-rex-link\"".into());
+                    cmds.push(format!(
+                        "runuser -u '{}' -- sh -s -- \"$r/olo-rex-link\" <<'{AS_THE_ACCOUNT}'\nset -eu\ncd \"$HOME\"\n{account_body}\n{AS_THE_ACCOUNT}",
+                        sh_escape(target_user)
+                    ));
+                    cmds.join("\n")
+                }
+            } else {
+                let mut cmds = Vec::new();
+                if preview && !*helper_present {
+                    cmds.push("# Upload Olo's helper into a private temporary folder, verify its SHA-256, and run it".into());
+                } else if !preview {
+                    cmds.push("set -eu".into());
+                }
+                if !*helper_present {
+                    cmds.push("printf '%s  %s\\n' \"$helper_sha\" \"$d/olo-rex-link\" | sha256sum -c -".into());
+                    cmds.push("set -- \"$d/olo-rex-link\"".into());
+                }
+                cmds.push("cd \"$HOME\"".into());
+                cmds.push(account_body);
+                cmds.join("\n")
+            }
+        }
     }
 }
 
@@ -3617,11 +3844,34 @@ fn run_step(runner: &Runner, probe: &HostProbe, action: &StepAction, sudo_pw: Op
         uploaded = printed.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_owned);
         emit(olo_kit::words::tr("Verifying SHA-256 and installing to /usr/local/bin…"));
     }
+    if let StepAction::UpdateAgentScreens { arch, helper_present: false, .. } = action {
+        let uname = format!("Linux {arch}");
+        let Some(build) = olo_rex_client::helper::build_for(&uname, &olo_rex_link_carried::BUILDS).filter(|b| !b.bytes.is_empty()) else {
+            return Err((
+                olo_kit::tr!("This build of Olo Agent Armada carries no helper for a host of this kind ({}).", arch),
+                String::new(),
+            ));
+        };
+        emit(olo_kit::words::tr("Uploading Olo’s screen helper…"));
+        let mut h = Sha256::new();
+        h.update(build.bytes);
+        let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let up = runner
+            .exec(&helper_upload_script(), Some(build.bytes), Duration::from_secs(120), |_| {})
+            .map_err(|e| (olo_kit::words::tr("Uploading Olo’s screen helper failed.").into(), olo_kit::words::of_said(&e)))?;
+        let printed = up.stdout.clone();
+        check_ok(up)?;
+        script = update_agent_screens_from_upload(&printed, &sha, build.bytes.len() as u64, &script)
+            .ok_or_else(|| (olo_kit::words::tr("The upload said no folder of its own.").to_owned(), printed.clone()))?;
+        uploaded = printed.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_owned);
+    }
 
     let needs_root = step_runs_as_root(action);
     let timeout = match action {
         // (Mesa and its renderer: some 150 MB, over whatever link the host has.)
         StepAction::InstallScreenLibraries { .. } => Duration::from_secs(900),
+        // (Olo's release archive without wallpapers: some 600 MB to download and unpack.)
+        StepAction::UpdateAgentScreens { .. } => Duration::from_secs(900),
         // (podman and what it needs: some 100 MB on a host with none.)
         StepAction::LetRunContainers { .. } => Duration::from_secs(600),
         StepAction::InstallBinaryFromRelease { .. } | StepAction::InstallShell { .. } => Duration::from_secs(180),
@@ -3660,7 +3910,10 @@ fn step_runs_as_root(action: &StepAction) -> bool {
         | StepAction::InstallShell { .. }
         | StepAction::RaiseLimits { .. } => true,
         StepAction::InstallQuicWrapper { needs_root, .. } => *needs_root,
-        StepAction::VerifyDaemon { as_dedicated, .. } | StepAction::ReloadDaemon { as_dedicated, .. } | StepAction::CleanTempByAge { as_dedicated, .. } => *as_dedicated,
+        StepAction::VerifyDaemon { as_dedicated, .. }
+        | StepAction::ReloadDaemon { as_dedicated, .. }
+        | StepAction::CleanTempByAge { as_dedicated, .. }
+        | StepAction::UpdateAgentScreens { as_dedicated, .. } => *as_dedicated,
         StepAction::LetRunContainers { as_root, .. } => *as_root,
         StepAction::InstallLoginUserService { .. } => false,
     }
@@ -3873,6 +4126,8 @@ impl DeprovisionProbe {
             existing_receipt: self.receipt.clone(),
             agents_sudo: AgentsSudo::None,
             containers: ContainersProbe::default(),
+            agent_screens_desktop: AgentScreensDesktop::Absent,
+            carried_helper_present: false,
             limits: LimitsProbe::default(),
         }
     }
@@ -4746,6 +5001,8 @@ mod tests {
             existing_receipt: None,
             agents_sudo: AgentsSudo::None,
             containers: ContainersProbe::default(),
+            agent_screens_desktop: AgentScreensDesktop::Absent,
+            carried_helper_present: false,
             limits: LimitsProbe::default(),
         }
     }
@@ -5326,6 +5583,46 @@ mod tests {
         assert!(!planned(AgentsSudo::SetUps, true, SetupMode::LoginUser));
     }
 
+    /// "Update Agent Screens" is planned if and only if the target account already has
+    /// `~/.local/share/olo/desktop/bin/olo-screen` installed and it predates per-agent screen
+    /// isolation (stale); never when absent or already current.
+    #[test]
+    fn update_agent_screens_planned_only_when_installed_and_stale() {
+        let b64 = |t: &str| base64::engine::general_purpose::STANDARD.encode(t);
+        let parsed = |account_lines: &str| {
+            let said = format!("USER=sam\nUID=1000\nARCH=x86_64\nACCOUNT_SAID={}\n", b64(account_lines));
+            parse_probe_output(&said, false, None)
+        };
+        assert_eq!(parsed("AGENT_SCREENS_DESKTOP=absent\nCARRIED_HELPER=0\n").agent_screens_desktop, AgentScreensDesktop::Absent);
+        assert_eq!(parsed("AGENT_SCREENS_DESKTOP=current\nCARRIED_HELPER=1\n").agent_screens_desktop, AgentScreensDesktop::Current);
+        let stale_probe = parsed("AGENT_SCREENS_DESKTOP=stale\t2026.12.07-084b6a61\nCARRIED_HELPER=1\n");
+        assert_eq!(stale_probe.agent_screens_desktop, AgentScreensDesktop::Stale { version: Some("2026.12.07".into()) });
+        assert!(stale_probe.carried_helper_present);
+
+        let remote = || SetupTarget::Remote { address: "sam@203.0.113.7".into(), auth: SshAuth::Auto };
+        let find_step = |desktop: AgentScreensDesktop, mode: SetupMode, helper_present: bool| {
+            let mut probe = sample_probe(false);
+            probe.agent_screens_desktop = desktop;
+            probe.carried_helper_present = helper_present;
+            let req = sample_req(remote(), mode);
+            plan_setup(&probe, &req).unwrap().into_iter().find(|s| s.id == "update-agent-screens")
+        };
+
+        for mode in [SetupMode::DedicatedUser, SetupMode::LoginUser] {
+            assert!(find_step(AgentScreensDesktop::Absent, mode, false).is_none(), "must not plan update when Agent Screens is absent ({mode:?})");
+            assert!(find_step(AgentScreensDesktop::Current, mode, true).is_none(), "must not plan update when Agent Screens is current ({mode:?})");
+
+            let step = find_step(AgentScreensDesktop::Stale { version: Some("2026.12.07".into()) }, mode, true)
+                .unwrap_or_else(|| panic!("must plan Update Agent Screens when stale ({mode:?})"));
+            assert_eq!(step.title, "Update Agent Screens");
+            assert_eq!(step.needs_root, mode == SetupMode::DedicatedUser);
+            assert!(step.detail.contains("2026.12.07"), "detail should name installed build: {}", step.detail);
+            assert!(!step.detail.contains("OLO_SCREENS_STATE"), "detail must use plain words, no internal env names: {}", step.detail);
+            assert!(step.preview_cmd.contains("screen install --no-chrome"), "preview must run screen install --no-chrome: {}", step.preview_cmd);
+            assert!(!step.preview_cmd.contains("--under-screens"), "step must never replace running screens: {}", step.preview_cmd);
+        }
+    }
+
     /// Set Up's "Let ACCOUNT run containers" is a choice the person sees whole (GO point 1 of
     /// ARMADA-HOST-9 R): planned only where the probe finds something of it missing and the
     /// box is left ticked, naming each thing it does on that host (the packages by name, the
@@ -5462,9 +5759,11 @@ mod tests {
             StepAction::InstallLoginUserService { target_home: home.clone(), files: 1_048_576, most: 2_000_000 },
             StepAction::VerifyDaemon { target_user: u.into(), as_dedicated: true },
             StepAction::CleanTempByAge { target_user: u.into(), as_dedicated: true, days: 7 },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), helper_present: true },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), helper_present: false },
             StepAction::RaiseLimits { user: u.into(), as_dedicated: true, kernel: true, daemon: Some(2_000_000), manager: Some(1_048_576), signins: Some(1_048_576), files: 1_048_576 },
         ];
-        assert_eq!(setup.iter().map(std::mem::discriminant).collect::<std::collections::HashSet<_>>().len(), 15, "a step of every kind");
+        assert_eq!(setup.iter().map(std::mem::discriminant).collect::<std::collections::HashSet<_>>().len(), 16, "a step of every kind");
         let login = [
             StepAction::LetRunContainers { user: "sam".into(), manager: "dnf".into(), lacks: vec!["podman".into()], subids: true, as_root: true },
             StepAction::EnableUserLinger { user: "sam".into() },
@@ -5552,6 +5851,10 @@ mod tests {
             StepAction::InstallLoginUserService { target_home: home.clone(), files: 1_048_576, most: 2_000_000 },
             StepAction::VerifyDaemon { target_user: u.into(), as_dedicated: true },
             StepAction::CleanTempByAge { target_user: u.into(), as_dedicated: true, days: 7 },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), helper_present: true },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), helper_present: false },
+            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), helper_present: true },
+            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), helper_present: false },
             StepAction::RaiseLimits { user: u.into(), as_dedicated: true, kernel: true, daemon: Some(2_000_000), manager: Some(1_048_576), signins: Some(1_048_576), files: 1_048_576 },
         ];
         // (Each kind of step once: a kind added fails to build here till it has its place, and
@@ -5572,8 +5875,9 @@ mod tests {
             StepAction::VerifyDaemon { .. } => 12,
             StepAction::CleanTempByAge { .. } => 13,
             StepAction::RaiseLimits { .. } => 14,
+            StepAction::UpdateAgentScreens { .. } => 15,
         };
-        let mut seen = [false; 15];
+        let mut seen = [false; 16];
         setup.iter().for_each(|a| seen[kind(a)] = true);
         assert!(seen.iter().all(|s| *s), "a kind of Set Up's step has none in the list: {seen:?}");
         let deprovision = vec![
@@ -7552,7 +7856,7 @@ esac
         // `olo-screen` keeps one; a stand-in for it, where Agent Screens put it, lists it.)
         let keep = b"set -e; for d in /home/olo-agent-armada/.local/state/olo-armada/agents/*/; do mkdir -p \"$d/xdg-state/olo/screens/shot\"; done\n\
             b=/home/olo-agent-armada/.local/share/olo/desktop/bin; mkdir -p $b\n\
-            printf '%s\\n' '#!/bin/sh' 'if [ \"$1\" = list ]; then echo \"[{\\\"name\\\":\\\"shot\\\",\\\"state\\\":\\\"stopped\\\"}]\"; fi' > $b/olo-screen; chmod 0755 $b/olo-screen\n";
+            printf '%s\\n' '#!/bin/sh' '# OLO_SCREENS_STATE' 'if [ \"$1\" = list ]; then echo \"[{\\\"name\\\":\\\"shot\\\",\\\"state\\\":\\\"stopped\\\"}]\"; fi' > $b/olo-screen; chmod 0755 $b/olo-screen\n";
         let (ok, out) = host.sh_in("runuser -u olo-agent-armada -- sh", Some(keep));
         assert!(ok, "the agents' screens weren't kept: {out}");
         let (pushed_tx, pushed) = std::sync::mpsc::channel();

@@ -15,9 +15,10 @@
 #
 # It goes into ~/.local/olo-kept/NAME (bin/ and share/olo/, as
 # tools/install-session.sh lays the current one out in ~/.local), each
-# program stripped as a release's are (a build with its line tables is
-# 13 GB, without them 1.5: it's there to be fallen back to, not
-# debugged); --with-symbols keeps them, as a clone of each program
+# program stripped as a release's are, its symbol table kept and its line
+# tables not (a build with its line tables is 13 GB, without them 1.5:
+# it's there to be fallen back to, not debugged); --with-symbols keeps
+# the line tables too, as a clone of each program
 # where the file system can (btrfs: no space until the build it came
 # from is deleted), else a copy. Its session
 # finds its own programs beside itself and its own data first
@@ -89,7 +90,7 @@ for b in "$RELEASE"/olo-*; do
     [ -x "$b" ] && [ -f "$b" ] || continue
     name=$(basename "$b")
     case "$name" in *.*) continue ;; esac
-    if [ -n "${SYMBOLS:-}" ] || ! strip -o "$P/bin/.$name.new" "$b" 2> /dev/null; then
+    if [ -n "${SYMBOLS:-}" ] || ! strip --strip-debug -o "$P/bin/.$name.new" "$b" 2> /dev/null; then
         cp --reflink=auto "$b" "$P/bin/.$name.new"
     fi
     chmod 755 "$P/bin/.$name.new"

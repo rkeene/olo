@@ -1021,7 +1021,9 @@ impl DiskUsage {
         .on_select(cx.msg_with(|_: &()| Msg::Selected))
         .on_open(cx.msg_with(|r: &usize| Msg::Open(*r)))
         .on_context(cx.msg_with(|(r, at): &(usize, Point<Pixels>)| Msg::Context(*r, *at)))
-        .on_drag(cx.msg_with(|r: &usize| Msg::Drag(*r)));
+        .on_drag(cx.msg_with(|r: &usize| Msg::Drag(*r)))
+        // (Sorted as it is drawn, from the list's sort: nothing to be told.)
+        .on_sort(|_, _| {});
 
         // What the pointer is over, or how the scan is going.
         let hovered = self.pointer.at.and_then(|pos| self.hit(pos)).map(|i| self.slices[i].node);

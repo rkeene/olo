@@ -1,6 +1,7 @@
 {
   "version": 1,
-  "about": "A plan for the person to approve: its steps and its risks, a field for what should change, and Approve and Ask for Changes until it is approved, said then in their place. Its agent asks for them (--attention) with each new version until it is.",
+  "about": "A plan for the person to approve: its steps and its risks, a field for what should change, and Approve and Ask for Changes until it is approved, said then in their place. Till then it waits on them: counted once on their Agent Pins tab, and told once (Activity and a desktop note) as it starts to wait. Its agent asks for them (--attention) with each new version.",
+  "pressed": "Approve reaches you as approve, Ask for Changes as changes, each with the field's words ({\"changes\":\"…\"}); the person sees “Approved by you” (or “You asked for changes”) in place of the buttons, waiting on you. Approve: 1. at once, in a line: oa pin answer TREE NAME \"Approved: starting with the client\"; 2. set it approved: oa pin data TREE NAME '{\"approved\":true}' --merge; 3. keep its steps' states current as you work. Ask for Changes, where the new plan takes a while: 1. at once: oa pin answer TREE NAME --working \"Splitting step 3 in two\"; 2. as it goes on: --working \"…\" --progress 1/2; 3. set the changed plan (with --attention once 10 minutes have passed since its last ask), then answer what changed: oa pin answer TREE NAME \"Step 3 is two steps now\".",
   "data": {
     "summary?": "text",
     "steps": [{ "text": "text", "state?": ["todo", "doing", "done", "blocked", "skipped", "failed"], "who?": "text", "since?": "time", "detail?": "text" }],

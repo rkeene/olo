@@ -22,7 +22,13 @@
 //! out of that box; a line as wide as its words, hung off its row's right
 //! edge, ends inside it at every scale, the in-between ones too; a menu
 //! open over a window is left out of the review, and reviewed when asked
-//! for (its rows that fit, clean; one that doesn't, found, named).
+//! for (its rows that fit, clean; one that doesn't, found, named); a
+//! picture dragged out of a web page and dropped on what takes files is
+//! handed over as a file, and nothing is saved where nothing takes it; a
+//! table's header sorts where its app sorts it, its arrow turned by a
+//! second click, and takes no press where the app sorts nothing or the
+//! column sorts nothing; a column as wide as its title shows it whole
+//! when its list is sorted by it.
 
 use olo_kit::{
     Child, Cx, Element, ParentElement as _, Styled as _, View, WindowOptions, div,
@@ -328,10 +334,10 @@ impl View for Strip {
             group,
             faded: faded.then(|| "hidden when tiled".into()),
             // (One with something unread: its red dot after the title.)
-            unread: (label == "ben@aurora:~/web").then_some(None),
+            unread: (label == "kim@aurora:~/web").then_some(None),
             ..Default::default()
         };
-        let tabs = vec![tab("ben@aurora:~/src/olo", Some(0), false), tab("ben@aurora:~/notes", Some(0), true), tab("ben@aurora:~/web", Some(1), false), tab("ben@aurora:~", None, false)];
+        let tabs = vec![tab("kim@aurora:~/src/olo", Some(0), false), tab("kim@aurora:~/notes", Some(0), true), tab("kim@aurora:~/web", Some(1), false), tab("kim@aurora:~", None, false)];
         let color = |h: f32| Hsla { h, s: 0.7, l: 0.55, a: 1.0 };
         let groups = vec![StripGroup { name: "olo".into(), color: color(0.0) }, StripGroup { name: "notes".into(), color: color(0.08) }];
         let chosen = cx.messenger();
@@ -1291,6 +1297,81 @@ fn a_pinned_bar_says_its_menus_said_as_theyre_used() {
     assert_eq!(titles(&after), [tr("File"), tr("View")], "drawn as said");
 }
 
+/// What has the keyboard in [`Asked`], looking the chords pressed in it
+/// up in its window's menu bar itself, as a terminal does to let the
+/// bar's go by (`menu::shortcut_command`): what it found, kept.
+struct Asker {
+    focus: olo_kit::FocusHandle,
+    armed: bool,
+    found: Vec<Option<String>>,
+}
+
+impl View for Asker {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::InteractiveElement as _;
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|a: &mut Asker, e: &olo_kit::KeyDownEvent, cx| a.found.push(olo_kit::menu::shortcut_command(cx, &e.keystroke))))
+    }
+}
+
+/// A window whose File ▸ Go is on while its [`Asker`] is armed: its menus
+/// read a view of its own, as Viewer's Find Again goes by its preview's,
+/// and Olo Agent Armada's Agent menu by its terminal's lock. How many
+/// times its body ran, kept.
+struct Asked {
+    asker: Child<Asker>,
+    bodies: u32,
+}
+
+impl View for Asked {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::{Menu, menu::MenuBar};
+        self.bodies += 1;
+        let bar = MenuBar::of(self, cx, |v: &mut Asked, cx| vec![Menu::new("File").item("Go", "go").key("g").enabled(v.asker.read(cx).armed)]);
+        div().size_full().flex().flex_col().child(bar).child(self.asker.element())
+    }
+}
+
+/// A chord pressed where a view looks it up itself finds the bar's
+/// menus as they are when it's pressed, their window's body not run
+/// again since what they go by changed: File ▸ Go's ⌘G, on as its view
+/// is armed, and the program's once it isn't. And the window lives on.
+/// (The menus were said from inside the view that asked, and read it,
+/// taken out of the window while its handler ran: the window's thread
+/// ended at the first chord. Any chord pressed in Olo Agent Armada's
+/// terminal did so, its Agent menu reading the terminal's lock,
+/// 2026-12-10.)
+#[test]
+fn a_chord_a_view_looks_up_itself_finds_the_menus_as_they_are() {
+    let _lint = Lint::new();
+    let window = olo_kit::open_window(WindowOptions::new("Asked", 300.0, 200.0), |cx| {
+        let asker = cx.new_view(|_| Asker { focus: olo_kit::FocusHandle::new(), armed: false, found: Vec::new() });
+        Asked { asker, bodies: 0 }
+    });
+    // (The keyboard given first, and drawn: the presses change only what
+    // the menus go by, which draws nothing.)
+    ask(&window, |v, cx| v.asker.focus(cx));
+    let press = |armed: bool| {
+        let bodies = ask(&window, move |v, cx| {
+            v.asker.update(cx, |a, _| a.armed = armed);
+            v.bodies
+        });
+        ask(&window, |_, cx| cx.headless_key("ctrl-g")).recv_timeout(std::time::Duration::from_secs(10)).expect("the display thread takes the chord");
+        let (found, after) = ask(&window, |v, cx| (v.asker.read(cx).found.last().cloned().flatten(), v.bodies));
+        assert_eq!(after, bodies, "the window's body ran again, and its menus were said by it");
+        found
+    };
+    assert_eq!(press(true).as_deref(), Some("go"), "armed: Go's chord is the bar's");
+    assert_eq!(press(false), None, "not armed: it's the view's own");
+    window.close();
+}
+
 /// A window taller than the room whose view stops making its bar.
 struct Unbarred {
     bar: bool,
@@ -2153,4 +2234,316 @@ fn ui_lint_a_menu_is_reviewed_when_asked_and_only_then() {
     // (Named as the review names a line of words: by its first 28 characters.)
     let named = format!("\"{}\"", LONG_ROW.chars().take(28).collect::<String>());
     assert!(menu.findings.iter().any(|f| f.level == Level::Error && f.text.starts_with(&named)), "a row that doesn't fit, named {named}: {:#?}", menu.findings);
+}
+
+/// Something that takes files (`on_drop`) on its left half, and nothing on its right: what
+/// it was handed.
+#[derive(Default)]
+struct TakesFiles {
+    got: Vec<std::path::PathBuf>,
+}
+
+impl View for TakesFiles {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::InteractiveElement as _;
+        let takes = div().w(px(100.0)).h_full().on_drop(cx.listener(|v: &mut TakesFiles, paths: &olo_kit::ExternalPaths, _| v.got.extend(paths.paths().iter().cloned())));
+        div().size_full().flex().flex_row().child(takes).child(div().w(px(100.0)).h_full())
+    }
+}
+
+/// Test `name` run again in a process of its own, whose home and cache are a folder of its
+/// own: that folder, there, where the test goes on; none here, once that run has passed (the
+/// folder removed).
+fn in_a_home_of_its_own(name: &str) -> Option<std::path::PathBuf> {
+    const CHILD_HOME: &str = "OLO_KIT_TEST_HOME";
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        return Some(home.into());
+    }
+    let scratch = std::env::var_os("TMPDIR").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| "/var/tmp".into());
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let home = scratch.join(format!("olo-kit-test-{}-{since}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads", "1"])
+        .env(CHILD_HOME, &home)
+        .env("HOME", &home)
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&home);
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && said.contains("1 passed"), "{name}, in a home of its own:\n{said}");
+    None
+}
+
+/// A picture dragged out of a web page (Chrome's `application/octet-stream;name="sun.png"`,
+/// its bytes, and no `text/uri-list`) and dropped on what takes files is handed over as a
+/// file, `sun.png` with its bytes, saved in the cache's `olo/dropped`; dropped where nothing
+/// takes files, nothing is saved. (The fault: no element was ever handed one, so a picture
+/// dragged from Chrome onto Mail's composer, a chat or a to-do did nothing. In a home of its
+/// own: what's dropped is saved in its cache.)
+#[test]
+fn ui_lint_a_picture_dropped_by_its_contents_is_handed_over_as_a_file() {
+    use olo_kit::{DropOffer, FileDropEvent, point};
+    let Some(home) = in_a_home_of_its_own("ui_lint_a_picture_dropped_by_its_contents_is_handed_over_as_a_file") else { return };
+    let _lint = Lint::new();
+    let window = olo_kit::open_window(WindowOptions::new("Takes Files", 200.0, 100.0), |_| TakesFiles::default());
+    const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n the picture's bytes";
+    let dropped = home.join("cache/olo/dropped");
+    let drop_at = |x: f32| {
+        let at = point(px(x), px(50.0));
+        let types = vec!["text/x-moz-url".to_owned(), "application/octet-stream;name=\"sun.png\"".to_owned(), "text/html".to_owned(), "text/plain;charset=utf-8".to_owned()];
+        let events = [
+            FileDropEvent::Offered(DropOffer { types, copy: true, ..Default::default() }),
+            FileDropEvent::Entered { position: at, paths: Default::default() },
+            FileDropEvent::Pending { position: at },
+            FileDropEvent::Contents { position: at, name: "sun.png".into(), data: PICTURE.to_vec() },
+        ];
+        for event in events {
+            let told = ask(&window, move |_, cx| cx.headless_drop(event));
+            told.recv_timeout(std::time::Duration::from_secs(10)).expect("the window is told it");
+        }
+        ask(&window, |_, _| ());
+    };
+    // Where nothing takes files: nothing saved, nothing handed over.
+    drop_at(150.0);
+    assert!(ask(&window, |v, _| v.got.is_empty()), "handed a file where nothing takes files");
+    assert!(std::fs::read_dir(&dropped).map_or(true, |mut d| d.next().is_none()), "saved where nothing takes files");
+    // On what takes files: handed over once it's saved (on a worker), as a file.
+    drop_at(50.0);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let got = loop {
+        let got = ask(&window, |v, _| v.got.clone());
+        if !got.is_empty() || std::time::Instant::now() > until {
+            break got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(got.len(), 1, "handed {got:?}");
+    assert!(got[0].starts_with(&dropped) && got[0].file_name().is_some_and(|n| n == "sun.png"), "handed {got:?}");
+    assert_eq!(std::fs::read(&got[0]).expect("the file handed over"), PICTURE);
+    window.close();
+}
+
+/// A table of three columns, Name, Size and a mark with no title that sorts
+/// nothing, whose app sorts it (and counts each sort it is told of) or not.
+struct Table {
+    list: olo_kit::widgets::ListModel,
+    sorts: bool,
+    told: usize,
+}
+
+impl View for Table {
+    type Message = ();
+
+    fn message(&mut self, _: (), _: &mut Cx<Self>) {
+        self.told += 1;
+    }
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::widgets::{Column, ColumnListView};
+        let columns = vec![Column::new("Name", 120.0), Column::new("Size", 80.0).right(), Column::new("", 24.0).no_sort()];
+        let list = ColumnListView::new(cx, "sorting", &self.list, columns, 3, |_: &Table, cell, g| cell.text(g, "x"));
+        let list = if self.sorts { list.on_sort(cx.msg(())) } else { list };
+        div().size_full().child(list)
+    }
+}
+
+/// A header sorts where its list's app sorts it: a click on a title sorts
+/// by it, up, and its app is told; a second, the other way; the title says
+/// so to an agent (selected, "ascending" or "descending"). The mark's
+/// column, of no title, takes no press. In a table whose app sorts
+/// nothing, no title takes a press: nothing is sorted, no arrow drawn, and
+/// an agent reads none as clickable. (Fault: every table's header took a
+/// click, drew its arrow and sorted nothing, Activity's in Olo Agent
+/// Armada among them: activity-sort.)
+#[test]
+fn ui_lint_a_header_sorts_only_where_its_list_does() {
+    use olo_kit::{MouseButton, point};
+    let _lint = Lint::new();
+    for sorts in [true, false] {
+        let window = olo_kit::open_window(WindowOptions::new("Sorting", 300.0, 160.0), move |_| Table { list: olo_kit::widgets::ListModel::new(false), sorts, told: 0 });
+        ask(&window, |_, _| ());
+        // (Each title: its name, whether it takes a click, whether the list is sorted by
+        // it and which way, and its middle.)
+        let headers = || {
+            olo_kit::lint::nodes(&window)
+                .into_iter()
+                .filter(|n| n.role == "ColumnHeader")
+                .map(|n| (n.name.unwrap_or_default(), n.clickable, n.selected == Some(true), n.value, point(px(n.x + n.width / 2.0), px(n.y + n.height / 2.0))))
+                .collect::<Vec<_>>()
+        };
+        let first = headers();
+        assert_eq!(first.iter().map(|h| (h.0.as_str(), h.1, h.2)).collect::<Vec<_>>(), [("Name", sorts, false), ("Size", sorts, false), ("", false, false)], "sorts: {sorts}");
+        let at = |name: &str| first.iter().find(|h| h.0 == name).unwrap().4;
+        let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the display thread takes it");
+        let click = |at| {
+            queued(ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())));
+            queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, true)));
+            queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, false)));
+            ask(&window, |v, _| (v.list.state().sort, v.told))
+        };
+        let shown = || headers().into_iter().filter(|h| h.2).map(|h| (h.0, h.3.unwrap_or_default())).collect::<Vec<_>>();
+        if !sorts {
+            assert_eq!(click(at("Name")), (None, 0), "a title sorted a table its app sorts nothing in");
+            assert!(shown().is_empty());
+            window.close();
+            continue;
+        }
+        assert_eq!(click(at("Name")), (Some((0, true)), 1));
+        assert_eq!(shown(), [("Name".to_owned(), "ascending".to_owned())]);
+        assert_eq!(click(at("Name")), (Some((0, false)), 2), "a second click turns it");
+        assert_eq!(shown(), [("Name".to_owned(), "descending".to_owned())]);
+        assert_eq!(click(at("")), (Some((0, false)), 2), "the mark's column, which sorts nothing, took the press");
+        assert_eq!(click(at("Size")), (Some((1, true)), 3));
+        assert_eq!(shown(), [("Size".to_owned(), "ascending".to_owned())]);
+        window.close();
+    }
+}
+
+/// A table whose two narrow columns are as wide as their titles (`Column::fits_title`),
+/// sorted by `sorted`, its app sorting it.
+struct Fitted {
+    list: olo_kit::widgets::ListModel,
+}
+
+impl View for Fitted {
+    type Message = ();
+
+    fn message(&mut self, _: (), _: &mut Cx<Self>) {}
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::widgets::{Column, ColumnListView};
+        let columns = vec![Column::new("Name", 160.0), Column::new("Hinzugefügt", 10.0).fits_title(), Column::new("Wartend", 10.0).right().fits_title()];
+        let list = ColumnListView::new(cx, "fitted", &self.list, columns, 2, |_: &Fitted, cell, g| cell.text(g, "x")).on_sort(cx.msg(()));
+        div().size_full().child(list)
+    }
+}
+
+/// A column as wide as its title (`Column::fits_title`) shows it whole when its list is
+/// sorted by it, though the title is then drawn bold with the arrow beside it. (Fault:
+/// the title was measured plain, with no room for the arrow, and the Jobs view's
+/// "Locks" read "Lo…" once sorted, found by builder-3: activity-sort.)
+#[test]
+fn ui_lint_a_column_that_fits_its_title_shows_it_whole_sorted_by_it() {
+    let _lint = Lint::new();
+    for sorted in [(1, true), (2, false)] {
+        let window = olo_kit::open_window(WindowOptions::new("Fitted", 420.0, 120.0), move |_| {
+            let list = olo_kit::widgets::ListModel::new(false);
+            list.state_mut().sort = Some(sorted);
+            Fitted { list }
+        });
+        let cut: Vec<String> = ask(&window, |_, cx| cx.cut_texts().into_iter().map(|(_, whole)| whole.to_string()).collect());
+        assert_eq!(cut, Vec::<String>::new(), "sorted by {sorted:?}");
+        window.close();
+    }
+}
+
+/// A table whose app sorts its rows by what each has ([`ListModel::sort_rows`]):
+/// names and sizes, one with no size.
+struct Sorted {
+    list: olo_kit::widgets::ListModel,
+    rows: Vec<(&'static str, Option<f64>)>,
+}
+
+impl View for Sorted {
+    type Message = ();
+
+    fn message(&mut self, _: (), _: &mut Cx<Self>) {}
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        use olo_kit::widgets::{Column, ColumnListView, SortKey};
+        let rows = self.rows.clone();
+        self.list.sort_rows(cx, rows.len(), move |row, column| match column {
+            0 => SortKey::Text(rows[row].0.to_owned()),
+            _ => rows[row].1.map_or(SortKey::None, SortKey::Number),
+        });
+        let columns = vec![Column::new("Name", 120.0), Column::new("Size", 80.0).right()];
+        let list = ColumnListView::new(cx, "sorted", &self.list, columns, self.rows.len(), |v: &Sorted, cell, g| {
+            let (name, size) = v.rows[v.list.app_row(cell.row)];
+            match cell.column {
+                0 => cell.text(g, name),
+                _ => cell.text(g, size.map_or_else(|| "—".to_owned(), |s| s.to_string())),
+            }
+        })
+        .on_sort(cx.msg(()));
+        div().size_full().child(list)
+    }
+}
+
+/// A list its app sorts with `ListModel::sort_rows` shows its rows as a
+/// person means the column clicked: names with case and accents not
+/// counting ("Ärger" among the A's) and numbers in them by value ("Host-2"
+/// before "host-10"), sizes as numbers,
+/// a row with nothing in the column last whichever way it is turned. The
+/// row selected stays selected, and the app reads it as its own row, through
+/// every sort. (Request 99: every table in Olo Agent Armada but Jobs took a
+/// click on a title and left its rows as they were.)
+#[test]
+fn ui_lint_a_list_its_app_sorts_shows_its_rows_so_and_keeps_the_selection() {
+    use olo_kit::{MouseButton, point};
+    let _lint = Lint::new();
+    let rows = vec![("host-10", Some(3.0)), ("Host-2", Some(12.0)), ("alpha", None), ("Ärger", Some(7.0)), ("beta", Some(0.5))];
+    let window = olo_kit::open_window(WindowOptions::new("Sorted", 300.0, 200.0), move |_| Sorted { list: olo_kit::widgets::ListModel::new(false), rows });
+    ask(&window, |_, _| ());
+    let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the display thread takes it");
+    let click = |at| {
+        queued(ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())));
+        queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, true)));
+        queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, false)));
+        ask(&window, |_, _| ());
+    };
+    // (The rows' names top to bottom as drawn, and the one drawn selected; a node's middle.)
+    let nodes = || olo_kit::lint::nodes(&window);
+    let middle = |n: &olo_kit_base::commands::UiNode| point(px(n.x + n.width / 2.0), px(n.y + n.height / 2.0));
+    let shown = || {
+        let rows: Vec<_> = nodes().into_iter().filter(|n| n.role == "Row").collect();
+        let name = |n: &olo_kit_base::commands::UiNode| n.name.clone().unwrap_or_default().split("  ").next().unwrap_or_default().to_owned();
+        (rows.iter().map(name).collect::<Vec<_>>(), rows.iter().find(|n| n.selected == Some(true)).map(name))
+    };
+    let title = |name: &str| middle(&nodes().into_iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some(name)).expect("no such title"));
+    let row = |name: &str| middle(&nodes().into_iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with(name))).expect("no such row"));
+
+    assert_eq!(shown(), (vec!["host-10".to_owned(), "Host-2".into(), "alpha".into(), "Ärger".into(), "beta".into()], None), "unsorted, the app's order");
+    click(row("Host-2"));
+    let host_2 = Some("Host-2".to_owned());
+    let said = |names: [&str; 5]| (names.map(str::to_owned).to_vec(), host_2.clone());
+    click(title("Name"));
+    assert_eq!(shown(), said(["alpha", "Ärger", "beta", "Host-2", "host-10"]), "by name");
+    click(title("Name"));
+    assert_eq!(shown(), said(["host-10", "Host-2", "beta", "Ärger", "alpha"]), "by name, turned");
+    click(title("Size"));
+    assert_eq!(shown(), said(["beta", "host-10", "Ärger", "Host-2", "alpha"]), "by size, the one with none last");
+    click(title("Size"));
+    assert_eq!(shown(), said(["Host-2", "Ärger", "host-10", "beta", "alpha"]), "by size, turned, the one with none still last");
+    assert_eq!(ask(&window, |v, _| v.list.selected_row()), Some(1), "the app reads its own row as selected");
+    window.close();
+}
+
+/// A list its app sorts by words sorts them as each of Olo's languages does:
+/// "й" after "и" (Russian's own letter), "ñ" after "n" (Spanish's), and
+/// Hindi's vowel signs counted ("कमल" before "काम"), whichever way it is
+/// turned. (Request 99: with every accent and mark taken off, "йод" came
+/// before "ион", "ñu" before "nube" and "काम" before "कमल".)
+#[test]
+fn ui_lint_a_list_sorts_words_as_their_language_does() {
+    let _lint = Lint::new();
+    // (Each pair the wrong way round as the app has them.)
+    let rows = vec![("йод", None), ("ион", None), ("काम", None), ("कमल", None), ("ñu", None), ("nube", None)];
+    let window = olo_kit::open_window(WindowOptions::new("Sorted", 300.0, 220.0), move |_| Sorted { list: olo_kit::widgets::ListModel::new(false), rows });
+    let names = || {
+        ask(&window, |_, _| ());
+        let rows = olo_kit::lint::nodes(&window).into_iter().filter(|n| n.role == "Row");
+        rows.map(|n| n.name.unwrap_or_default().split("  ").next().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    for (up, order) in [(true, ["nube", "ñu", "ион", "йод", "कमल", "काम"]), (false, ["काम", "कमल", "йод", "ион", "ñu", "nube"])] {
+        ask(&window, move |v, cx| {
+            v.list.state_mut().sort = Some((0, up));
+            cx.invalidate();
+        });
+        assert_eq!(names(), order.map(str::to_owned).to_vec(), "ascending: {up}");
+    }
+    window.close();
 }

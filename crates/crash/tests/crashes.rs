@@ -142,8 +142,30 @@ fn a_panic_is_reported_with_its_backtrace() {
     for want in ["\"kind\":\"panic\"", "\"thread\":\"child\"", "the child's \\\"panic\\\"", "\"place\":\"crates/crash/tests/crashes.rs:", "\"backtrace\":\"", "\"started_ms\":", "\"build\":"] {
         assert!(r[0].contains(want), "{want} in {}", r[0]);
     }
-    // The backtrace names where (release builds keep line tables).
+    // The backtrace names where (a build of the tree keeps line tables).
     assert!(r[0].contains("crashes.rs"), "{}", r[0]);
+}
+
+/// `OLO_CRASH_CHECK=panic`, what a release's check makes its programs do
+/// (tools/publish-release.sh, step 5): the program panics as the crash
+/// handler is installed, and its report names the function that panicked.
+#[test]
+fn olo_crash_check_makes_a_panic_whose_report_names_its_function() {
+    let state = scratch("check");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "child", "--nocapture", "--test-threads", "1"])
+        .env("OLO_CRASH_CHILD", "check")
+        .env("OLO_CRASH_CHECK", "panic")
+        .env("XDG_STATE_HOME", &state)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(101), "OLO_CRASH_CHECK=panic didn't end the program in a panic");
+    let r = reports(&state);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert!(r[0].contains("OLO_CRASH_CHECK=panic: a panic asked for"), "{}", r[0]);
+    assert!(r[0].contains("olo_crash::panic_asked_for"), "the report doesn't name the function: {}", r[0]);
 }
 
 /// Output whose reader stopped reading (`olo-screen --help | head`): the

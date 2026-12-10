@@ -7,10 +7,10 @@ use std::{
 };
 
 use olo_armada_proto::PtyKey;
-use olo_kit::{Child, Cx, Element, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextInput as _, View, WindowHandle, WindowOptions, div, point, px};
+use olo_kit::{Child, Cx, Element, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, TextInput as _, View, WindowHandle, WindowOptions, div, point, px};
 use olo_rex_term::settings::PADDING;
 
-use super::{Lock, LockSay, OnInput, OnKey, Opener, Redirect, TermMsg, TerminalView};
+use super::{FoundPath, Lock, LockSay, OnInput, OnKey, Opener, PathAsk, Redirect, TermMsg, TerminalEvent, TerminalView};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -190,7 +190,7 @@ fn a_programs_copy_reaches_only_the_person_at_its_terminal() {
 }
 
 /// The middle of cell (`col`, `row`) as the terminal is drawn.
-fn cell(t: &TerminalView, col: u16, row: u16) -> Point<Pixels> {
+pub(super) fn cell(t: &TerminalView, col: u16, row: u16) -> Point<Pixels> {
     let (bounds, metrics) = (t.visual.bounds.get(), t.metrics.as_ref().expect("drawn"));
     point(
         bounds.left() + px(PADDING.0 + (f32::from(col) + 0.5) * metrics.cell.0),
@@ -198,7 +198,7 @@ fn cell(t: &TerminalView, col: u16, row: u16) -> Point<Pixels> {
     )
 }
 
-fn press(at: Point<Pixels>, link_key: bool) -> MouseDownEvent {
+pub(super) fn press(at: Point<Pixels>, link_key: bool) -> MouseDownEvent {
     MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, modifiers: Modifiers { platform: link_key, ..Default::default() }, ..Default::default() }
 }
 
@@ -318,5 +318,150 @@ fn the_scroll_bar_takes_only_what_is_on_it() {
     ask(&window, |_, _| ());
     assert!(at() < before, "a drag of the bar's thumb didn't scroll the history ({before} then {})", at());
     assert_eq!(selected(), selection, "a drag of the bar's thumb reached the terminal");
+    window.close();
+}
+
+/// A terminal that finds paths (an agent's), in a window that keeps what it told of them.
+fn paths_window() -> (WindowHandle<Place>, Arc<Mutex<Vec<TerminalEvent>>>) {
+    let told: Arc<Mutex<Vec<TerminalEvent>>> = Arc::default();
+    let kept = told.clone();
+    let window = olo_kit::open_window(WindowOptions::new("Paths", 640.0, 400.0), move |cx| {
+        let term = cx.new_view(|_| {
+            let mut t = TerminalView::new(None, None);
+            t.finds_paths();
+            t
+        });
+        cx.subscribe(&term, move |_, e: &TerminalEvent, _| kept.lock().unwrap().push(e.clone()));
+        Place { term }
+    });
+    (window, told)
+}
+
+/// The pointer over cell (`col`, `row`), the key that opens links held.
+fn over(window: &WindowHandle<Place>, col: u16, row: u16) {
+    ask(window, move |t, cx| {
+        let at = cell(t, col, row);
+        t.pointer_moved(&MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers { platform: true, ..Default::default() } }, cx);
+    });
+    ask(window, |_, _| ());
+}
+
+/// The link under the pointer, as agents read it: where it goes, and its tip.
+fn link(window: &WindowHandle<Place>) -> Option<(String, Option<String>)> {
+    ask(window, |_, cx| cx.agent_nodes().into_iter().find(|n| n.role == "Link").map(|n| (n.name.map(|s| s.to_string()).unwrap_or_default(), n.value.map(|s| s.to_string()))))
+}
+
+/// The paths the terminal asked its host of since last asked, and those it showed.
+fn asked(told: &Mutex<Vec<TerminalEvent>>) -> (Vec<PathAsk>, Vec<FoundPath>) {
+    let mut asked = (Vec::new(), Vec::new());
+    for e in std::mem::take(&mut *told.lock().unwrap()) {
+        match e {
+            TerminalEvent::LookPath(path) => asked.0.push(path),
+            TerminalEvent::OpenPath(found) => asked.1.push(found),
+            _ => {}
+        }
+    }
+    asked
+}
+
+fn path(written: &str) -> PathAsk {
+    PathAsk { written: written.into(), path: written.into(), host: None }
+}
+
+fn file(path: &str) -> Option<FoundPath> {
+    Some(FoundPath { path: path.into(), folder: false })
+}
+
+/// In an agent's terminal a path is a link only where the host says it is there (request
+/// 89): a compiler's `src/main.rs:12:5` (its line and column off), one in quotes, one
+/// wrapped over two rows, a `file:` address a program named (its host with it) are asked
+/// of the host as written while the key that opens links is held, and Super+click shows
+/// one in a file manager; a word with a slash the host has no file at is no link, and a
+/// click on it does nothing; a web address stays one and is asked of nobody; and what the
+/// host said is asked again at the next press of the key.
+#[test]
+fn a_path_is_a_link_only_where_its_host_says_it_is_there() {
+    let _lint = olo_kit::lint::Lint::new();
+    let (window, told) = paths_window();
+    let cols = ask(&window, |t, _| t.drawn.borrow().term.size().0);
+    let long = format!("src/{}/lib.rs", "a".repeat(usize::from(cols)));
+    let screen = format!(
+        " --> src/main.rs:12:5\r\nsee \"docs/notes.txt\" and/or https://example.com/a/b\r\n{long}\r\n\x1b]8;;file://build-box/home/sam/proj/README.md\x1b\\read me\x1b]8;;\x1b\\\r\n"
+    );
+    ask(&window, move |t, cx| t.load_content(screen.as_bytes(), cx));
+    ask(&window, |_, _| ());
+    let answer = |written: &'static str, look: Option<FoundPath>| ask(&window, move |t, cx| t.path_looked(written, Ok(look), cx));
+    let click = |col: u16, row: u16| ask(&window, move |t, cx| t.press_cell(col, row, true, cx));
+
+    over(&window, 8, 0);
+    assert_eq!(asked(&told), (vec![path("src/main.rs")], Vec::new()), "a compiler's path wasn't asked of the host as written");
+    assert_eq!(link(&window), None, "a path the host hadn't answered for was a link");
+    answer("src/main.rs", file("~/proj/src/main.rs"));
+    assert_eq!(link(&window).map(|l| l.0).as_deref(), Some("~/proj/src/main.rs"), "a path the host has wasn't a link to where it is");
+    click(8, 0);
+    assert_eq!(asked(&told).1, [file("~/proj/src/main.rs").unwrap()], "Super+click didn't show the path");
+
+    over(&window, 7, 1);
+    assert_eq!(asked(&told).0, [path("docs/notes.txt")], "a path in quotes wasn't asked without them");
+    over(&window, 23, 1);
+    assert_eq!(asked(&told).0, [path("and/or")]);
+    answer("and/or", None);
+    assert_eq!(link(&window), None, "a word with a slash the host has no file at was a link");
+    click(23, 1);
+    assert_eq!(asked(&told), (Vec::new(), Vec::new()), "a click on a word the host has no file at did something");
+    assert_eq!(notice(&window), None);
+    over(&window, 32, 1);
+    assert_eq!(link(&window).map(|l| l.0).as_deref(), Some("https://example.com/a/b"), "a web address stopped being a link");
+    assert_eq!(asked(&told).0, Vec::<PathAsk>::new(), "a web address was asked of the host");
+
+    // (Clicked on its second row before the host answered: shown once it says it is there.)
+    click(2, 3);
+    assert_eq!(asked(&told).0, [path(&long)], "a path wrapped over two rows wasn't asked whole");
+    let written: &'static str = long.clone().leak();
+    answer(written, file("~/proj/long"));
+    assert_eq!(asked(&told).1, [file("~/proj/long").unwrap()], "a click made before the host answered was lost");
+
+    over(&window, 2, 4);
+    let named = PathAsk { written: "file://build-box/home/sam/proj/README.md".into(), path: "/home/sam/proj/README.md".into(), host: Some("build-box".into()) };
+    assert_eq!(asked(&told).0, [named], "a file: address wasn't asked of the host it names");
+    answer("file://build-box/home/sam/proj/README.md", file("~/proj/README.md"));
+    assert_eq!(link(&window), Some(("~/proj/README.md".into(), Some("~/proj/README.md".into()))), "a named file: link didn't say the path it shows");
+
+    // (Let go and held again: asked again, a file may have come or gone meanwhile.)
+    ask(&window, |t, cx| t.link_key(&ModifiersChangedEvent { modifiers: Modifiers::default(), capslock: Default::default() }, cx));
+    over(&window, 8, 0);
+    assert_eq!(asked(&told).0, [path("src/main.rs")], "what the host said outlived the key");
+    window.close();
+}
+
+/// Without the key, the terminal's menu shows a path in a file manager, and says so where
+/// the host has nothing there; and a host that can't be asked (its daemon older than file
+/// managers) is said where a path is clicked (request 89).
+#[test]
+fn the_menu_shows_a_path_and_a_host_that_cant_be_asked_says_why() {
+    let _lint = olo_kit::lint::Lint::new();
+    let (window, told) = paths_window();
+    ask(&window, |t, cx| t.load_content(b" --> src/main.rs:12:5\r\nsee lib/x.rs\r\n", cx));
+    ask(&window, |_, _| ());
+    let on_path = ask(&window, |t, _| {
+        let (on, off) = (cell(t, 8, 0), cell(t, 30, 0));
+        (t.menu_path(on), t.menu_path(off))
+    });
+    assert_eq!(on_path, (true, false), "the menu's Show in File Manager wasn't there on a path alone");
+    ask(&window, |t, cx| {
+        let on = cell(t, 8, 0);
+        t.menu_path(on);
+        t.show_menu_path(cx);
+    });
+    assert_eq!(asked(&told).0, [path("src/main.rs")]);
+    ask(&window, |t, cx| t.path_looked("src/main.rs", Ok(None), cx));
+    assert_eq!(notice(&window).as_deref(), Some("src/main.rs isn’t on the host."), "a path chosen in the menu that isn't there wasn't said");
+
+    let older = "This host’s Olo Agent Armada is older: update it to see its files.";
+    ask(&window, |t, cx| t.press_cell(6, 1, true, cx));
+    assert_eq!(asked(&told).0, [path("lib/x.rs")]);
+    ask(&window, move |t, cx| t.path_looked("lib/x.rs", Err(older.into()), cx));
+    assert_eq!(notice(&window).as_deref(), Some(older), "a host that couldn't be asked wasn't said");
+    assert_eq!(asked(&told).1, Vec::<FoundPath>::new());
     window.close();
 }

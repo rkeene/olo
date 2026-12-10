@@ -1501,6 +1501,13 @@ pub(crate) fn host_cli_honors_lifecycle_lock() -> Result<bool, String> {
     probe_installed_cli_cap(&[b".lifecycle.lock"], "lifecycle-lock", None)
 }
 
+/// Strict installed-CLI check for per-agent screens state (`OLO_SCREENS_STATE`,
+/// added in `5fcf3ed2f`, 2026-12-08): older `olo-screen` builds ignore the
+/// variable and read/write the account's `~/.local/state/olo/screens`.
+pub(crate) fn host_cli_honors_screens_state() -> Result<bool, String> {
+    probe_installed_cli_cap(&[b"OLO_SCREENS_STATE"], "screens-state", None)
+}
+
 /// Verify whether the host's installed `bin/olo-screen` honors `olo-rex-link`
 /// helper PIDs and `NAME.control.lock` leases (used inside `screen stream`).
 /// Fails closed if `bin/olo-screen` is absent in production; allows an absent
@@ -1755,6 +1762,9 @@ pub fn run(args: Vec<String>) -> ! {
                 caps.push("stop-expected-started");
                 caps.push("delete-expected");
                 caps.push("clear-expected");
+            }
+            if host_cli_honors_screens_state().is_ok_and(|yes| yes) {
+                caps.push("screens-state");
             }
             say(json!({
                 "proto": PROTO,
@@ -4709,10 +4719,64 @@ fn default(args: &[String]) -> ! {
     std::process::exit(0);
 }
 
-/// The screens that run on the Olo under `prefix`, by name.
+/// Running screens inside Armada agent runs under `armada_state/run/r/*/olo-screens`,
+/// verified live via `screen_pid_running` so `screen install` never overwrites
+/// `olo-app-server` out from under a running agent screen.
+fn running_agent_screens_in(armada_state: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let runs_dir = armada_state.join("run/r");
+    let Ok(runs) = std::fs::read_dir(&runs_dir) else { return found };
+    for run in runs.flatten() {
+        let Ok(ft) = run.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let run_name = run.file_name().to_string_lossy().into_owned();
+        let screens_dir = run.path().join("olo-screens");
+        let Ok(entries) = std::fs::read_dir(&screens_dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fname.ends_with("-settings.json") || fname.ends_with(".owner.json") {
+                continue;
+            }
+            let Some(disk) = read_runtime_screen(&path) else { continue };
+            if valid_name(&disk.name) && screen_pid_running(&disk.name, disk.pid) {
+                found.push(format!("{}@{run_name}", disk.name));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The screens that run on the Olo under `prefix`, by name: both the account's own
+/// and any running inside Armada agents' runtime folders.
 fn running_screens(prefix: &Path) -> Vec<String> {
     let listed = Command::new(prefix.join("bin/olo-screen")).arg("list").output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).unwrap_or_default();
-    listed.as_array().into_iter().flatten().filter(|s| s["state"] == "running").filter_map(|s| s["name"].as_str().map(str::to_owned)).collect()
+    let mut names: Vec<String> = listed.as_array().into_iter().flatten().filter(|s| s["state"] == "running").filter_map(|s| s["name"].as_str().map(str::to_owned)).collect();
+    let mut armada_states = vec![home().join(".local/state/olo-armada")];
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        let candidate = xdg.join("olo-armada");
+        if !armada_states.contains(&candidate) {
+            armada_states.push(candidate);
+        }
+    }
+    if let Some(given) = std::env::var_os("OLO_ARMADA_STATE_DIR").map(PathBuf::from).filter(|p| p.is_absolute())
+        && !armada_states.contains(&given)
+    {
+        armada_states.push(given);
+    }
+    for state in armada_states {
+        names.extend(running_agent_screens_in(&state));
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn remove() -> ! {
@@ -6194,5 +6258,43 @@ mod tests {
         let _ = child_b.wait();
         assert!(err_b.is_err(), "agy-r1 F5: missing session_start_ticks must fail closed, got {err_b:?}");
         assert!(still_alive, "agy-r1 F5: missing session_start_ticks silently SIGKILL'd supervisor without scanning descendants!");
+    }
+
+    /// `running_agent_screens_in` must detect live `olo-session` screens inside Armada
+    /// agent run directories (`run/r/*/olo-screens`) so `screen install` refuses to replace
+    /// `olo-app-server` out from under a running agent screen unless `--under-screens`.
+    #[test]
+    fn running_agent_screens_detects_live_session_in_run_dir() {
+        use std::os::unix::process::CommandExt as _;
+        let base = std::env::temp_dir().join(format!("olo-rex-running-agent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let run_screens = base.join("run/r/run42/olo-screens");
+        std::fs::create_dir_all(&run_screens).unwrap();
+        let mut fake = Command::new("/bin/sleep")
+            .arg0("olo-session")
+            .arg("60")
+            .env("OLO_SCREEN", "shot")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = fake.id() as i32;
+        std::fs::write(
+            run_screens.join("shot.json"),
+            format!(r#"{{"name":"shot","wayland_display":"wayland-0","olo_socket":"{}/shot.sock","pid":{pid},"width":1280,"height":800,"scale":1.0}}"#, run_screens.display()),
+        )
+        .unwrap();
+        // A stale entry with a dead PID must not be reported as running.
+        std::fs::write(
+            run_screens.join("dead.json"),
+            format!(r#"{{"name":"dead","wayland_display":"wayland-0","olo_socket":"{}/dead.sock","pid":99999999,"width":1280,"height":800,"scale":1.0}}"#, run_screens.display()),
+        )
+        .unwrap();
+        let found = running_agent_screens_in(&base);
+        let _ = fake.kill();
+        let _ = fake.wait();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(found, vec!["shot@run42".to_owned()]);
     }
 }

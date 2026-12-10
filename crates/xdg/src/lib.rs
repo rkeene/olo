@@ -728,19 +728,27 @@ mod op_link_tests {
 mod user_dir_tests {
     use super::*;
 
+    /// A program we start finds ours first. Its PATH comes back through a pipe its shell is
+    /// handed, read to its end, which comes as the shell ends, having written or not: a
+    /// shell slow to start is waited for however long it takes, and one that ends without
+    /// writing fails the test at once. (Read from a file 100 times 20 ms apart, it failed
+    /// on a shell not yet run after 2 s, the host at load 120: 2026-12-10.)
     #[test]
     fn launches_find_our_programs_first() {
-        let out = std::env::temp_dir().join(format!("olo-spawn-test-{}", std::process::id()));
-        spawn_detached(&format!("printf %s \"$PATH\" > {}", out.display())).unwrap();
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let mut ends = [0; 2];
+        // SAFETY: two descriptors written into `ends`, each owned once, below.
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: the pipe's two ends, just made, owned by nothing else.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // (Its writing end kept open across exec for the shell alone: no other test of this
+        // crate starts a program that would hold it too.)
+        // SAFETY: a descriptor of ours, open.
+        assert_eq!(unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFD, 0) }, 0, "{}", std::io::Error::last_os_error());
+        spawn_detached(&format!("printf %s \"$PATH\" > /dev/fd/{}", write.as_raw_fd())).unwrap();
+        drop(write);
         let mut path = String::new();
-        for _ in 0..100 {
-            path = std::fs::read_to_string(&out).unwrap_or_default();
-            if !path.is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let _ = std::fs::remove_file(&out);
+        std::io::Read::read_to_string(&mut std::fs::File::from(read), &mut path).unwrap();
         let ours = std::env::current_exe().unwrap().parent().unwrap().to_owned();
         assert_eq!(std::env::split_paths(&path).next(), Some(ours));
     }

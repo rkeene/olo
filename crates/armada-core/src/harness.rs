@@ -126,15 +126,22 @@ pub fn codex_sandbox_named(manifest: &AgentManifest) -> Option<String> {
 
 /// Whether `manifest`'s own flags (or Codex's sandbox) say how its harness asks, or doesn't.
 fn names_a_mode(manifest: &AgentManifest) -> bool {
-    let named = |names: &[&str]| manifest.flags.iter().any(|f| names.iter().any(|n| f == n || f.strip_prefix(n).is_some_and(|rest| rest.starts_with('='))));
-    match manifest.cli {
+    (manifest.cli == CliKind::Codex && manifest.policy.sandbox.is_some()) || flags_name_a_mode(manifest.cli, &manifest.flags)
+}
+
+/// Whether `flags`, a `cli` agent's own, say how its harness asks for permission, or that
+/// it doesn't ask: a permission mode, Codex's approval or sandbox, a bypass. Its auto mode is
+/// then not given ([`auto_mode`]), and they stand as they are, so an agent without Full
+/// Permissions names none for another (`access`).
+pub fn flags_name_a_mode(cli: CliKind, flags: &[String]) -> bool {
+    let named = |names: &[&str]| flags.iter().any(|f| names.iter().any(|n| f == n || f.strip_prefix(n).is_some_and(|rest| rest.starts_with('='))));
+    match cli {
         CliKind::Claude => named(&["--permission-mode", "--dangerously-skip-permissions"]),
         CliKind::Codex => {
-            manifest.policy.sandbox.is_some()
-                || named(&["-a", "--ask-for-approval", "-s", "--sandbox", "--approve-for-me", "--full-auto", "--dangerously-bypass-approvals-and-sandbox", "--yolo"])
+            named(&["-a", "--ask-for-approval", "-s", "--sandbox", "--approve-for-me", "--full-auto", "--dangerously-bypass-approvals-and-sandbox", "--yolo"])
                 // (A setting given with `-c`, `-cKEY=` or `--config=`, read as [`codex_sandbox_named`]
                 // reads it: `approval_policy`, `sandbox_mode`, `approvals_reviewer`.)
-                || manifest.flags.iter().any(|f| {
+                || flags.iter().any(|f| {
                     let f = f.trim_start();
                     let setting = f.strip_prefix("--config=").or_else(|| f.strip_prefix("-c").filter(|_| !f.starts_with("--"))).unwrap_or(f);
                     ["approval_policy", "sandbox_mode", "approvals_reviewer"].iter().any(|k| setting.trim_start().starts_with(k))
@@ -143,6 +150,37 @@ fn names_a_mode(manifest: &AgentManifest) -> bool {
         CliKind::Antigravity => named(&["--mode", "--dangerously-skip-permissions"]),
         CliKind::Pi | CliKind::Command => false,
     }
+}
+
+/// Why an entry may not set environment variable `name` (`--env` on `oa agent add` and `oa
+/// agent set`, an agent's `AgentUpsert` and anyone's `AgentSetEntry`), in words: a name that
+/// isn't one, or one that is the daemon's to give each run: its sockets and ids and its
+/// home, set over whatever an entry says; its temporary folder and containers' socket; and
+/// the Token Pool's address, proxies and certificate, which `--token-pool` gives or takes
+/// away (named by an agent, a child's provider key could go where it said). A person's tree
+/// file may still name the temporary folder or containers' socket, as before. None where it
+/// may.
+pub fn env_name_refused(name: &str) -> Option<String> {
+    let mut letters = name.chars();
+    if !letters.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic()) || !letters.all(|c| c == '_' || c.is_ascii_alphanumeric()) {
+        return Some(format!("`{name}` isn’t a variable’s name: letters, digits and `_`, beginning with no digit"));
+    }
+    let what = if name.starts_with("OLO_ARMADA_") {
+        "its socket and the ids of its project, agent and session"
+    } else if crate::temp::TEMP_VARS.contains(&name) {
+        "its temporary folder, the agent’s own in ~/tmp"
+    } else if name.starts_with("OLO_POOL_") || olo_armada_pty::pty::TOKEN_POOL_ENV_VARS.contains(&name) {
+        "the Token Pool’s, given or taken away with `--token-pool on|off`"
+    } else {
+        match name {
+            "HOME" => "the account’s home",
+            "XDG_RUNTIME_DIR" => "its own folder of sockets",
+            "SSH_AUTH_SOCK" => "its SSH agent, the daemon’s",
+            olo_armada_proto::CONTAINER_HOST_ENV => "its containers’ socket",
+            _ => return None,
+        }
+    };
+    Some(format!("`{name}` is the daemon’s to give each run ({what}), not an entry’s"))
 }
 
 /// What a harness that ended as it started said, where it is too old for the auto mode it

@@ -480,6 +480,23 @@ fn is_controller_exe(exe: &Path) -> bool {
     std::env::current_exe().ok().and_then(|me| me.file_name().map(|m| m == raw || m == clean)).unwrap_or(false)
 }
 
+/// What `olo-screen` answers an action on screen `name` while the person
+/// controls it (Take Control). A program that reads the helper's words
+/// knows the refusal by [`says_controlled`], kept beside it.
+pub fn controlled_answer(name: &str) -> String {
+    format!(
+        "the person is controlling screen {name} (Agent Screens' Take Control): nothing was done. Wait until they hand it back (olo-screen wait {name} --free), then look at it again before going on: they may have changed what's on it."
+    )
+}
+
+/// Whether `words`, a helper's refusal, say that someone controls the
+/// screen: [`controlled_answer`], or the control lock's own refusals
+/// (`try_acquire_control`, a stop that met a Take Control just begun).
+/// Agent Screens says such a refusal in its own words.
+pub fn says_controlled(words: &str) -> bool {
+    ["is controlling screen", "is controlling this screen", "controlling or acting on this screen", "is being controlled"].iter().any(|said| words.contains(said))
+}
+
 /// Whether the person is controlling screen `name` now (a viewer that
 /// took it over and has since gone doesn't count).
 pub fn controlled(name: &str) -> bool {

@@ -68,6 +68,9 @@ pub enum VaultImportMsg {
     Narrowed,
     SelectVault(usize),
     SelectionChanged,
+    /// A title of the list's was clicked: its rows are sorted by it (kept while the dialog
+    /// is open, through each search).
+    Sorted,
     ImportSelected,
     /// One item is in the vault (`Ok`), or failed (its name and why).
     Progress(Result<Box<VaultItemSummary>, (String, String)>),
@@ -178,7 +181,7 @@ impl VaultImportDialog {
 
     /// The items selected, in the list's order.
     fn selected(&self) -> Vec<OpItemOverview> {
-        self.list.state().selected.iter().filter_map(|&row| self.shown.get(row)).filter_map(|&i| self.items.get(i)).cloned().collect()
+        self.list.selected_rows().into_iter().filter_map(|row| self.shown.get(row)).filter_map(|&i| self.items.get(i)).cloned().collect()
     }
 
     fn import_selected(&mut self, cx: &mut Cx<Self>) {
@@ -286,7 +289,7 @@ impl View for VaultImportDialog {
                 self.vault_idx = i;
                 self.renarrow(cx);
             }
-            VaultImportMsg::SelectionChanged => cx.invalidate(),
+            VaultImportMsg::SelectionChanged | VaultImportMsg::Sorted => cx.invalidate(),
             VaultImportMsg::ImportSelected => self.import_selected(cx),
             VaultImportMsg::Progress(res) => {
                 if let Some((done, _, _)) = &mut self.importing {
@@ -325,9 +328,20 @@ impl View for VaultImportDialog {
         let chosen = self.list.state().selected.len();
         let busy = self.importing.is_some();
 
-        let cols = vec![Column::new("Item", 250.0), Column::new("Vault", 120.0), Column::new("Username", 190.0)];
+        let cols = crate::fit_titles(vec![Column::new("Item", 250.0), Column::new("Vault", 120.0), Column::new("Username", 190.0)], 0, 160.0);
+        // (The rows found, in the order of the title clicked: by name, by vault, by username,
+        // an item with none last.)
+        let (items, shown) = (&self.items, &self.shown);
+        self.list.sort_rows(cx, shown.len(), |row, column| {
+            let item = &items[shown[row]];
+            match column {
+                0 => crate::sort_text(&item.title),
+                1 => crate::sort_text(&item.vault_name),
+                _ => crate::sort_text(item.username.as_deref().unwrap_or_default()),
+            }
+        });
         let table = ColumnListView::new(cx, "armada-vault-import", &self.list, cols, self.shown.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
-            let Some(item) = this.shown.get(cell.row).and_then(|&i| this.items.get(i)) else { return };
+            let Some(item) = this.shown.get(this.list.app_row(cell.row)).and_then(|&i| this.items.get(i)) else { return };
             let p = theme::palette();
             let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
             match cell.column {
@@ -337,7 +351,7 @@ impl View for VaultImportDialog {
                 _ => {}
             }
         })
-        .type_select(|this: &Self, row| this.shown.get(row).and_then(|&i| this.items.get(i)).map(|i| i.title.clone()).unwrap_or_default().into())
+        .type_select(|this: &Self, row| this.shown.get(this.list.app_row(row)).and_then(|&i| this.items.get(i)).map(|i| i.title.clone()).unwrap_or_default().into())
         .empty_text(if self.loading {
             ""
         } else if self.items.is_empty() {
@@ -346,6 +360,7 @@ impl View for VaultImportDialog {
             "Nothing matches."
         })
         .on_select(cx.msg(VaultImportMsg::SelectionChanged))
+        .on_sort(cx.msg(VaultImportMsg::Sorted))
         .on_open(cx.msg_with(|_: &usize| VaultImportMsg::ImportSelected));
 
         let mut vault_opts: Vec<SharedString> = vec!["All Vaults".into()];
@@ -453,5 +468,74 @@ mod tests {
         assert_eq!(narrow(&items, &hay, "github.com", None), vec![2]);
         assert_eq!(narrow(&items, &hay, "stripe", Some("Private")), vec![1]);
         assert_eq!(narrow(&items, &hay, "work", Some("Private")), Vec::<usize>::new());
+    }
+    /// The store's items sorted by a click on a column's title (here Username: none last,
+    /// whichever way), turned by a second click, the arrow on that title; the item chosen
+    /// stays chosen, and is the one Import takes, wherever it is now. (Fault: the titles
+    /// took the click, drew their arrow and left the rows as the store gave them, request
+    /// 99.)
+    #[test]
+    fn a_title_clicked_sorts_the_stores_items_and_import_takes_the_one_chosen() {
+        use crate::projects::test_host::{WAIT, ask};
+        use olo_kit::{MouseButton, point};
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("import-sort");
+        let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: String::new(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: dir.join("nowhere.sock"), user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+        // (Made as `new` makes it, without its ask of the person's password store: the list
+        // is given as the store would give it.)
+        let window = olo_kit::open_window(WindowOptions::new("Import into the Vault", 640.0, 480.0), move |cx| VaultImportDialog {
+            conn,
+            tree_id: "t".into(),
+            reach: crate::vault_tab::VaultReach::Project,
+            search: cx.new_view(|_| TextField::new()),
+            items: Vec::new(),
+            haystacks: Vec::new(),
+            vaults: Vec::new(),
+            vault_idx: 0,
+            shown: Vec::new(),
+            list: ListModel::new(true),
+            loading: true,
+            phase: 0.0,
+            tick: None,
+            answer: None,
+            listed_once: false,
+            importing: None,
+            error: None,
+            on_imported: Arc::new(|_| {}),
+        });
+        let items = vec![item("GitHub", "Work", Some("octo"), None), item("build server", "Private", None, None), item("Mail", "Work", Some("dana"), None)];
+        ask(&window, move |dialog, cx| dialog.message(VaultImportMsg::Loaded(Ok(items)), cx));
+        let nodes = || {
+            ask(&window, |_, _| ());
+            olo_kit::lint::nodes(&window)
+        };
+        let middle = |n: &olo_kit_base::commands::UiNode| point(px(n.x + n.width / 2.0), px(n.y + n.height / 2.0));
+        let click = |at| {
+            let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(WAIT).expect("the display thread takes it");
+            queued(ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())));
+            queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, true)));
+            queued(ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, false)));
+        };
+        // (The rows by their items' names, the one selected, and how Username says the list
+        // is sorted.)
+        let shown = || {
+            let nodes = nodes();
+            let name = |n: &olo_kit_base::commands::UiNode| n.name.clone().unwrap_or_default().split("  ").next().unwrap_or_default().to_owned();
+            let rows: Vec<_> = nodes.iter().filter(|n| n.role == "Row").collect();
+            let title = nodes.iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some("Username")).expect("no Username title");
+            (rows.iter().map(|n| name(n)).collect::<Vec<_>>(), rows.iter().find(|n| n.selected == Some(true)).map(|n| name(n)), title.value.clone().filter(|_| title.selected == Some(true)))
+        };
+        let said = |names: [&str; 3], way: Option<&str>| (names.map(str::to_owned).to_vec(), Some("GitHub".to_owned()), way.map(str::to_owned));
+        let nodes_now = nodes();
+        click(middle(nodes_now.iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with("GitHub"))).expect("no GitHub row")));
+        assert_eq!(shown(), said(["build server", "GitHub", "Mail"], None), "by name, as it came");
+        let title = middle(nodes_now.iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some("Username")).unwrap());
+        click(title);
+        assert_eq!(shown(), said(["Mail", "GitHub", "build server"], Some("ascending")));
+        click(title);
+        assert_eq!(shown(), said(["GitHub", "Mail", "build server"], Some("descending")));
+        assert_eq!(ask(&window, |dialog, _| dialog.selected().into_iter().map(|i| i.title).collect::<Vec<_>>()), ["GitHub"], "Import takes another item");
+        window.close();
     }
 }

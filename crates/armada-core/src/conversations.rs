@@ -641,10 +641,17 @@ mod tests {
     }
 
     /// A protocol buffer's length-delimited field, as Antigravity's metadata keeps strings
-    /// and the messages around them.
+    /// and the messages around them: its length a varint, 7 bits a byte, so a path in a
+    /// temporary folder of any length fits (one byte held 127, and a TMPDIR of 50 bytes
+    /// made the URIs longer).
     fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
-        assert!(bytes.len() < 128);
-        let mut out = vec![(number << 3) | 2, bytes.len() as u8];
+        let mut out = vec![(number << 3) | 2];
+        let mut len = bytes.len();
+        while len >= 0x80 {
+            out.push((len & 0x7f) as u8 | 0x80);
+            len >>= 7;
+        }
+        out.push(len as u8);
         out.extend_from_slice(bytes);
         out
     }

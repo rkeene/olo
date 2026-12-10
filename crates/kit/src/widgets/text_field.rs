@@ -115,6 +115,9 @@ pub struct TextField {
     multiline: bool,
     enter_sends: bool,
     keeps_enter: bool,
+    /// When true on a multi-line field, plain Up and Down propagate when the
+    /// field is empty (so a message bar can step into its history on Up).
+    pass_empty_up_down: bool,
     /// A multi-line field's paragraphs as drawn, the line height, and how
     /// far its text is scrolled up (it keeps the caret in view).
     paragraphs: RefCell<Vec<WrappedLine>>,
@@ -186,6 +189,7 @@ impl TextField {
             multiline: false,
             enter_sends: false,
             keeps_enter: false,
+            pass_empty_up_down: false,
             paragraphs: RefCell::new(Vec::new()),
             line_height: Cell::new(px(style::PLAIN_SIZE * style::LINE_HEIGHT)),
             scroll: Cell::new(px(0.0)),
@@ -223,6 +227,15 @@ impl TextField {
     /// Return goes on to the second).
     pub fn keeps_enter(mut self) -> Self {
         self.keeps_enter = true;
+        self
+    }
+
+    /// On a multi-line field, let plain Up and Down propagate to ancestors
+    /// when the field is empty (for a message bar's history recall); off by
+    /// default so empty multi-line fields in other apps never trigger ancestor
+    /// list or page shortcuts.
+    pub fn pass_empty_up_down(mut self) -> Self {
+        self.pass_empty_up_down = true;
         self
     }
 
@@ -1003,8 +1016,11 @@ impl TextField {
                     return;
                 }
             }
-            "up" if area => self.up(cx),
-            "down" if area => self.down(cx),
+            // (When `pass_empty_up_down` is opted into on a multi-line field and
+            // the field is empty, let plain Up/Down propagate to a parent such as
+            // a message bar's history; every other field keeps them as before.)
+            "up" if area && (!self.pass_empty_up_down || !self.text.is_empty()) => self.up(cx),
+            "down" if area && (!self.pass_empty_up_down || !self.text.is_empty()) => self.down(cx),
             "shift-up" if area => self.select_up(cx),
             "shift-down" if area => self.select_down(cx),
             "shift-enter" | "alt-enter" if area => self.newline(cx),

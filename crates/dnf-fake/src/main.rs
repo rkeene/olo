@@ -444,7 +444,7 @@ fn sample() -> Model {
         repo("google-chrome", "google-chrome", true, "/etc/yum.repos.d/google-chrome.repo", 3),
         repo("rpmfusion-nonfree", "RPM Fusion for Fedora 45 - Nonfree", true, "/etc/yum.repos.d/rpmfusion-nonfree.repo", 120),
         repo("rpmfusion-nonfree-updates", "RPM Fusion for Fedora 45 - Nonfree - Updates", true, "/etc/yum.repos.d/rpmfusion-nonfree-updates.repo", 40),
-        repo("copr:olo", "Copr repo for olo owned by ben", true, "/etc/yum.repos.d/_copr:copr.fedorainfracloud.org:ben:olo.repo", 6),
+        repo("copr:olo", "Copr repo for olo owned by kim", true, "/etc/yum.repos.d/_copr:copr.fedorainfracloud.org:kim:olo.repo", 6),
     ];
     let mut trusted = HashSet::new();
     for r in &repos {
@@ -1069,7 +1069,7 @@ impl GoalI {
                         key_id.as_str(),
                         vec![format!("{repo} (Copr) <copr-devel@lists.fedorahosted.org>")],
                         "9C1D 3E4F 5F7E 2A8B 0A1B 2C3D 4E5F 6071 8293 A4B5",
-                        "https://copr-be.cloud.fedoraproject.org/results/ben/olo/pubkey.gpg",
+                        "https://copr-be.cloud.fedoraproject.org/results/kim/olo/pubkey.gpg",
                         NOW - 400 * DAY,
                     ),
                 )
@@ -1091,7 +1091,7 @@ impl GoalI {
                     conn,
                     BASE,
                     "repo_key_imported",
-                    &(me.clone(), key_id.as_str(), vec![format!("{repo} (Copr)")], "9C1D 3E4F", "https://copr-be.cloud.fedoraproject.org/results/ben/olo/pubkey.gpg", NOW - 400 * DAY),
+                    &(me.clone(), key_id.as_str(), vec![format!("{repo} (Copr)")], "9C1D 3E4F", "https://copr-be.cloud.fedoraproject.org/results/kim/olo/pubkey.gpg", NOW - 400 * DAY),
                 )
                 .await;
         }

@@ -693,7 +693,7 @@ pub fn take_drop(cx: &WindowCx, o: &DropOffer, dir: &Path) -> Option<DropAccept>
         accept("text/uri-list", action)
     } else if trash || !o.copy {
         None
-    } else if let Some(t) = o.types.iter().find(|t| olo_kit_base::files::named_file(t).is_some()) {
+    } else if let Some(t) = o.types.iter().find(|t| olo_kit::dropped::named_file(t).is_some()) {
         // A picture dragged out of a web page: the file itself.
         accept(t, DragAction::Copy)
     } else if o.has("text/x-moz-url") {

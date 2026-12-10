@@ -430,8 +430,14 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 ボードでは、リストのセクションが作業段階ごとに列で並びます。最後の列は完了したタスク用です。タスクはドラッグして別の列に移せます。
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Oloのビルドを実行中です。完了すると自動的に更新されます。クリックしてソフトウェアアップデートを開きます。
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Oloをビルド中です。完了すると更新を開始します。
+
+A build of Olo is still running.
+Oloのビルドはまだ実行中です。
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Oloのビルドがまだ続いています。完了すると更新を開始します。ウィンドウは開いたままです。
@@ -490,6 +496,9 @@ A host needs an address.
 A job is a command the host runs for an agent or for you, which outlives a turn. Agents start them with oa job run.
 ジョブは、ホストがエージェントやあなたのために実行するコマンドで、ターンが終わっても動き続けます。エージェントはoa job runで開始します。
 
+A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it.
+ジョブは、ホストがエージェントやあなたのために実行するコマンドで、ターンが終わっても動き続けます。ジョブを選ぶとその結果と出力が、リストの下の枠かロックを選ぶと保持者が表示されます。
+
 A key with no name
 名前のない鍵
 
@@ -526,6 +535,12 @@ A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 新しいOloビルド（{}）と{}が利用できます。クリックして選んでください。
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+新しいOloビルド（{}）と{}が利用できます。クリックしてソフトウェアアップデートを開きます。
+
+A new build of Olo is ready ({}). Click to open Software Update.
+新しいOloビルドが利用できます（{}）。クリックしてソフトウェアアップデートを開きます。
+
 A new build of Olo is ready ({}). Click to upgrade.
 新しいOloビルド（{}）が利用できます。クリックして更新してください。
 
@@ -535,6 +550,9 @@ A new build of Olo is ready ({}). Install it now? Your windows stay open.
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 新しいOloビルド（{}）をインストールするとウィンドウサーバーが再起動します。Oloのウィンドウは開いたままですが、{}は閉じます。
 
+A new build of Olo is ready.
+新しいOloビルドが利用できます。
+
 A new name for the session “{}”:
 セッション「{}」の新しい名前：
 
@@ -543,6 +561,9 @@ A new name for the tab “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 このOloにはより新しいToken Poolが付属しています。「アップデート」で処理を引き継ぎます。応答中のものは途切れません。
+
+A newer release
+新しいリリース
 
 A newer version was installed after {} started. Restart it to use the new one.
 {}の起動後に新しいバージョンがインストールされました。再起動すると新しいバージョンを使えます。
@@ -1432,8 +1453,8 @@ An agent is working here
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and it shows here. You can start one too, below.
 エージェントはグラフィカルなアプリやブラウザーが必要になると画面を起動し（olo-screen start）、ここに表示されます。下からあなたも起動できます。
 
-An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start it yourself.
-エージェントはグラフィカルなアプリやブラウザーが必要になると画面を起動し（olo-screen start）、あなたはここでその様子をライブで見て、操作を引き継げます。自分で起動するには、下で名前を付けてください。
+An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
+エージェントはグラフィカルなアプリやブラウザーが必要になると画面を起動し（olo-screen start）、あなたはここでその様子をライブで見て、操作を引き継げます。どのプロジェクトにも属さない画面を自分で起動するには、下で名前を付けてください。
 
 An agent’s screens are filled from its project’s Vault.
 エージェントの画面は、そのプロジェクトの保管庫から入力されます。
@@ -1645,6 +1666,9 @@ Approve requests without asking, for a while
 Approved
 承認済み
 
+Approved by you
+承認しました
+
 Approving without asking: {} left (until {})
 自動承認中：残り{}（{}まで）
 
@@ -1671,6 +1695,9 @@ Archive
 
 Archive All
 すべてアーカイブ
+
+Archive All Ended
+終了したジョブをすべてアーカイブ
 
 Archive {} Chats
 {}件のチャットをアーカイブ
@@ -1878,6 +1905,12 @@ Asking how Rex is set up there
 
 Asking it…
 問い合わせ中…
+
+Asking the host for its projects.
+ホストにプロジェクトの一覧を問い合わせています。
+
+Asking the host for this project’s agents.
+ホストにこのプロジェクトのエージェントを問い合わせています。
 
 Asking the host what screens it has.
 ホストに画面の一覧を問い合わせています。
@@ -2662,6 +2695,9 @@ Cancel It
 Cancel Job
 ジョブをキャンセル
 
+Cancel Jobs…
+選択したジョブをキャンセル…
+
 Cancel Job…
 ジョブをキャンセル…
 
@@ -2680,11 +2716,20 @@ Cancel echo from the speakers
 Cancel the job {}?
 ジョブ{}をキャンセルしますか？
 
+Cancel {n} Jobs
+other: {n}件のジョブをキャンセル
+
+Cancel {n} jobs?
+other: {n}件のジョブをキャンセルしますか？
+
 Cancelled
 キャンセル済み
 
 Cancelled the job {}.
 ジョブ{}をキャンセルしました。
+
+Cancelled {n} jobs.
+other: {n}件のジョブをキャンセルしました。
 
 Cannot download olo-armadad on this host
 このホストでは olo-armadad をダウンロードできません
@@ -2916,6 +2961,9 @@ Checking the packages…
 
 Checking your password…
 パスワードを確認中…
+
+Checking {}…
+{}を確認中…
 
 Checking…
 確認中…
@@ -3568,6 +3616,9 @@ Connected.
 Connecting again…
 再接続中…
 
+Connecting to Host…
+ホストに接続中…
+
 Connecting to Telegram…
 Telegramに接続中…
 
@@ -3817,6 +3868,9 @@ Couldn't look for a newer release: {}
 Couldn't paste: {}
 貼り付けできません：{}
 
+Couldn't reach {} on GitHub.
+GitHubで{}に接続できませんでした。
+
 Couldn't reload: {}
 再起動できません：{}
 
@@ -3825,6 +3879,9 @@ Couldn't save the change: {}
 
 Couldn't save the setting: {}
 設定を保存できません：{}
+
+Couldn't save update settings: {}
+アップデート設定を保存できませんでした: {}
 
 Couldn't save what was dropped: {}
 ドロップした項目を保存できません：{}
@@ -3837,6 +3894,9 @@ Couldn't search for devices.
 
 Couldn’t Inspect {}
 {} を調べられませんでした
+
+Couldn’t Read Project
+プロジェクトを読み込めませんでした
 
 Couldn’t Sign In to {}@{}
 {}@{} にサインインできませんでした
@@ -4378,6 +4438,15 @@ Delete this backup? The space only it took is freed; files other backups hold to
 Delete to the line's start
 行の先頭まで削除
 
+Delete {n} Screens
+other: 画面 {n} 個を削除
+
+Delete {n} Screens…
+other: 画面 {n} 個を削除…
+
+Delete {n} screens?
+other: 画面 {n} 個を削除しますか？
+
 Delete {} ({}) for good? They won’t go to the Trash, and this can’t be undone.
 {}（{}）を完全に削除しますか？ ゴミ箱には入らず、削除は取り消せません。
 
@@ -4389,6 +4458,9 @@ Delete {} Chats…
 
 Delete {} chats? Their messages go from this account{}. This can’t be undone.
 {}件のチャットを削除しますか？ このアカウント{}からメッセージが消えます。削除は取り消せません。
+
+Delete {} of {} Screens…
+画面 {} 個を削除（全 {} 個中）…
 
 Delete “{}” ({}) for good? It won’t go to the Trash, and this can’t be undone.
 「{}」（{}）を完全に削除しますか？ ゴミ箱には入らず、削除は取り消せません。
@@ -4405,6 +4477,9 @@ Deleted in 1Password
 Deleted in 1Password but changed here: kept here, to be added back
 1Passwordで削除され、手元で変更されたため、手元の内容を残して再追加します
 
+Deleted the screen {}.
+画面 {} を削除しました。
+
 Deleted the vault “{}” and its item.
 保管庫「{}」と中の1件を削除しました。
 
@@ -4413,6 +4488,9 @@ Deleted the vault “{}” and its {} items.
 
 Deleted the vault “{}”.
 保管庫「{}」を削除しました。
+
+Deleted {n} screens.
+other: 画面 {n} 個を削除しました。
 
 Deleted:
 削除日時:
@@ -4440,9 +4518,6 @@ Deleting backups
 
 Deleting the backups’ folder in Google Drive
 Google Driveのバックアップフォルダーを削除中
-
-Deleting the screen didn’t work: {}
-画面を削除できませんでした: {}
 
 Deleting the unfinished backup
 未完了のバックアップを削除中
@@ -4882,6 +4957,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 ウィンドウをタブでドラッグ中に、場所の上で放すか、その文字キーを押すと、ウィンドウがそこに移動します。ほかのウィンドウの場所で放すと、2つが入れ替わります。Escapeですべて元に戻ります。
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+ウィンドウをタブでドラッグしながらガイドの文字キーを押すと、そこに配置するかほかのウィンドウと入れ替えます。Escapeで元に戻ります。
+
 Drag with:
 ドラッグ方法:
 
@@ -5023,6 +5101,12 @@ Each box {} shows that Auto Approve may answer is answered Yes at once.
 Each cluster's cores change speed together; the governor decides how
 同じクラスタのコアは一緒に速度が変わります。変更の仕方は周波数ガバナーが決めます
 
+Each command acts on every job selected that it can. Choose one alone to see its output.
+各コマンドは、選択したジョブのうち実行できるものすべてに働きます。出力を見るには1件だけ選んでください。
+
+Each command acts on every screen selected that it can. Choose one alone to watch it.
+各コマンドは、選択した画面のうち実行できるものすべてに働きます。画面を見るには 1 つだけ選んでください。
+
 Each core ({})
 各コア（{}）
 
@@ -5076,6 +5160,12 @@ Each shows in the Deskbar as it changes. A click on one there opens its app: Act
 
 Each window takes half of the room left, round in a spiral.
 各ウィンドウが残りのスペースの半分を占め、らせん状に並びます。
+
+Earlier Message
+前のメッセージ
+
+Earlier message
+前のメッセージ
 
 Edge
 端
@@ -5256,6 +5346,9 @@ user@host や user@host:2222 のような SSH アドレスを入力してくだ�
 
 Enter an op://VAULT/ITEM/private key reference.
 op://VAULT/ITEM/private key 形式の参照を入力してください。
+
+Enter owner/name or a github.com/owner/name address.
+owner/name または github.com/owner/name の形式で入力してください。
 
 Enter secret…
 シークレットを入力…
@@ -6268,6 +6361,9 @@ Get Info
 Get items from Passwords
 Passwordsから項目を取得
 
+Get releases from a fork
+フォークからリリースを取得する
+
 Getting ready
 準備中
 
@@ -6369,6 +6465,9 @@ Go
 
 Go Back
 戻す
+
+Go back to {}?
+{}に戻しますか？
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 {}に戻しますか？\n\n{}を置き換えます。Oloがダウンロード（約{} MB）してインストールし、その場で再起動します。設定は維持されますが、これ以降のバージョンで追加された機能は再度アップグレードするまで利用できなくなります。
@@ -7066,6 +7165,15 @@ Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 パスワードとログイン情報をパスワードで保護して含める
 
+Includes {}. Built {}. Your windows stay open.
+対象: {}。ビルド日時: {}。ウィンドウは開いたままです。
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+対象: {}。インストールするとウィンドウサーバーが再起動します。Oloのウィンドウは開いたままですが、{}は閉じます。
+
+Includes {}. Your windows stay open.
+対象: {}。ウィンドウは開いたままです。
+
 Incoming call
 着信
 
@@ -7171,6 +7279,9 @@ Install the program on the host first.
 Install what Agent Screens draw with
 エージェント画面の描画に使うものをインストール
 
+Install {}?
+{}をインストールしますか？
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 {}をインストールしますか？\n\nOloがダウンロード（約{} MB）してインストールし、その場で再起動します。
 
@@ -7194,6 +7305,9 @@ Installed, but its service isn’t running.
 
 Installing
 インストール中
+
+Installing {} ({}, {}%). Click to open Software Update.
+{}をインストール中（{}、{}%）。クリックしてソフトウェアアップデートを開きます。
 
 Installing {}: {} ({}%)…
 {}をインストール中：{}（{}%）…
@@ -7341,6 +7455,9 @@ It needs at least three palms and three fingers among the touches it learns from
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 設定音量に関係なく最大音量の25%で鳴ります。消音中は鳴りません。
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+{}を置き換えます。Oloがダウンロード（約{} MB）してインストールし、その場で再起動します。設定は維持されますが、これ以降のバージョンで追加された機能は再度アップグレードするまで利用できなくなります。
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 このコンピューターのRexサーバーを動かすアプリです。開くと、他のデバイスからこれらのセッションに接続できるようにできます。
@@ -7633,6 +7750,9 @@ Jitter:
 Job
 ジョブ
 
+Job {}
+ジョブ{}
+
 Job {} failed
 ジョブ {} が失敗しました
 
@@ -7788,6 +7908,12 @@ Keep {} going when it stops with work left
 
 Keeping it in Passwords…
 Passwordsに保存中…
+
+Keeping official releases.
+公式リリースを引き続き使用します。
+
+Keeping releases from {}.
+{}のリリースを引き続き使用します。
 
 Keeping the key in Passwords (unlock it if it asks)…
 Passwordsに鍵を保存中（求められたらロックを解除してください）…
@@ -8010,6 +8136,12 @@ Lately
 
 Latency
 遅延
+
+Later Message
+次のメッセージ
+
+Later message
+次のメッセージ
 
 Later: until more is waiting
 保留：次の項目が届くまで
@@ -8389,6 +8521,9 @@ Lock when the screen locks
 Lock when you walk away:
 離席時のロック:
 
+Lock {}
+ロック{}
+
 Locked: Agent ▸ Interrupt ({}) stops {}’s turn
 ロック中：エージェント ▸ 中断（{}）で{}のターンを止められます
 
@@ -8493,6 +8628,9 @@ Looking for network devices…
 
 Looking for phones nearby…
 近くの電話を探しています…
+
+Looking for releases in {}…
+{}のリリースを検索中…
 
 Looking for security keys…
 セキュリティキーを検索中…
@@ -9649,6 +9787,9 @@ No Agent Screens
 No Agent Selected
 エージェントが選択されていません
 
+No Agent of {} Has a Screen
+{} のエージェントの画面はありません
+
 No Conversation Yet
 会話はまだありません
 
@@ -9874,6 +10015,9 @@ No host “{}”
 No in {} s
 {}秒後に「いいえ」
 
+No jobs match among the newest {}.
+最新の{}件に一致するジョブはありません。
+
 No jobs match.
 一致するジョブはありません。
 
@@ -9906,6 +10050,12 @@ No mouse is connected. These settings are for any you connect.
 
 No new notifications
 新しい通知はありません
+
+No newer official release (installed from {}).
+より新しい公式リリースはありません（{}からインストール済み）。
+
+No newer release in {}.
+{}により新しいリリースはありません。
 
 No notes.
 メモはありません。
@@ -9961,6 +10111,9 @@ No repositories yet.
 No screen recordings yet. Record one with ⌘⇧6.
 画面収録はまだありません。⌘⇧6で収録できます。
 
+No screens in {}
+{} の画面はありません
+
 No screens yet.
 まだ画面はありません。
 
@@ -10006,8 +10159,14 @@ No, Exit
 No: it did no better ({}), so the weights before stay
 改善がなかったため（{}）、以前の重みを使います
 
+Nobody holds it.
+保持しているものはありません。
+
 Nobody is in the rex group.
 rexグループにメンバーはいません。
+
+Nobody waits.
+待機中のものはありません。
 
 Noise
 ノイズ
@@ -10203,6 +10362,9 @@ Not imported: {}
 
 Not in a Repository
 リポジトリの外
+
+Not in a project
+プロジェクト外
 
 Not in a vault
 保管庫に含まれていません
@@ -10807,6 +10969,9 @@ Olo has no typing helper for {}.
 Olo installs its skills for agents at each agent’s start, or now.
 Oloはエージェント用のスキルを、エージェントの起動のたびにインストールします。今すぐインストールすることもできます。
 
+Olo installs whatever that repository publishes.
+Oloはそのリポジトリが公開したものをそのままインストールします。
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo はホスト上のそのアカウントのホームにだけ置かれます。約 600 MB を取得します（数分かかります）。
 
@@ -10837,6 +11002,15 @@ Oloは1時間ごとに新しいリリースを確認します。
 Olo looks for a newer release two minutes after it starts, then every hour.
 Oloは起動の2分後、その後は1時間ごとに新しいリリースを確認します。
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+このホストの Olo ({}) はすべてのエージェントの画面をアカウントのフォルダに保存しています。Olo の最新リリース（チェックサム検証済み、壁紙と Chrome を除く）を {} として ~/.local/share/olo/desktop にダウンロードします。実行中の画面がある間は何も置き換えません。
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+このホストの Olo はすべてのエージェントの画面をアカウントのフォルダに保存しています。
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+このホストの Olo はすべてのエージェントの画面をアカウントのフォルダに保存しています。Olo の最新リリース（チェックサム検証済み、壁紙と Chrome を除く）を {} として ~/.local/share/olo/desktop にダウンロードします。実行中の画面がある間は何も置き換えません。
+
 Olo runs on this computer: there is nothing to install on it.
 Oloはこのコンピューターで動作しているため、インストールするものはありません。
 
@@ -10845,6 +11019,12 @@ Oloが名前を読み上げる音
 
 Olo updates its skills for agents at each agent’s start, or now.
 Oloはエージェント用のスキルを、エージェントの起動のたびに更新します。今すぐ更新することもできます。
+
+Olo upgrades once the build finishes. Your windows stay open.
+ビルドが完了すると自動的に更新されます。ウィンドウは開いたままです。
+
+Olo will download it (about {} MB), install it and reload in place.
+Oloがダウンロード（約{} MB）してインストールし、その場で再起動します。
 
 Olo {} is on the host
 Olo {} はホストにあります
@@ -11082,6 +11262,12 @@ Only an agent’s own screens are filled from the Vault: this one is the account
 
 Only an https:// address: one that can be listened in on could be changed on its way.
 https://のアドレスを使ってください。保護されていない通信では、取得中に内容を書き換えられるおそれがあります。
+
+Only files and pictures can be attached, not text or links.
+添付できるのはファイルと画像だけです。テキストやリンクは添付できません。
+
+Only github.com repositories are supported.
+github.comのリポジトリのみ対応しています。
 
 Only on battery power
 バッテリー駆動時のみ
@@ -12343,6 +12529,9 @@ Raise the limits on open files and file watches
 Ran for
 実行時間
 
+Ran {n} jobs again.
+other: {n}件のジョブをもう一度実行しました。
+
 Range
 範囲
 
@@ -12396,6 +12585,9 @@ Reading /etc/hosts…
 
 Reading Activity…
 アクティビティを読み込み中…
+
+Reading Project…
+プロジェクトを読み込み中…
 
 Reading Your Password Store
 パスワードストアを読み込み中
@@ -12613,6 +12805,9 @@ Reject
 Release:
 リリース：
 
+Releases from {}.
+{}からのリリース。
+
 Reload
 再読み込み
 
@@ -12624,6 +12819,9 @@ Reload Server Configuration
 
 Reload Without the Cache
 キャッシュを使わずに再読み込み
+
+Reloading…
+再読み込み中…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 olo-armadad.service を再読み込みします。デーモンは自身を再実行し、すべてのエージェントとターミナルを動かしたままにします。（その場での更新に対応する前のデーモンは、代わりに再起動されます。そのエージェントは再開できます。）
@@ -12948,6 +13146,9 @@ Repositories
 
 Repository
 リポジトリ
+
+Repository:
+リポジトリ:
 
 Req/hr
 要求/時
@@ -14353,6 +14554,9 @@ Show in Activity Monitor
 Show in Context
 前後の行を表示
 
+Show in File Manager
+ファイルマネージャで表示
+
 Show in Folder
 フォルダーで表示
 
@@ -14563,6 +14767,9 @@ Signs in with:
 Sign…
 署名…
 
+Since
+開始
+
 Since Startup
 起動以降
 
@@ -14619,6 +14826,9 @@ Sleeping
 
 Sleet
 みぞれ
+
+Slot {}
+枠{}
 
 Slots
 枠
@@ -15040,6 +15250,9 @@ Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 {} のユーザー olo-armadad.service を停止して削除
 
+Stop asked
+停止を依頼しました
+
 Stop charging at {}% (and start again below {}%)
 {}%で充電を止める（{}%未満で再開）
 
@@ -15054,6 +15267,12 @@ Stop syncing with {}? Their items are removed from this computer, along with cha
 
 Stop the upload: what came of it is taken away on the host.
 アップロードを停止します。届いた分はホストから取り除かれます。
+
+Stop {n} Screens
+other: 画面 {n} 個を停止
+
+Stop {} of {} Screens
+画面 {} 個を停止（全 {} 個中）
 
 Stop {} to choose its conversation.
 会話を選ぶには{}を停止してください。
@@ -15081,6 +15300,12 @@ Stopped before step {} of {} ({}). No further changes were made.
 
 Stopped part way, {}
 途中で停止（{}）
+
+Stopped the screen {}.
+画面 {} を停止しました。
+
+Stopped {n} screens.
+other: 画面 {n} 個を停止しました。
 
 Stopped · {}
 停止 · {}
@@ -15595,6 +15820,9 @@ That host has no session to forward through. Connect to it and open a session fi
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 このホストのRexサーバーはここからは管理できません。アカウントとしてSSHで接続されていません。
 
+That is the official Olo repository.
+これはOloの公式リポジトリです。
+
 That isn't a telephone number or an address.
 電話番号またはアドレスを入力してください。
 
@@ -16051,6 +16279,9 @@ The last install didn't go through.
 The last install didn't go through: {}
 前回のインストールは失敗しました：{}
 
+The last message’s files are still being put in the agent’s folder. Attach more once they are.
+前のメッセージのファイルをまだエージェントのフォルダーに置いています。置き終わってから追加で添付してください。
+
 The last whole one was {}
 前回の正常なバックアップ：{}
 
@@ -16399,6 +16630,9 @@ The {} wasn't changed: an administrator's password is needed.
 Their new windows open there, on the display they open on. Uncheck an app to open its windows where you are again.
 これらのアプリの新しいウィンドウは、起動した画面の指定ワークスペースに開きます。チェックを外すと現在のワークスペースに開くようになります。
 
+Their programs are stopped where they run, and those waiting for their turn wait no more. What they wrote is kept.
+プログラムは実行中の場所で停止され、順番待ちのものは待機をやめます。出力した内容は残ります。
+
 Their windows float over the tiles, and over the window Focus shows. Uncheck an app to tile its windows again.
 これらのアプリはタイルの手前に表示され、フォーカスモードでも前面に残ります。チェックを外すと再びタイル表示になります。
 
@@ -16702,11 +16936,17 @@ This host’s Olo Agent Armada is older: update it with {} to install skills fro
 This host’s daemon is older than Run Again: update Olo there.
 このホストのデーモンは「もう一度実行」より古いバージョンです。ホストのOloをアップデートしてください。
 
+This host’s daemon is older than archiving jobs: update Olo there.
+このホストのデーモンはジョブのアーカイブより古いバージョンです。ホストのOloをアップデートしてください。
+
 This host’s daemon is older than the Jobs view: update Olo there to see a job’s output here.
 このホストのデーモンはジョブ表示より古いバージョンです。ここでジョブの出力を見るには、ホストのOloをアップデートしてください。
 
 This host’s daemon is older than this app and can’t list folders. Update it with Hosts… ▸ Set Up Host, or type the folder’s path.
 このホストのデーモンはこのアプリより古いため、フォルダを一覧できません。ホスト… ▸ ホストを設定 でアップデートするか、フォルダのパスを入力してください。
+
+This host’s daemon names who holds it, not what each runs or since when: update Olo there for more.
+このホストのデーモンは保持者を示しますが、それぞれが実行している内容や開始時刻は示しません。詳しく見るにはホストのOloをアップデートしてください。
 
 This host’s kernel refused the new file-watch limits, as it does inside a container.
 コンテナー内と同じく、このホストのカーネルは新しいファイル監視の上限を拒否しました。
@@ -16746,6 +16986,9 @@ This kernel’s build hasn’t been checked yet: Olo’s module stays out until 
 
 This keyboard has no backlight.
 このキーボードにバックライトはありません。
+
+This message had {n} files attached; only its words are filled in.
+other: このメッセージには {n} 個のファイルが添付されていました。本文のみ入力されます。
 
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 このページは、すでに待機されていないサインインのものです。閉じて、Token Poolでやり直してください。
@@ -17629,6 +17872,9 @@ Upcoming
 Update
 アップデート
 
+Update Agent Screens
+エージェント画面を更新
+
 Update Interval
 更新間隔
 
@@ -17731,6 +17977,9 @@ Upgrade
 Upgrade & Reload
 アップグレードして再読み込み
 
+Upgrade Build
+ビルドを更新
+
 Upgrade Fedora
 Fedoraをアップグレード
 
@@ -17760,6 +18009,12 @@ Upload stopped: nothing of it is left on the host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 {} のフォルダーにアップロードしました（いまは別のエージェントが表示されているため、何も入力していません）：{}
+
+Uploading Olo’s screen helper failed.
+Olo 画面ヘルパーのアップロードに失敗しました。
+
+Uploading Olo’s screen helper…
+Olo 画面ヘルパーをアップロード中…
 
 Uploading binary over SSH failed.
 SSH 経由でのバイナリのアップロードに失敗しました。
@@ -17808,6 +18063,9 @@ Use Default
 
 Use F1, F2, etc. as standard function keys
 F1、F2などを標準のファンクションキーとして使う
+
+Use Fork
+フォークを使用
 
 Use Google Drive Instead…
 Google Driveに切り替える…
@@ -18799,11 +19057,17 @@ Yesterday {}
 You
 あなた
 
+You asked for changes
+変更を依頼しました
+
 You can keep using {} meanwhile.
 その間も{}は使い続けられます。
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 ファイルのコピー中も{}は使い続けられます。その後、変更分を最後にコピーしてから完全に停止します。ファイルは残ります。
+
+You chose {}
+{} を選択しました
 
 You don't have permission to see inside this folder.
 このフォルダーの中身を見る権限がありません。
@@ -19186,6 +19450,9 @@ backing up
 behind
 未同期
 
+being controlled
+操作されています
+
 bell rang
 ベルが鳴りました
 
@@ -19209,6 +19476,9 @@ busy
 
 by {}, of {}
 {}が実行、元のジョブ：{}
+
+by {}, {}
+{}による（{}）
 
 cancelled
 キャンセル済み
@@ -19393,6 +19663,9 @@ for the agent that asked for it, those above that agent, and the project’s lea
 for {}
 {}の間
 
+free
+空き
+
 from {}
 {}から
 
@@ -19422,6 +19695,9 @@ has notifications ({})
 
 has notifications ({}, the dot {}% full)
 通知あり（{}、点の塗りつぶし{}%）
+
+held
+保持中
 
 here now and in 1Password at the next sync (after you review it)
 ここでは今すぐ、1Passwordでは確認後の次回同期時
@@ -19513,14 +19789,26 @@ it ended before all of it came
 it is a socket or a device, which can’t be copied
 ソケットまたはデバイスのためコピーできません
 
+it is another project’s
+別のプロジェクトのものです
+
+it is being controlled: it must be handed back first
+誰かが操作中です。先に返してもらう必要があります
+
 it is bigger than a pin’s picture can be
 ピンの画像として許される大きさを超えています
+
+it is no longer on the host
+もうホスト上にありません
 
 it is on a different volume from the Trash, so it can only be deleted
 ゴミ箱とは別のボリュームにあるため、完全に削除することしかできません
 
 it took too long
 時間切れ
+
+it was started again
+再び起動されました
 
 its accounts are behind
 アカウントが未同期
@@ -19825,6 +20113,9 @@ olo-agent-armada には、以前の設定でここでパスワードなしの su
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 このホストには olo-armadad と “oa” コマンドがすでにインストールされ、動作していて、正常です。変更は不要です — 接続を保存すれば、すぐに使い始められます。
 
+olo-armadad didn’t answer
+olo-armadad から応答がありませんでした
+
 olo-armadad gets them when it next starts.
 olo-armadad には次回の起動時に適用されます。
 
@@ -19948,6 +20239,9 @@ out of the archive
 overdue, {}
 期限超過、{}
 
+owner/name
+owner/name
+
 part of the screen
 画面の一部
 
@@ -19977,6 +20271,9 @@ process {}
 
 pull request #{} {}{}
 プルリクエスト#{} {}{}
+
+putting it in place
+配置中
 
 quitting in {} s at most
 最長{}秒で終了
@@ -20220,6 +20517,9 @@ other: 過去{n}分間
 
 the last {n} seconds
 other: 過去{n}秒間
+
+the newest {}
+最新の{}
 
 the package {}
 パッケージ「{}」
@@ -20524,11 +20824,17 @@ other: バックグラウンドプロセス{n}件の優先度を下げました
 {n} Events Found
 other: {n}件の予定が見つかりました
 
+{n} Jobs Selected
+other: {n}件のジョブを選択中
+
 {n} More in Calendar…
 other: ほか{n}件をカレンダーで表示…
 
 {n} SSH keys
 other: SSH鍵 {n}個
+
+{n} Screens Selected
+other: {n} 個の画面を選択中
 
 {n} Token Pool accounts can’t serve
 other: Token Poolの{n}個のアカウントが使えません
@@ -20656,6 +20962,9 @@ other: {n}時間
 {n} hours ago
 other: {n}時間前
 
+{n} in other projects
+other: ほかのプロジェクトに {n} 個
+
 {n} items
 other: {n}件
 
@@ -20679,6 +20988,12 @@ other: {n}件取り除きました。
 
 {n} jobs
 other: {n}件のジョブ
+
+{n} jobs archived: Archived in the Status filter lists them.
+other: {n}件のジョブをアーカイブしました。ステータスフィルタの「アーカイブ済み」で表示されます。
+
+{n} jobs put back in the list.
+other: {n}件のジョブをリストに戻しました。
 
 {n} kept
 other: 保持{n}件
@@ -20719,8 +21034,14 @@ other: Fedora {}の更新が{n}件あります。先に「更新」でインス�
 {n} of them SSH keys
 other: うち {n} 件は SSH 鍵
 
+{n} of them are being controlled: each can be stopped once it is handed back.
+other: そのうち {n} 個は誰かが操作中です。返されると停止できます。
+
 {n} other private keys in ~/.ssh
 other: ~/.ssh 内のほかの秘密鍵 {n} 個
+
+{n} other projects need you
+other: 他の {n} 件のプロジェクトが対応を待っています
 
 {n} overdue
 other: 期限超過 {n} 件
@@ -20742,6 +21063,12 @@ other: {n} 件のピン
 
 {n} pins ask you to look at them
 other: {n} 件のピンが確認を求めています
+
+{n} pins wait for you
+other: {n} 件のピンがあなたを待っています
+
+{n} pins wait for your answer
+other: {n} 件のピンが回答を待っています
 
 {n} pins you haven’t seen
 other: 未確認のピンが {n} 件あります
@@ -20781,6 +21108,9 @@ other: {n}画面を共有中です。クリックで共有を停止。
 
 {n} screens
 other: {n} 画面
+
+{n} screens are in other projects.
+other: ほかのプロジェクトに {n} 個の画面があります。
 
 {n} screens shown on AirPlay receivers. Click to pause or stop them.
 other: AirPlayに{n}画面を表示中です。クリックで一時停止または停止。
@@ -21229,6 +21559,12 @@ other: {n}個はすでにありました。
 {} freed
 {}解放
 
+{} from {}
+{1}の{0}
+
+{} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
+{} は、それぞれの履歴、Chrome のプロファイル、保存していたものとともに、ホスト上のアカウントのゴミ箱に移ります。
+
 {} graphics:
 {} グラフィックス:
 
@@ -21247,8 +21583,20 @@ Armadaが読み込んだ後に{}が変更されました。読み込むにはArm
 {} has changed · open Armada again
 {}が変更されました · Armadaをもう一度開く
 
+{} has had this since {} and hasn’t answered.
+{} は {} から受け取っていますが、まだ応答していません。
+
+{} has had this since {}.
+{} は {} から受け取っています。
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {}にはまだ専用のToken Poolがありません。「インストール」でそこに配置します。アカウントはそのホスト自身のものです。
+
+{} has no releases for {}.
+{}には{}向けのリリースがありません。
+
+{} has no releases.
+{}にはリリースがありません。
 
 {} has this in its inbox: it’s given to it at its prompt.
 {} の受信箱にあります。プロンプトで渡されます。
@@ -21397,6 +21745,9 @@ Passwordsの{}で、Passwordsがロックされるまで元に戻せます。
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {}が利用できます。作成：{}、ダウンロード：{}。インストールしますか？ バックグラウンドで取得し、完了後に切り替えます。ウィンドウは開いたままです。{}
 
+{} is ready. Click to open Software Update.
+{}が利用できます。クリックしてソフトウェアアップデートを開きます。
+
 {} is ready. Click to upgrade.
 {}が利用できます。クリックして更新してください。
 
@@ -21504,6 +21855,9 @@ Passwordsの{}で、Passwordsがロックされるまで元に戻せます。
 
 {} isn’t installed on this host, and it’s used by {}, which can’t start without it: install it there.
 {} はこのホストにインストールされていません。{} の起動に必要です：そのホストにインストールしてください。
+
+{} isn’t on the host.
+{}はホスト上にありません。
 
 {} isn’t removed.
 {} は削除されていません。
@@ -21667,6 +22021,9 @@ Oloの全{1}項目のうち{0}項目を{2}で利用できます。残りは英�
 {} of {} freed
 解放済み {} / {}
 
+{} of {} in use
+{}/{}使用中
+
 {} of {} pages
 {} / {}ページ
 
@@ -21729,6 +22086,9 @@ Oloの全{1}項目のうち{0}項目を{2}で利用できます。残りは英�
 
 {} pressed in the last minute
 直近1分に{}回押下
+
+{} pressed {}
+{} が {} を押しました
 
 {} profile · not in force: {}
 {}プロファイル · 未適用：{}
@@ -21844,6 +22204,12 @@ Oloの全{1}項目のうち{0}項目を{2}で利用できます。残りは英�
 {} to deal with, {}
 要対応{}件、{}
 
+{} to download · {}
+ダウンロード {} · {}
+
+{} to download.
+ダウンロード {}。
+
 {} to nice {}
 {}をnice {}に変更
 
@@ -21918,6 +22284,12 @@ Oloの全{1}項目のうち{0}項目を{2}で利用できます。残りは英�
 
 {} was turned on.
 {}をオンにしました。
+
+{} wasn’t deleted: {}.
+{} は削除されませんでした：{}。
+
+{} wasn’t stopped: {}.
+{} は停止されませんでした：{}。
 
 {} were not imported. “{}”: {}
 {} を読み込めませんでした。「{}」: {}
@@ -22267,6 +22639,9 @@ Tailscale経由で{}
 {}’s command is taken off:
 {}のコマンドが外されます：
 
+{}’s command, not a job
+{}のコマンド（ジョブではありません）
+
 {}’s conversation is chosen here once the host has this version of Olo Agent Armada.
 ホストにこのバージョンの Olo Agent Armada が入ると、{}の会話をここで選べます。
 
@@ -22600,6 +22975,9 @@ other: このウィンドウで「{}」とほか{n}個のプログラムが実�
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 「{}」は閉じた可能性があります：Olo Rex Client が確認できませんでした。
 
+“{}” needs you
+「{}」が対応を待っています
+
 “{}” no longer has a “{}” field: choose another field.
 「{}」にはもう「{}」フィールドがありません。別のフィールドを選んでください。
 
@@ -22665,3 +23043,6 @@ Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model
 
 Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude CodeまたはGitHub Copilotが、Passwordsから共有されたログイン情報を使い、専用の画面でアカウントのGoogle Cloudアプリを設定します。Terminalで作業を確認できます。
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome が NixOS 経由でインストールされていません。\n\nNixOS または Home Manager のパッケージに pkgs.google-chrome を追加し、必要なら非フリーパッケージを許可して構成を再ビルドしてください。Olo は NixOS 上で別のブラウザーをダウンロードしません。

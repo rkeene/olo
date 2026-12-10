@@ -1179,13 +1179,6 @@ fn answered(v: serde_json::Value) {
     ANSWER.with(|a| *a.borrow_mut() = Some(v));
 }
 
-/// What an action is told while the person controls screen `name`.
-fn controlled_answer(name: &str) -> String {
-    format!(
-        "the person is controlling screen {name} (Agent Screens' Take Control): nothing was done. Wait until they hand it back (olo-screen wait {name} --free), then look at it again before going on: they may have changed what's on it."
-    )
-}
-
 fn run_command(args: &[String]) -> Option<Result<(), String>> {
     let command = args.first()?.as_str();
     // `--quick` (anywhere after the name; for `run`, before the program),
@@ -1206,7 +1199,7 @@ fn run_command(args: &[String]) -> Option<Result<(), String>> {
         if screens::valid_name(n) {
             match screens::acquire_action_lease(n) {
                 Ok(lease) => Some(lease),
-                Err(_) => return Some(Err(controlled_answer(n))),
+                Err(_) => return Some(Err(screens::controlled_answer(n))),
             }
         } else {
             None
@@ -1216,7 +1209,7 @@ fn run_command(args: &[String]) -> Option<Result<(), String>> {
             && let Some(n) = rest.first()
             && screens::controlled(n)
         {
-            return Some(Err(controlled_answer(n)));
+            return Some(Err(screens::controlled_answer(n)));
         }
         None
     };

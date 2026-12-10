@@ -67,10 +67,41 @@ pub struct HoldAsk {
     /// Asked again after the daemon went while it held (its command still running).
     #[serde(default)]
     pub reclaim: bool,
+    /// The command it holds for and its folder, as its client runs them: told to those who
+    /// may read them (a job's command's rule), who see who holds a slot and what for. None
+    /// from an `oa` before it said them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 fn one() -> u32 {
     1
+}
+
+/// The most of a hold's command told ([`HoldAsk::command`]), in bytes of its words.
+pub const HOLD_COMMAND_MOST: usize = 1024;
+
+/// `words` as a hold's ask tells them: whole within [`HOLD_COMMAND_MOST`] bytes; past it,
+/// those that fit, the last cut on a character's edge and ended with "…".
+pub fn command_told(words: &[String]) -> Vec<String> {
+    let mut told = Vec::new();
+    let mut room = HOLD_COMMAND_MOST;
+    for word in words {
+        if word.len() <= room {
+            room -= word.len();
+            told.push(word.clone());
+            continue;
+        }
+        let mut end = room;
+        while !word.is_char_boundary(end) {
+            end -= 1;
+        }
+        told.push(format!("{}…", &word[..end]));
+        break;
+    }
+    told
 }
 
 /// What the daemon says on a hold's connection.

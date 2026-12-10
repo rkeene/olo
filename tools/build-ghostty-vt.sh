@@ -25,7 +25,7 @@ case "${HOST_OS}:${HOST_ARCH}" in
         ;;
     Linux:aarch64)
         ZIG_HOST="aarch64-linux"
-        ZIG_SHA256=""
+        ZIG_SHA256="a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
         : "${TARGET_DIR:=aarch64-linux-gnu}"
         ;;
     Darwin:arm64)

@@ -26,6 +26,8 @@ pub fn asks_more(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "pin")
         && match args.get(1).map(String::as_str) {
             Some("set" | "data" | "look" | "kinds" | "kind") => true,
+            // (A word of work, which a daemon older would take for the press's answer.)
+            Some("answer") => args.iter().any(|a| a == "--working"),
             Some("collapse" | "expand" | "unfold") => args.iter().any(|a| a == "--section"),
             _ => false,
         }
@@ -77,7 +79,26 @@ fn kinds_out(sock: &Path, one: Option<String>, json: bool) -> i32 {
     println!();
     println!("An example, which sets as it stands (oa pin set TREE NAME --kind {} --data FILE):", k.name);
     println!("{}", pretty(&k.example));
+    // (Its presses and how to answer each, where it is pressed and its daemon says.)
+    if let Some(pressed) = &k.pressed {
+        println!();
+        println!("When the person presses it: {pressed}");
+    }
     0
+}
+
+/// The status of the daemon at `sock`; where it doesn't say it, its refusal in its own words
+/// (its code, then why: "(forbidden) …"), never taken for a daemon older than what is asked.
+fn status_at(sock: &Path) -> Result<olo_armada_proto::DaemonStatus, String> {
+    let reply = call(sock, Request::DaemonStatus)?;
+    match reply.data {
+        Some(ResponseData::DaemonStatus(status)) => Ok(status),
+        _ => Err(format!(
+            "olo-armadad here didn’t say its status ({}): {}. Nothing was sent.",
+            reply.error_code.as_deref().unwrap_or("error"),
+            reply.error.as_deref().unwrap_or("it gave no reason")
+        )),
+    }
 }
 
 /// `oa pin set` with pictures or a place, run: the exit code.
@@ -101,7 +122,7 @@ fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
         }
     };
     let mut req = match crate::cli::parse_request(&rest) {
-        Ok(req @ (Request::PinSet { .. } | Request::PinData { .. } | Request::PinLook { .. } | Request::PinFold { .. } | Request::PinKinds)) => req,
+        Ok(req @ (Request::PinSet { .. } | Request::PinData { .. } | Request::PinLook { .. } | Request::PinFold { .. } | Request::PinKinds | Request::PinAnswer { .. })) => req,
         Ok(_) => return 2,
         Err(e) => {
             eprintln!("error: {e}");
@@ -123,14 +144,20 @@ fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
             }
         }
     }
-    let (level, kinds) = match call(sock, Request::DaemonStatus).map(|r| r.data) {
-        Ok(Some(ResponseData::DaemonStatus(status))) => (status.pins, status.pin_kinds),
-        Ok(_) => (0, 0),
+    // (A status refused is said in its own words: "older" is said of a daemon that answers
+    // one without what is asked, never of one that refused to say it.)
+    let (level, kinds) = match status_at(sock) {
+        Ok(status) => (status.pins, status.pin_kinds),
         Err(why) => {
             eprintln!("error: {why}");
             return 1;
         }
     };
+    // (A word of work, to a daemon older than it: it would take it for the press's answer.)
+    if matches!(&req, Request::PinAnswer { working: true, .. }) && level < olo_armada_proto::PINS_FEEDBACK {
+        eprintln!("error: olo-armadad here is older than a word of work on a press (`oa status` says its version): update Olo on this host, or answer the press (oa pin answer TREE NAME \"…\"). Nothing was said.");
+        return 1;
+    }
     // (A kind, to a daemon that makes none: it would set the pin with no view, or refuse
     // a new one for want of one.)
     if kinds == 0 && matches!(&req, Request::PinKinds | Request::PinSet { kind: Some(_), .. }) {
@@ -334,6 +361,28 @@ pub fn print(pins: &[PinInfo]) {
         if let Some(a) = &pin.attention {
             println!("    asking for the person ({}, {}): {}", a.by, crate::cli::ago(a.since), a.why);
         }
+        // (What it waits on the person for, by its kind's data: counted on their tab until
+        // it is answered, and whether they were told of all of it.)
+        if let Some(w) = &pin.waits {
+            let what = match (w.on, w.open) {
+                (olo_armada_proto::PinWaitsOn::Approval, _) => "waits for the person’s approval".to_owned(),
+                (_, 1) => "waits for the person’s answer to 1 question".to_owned(),
+                (_, n) => format!("waits for the person’s answers to {n} questions"),
+            };
+            let untold = usize::try_from(w.open).unwrap_or(usize::MAX).saturating_sub(w.told.len());
+            // (When the daemon tells them, by its clock; a daemon from before says nothing.)
+            let when = match w.tell_at.map(|at| (at - olo_armada_proto::now_ms() + 59_999) / 60_000) {
+                Some(min) if min <= 0 => " now".to_owned(),
+                Some(min) => format!(" in {min} min"),
+                None => String::new(),
+            };
+            let told = match untold {
+                0 => String::new(),
+                1 => format!(" (1 not told yet: the daemon tells the person{when}, once the pin and its agent may ask again)"),
+                n => format!(" ({n} not told yet: the daemon tells the person{when}, once the pin and its agent may ask again)"),
+            };
+            println!("    {what}{told}");
+        }
         // (Each press, the newest first: who, what, when, what became of it, and its answer.)
         for p in pin.presses.iter().rev() {
             let fate = match (&p.failed, &p.receipt) {
@@ -386,9 +435,8 @@ pub fn put_for_press(sock: &Path, user: Option<&olo_armada_proto::UserIdentity>,
     if std::env::var(olo_armada_proto::ENV_AGENT).is_ok_and(|a| !a.is_empty()) {
         return Err("a pin is pressed by a person, in the app or their own `oa`: an agent presses none".into());
     }
-    match call(sock, Request::DaemonStatus).map(|r| r.data)? {
-        Some(ResponseData::DaemonStatus(status)) if status.pin_attach >= 1 => {}
-        _ => return Err("olo-armadad here is older than files sent with a pin’s press (`oa status` says its version): update Olo on this host. Nothing was sent (asked, it would have sent the press without them).".into()),
+    if status_at(sock)?.pin_attach < 1 {
+        return Err("olo-armadad here is older than files sent with a pin’s press (`oa status` says its version): update Olo on this host. Nothing was sent (asked, it would have sent the press without them).".into());
     }
     let pin = match call(sock, Request::PinList { tree_id: tree_id.to_owned() })? {
         reply if !reply.ok => return Err(reply.error.unwrap_or_default()),
@@ -579,8 +627,8 @@ fn source_asked(args: &[String]) -> Result<SourceAsked, String> {
 /// [`source`], of the daemon at `sock`.
 fn source_at(sock: &Path, (tree_id, name, ask): (String, String, Option<SourceAsk>), json: bool) -> i32 {
     // (A daemon older than sources would refuse the request without saying why: asked first.)
-    match call(sock, Request::DaemonStatus).map(|r| r.data) {
-        Ok(Some(ResponseData::DaemonStatus(status))) if status.pin_sources >= 1 => {}
+    match status_at(sock) {
+        Ok(status) if status.pin_sources >= 1 => {}
         Ok(_) => {
             eprintln!("error: olo-armadad here is older than pins that update themselves (`oa status` says its version): update Olo on this host");
             return 1;
@@ -801,8 +849,10 @@ mod tests {
                     temp_agents_refused: None,
                     temp_clean_days: None,
                     activity: false,
+                    activity_sort: false,
                     message_files: false,
                     sent_about: false,
+                    message_history: false,
                     waits_held: None,
                     sockets_in_logins: 0,
                     lingers: None,
@@ -816,6 +866,7 @@ mod tests {
                     pin_files: 0,
                     pin_kinds: 0,
                     pin_attach: 0,
+                    job_archive: false,
                 };
                 let reply = RpcReply::ok(env.id, ResponseData::DaemonStatus(status));
                 // (Told before it is answered: `oa` goes on once it is.)

@@ -246,6 +246,11 @@ fn chrome_command(chrome: &Path, args: &[String], token: Option<&str>) -> std::p
 /// agent screen's too) and Passwords in it (the extension and its host).
 fn set_up_profile(chrome: &Path, dir: &Path) {
     prefs::apply(dir, on_screen());
+    // Packaged Chrome's extension directory is immutable. Its extensions
+    // must be registered by the package or the system configuration.
+    if install::managed() {
+        return;
+    }
     if let (Ok(exe), Some(install)) = (std::env::current_exe(), chrome.parent().and_then(|d| d.canonicalize().ok()))
         && let Err(e) = extension::set_up(&install::root(), &install, dir, &exe)
     {
@@ -278,8 +283,19 @@ fn install_quietly() -> i32 {
         let _ = writeln!(out, "{v}");
         let _ = out.flush();
     };
-    if install::installed().is_some() {
-        say(serde_json::json!({ "chrome": install::current_version(), "was": true }));
+    if let Some(chrome) = install::installed() {
+        let version = if install::managed() {
+            match install::packaged_version(&chrome) {
+                Ok(version) => Some(version),
+                Err(error) => {
+                    say(serde_json::json!({ "error": error }));
+                    return 1;
+                }
+            }
+        } else {
+            install::current_version()
+        };
+        say(serde_json::json!({ "chrome": version, "was": true }));
         return 0;
     }
     let failed = std::cell::Cell::new(false);
@@ -320,10 +336,14 @@ fn main() {
     if args.first().map(String::as_str) == Some("--olo-install") {
         std::process::exit(install_quietly());
     }
+    if install::managed() && args.first().map(String::as_str) == Some("--olo-update") {
+        return;
+    }
     if let Some(chrome) = install::installed() {
         // Its icons and entry (an install from before, or another place
         // this program now lives in).
-        if let Ok(exe) = std::env::current_exe()
+        if !install::managed()
+            && let Ok(exe) = std::env::current_exe()
             && !install::entry_is_current(&exe)
             && let Some(dir) = chrome.parent()
         {
@@ -405,6 +425,12 @@ fn main() {
         std::process::exit(1);
     }
     if instance::forward(APP_ID, &args) {
+        return;
+    }
+    if install::managed() {
+        olo_kit::run(APP_ID, |_| {
+            olo_kit::widgets::open_app_alert("Google Chrome", "warning", install::NIXOS_MISSING, &["Close"], |_| olo_kit::quit());
+        });
         return;
     }
     olo_kit::run(APP_ID, move |app| {

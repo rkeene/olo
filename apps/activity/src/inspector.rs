@@ -285,7 +285,8 @@ impl Inspector {
         self.lists[0].state_mut().sort = Some((col, asc));
         let cells: Rc<Vec<[String; 6]>> =
             Rc::new(rows.iter().map(|t| [t.tid.to_string(), t.name.clone(), state_name(t.state).to_owned(), format!("{:.1}", cpu(t)), t.nice.to_string(), (t.core + 1).to_string()]).collect());
-        list(ColumnListView::new(cx, format!("inspect-threads-{}", self.pid), &self.lists[0], columns, cells.len(), text_cells(cells)))
+        // (Sorted as it is drawn, from the list's sort: nothing to be told.)
+        list(ColumnListView::new(cx, format!("inspect-threads-{}", self.pid), &self.lists[0], columns, cells.len(), text_cells(cells)).on_sort(|_, _| {}))
     }
 
     fn files(&self, me: &Me, d: &Details, cx: &mut Cx<Self>) -> Element {

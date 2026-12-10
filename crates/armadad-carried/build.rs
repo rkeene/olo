@@ -195,11 +195,14 @@ fn build(root: &Path, target: &Path, triple: &str) -> bool {
         // daemon takes only its own.)
         .env("CARGO_RESOLVER_FEATURE_UNIFICATION", "selected")
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
-        // (Stripped, with no debug info: tens of megabytes less to send
-        // to a host. It unwinds, as this computer's own does: what
-        // watches the agents outlives a panic in one look at them.)
+        // (With no debug info, its symbol table kept: a crash report on a
+        // host names each frame's function, as a release's programs' do
+        // (tools/release.sh). The line tables would be 80 MB more a file
+        // to send to a host, the symbols are 6.5 to 8.4 (2026-12-10). It
+        // unwinds, as this computer's own does: what watches the agents
+        // outlives a panic in one look at them.)
         .env("CARGO_PROFILE_RELEASE_DEBUG", "0")
-        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
+        .env("CARGO_PROFILE_RELEASE_STRIP", "debuginfo");
     match cargo.output() {
         Ok(out) if out.status.success() => true,
         Ok(out) => {

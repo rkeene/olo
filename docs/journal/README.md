@@ -24,6 +24,114 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![GitHub Copilot in Token Pool](2026-12-10/144100-github-copilot-in-token-pool.png)
 
+### About Olo: release summaries, Deskbar opens Software Update, and fork monitoring
+
+*19:57* — Clicking Deskbar's upgrade icon opens About Olo with Software Update in view and starts no install. Software Update shows the 1 to 3 sentence release summary under the available release, shows the chosen release's summary under Release when different, and includes the summary in Install and Go Back alerts. A new Get releases from a fork check box lets users monitor a GitHub fork and switch back to official releases at any time. Requests 106, 107 and 108.
+
+![About Olo: release summaries, Deskbar opens Software Update, and fork monitoring](2026-12-10/195750-about-olo-release-summaries-deskbar-opens-softwa.png)
+
+### Armada: message bar history
+
+*19:45* — Earlier and later arrow buttons step through messages this person sent from each bar (Agent, Status, and Agent Pins), with Option+Up/Down and Edit menu commands, restoring any unsent draft at the newest end and noting when a recalled message had files attached.
+
+![Armada: message bar history](2026-12-10/194527-armada-message-bar-history.png)
+
+### Dragging a window shows a bottom-right key guide instead of screen hotspots
+
+*19:11* — Dragging a window by its tab keeps the window at its own size under the pointer and drops it where let go. A small panel in the bottom right of the display's tiling area shows the nine placement keys (Q W E, A S D, Z X C) on a mini-screen, with swap keys for other windows on the display and U to unlock a locked auto-tiled window listed below. Pressing a key places or swaps the window immediately; Escape puts it back. 2×, light, with Deskbar at the right (request 103).
+
+![Dragging a window shows a bottom-right key guide instead of screen hotspots](2026-12-10/191138-dragging-a-window-shows-a-bottom-right-key-guide.png)
+
+### Use packaged Chrome on NixOS
+
+*17:38* — On NixOS, Olo launches the packaged Google Chrome and leaves updates to Nix. If the package is missing, it explains how to add it instead of downloading an RPM. Reviewed on an Agent Screen in light, dark and night modes at 1x, 1.5x and 2x.
+
+![Use packaged Chrome on NixOS](2026-12-10/173856-use-packaged-chrome-on-nixos.png)
+
+### Armada: a press is answered at its control
+
+*13:51* — A decision's choice pressed on Agent Pins, at 2×, in each state the person can meet. Top: Sending… with a turning ring; taken (b-x has had this since 1:43 PM); a word of work from oa pin answer --working; reminded once, with no answer. Bottom: answered in b-x's words; acted on (Decided, set by b-x); not sent, said in error ink with the buttons back; another person's press (kim pressed Ship tonight). The same states show at a plain button, a grid row, a tick, a plan's Approve and a job's Stop (request 109).
+
+![Armada: a press is answered at its control](2026-12-10/135102-armada-a-press-is-answered-at-its-control.png)
+
+### Armada: Agent Screens shows the chosen project's screens, several at a time
+
+*12:01* — The Agent Screens tab lists the screens of the project chosen on the left, then a Not in a Project section for screens started from the tab. Shift, ⌘ and the arrow keys select several; the row menu, the Screen menu and the pane count what each command can act on (Stop 2 of 3 Screens: docs-preview is already stopped). Delete asks once and names the screens. Requests 112 and 113.
+
+![Armada: Agent Screens shows the chosen project's screens, several at a time](2026-12-10/120155-armada-agent-screens-shows-the-chosen-project-s-.png)
+
+### Armada: the closed project picker counts what other projects need
+
+*11:23* — An amber count on the closed Project picker, drawn as a tab's count: the agents and pins of the other projects that need the person (here Billing's and Docs' decisions, 2), the project shown left out. Its tip names the one project or says how many; the open menu still says each project's own. MenuField::mark in the kit (request 94).
+
+![Armada: the closed project picker counts what other projects need](2026-12-10/112313-armada-the-closed-project-picker-counts-what-oth.png)
+
+### Armada: pins that wait for an answer are counted and told
+
+*10:34* — A decision pin with a question that has no answer, and a plan not yet approved, now count once each in amber on the Agent Pins tab, whether or not their agent asked with --attention, until the agent sets the answer. The person is told once as a pin starts to wait: an item in Activity's Wants You and one desktop note, from any project. Here three decisions of b-pay's wait in Billing, the window is behind DeskCalc, and the note for the newest says the project's name.
+
+![Armada: pins that wait for an answer are counted and told](2026-12-10/103423-armada-pins-that-wait-for-an-answer-are-counted-.png)
+
+### Armada's fleet lists a message between two projects' leads
+
+*09:17* — Request 100: a project's lead may message another project's lead. Status ▸ Fleet lists it with the other project named (here billing/boss → lead, in Website; the sender's project lists boss → website/lead), and draws nothing on the water, since the other end isn't one of this project's agents.
+
+![Armada's fleet lists a message between two projects' leads](2026-12-10/091738-armada-s-fleet-lists-a-message-between-two-proje.png)
+
+### Armada's tables sort by the title clicked
+
+*08:39* — Providers' programs and the pool's accounts, the Vault, Status's list and a pin's table sort by the column whose title is clicked. Names sort by name with case and a Latin letter's accents not counting, quotas and counts as numbers, times as times, and a state by how much it wants you: a fault, a warning, work under way, what is well, what is off. A second click turns the order round, the row chosen stays chosen, and the window keeps each sort. Here the programs are sorted by Status, last to first, and the accounts by Status, first to last.
+
+![Armada's tables sort by the title clicked](2026-12-10/083948-armada-s-tables-sort-by-the-title-clicked.png)
+
+### Armada: a chosen project shows nothing of the last
+
+*08:17* — Shop chosen in the Project picker while its agents are still asked for. Its list and Agent tab say Reading Project… with a turning ring, and none of Website's rows stay under Shop's name. Before, Website's rows stayed until Shop's answer came, and news of Shop's agents was added to them. A read that fails says Couldn’t Read Project, with Try Again.
+
+![Armada: a chosen project shows nothing of the last](2026-12-10/081706-armada-a-chosen-project-shows-nothing-of-the-las.png)
+
+### Armada: Super+click on a path in a terminal shows it in a file manager
+
+*07:55* — With Super held over a path in an agent's, a person's or a job's terminal, the app asks the host whether the path is there, and only then draws it as a link (left: src/main.rs:12:5, read against the agent's folder). A click, or Show in File Manager in the terminal's menu, opens a file manager at the file's folder with the file selected and the list holding the keyboard (right). A path the host hasn't got is no link. Request 89.
+
+![Armada: Super+click on a path in a terminal shows it in a file manager](2026-12-10/075509-armada-super-click-on-a-path-in-a-terminal-shows.png)
+
+### Armada's Jobs view: when each job started, who holds a slot, archive
+
+*07:41* — The list says when each job started (exact time in its tip) and, where the window allows, who asked and how long it took; running and asking jobs stand first. A slot or lock chosen under the list shows who holds it: a job by its name (pressed, it is chosen) or someone's own command, said as no job, with what it runs and since when, and who waits in order. Ended jobs can be archived, several at once, and the Status filter's Archived lists them. Made up for the picture: dana's sleep 300 holds one of the build slot's two places.
+
+![Armada's Jobs view: when each job started, who holds a slot, archive](2026-12-10/074101-armada-s-jobs-view-when-each-job-started-who-hol.png)
+
+### Kit: a tab's count in the middle of a smaller disc
+
+*07:18* — The kit's tabs example, English, dark, 2x, enlarged four times. Top, 82346ac16: a 14-point disc with its 10-point figures on the name's baseline, 8.7 pixels of disc over them and 5 under. Below: the disc as tall as a check box's mark (12 points), its middle on the middle of the name's capitals, the figures centred by their own height; 1, 12 and 99+ the same height.
+
+![Kit: a tab's count in the middle of a smaller disc](2026-12-10/071829-kit-a-tab-s-count-in-the-middle-of-a-smaller-dis.png)
+
+### Armada: the tab strip keeps its short names when a count goes
+
+*07:18* — Russian, 1060 x 680, dark, 2x, on the lint's seed. Each block: the strip as it opens, Активность chosen, then Закрепы chosen. Top, 82346ac16: Закрепы's count gone, the long names fit, and Закрепы and Экраны became Закрепы агентов and Экраны агентов, Экраны 26 points to the left (found-6 c). Below, this change: at one room the names only get shorter, so they stay short until the window or the agents' list changes size.
+
+![Armada: the tab strip keeps its short names when a count goes](2026-12-10/071821-armada-the-tab-strip-keeps-its-short-names-when-.png)
+
+### Activity sorted by its column titles
+
+*06:52* — A click on What, Who or When sorts the list on the host, and a second click turns it; here When, oldest first, its arrow up. The selected item (kim's card) follows into the new order and is scrolled into view. The two narrow columns of marks have no title and take no press. The order is kept with the window, as the Jobs view keeps its own.
+
+![Activity sorted by its column titles](2026-12-10/065258-activity-sorted-by-its-column-titles.png)
+
+### Armada: files dropped on the message bar are attached
+
+*06:45* — A picture dragged from Tracker or Chrome onto any part of the message bar (its field, Attach…, Send, the attached files, the gaps) is attached to the draft; before, a drop there did nothing. Top: held over the bar, which outlines itself. Bottom: dropped, sun.png attached. Light at left, dark at right, 1×. Text dragged over the bar is refused in its line.
+
+![Armada: files dropped on the message bar are attached](2026-12-10/064548-armada-files-dropped-on-the-message-bar-are-atta.png)
+
+### Armada: New ▾ under the side list
+
+*06:22* — The three unlabelled icons under the side list (left) are replaced by a New menu button (right). Its menu is the menu bar's New File Manager, New Terminal, New Terminal in Folder… and Launch Lead Agent…, with their icons and keys, dimmed where the bar dims them. A right click past the list's rows opens the same menu.
+
+![Armada: New ▾ under the side list](2026-12-10/062207-armada-new-under-the-side-list.png)
+
 ### Armada Set Up's last page: the limits given
 
 *01:01* — The Limits row gives the open files Set Up set. The note under it says what takes effect later or not at all. Here a file Set Up didn't write was at the path Set Up uses for the kernel's limits, so Set Up left it.

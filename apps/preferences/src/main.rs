@@ -266,6 +266,11 @@ impl Prefs {
         // One window per panel: bring an open one forward.
         if let Some(w) = self.windows.iter().find(|w| w.panel() == Some(panel)) {
             w.raise();
+            if panel == Panel::About
+                && let Shown::Panel(_, w) = w
+            {
+                w.messenger().send(PanelMsg::RefreshAbout);
+            }
             return;
         }
         // As tall as what it shows needs (its size at least), and no
@@ -455,6 +460,9 @@ pub enum PanelMsg {
     },
     /// A backup opened from Tracker is waiting (`backup::open_later`).
     TakeOpened,
+    /// About Olo was raised again (e.g. from Deskbar's upgrade tray icon):
+    /// re-read session state and closing-on-reload apps off the UI thread.
+    RefreshAbout,
 }
 
 impl PanelView {
@@ -654,6 +662,11 @@ impl View for PanelView {
             PanelMsg::TakeOpened => {
                 if let panel::State::Backup(b) = &mut self.state {
                     b.take_opened();
+                }
+            }
+            PanelMsg::RefreshAbout => {
+                if let panel::State::About(a) = &mut self.state {
+                    a.refresh();
                 }
             }
         }

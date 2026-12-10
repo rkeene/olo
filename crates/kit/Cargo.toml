@@ -31,6 +31,7 @@ olo-images.workspace = true
 libc = "0.2"
 smallvec = "1.6"
 unicode-segmentation = "1.12"
+unicode-normalization = "0.1"
 
 [[test]]
 name = "lint"

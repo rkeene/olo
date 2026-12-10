@@ -1,5 +1,6 @@
 //! BColumnListView: a sunken list with a header of columns (a click
-//! sorts, again reverses; the dividers drag to resize; a title dragged
+//! sorts, again reverses, where the app sorts it: [`ColumnListView::on_sort`],
+//! and a title with none takes no press; the dividers drag to resize; a title dragged
 //! sideways moves its column, the others making room as it goes, as
 //! BColumnListView's did; the order and widths kept for the app by the
 //! list's id), the selection every file manager has ([`ListState`]: a
@@ -17,7 +18,8 @@
 //! nothing drawn again; the window makes more, a run at a time, as they
 //! come near, without the app's view saying what it shows again. Agents read each row
 //! (`Row`, named by its cells' text, selected or not) and each column
-//! (`ColumnHeader`, sorted or not).
+//! (`ColumnHeader`, sorted or not, which way as its value, and clickable
+//! where a click sorts by it).
 
 use std::{
     cell::{Ref, RefCell, RefMut},
@@ -64,11 +66,22 @@ pub struct Column {
     pub width: f32,
     pub align: style::Align,
     pub min_width: f32,
+    /// A click on its title sorts by it, where the list sorts
+    /// ([`ColumnListView::on_sort`]).
+    pub sorts: bool,
 }
 
 impl Column {
     pub fn new(title: impl Into<SharedString>, width: f32) -> Column {
-        Column { title: crate::words::of(title), width, align: style::Align::Left, min_width: 24.0 }
+        Column { title: crate::words::of(title), width, align: style::Align::Left, min_width: 24.0, sorts: true }
+    }
+
+    /// Its title takes no press, in a list that sorts by the others: a
+    /// narrow column of marks with no title, which has no room for the
+    /// arrow and nothing to say what it would sort by.
+    pub fn no_sort(mut self) -> Self {
+        self.sorts = false;
+        self
     }
 
     /// Its text on the right (numbers).
@@ -86,13 +99,112 @@ impl Column {
     /// No narrower than its title needs in the person's language: for a
     /// column of a set width, whose title a longer language would cut
     /// ("Program", 70 points, read "Progra…" in German). Called after
-    /// the width is given; the column beside it that has the rest is
-    /// worked out from these.
+    /// the width is given, and after [`Column::no_sort`] where it has
+    /// one; the column beside it that has the rest is worked out from
+    /// these. A column that sorts is measured as its title is drawn
+    /// when the list is sorted by it: bold, with the arrow beside it
+    /// (the Jobs view's "Locks" read "Lo…" so).
     pub fn fits_title(mut self) -> Self {
-        let title = f32::from(style::text_width(self.title.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL)));
-        self.width = self.width.max((title + 2.0 * m::CELL_INSET).ceil() + 1.0);
+        let (weight, arrow) = if self.sorts { (FontWeight::BOLD, SORT_ARROW_ROOM) } else { (FontWeight::NORMAL, 0.0) };
+        let title = f32::from(style::text_width(self.title.clone(), style::PLAIN_SIZE, style::ui_font(weight)));
+        self.width = self.width.max((title + 2.0 * m::CELL_INSET + arrow).ceil() + 1.0);
         self
     }
+}
+
+/// What a row has in a column, to sort by as a person means it
+/// ([`ListModel::sort_rows`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum SortKey {
+    /// Words, as names are sorted: case not counting, nor the accents of
+    /// the Latin alphabet's letters ("Ärger" with the A's, "é" with "e"),
+    /// but "ñ" after "n", a letter of its own in Spanish; "ё" with "е";
+    /// any other letter by its code ("й" after "и", Hindi's vowel signs,
+    /// Chinese, Japanese and Korean). Where two differ by nothing else,
+    /// the plain one first ("Arger" before "Ärger", both before "Zug").
+    /// Runs of digits by their value ("host-2" before "host-10":
+    /// `files::natural_cmp`).
+    Text(String),
+    /// A number, a size, a count.
+    Number(f64),
+    /// A time, in one clock's units (seconds or milliseconds since the
+    /// epoch): the earliest first, ascending.
+    Time(i64),
+    /// A state, by how much it wants the person: the most first,
+    /// ascending (0 a fault, then what waits on them, then what runs).
+    Rank(u32),
+    /// Nothing to sort by: last, whichever way the column is turned.
+    None,
+}
+
+impl SortKey {
+    /// The order of `self` and `other`, ascending, neither
+    /// [`SortKey::None`] (which goes last either way). Two of different
+    /// kinds, in a column that mixes them, by kind (numbers before
+    /// words): a whole order, which a sort needs (one that called them
+    /// alike can panic in the standard library's).
+    fn cmp(&self, other: &SortKey) -> std::cmp::Ordering {
+        let kind = |key: &SortKey| match key {
+            SortKey::Number(_) => 0,
+            SortKey::Time(_) => 1,
+            SortKey::Rank(_) => 2,
+            SortKey::Text(_) => 3,
+            SortKey::None => 4,
+        };
+        match (self, other) {
+            (SortKey::Text(a), SortKey::Text(b)) => olo_kit_base::files::natural_cmp(a, b),
+            (SortKey::Number(a), SortKey::Number(b)) => a.total_cmp(b),
+            (SortKey::Time(a), SortKey::Time(b)) => a.cmp(b),
+            (SortKey::Rank(a), SortKey::Rank(b)) => a.cmp(b),
+            (a, b) => kind(a).cmp(&kind(b)),
+        }
+    }
+}
+
+/// `text` as the languages Olo speaks sort it, to compare by: a Latin
+/// letter's accents taken off ("Ä" with "A", "é" with "e", "ç" with "c"),
+/// but "ñ", a letter of its own after "n" in Spanish, kept as "n" and its
+/// tilde (which comes after every letter of the Latin alphabet); "ё" as
+/// "е"; every other letter as it comes, composed ("й", a letter of its own,
+/// after "и"; Devanagari's vowel signs and virama; Chinese, Japanese and
+/// Korean), compared by its code.
+fn unaccented(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+    let mut out = String::with_capacity(text.len());
+    // (Whether the last letter written is one of the Latin alphabet's: a mark
+    // that didn't compose with it is one of its accents.)
+    let mut latin = false;
+    for c in text.nfc() {
+        match c {
+            'ñ' | 'Ñ' => {
+                out.push(if c == 'ñ' { 'n' } else { 'N' });
+                out.push('\u{303}');
+                latin = false;
+            }
+            'ё' => out.push('е'),
+            'Ё' => out.push('Е'),
+            c if is_combining_mark(c) && latin => {}
+            c if !c.is_ascii() => {
+                let mut parts = std::iter::once(c).nfd();
+                match parts.next() {
+                    // (A Latin letter with accents: the letter alone.)
+                    Some(letter) if letter.is_ascii_alphabetic() && parts.all(is_combining_mark) => {
+                        out.push(letter);
+                        latin = true;
+                    }
+                    _ => {
+                        out.push(c);
+                        latin = false;
+                    }
+                }
+            }
+            c => {
+                out.push(c);
+                latin = c.is_ascii_alphabetic();
+            }
+        }
+    }
+    out
 }
 
 /// What the pointer is doing to the list.
@@ -142,6 +254,15 @@ struct Model {
     /// earlier `body` (its key unchanged) never draws with what that
     /// `body` captured.
     painter: Option<Rc<dyn std::any::Any>>,
+    /// The app's rows in the order shown, where it sorts them
+    /// ([`ListModel::sort_rows`]).
+    sorted: Option<Sorted>,
+}
+
+/// The app's rows in the order shown, and the sort that made it.
+struct Sorted {
+    order: Rc<[usize]>,
+    by: Option<(usize, bool)>,
 }
 
 /// The cell painter and the columns, as the view last said.
@@ -172,6 +293,7 @@ impl ListModel {
             row_height: m::LIST_ROW,
             over: None,
             painter: None,
+            sorted: None,
         })))
     }
 
@@ -257,6 +379,113 @@ impl ListModel {
     /// out (under the header, beside the scroll bar).
     pub fn rows_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().scroll.bounds()
+    }
+
+    /// The app's `rows` rows (by its own indices) in the order to show
+    /// them: by the column the list is sorted by (`state().sort`, set by
+    /// a click on a title where the list has [`ColumnListView::on_sort`]),
+    /// `key` saying what row `row` has in column `column` (the column's
+    /// own index of those given), ascending or turned; as the app has
+    /// them where it isn't sorted, and among rows alike. Kept for the
+    /// list: the view draws the app's row [`ListModel::app_row`] each
+    /// row shown, and reads the selection as its own rows
+    /// ([`ListModel::selected_rows`]). Where the order changes, what is
+    /// selected, the ⇧ range's anchor and the row the keyboard is on
+    /// stay on the same rows of the app's, and where the sort changed,
+    /// the keyboard's row is scrolled into view. Said in the view's
+    /// `body`, before the list.
+    pub fn sort_rows(&self, cx: &mut WindowCx, rows: usize, key: impl Fn(usize, usize) -> SortKey) -> Rc<[usize]> {
+        use std::cmp::Ordering;
+        let sort = self.0.borrow().state.sort;
+        let mut order: Vec<usize> = (0..rows).collect();
+        if let Some((column, ascending)) = sort {
+            // (Words with their accents taken off once a row, to compare by first.)
+            let keys: Vec<(SortKey, Option<String>)> = (0..rows)
+                .map(|row| {
+                    let key = key(row, column);
+                    let plain = match &key {
+                        SortKey::Text(text) => Some(unaccented(text)),
+                        _ => None,
+                    };
+                    (key, plain)
+                })
+                .collect();
+            // (Stable: rows alike keep the app's order, whichever way.)
+            order.sort_by(|&a, &b| {
+                let o = match (&keys[a], &keys[b]) {
+                    ((SortKey::None, _), (SortKey::None, _)) => return Ordering::Equal,
+                    ((SortKey::None, _), _) => return Ordering::Greater,
+                    (_, (SortKey::None, _)) => return Ordering::Less,
+                    ((x, Some(p)), (y, Some(q))) => olo_kit_base::files::natural_cmp(p, q).then_with(|| x.cmp(y)),
+                    ((x, _), (y, _)) => x.cmp(y),
+                };
+                if ascending { o } else { o.reverse() }
+            });
+        }
+        let order: Rc<[usize]> = order.into();
+        let mut m = self.0.borrow_mut();
+        let (before, sorted_by) = match m.sorted.take() {
+            Some(Sorted { order, by }) => (Some(order), by),
+            None => (None, None),
+        };
+        let reveal = before.is_some() && sorted_by != sort;
+        // (What was selected, as the app's rows, put where they are now: as the app has them
+        // before any order was kept.)
+        let moved = before.as_deref().map_or(order.iter().enumerate().any(|(shown, &row)| shown != row), |before| *before != *order);
+        if moved {
+            let mut shown_of = vec![usize::MAX; rows];
+            for (shown, &row) in order.iter().enumerate() {
+                shown_of[row] = shown;
+            }
+            let follow = |shown: usize| {
+                let row = before.as_deref().map_or(Some(shown), |before| before.get(shown).copied())?;
+                shown_of.get(row).copied().filter(|&s| s != usize::MAX)
+            };
+            let state = &mut m.state;
+            state.selected = state.selected.iter().filter_map(|&s| follow(s)).collect();
+            state.anchor = state.anchor.and_then(follow);
+            state.cursor = state.cursor.and_then(follow);
+        }
+        let cursor = m.state.cursor();
+        m.sorted = Some(Sorted { order: order.clone(), by: sort });
+        drop(m);
+        if reveal && let Some(row) = cursor {
+            self.reveal(cx, row);
+        }
+        order
+    }
+
+    /// The app's row shown `shown`th (as [`ListModel::sort_rows`] last
+    /// ordered them; the same where the app doesn't sort).
+    pub fn app_row(&self, shown: usize) -> usize {
+        self.0.borrow().sorted.as_ref().and_then(|sorted| sorted.order.get(shown).copied()).unwrap_or(shown)
+    }
+
+    /// Where the app's `row` is shown, as the list is ordered now.
+    pub fn shown_row(&self, row: usize) -> Option<usize> {
+        match &self.0.borrow().sorted {
+            Some(sorted) => sorted.order.iter().position(|&r| r == row),
+            None => Some(row),
+        }
+    }
+
+    /// The app's rows selected, in the order shown.
+    pub fn selected_rows(&self) -> Vec<usize> {
+        let shown: Vec<usize> = self.0.borrow().state.selected.iter().copied().collect();
+        shown.into_iter().map(|s| self.app_row(s)).collect()
+    }
+
+    /// The app's row selected (the first shown, where there are more).
+    pub fn selected_row(&self) -> Option<usize> {
+        let shown = self.0.borrow().state.single()?;
+        Some(self.app_row(shown))
+    }
+
+    /// The app's `row` selected alone, the keyboard on it.
+    pub fn select_row(&self, row: usize) {
+        if let Some(shown) = self.shown_row(row) {
+            self.0.borrow_mut().state.select(shown);
+        }
     }
 
     /// What of the rows is at `at` (in the window), as the list was last
@@ -463,6 +692,7 @@ fn cell_text(g: &mut Painter, b: Bounds<Pixels>, align: style::Align, text: Shar
 
 type RowFn = Rc<dyn Fn(&usize, &mut WindowCx)>;
 type AtFn = Rc<dyn Fn(&(usize, Point<Pixels>), &mut WindowCx)>;
+type PointFn = Rc<dyn Fn(&Point<Pixels>, &mut WindowCx)>;
 type PressFn = Rc<dyn Fn(&(usize, Point<Pixels>), &mut WindowCx) -> Option<bool>>;
 type Handler = Rc<dyn Fn(&(), &mut WindowCx)>;
 
@@ -473,6 +703,8 @@ struct Handlers {
     /// A row dragged out of the list (Disk Usage's Collector, Tracker).
     drag: Option<RowFn>,
     context: Option<AtFn>,
+    /// A right click past the rows ([`ColumnListView::on_context_past_rows`]).
+    context_past: Option<PointFn>,
     /// A press on a row, before it selects: taken (true) or not.
     press: Option<PressFn>,
     select: Option<Handler>,
@@ -582,6 +814,15 @@ impl<V: View> ColumnListView<V> {
         self
     }
 
+    /// A right click past the rows (under the last, or anywhere in a
+    /// list with none), where: for a context menu of what the list can
+    /// be given (the Armada app's side list offers what its New ▾
+    /// makes). The selection stays as it is.
+    pub fn on_context_past_rows(mut self, f: impl Fn(&Point<Pixels>, &mut WindowCx) + 'static) -> Self {
+        self.handlers.context_past = Some(Rc::new(f));
+        self
+    }
+
     /// Rows can be dragged out: a press on a selected row, or on a
     /// row's first column, that moves starts a drag of it (selected, if
     /// it wasn't), which `f` takes on (following the pointer, dropping
@@ -606,7 +847,11 @@ impl<V: View> ColumnListView<V> {
     }
 
     /// The sort changed (the model's `state().sort`): sort the rows
-    /// again.
+    /// again. Only a list with it sorts: in one without, a title takes
+    /// no press (it shows none and sets no sort), and agents read its
+    /// `ColumnHeader` as not clickable. A list sorted as it is drawn,
+    /// from `state().sort`, has it too (its view says what it shows
+    /// again after a sort in any case).
     pub fn on_sort(mut self, f: impl Fn(&(), &mut WindowCx) + 'static) -> Self {
         self.handlers.sort = Some(Rc::new(f));
         self
@@ -708,6 +953,10 @@ fn spans(widths: &[f32], left: Pixels, right: Pixels, sideways: bool) -> Vec<(Pi
         })
         .collect()
 }
+
+/// The room a title keeps at its right for the sort arrow, where its list
+/// is sorted by it.
+const SORT_ARROW_ROOM: f32 = 12.0;
 
 /// The sort arrow, centred on (`x`, `y`): its point up when ascending.
 fn sort_arrow(g: &mut Painter, x: Pixels, y: Pixels, ascending: bool, color: Hsla) {
@@ -1120,7 +1369,12 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
             }
         }
         MouseButton::Right => {
-            let Some(r) = row else { return };
+            let Some(r) = row else {
+                if let Some(f) = &h.context_past {
+                    f(&e.position, cx);
+                }
+                return;
+            };
             // A selection of several is kept for the menu.
             if !model.state().selected.contains(&r) {
                 model.state_mut().select(r);
@@ -1260,10 +1514,15 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
             (spans(&shown_widths(&m, &columns), b.left() + m.scroll.offset().x, shown.right(), sideways), order(&m, &columns), shown)
         }
     };
+    // (A title the list sorts by: one held shows it pressed at once; one
+    // that sorts nothing shows it only once it is dragged to move its
+    // column, and a click on it does nothing.)
+    let sorting = handlers.sort.is_some();
+    let sorts = move |columns: &[Column], i: usize| sorting && columns.get(i).is_some_and(|c| c.sorts);
     let key = {
         let m = model.0.borrow();
-        let pressed = if let Some(Drag::Title { column, .. }) = m.drag { Some(column) } else { None };
-        let titles: Vec<(&SharedString, u8)> = columns.iter().map(|c| (&c.title, c.align as u8)).collect();
+        let pressed = if let Some(Drag::Title { column, moved, .. }) = m.drag { Some(column).filter(|&c| moved || sorts(columns, c)) } else { None };
+        let titles: Vec<(&SharedString, u8, bool)> = columns.iter().enumerate().map(|(i, c)| (&c.title, c.align as u8, sorts(columns, i))).collect();
         let widths: Vec<u32> = shown_widths(&m, columns).iter().map(|w| w.to_bits()).collect();
         style::key((titles, widths, order(&m, columns), m.state.sort, pressed, sideways))
     };
@@ -1275,7 +1534,8 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
         let p = theme::palette();
         let (spans, order, shown) = paint_geometry(b);
         let m = paint_model.0.borrow();
-        let (sort, pressed) = (m.state.sort, if let Some(Drag::Title { column, .. }) = m.drag { Some(column) } else { None });
+        let sort = m.state.sort;
+        let pressed = if let Some(Drag::Title { column, moved, .. }) = m.drag { Some(column).filter(|&c| moved || sorts(&paint_columns, c)) } else { None };
         let bg = p.panel_background;
         style::vgradient(g, b, style::tint(bg, 0.8), style::shade(&p, bg, 1.04));
         style::hline_above(g, b.left(), b.right(), b.bottom(), style::shade(&p, bg, 1.45));
@@ -1300,7 +1560,7 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
                 }
                 let sorted = sort.filter(|(c, _)| *c == i);
                 let font = style::ui_font(if sorted.is_some() { FontWeight::BOLD } else { FontWeight::NORMAL });
-                let text = Bounds::from_corners(r.origin, point(r.right() - px(if sorted.is_some() { 12.0 } else { 0.0 }), r.bottom()));
+                let text = Bounds::from_corners(r.origin, point(r.right() - px(if sorted.is_some() { SORT_ARROW_ROOM } else { 0.0 }), r.bottom()));
                 cell_text(g, text, col.align, col.title.clone(), font, style::c(p.panel_text));
                 if let Some((_, ascending)) = sorted {
                     let y = style::snap_coord(g, r.center().y);
@@ -1310,8 +1570,9 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
                 // view's edge: not to be clicked.)
                 let seen = r.intersect(&shown);
                 let seen = Bounds { origin: seen.origin, size: size(seen.size.width.max(px(0.0)), seen.size.height.max(px(0.0))) };
-                let clickable = seen.size.width > px(0.0);
-                g.agent(agent::Node { role: "ColumnHeader", name: Some(col.title.clone()), bounds: seen, enabled: true, clickable, selected: Some(sorted.is_some()), ..Default::default() });
+                let clickable = seen.size.width > px(0.0) && sorts(&paint_columns, i);
+                let (value, selected) = (sorted.map(|(_, ascending)| SharedString::from(if ascending { "ascending" } else { "descending" })), Some(sorted.is_some()));
+                g.agent(agent::Node { role: "ColumnHeader", name: Some(col.title.clone()), value, bounds: seen, enabled: true, clickable, selected, ..Default::default() });
                 // Each divider resizes the column left of it.
                 if at != last && x1 >= shown.left() && x1 <= shown.right() {
                     g.set_cursor_style(CursorStyle::ResizeColumn, divider_at(x1, b));
@@ -1347,8 +1608,12 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
                 None => return,
             },
         };
+        // (A title that sorts nothing shows nothing till it is dragged.)
+        let shown = !matches!(drag, Drag::Title { column, .. } if !sorts(&down_columns, column));
         down_model.0.borrow_mut().drag = Some(drag);
-        cx.invalidate_owner();
+        if shown {
+            cx.invalidate_owner();
+        }
         cx.stop_propagation();
     })
     .on_drag_move(move |e, cx| {
@@ -1397,6 +1662,7 @@ fn header(id: &SharedString, model: &ListModel, columns: &Rc<[Column]>, handlers
                 drop(m);
                 cx.invalidate_owner();
             }
+            Some(Drag::Title { column, moved: false, .. }) if !sorts(&up_columns, column) => up_model.0.borrow_mut().drag = None,
             Some(Drag::Title { column, moved: false, .. }) => {
                 up_model.0.borrow_mut().drag = None;
                 // Released over the title still: sorted by it (again:

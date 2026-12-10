@@ -19,7 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use olo_armada_proto::activity::{ACTIVITY_PAGE_MAX, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivityState, ActivityTarget, act, activity_of};
+use olo_armada_proto::activity::{
+    ACTIVITY_PAGE_MAX, ACTIVITY_REACH, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivitySort, ActivitySortBy, ActivityState, ActivityTarget, act, activity_of,
+};
 use olo_armada_proto::files::{Delivery, DeliveryKind, size_said};
 use olo_armada_proto::{Request, ResponseData};
 use olo_kit::widgets::{Button, Cell, Column, ColumnListView, ListModel, MenuField, StringView};
@@ -125,11 +127,20 @@ pub struct ActivityPane {
     /// The tree's pins the person hasn't seen as they are, as the host last said
     /// (`ActivityPage::pins_new`): the Pins tab's badge and marks.
     pub pins_new: Vec<olo_armada_proto::activity::PinNew>,
+    /// The order the person chose for the list by its columns, the same for every project
+    /// and kept with the window, as the Jobs view's is: none, newest first (the host's own).
+    pub sort: Option<ActivitySort>,
+    /// The list's columns as last laid out, by key: what its sort's column is.
+    pub columns: Vec<&'static str>,
+    /// A sort just chosen, till the list comes in its order: the item it follows (the one
+    /// the keyboard is on, else the first selected), asked for till it is listed and shown
+    /// then; none, the list shown from its top.
+    pub resort: Option<Option<u64>>,
 }
 
 impl ActivityPane {
     /// Its pane, keeping where it saved each item in `saved_at`.
-    pub fn new(saved_at: PathBuf) -> Self {
+    pub fn new(saved_at: PathBuf, sort: Option<ActivitySort>) -> Self {
         ActivityPane {
             tree_id: None,
             host: String::new(),
@@ -155,8 +166,33 @@ impl ActivityPane {
             older: false,
             reading: None,
             pins_new: Vec::new(),
+            sort,
+            columns: Vec::new(),
+            resort: None,
         }
     }
+}
+
+/// The list's own order: newest first.
+const NEWEST: ActivitySort = ActivitySort { by: ActivitySortBy::When, up: false };
+
+/// The column of the list an order is by, by its key.
+fn column_of(by: ActivitySortBy) -> &'static str {
+    match by {
+        ActivitySortBy::When => "When",
+        ActivitySortBy::Who => "Who",
+        ActivitySortBy::What => "What",
+    }
+}
+
+/// What a list was asked for: the tree, the filter and the order it was asked in; the
+/// page after those listed, to be put after them, where `past`.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub tree: String,
+    pub filter: Filter,
+    pub sort: Option<ActivitySort>,
+    pub past: bool,
 }
 
 /// Items being saved: how far, and the way to stop.
@@ -169,9 +205,10 @@ pub struct Saving {
 pub enum ActivityMsg {
     /// The list asked for again now (its gathering's moment up).
     Ask,
-    /// The daemon's answer, on the connection asked, for the tree and filter asked, older
-    /// ones put after those listed where `older_than`.
-    Listed(Weak<ArmadaConn>, String, Filter, Option<u64>, Result<ActivityPage, String>),
+    /// The daemon's answer, on the connection asked, to what was asked.
+    Listed(Weak<ArmadaConn>, Asked, Result<ActivityPage, String>),
+    /// A column's title clicked: the list sorted by it (again: the other way).
+    Sorted,
     Filter(usize),
     Picked,
     /// A row opened (a double click, Return): a file saved, or opened once saved; anything
@@ -267,13 +304,19 @@ impl ArmadaApp {
         self.activity.fresh.clear();
         self.activity.confirm = None;
         self.activity_sync_rows();
-        self.activity_ask(None, cx);
+        self.activity_ask(false, cx);
     }
 
     /// Whether event `ev` may change the Activity list: an event that is an item of it (a
     /// turn's end only of a top-level agent, whose person it waits for; an exit only on a
     /// failure; a job only failed), as the daemon itself decides ([`activity_of`]).
     pub(crate) fn activity_concerns(&self, ev: &olo_armada_proto::ArmadaEvent) -> bool {
+        // (A job archived or put back is no item, and changes its lines: drawn seen for
+        // everyone, or news again. Not asked again, an archived job's "may be waiting at its
+        // terminal" stayed new in the list and in the tab's count.)
+        if ev.kind == olo_armada_proto::EventKind::JobArchived {
+            return self.activity.tree_id.as_deref() == Some(ev.tree_id.as_str());
+        }
         match activity_of(ev.kind, ev.handle.as_deref(), &ev.payload) {
             Some((act::IDLE, handle)) => self.activity.tree_id.as_deref() == Some(ev.tree_id.as_str()) && self.agents.iter().any(|a| a.handle == handle && a.parent_handle.is_none()),
             Some(_) => true,
@@ -335,9 +378,20 @@ impl ArmadaApp {
         cx.after(GATHER, Msg::Activity(ActivityMsg::Ask));
     }
 
-    /// The list asked of the host on a worker: the newest page, or the one older than
-    /// `older_than`. One at a time: asked while one is out, it is asked again after.
-    fn activity_ask(&mut self, older_than: Option<u64>, cx: &mut Cx<Self>) {
+    /// Whether the host sorts its Activity as the person chooses (an older one lists newest
+    /// first whatever is asked: its headers sort nothing).
+    fn activity_sorts(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.activity && s.activity_sort)
+    }
+
+    /// The order the list is asked in: the person's, where the host sorts.
+    fn activity_order(&self) -> Option<ActivitySort> {
+        self.activity.sort.filter(|_| self.activity_sorts())
+    }
+
+    /// The list asked of the host on a worker: the first page, or where `past`, the one
+    /// after those listed. One at a time: asked while one is out, it is asked again after.
+    fn activity_ask(&mut self, past: bool, cx: &mut Cx<Self>) {
         let (Some(conn), Some(tree)) = (self.conn.clone(), self.activity.tree_id.clone()) else { return };
         if self.activity.asking {
             self.activity.again = true;
@@ -348,9 +402,13 @@ impl ArmadaApp {
         // (Asked again, as many as are loaded, so a list scrolled down stays as it was: past a
         // page's most, the rest after it, a page at a time.)
         let loaded = self.activity.items.len() as u32;
-        let limit = if older_than.is_some() { PAGE } else { loaded.clamp(PAGE, ACTIVITY_PAGE_MAX) };
+        let limit = if past { PAGE } else { loaded.clamp(PAGE, ACTIVITY_PAGE_MAX) };
         // (What is new since the last list, whatever the filter shows: its notes.)
-        let news_after = (self.activity.listed && older_than.is_none()).then_some(self.activity.newest);
+        let news_after = (self.activity.listed && !past).then_some(self.activity.newest);
+        let sort = self.activity_order();
+        let after = if past { page_after(&self.activity.items, sort.is_some()) } else { (None, 0) };
+        // (A sort just chosen: the list asked on till the row it follows is in it.)
+        let reach = self.activity.resort.flatten().filter(|_| !past);
         let older = !self.status.as_ref().is_some_and(|s| s.activity);
         let weak = Arc::downgrade(&conn);
         let asked_tree = tree.clone();
@@ -364,43 +422,67 @@ impl ArmadaApp {
                         Err(e) => Err(olo_kit_base::words::of_said(&e).to_string()),
                     };
                 }
-                let ask = |before_seq: Option<u64>, limit: u32, news_after: Option<u64>| {
-                    let request = Request::ActivityList { tree_id: tree.clone(), kinds: filter.kinds(), archived: filter == Filter::Archived, before_seq, limit, news_after };
+                let ask = |(before_seq, skip): (Option<u64>, u32), limit: u32, news_after: Option<u64>| {
+                    let request = Request::ActivityList { tree_id: tree.clone(), kinds: filter.kinds(), archived: filter == Filter::Archived, before_seq, limit, news_after, sort, skip };
                     match conn.call(request) {
                         Ok(ResponseData::Activity(page)) => Ok(page),
                         Ok(_) => Err(olo_kit::tr!("The host’s answer wasn’t understood.").to_owned()),
                         Err(e) => Err(olo_kit_base::words::of_said(&e).to_string()),
                     }
                 };
-                let page = ask(older_than, limit, news_after)?;
-                if older_than.is_some() {
+                let page = ask(after, limit, news_after)?;
+                if past {
                     return Ok(page);
                 }
-                filled(page, loaded, |last, n| ask(Some(last), n, None))
+                filled(page, loaded, reach, sort.is_some(), |listed, n| ask(page_after(listed, sort.is_some()), n, None))
             },
-            move |page| Msg::Activity(ActivityMsg::Listed(weak, asked_tree, filter, older_than, page)),
+            move |page| Msg::Activity(ActivityMsg::Listed(weak, Asked { tree: asked_tree, filter, sort, past }, page)),
         );
     }
 
-    fn activity_listed(&mut self, conn: Weak<ArmadaConn>, tree: String, filter: Filter, older_than: Option<u64>, page: Result<ActivityPage, String>, cx: &mut Cx<Self>) {
+    fn activity_listed(&mut self, conn: Weak<ArmadaConn>, asked: Asked, page: Result<ActivityPage, String>, cx: &mut Cx<Self>) {
+        let Asked { tree, filter, sort, past } = asked;
         self.activity.asking = false;
         let current = self.conn.as_ref().is_some_and(|c| Weak::ptr_eq(&Arc::downgrade(c), &conn));
-        if current && self.activity.tree_id.as_deref() == Some(tree.as_str()) && self.activity.filter == filter {
+        if current && self.activity.tree_id.as_deref() == Some(tree.as_str()) && self.activity.filter == filter && self.activity_order() == sort {
             match page {
-                Ok(page) => self.activity_took(page, older_than.is_some(), cx),
+                Ok(page) => self.activity_took(page, past, cx),
                 // (Said where the list is; the last list stays.)
                 Err(why) => self.toast = Some((olo_kit::tr!("Activity couldn’t be read: {}", why), true)),
             }
         }
         if std::mem::take(&mut self.activity.again) {
-            self.activity_ask(None, cx);
+            self.activity_ask(false, cx);
         }
         cx.invalidate();
     }
 
+    /// A pin of a project other than the one shown asks for the person, or waits on them
+    /// (`ev`, a `PinAsked`): said in a note from the event, as Activity lists only the
+    /// project shown. Pressed, its project is chosen and its pin shown.
+    pub(crate) fn pin_asked_elsewhere(&mut self, ev: &olo_armada_proto::ArmadaEvent, cx: &mut Cx<Self>) {
+        if ev.kind != olo_armada_proto::EventKind::PinAsked || self.active_tree.as_deref() == Some(ev.tree_id.as_str()) {
+            return;
+        }
+        let Some(name) = ev.payload.get("name").and_then(|n| n.as_str()) else { return };
+        let Some(tree) = self.trees.iter().find(|t| t.tree_id == ev.tree_id) else { return };
+        let arrival = Arrival {
+            host: self.host_key(),
+            tree_id: ev.tree_id.clone(),
+            tab: MainTab::Pins,
+            also: Some((MainTab::Activity, None)),
+            item_id: name.to_owned(),
+            from: ev.handle.clone().unwrap_or_default(),
+            title: ev.summary.clone(),
+            body: crate::projects::name(tree).to_owned(),
+            asks: true,
+        };
+        self.arrived(arrival, many_pins, cx);
+    }
+
     /// A page taken: the list (or its older part), what is new said in a note, and, in
     /// front, seen.
-    fn activity_took(&mut self, page: ActivityPage, older: bool, cx: &mut Cx<Self>) {
+    fn activity_took(&mut self, page: ActivityPage, past: bool, cx: &mut Cx<Self>) {
         let pane = &mut self.activity;
         pane.checked = crate::current_hhmm();
         // (Nothing listed from part of the host's history, nor taken for listed: what was
@@ -415,13 +497,14 @@ impl ArmadaApp {
         }
         pane.older = !self.status.as_ref().is_some_and(|s| s.activity);
         pane.total = page.total;
-        if older {
-            // (A page that brings nothing older ends the paging till the list is asked again:
+        if past {
+            // (A page that brings nothing new ends the paging till the list is asked again:
             // its end still in view, the same page would be asked for by itself, for ever.)
-            let last = pane.items.last().map_or(u64::MAX, |i| i.seq);
-            let (older, more) = older_part(last, page);
+            let sorted = self.activity_order().is_some();
+            let pane = &mut self.activity;
+            let (next, more) = next_part(&pane.items, sorted, page);
             pane.more = more;
-            pane.items.extend(older);
+            pane.items.extend(next);
             self.activity_sync_rows();
             return;
         }
@@ -442,6 +525,7 @@ impl ArmadaApp {
             self.activity_select(seq, cx);
         }
         let (host, tree) = (self.activity.host.clone(), self.activity.tree_id.clone().unwrap_or_default());
+        let project = self.trees.iter().find(|t| t.tree_id == tree).map_or_else(|| tree.clone(), |t| crate::projects::name(t).to_owned());
         for item in fresh.into_iter().rev() {
             // (Nor what the person is looking at already: the agent asking, selected on the
             // Agent tab; a pin with Agent Pins in front; a decision with the Board.)
@@ -459,7 +543,8 @@ impl ArmadaApp {
                 item_id: item.seq.to_string(),
                 from: item.by.clone().unwrap_or_default(),
                 title: item.line.clone(),
-                body: tree.clone(),
+                body: project.clone(),
+                asks: item.kind == ActivityKind::WantsYou,
             };
             // (A pin's, pressed, shows the pin itself on Agent Pins: Activity in front, it is
             // no news either.)
@@ -471,6 +556,16 @@ impl ArmadaApp {
             self.arrived(arrival, many_new, cx);
         }
         self.activity_sync_rows();
+        // (The list in a sort just chosen: the row it follows shown, where the keyboard is,
+        // or its top.)
+        if let Some(follow) = self.activity.resort.take() {
+            let row = follow.and_then(|seq| self.activity.items.iter().position(|i| i.seq == seq));
+            if let Some(row) = row {
+                let mut state = self.activity.list.state_mut();
+                (state.cursor, state.anchor) = (Some(row), Some(row));
+            }
+            self.activity.list.reveal(cx, row.unwrap_or(0));
+        }
         self.activity_looked(cx);
         self.pins_looked(cx);
     }
@@ -668,9 +763,27 @@ impl ArmadaApp {
         match msg {
             ActivityMsg::Ask => {
                 self.activity.due = false;
-                self.activity_ask(None, cx);
+                self.activity_ask(false, cx);
             }
-            ActivityMsg::Listed(conn, tree, filter, older_than, page) => self.activity_listed(conn, tree, filter, older_than, page, cx),
+            ActivityMsg::Listed(conn, asked, page) => self.activity_listed(conn, asked, page, cx),
+            ActivityMsg::Sorted => {
+                let at = self.activity.list.state().sort;
+                let by = |key: &str| [ActivitySortBy::When, ActivitySortBy::Who, ActivitySortBy::What].into_iter().find(|by| column_of(*by) == key);
+                let sort = at.and_then(|(column, up)| Some(ActivitySort { by: by(self.activity.columns.get(column)?)?, up })).filter(|s| *s != NEWEST);
+                if sort != self.activity.sort {
+                    self.activity.sort = sort;
+                    // (The row the keyboard is on, or the first selected, followed into the
+                    // new order; the list asked for in it, an answer still out in the last
+                    // let go when it comes.)
+                    let state = self.activity.list.state();
+                    let row = state.cursor.filter(|c| state.selected.contains(c)).or_else(|| state.single());
+                    drop(state);
+                    self.activity.resort = Some(row.and_then(|r| self.activity.items.get(r)).map(|i| i.seq));
+                    self.activity.again = self.activity.asking;
+                    self.activity_ask(false, cx);
+                }
+                cx.invalidate();
+            }
             ActivityMsg::Filter(i) => {
                 let filter = Filter::ALL.get(i).copied().unwrap_or_default();
                 if self.activity.filter != filter {
@@ -681,7 +794,7 @@ impl ArmadaApp {
                     self.activity_sync_rows();
                     // (An answer for the last filter, still out, is let go when it comes.)
                     self.activity.again = self.activity.asking;
-                    self.activity_ask(None, cx);
+                    self.activity_ask(false, cx);
                     cx.invalidate();
                 }
             }
@@ -874,7 +987,9 @@ impl ArmadaApp {
         // (Each column with the painter's key for it, kept as it is made: its title is the
         // person's language's, and read back it matched no key but in English, whose rows
         // alone drew their words, who and when; rows-words.)
-        let (new, icon) = (("new", Column::new("", NEW_W)), ("icon", Column::new("", ICON_W)));
+        // (The two narrow ones, a dot and an icon under no title, sort nothing: a title is
+        // pressed to sort by what, who or when.)
+        let (new, icon) = (("new", Column::new("", NEW_W).no_sort()), ("icon", Column::new("", ICON_W).no_sort()));
         let keyed: Vec<(&'static str, Column)> = if table_w >= fixed + 220.0 + who_w + WHEN_W {
             vec![new, icon, ("What", Column::new("What", table_w - fixed - who_w - WHEN_W)), ("Who", Column::new("Who", who_w)), ("When", Column::new("When", WHEN_W).right())]
         } else if table_w >= fixed + 180.0 + WHEN_W {
@@ -883,6 +998,19 @@ impl ArmadaApp {
             vec![new, icon, ("What", Column::new("What", (table_w - fixed).max(120.0)))]
         };
         let (names, cols): (Vec<&'static str>, Vec<Column>) = keyed.into_iter().unzip();
+        // (The list's order shown by its column's arrow, newest first where the person chose
+        // none; none where the host sorts nothing, or the column isn't shown at this width.)
+        let sorts = self.activity_sorts();
+        let shown = sorts.then(|| self.activity.sort.unwrap_or(NEWEST)).and_then(|s| names.iter().position(|n| *n == column_of(s.by)).map(|at| (at, s.up)));
+        if self.activity.columns != names {
+            self.activity.columns = names.clone();
+        }
+        {
+            let mut state = self.activity.list.state_mut();
+            if state.sort != shown {
+                state.sort = shown;
+            }
+        }
         let table = ColumnListView::new(cx, "activity-items", &self.activity.list, cols, rows, move |this: &Self, cell: &mut Cell, g: &mut Painter| {
             let Some(item) = this.activity.items.get(cell.row) else { return };
             let p = theme::palette();
@@ -964,6 +1092,7 @@ impl ArmadaApp {
         // (Not while Remove asks: Return is its question's, Cancel's. With the list's
         // keyboard it opened the row instead, found-3.)
         let table = if self.activity.confirm.is_none() { table.on_open(cx.msg_with(|row: &usize| Msg::Activity(ActivityMsg::Opened(*row)))) } else { table };
+        let table = if sorts { table.on_sort(cx.msg(Msg::Activity(ActivityMsg::Sorted))) } else { table };
 
         let list: Element = if let Some(reading) = self.activity.reading.filter(|_| self.conn.is_some()) {
             let said = olo_kit::tr!("The host reads its history once after an update, to list it here: {}% read.", reading.percent());
@@ -981,8 +1110,7 @@ impl ArmadaApp {
         };
         // (Older ones asked for as the list's end comes into view.)
         if rows > 0 && self.activity.more && !self.activity.asking && self.activity.list.at_end() {
-            let last = self.activity.items.last().map(|i| i.seq);
-            self.activity_ask(last, cx);
+            self.activity_ask(true, cx);
         }
 
         let mut page = div().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(div().flex_1().min_h_0().w_full().child(list));
@@ -1242,30 +1370,46 @@ fn files_alone(files: Vec<Delivery>, filter: Filter) -> ActivityPage {
     ActivityPage { total: items.len() as u32, items, ..ActivityPage::default() }
 }
 
-/// The newest page, `page`, filled from the older pages `ask` gives (`ask(last, n)`: at most
-/// `n` items older than `last`) up to `want` items in all, as a refresh keeps a list
-/// scrolled down as it was. It ends where a page brings nothing older, and asks at most one
-/// page more than `want` takes: a host that gives a few at a time leaves the rest to the
+/// The first page, `page`, filled from the pages after it that `ask` gives (`ask(listed,
+/// n)`: at most `n` items after those listed) up to `want` items in all, as a refresh keeps
+/// a list scrolled down as it was; and on, where `reach` is given, till that item is listed
+/// (the row a sort just chosen follows). It ends where a page brings nothing new, and asks
+/// at most one page more than `want` takes, or than the whole list (what the host reaches)
+/// where it goes on to `reach`: a host that gives a few at a time leaves the rest to the
 /// scroll.
-fn filled<E>(mut page: ActivityPage, want: u32, mut ask: impl FnMut(u64, u32) -> Result<ActivityPage, E>) -> Result<ActivityPage, E> {
-    for _ in 0..=want.div_ceil(ACTIVITY_PAGE_MAX) {
+fn filled<E>(mut page: ActivityPage, want: u32, reach: Option<u64>, sorted: bool, mut ask: impl FnMut(&[ActivityItem], u32) -> Result<ActivityPage, E>) -> Result<ActivityPage, E> {
+    let most = if reach.is_some() { want.max(ACTIVITY_REACH as u32) } else { want };
+    for _ in 0..=most.div_ceil(ACTIVITY_PAGE_MAX) {
         let had = page.items.len() as u32;
-        let Some(last) = page.items.last().map(|i| i.seq).filter(|_| page.more && had < want) else { break };
-        let (older, more) = older_part(last, ask(last, (want - had).min(ACTIVITY_PAGE_MAX))?);
+        let reaching = reach.is_some_and(|seq| !page.items.iter().any(|i| i.seq == seq));
+        if !page.more || (had >= want && !reaching) {
+            break;
+        }
+        let n = if had < want { (want - had).min(ACTIVITY_PAGE_MAX) } else { ACTIVITY_PAGE_MAX };
+        let (next, more) = next_part(&page.items, sorted, ask(&page.items, n)?);
         page.more = more;
-        page.items.extend(older);
+        page.items.extend(next);
     }
     Ok(page)
 }
 
-/// What a page asked for what is older than `last` adds: its items older than `last`, and
-/// whether there is more to ask for. One that brings none says there is no more, whatever
-/// the host said (where it said more and gave nothing: its rows' events removed between its
-/// two reads): asked again by itself, it would be the same page.
-fn older_part(last: u64, page: ActivityPage) -> (Vec<ActivityItem>, bool) {
-    let older: Vec<ActivityItem> = page.items.into_iter().filter(|i| i.seq < last).collect();
-    let more = page.more && !older.is_empty();
-    (older, more)
+/// Where the page after `listed` begins: newest first, older than its last item's event;
+/// sorted, past as many items as it lists.
+fn page_after(listed: &[ActivityItem], sorted: bool) -> (Option<u64>, u32) {
+    if sorted { (None, listed.len() as u32) } else { (listed.last().map(|i| i.seq), 0) }
+}
+
+/// What the page after `listed` adds: newest first, its items older than the last listed;
+/// sorted, those not listed yet (an item that came in at the top since moves the rest one
+/// on); and whether there is more to ask for. One that brings none says there is no more,
+/// whatever the host said (where it said more and gave nothing: its rows' events removed
+/// between its two reads): asked again by itself, it would be the same page.
+fn next_part(listed: &[ActivityItem], sorted: bool, page: ActivityPage) -> (Vec<ActivityItem>, bool) {
+    let last = listed.last().map_or(u64::MAX, |i| i.seq);
+    let had: std::collections::HashSet<u64> = if sorted { listed.iter().map(|i| i.seq).collect() } else { Default::default() };
+    let next: Vec<ActivityItem> = page.items.into_iter().filter(|i| if sorted { !had.contains(&i.seq) } else { i.seq < last }).collect();
+    let more = page.more && !next.is_empty();
+    (next, more)
 }
 
 /// What a note of several new items says.
@@ -1336,20 +1480,138 @@ mod tests {
         let first = ActivityPage { items: vec![item(1000), item(999)], more: true, ..ActivityPage::default() };
         for answer in [vec![], vec![item(1000), item(999)]] {
             let mut asked = Vec::new();
-            let page = filled(first.clone(), 600, |last, n| {
-                asked.push((last, n));
+            let page = filled(first.clone(), 600, None, false, |listed, n| {
+                asked.push((page_after(listed, false).0.unwrap_or_default(), n));
                 Ok::<_, ()>(ActivityPage { items: answer.clone(), more: true, ..ActivityPage::default() })
             })
             .unwrap();
             assert_eq!((asked, page.items.len(), page.more), (vec![(999, 500)], 2, false));
         }
         let mut asked = 0;
-        let page = filled(first, 600, |last, _| {
+        let page = filled(first, 600, None, false, |listed, _| {
             asked += 1;
-            Ok::<_, ()>(ActivityPage { items: vec![item(last - 1)], more: true, ..ActivityPage::default() })
+            Ok::<_, ()>(ActivityPage { items: vec![item(listed.last().unwrap().seq - 1)], more: true, ..ActivityPage::default() })
         })
         .unwrap();
         assert_eq!((asked, page.items.len(), page.more), (3, 5, true));
+    }
+
+    /// A title of Activity's list clicked sorts it on the host, as the person chose: Who,
+    /// up, is asked of the host and shown so, the arrow on Who; the row selected (the
+    /// keyboard on it) is still selected in the new order, on its new row; the order is
+    /// kept with the window and asked in again when it opens. The two narrow columns of
+    /// marks take no press; and none does on a host that sorts nothing, which is asked for
+    /// the list as it comes. (Fault: the titles took a click, drew their arrow and sorted
+    /// nothing, activity-sort.)
+    #[test]
+    fn a_title_clicked_sorts_the_list_on_the_host_and_the_order_is_kept() {
+        use crate::projects::test_host::{WAIT, ask, serve};
+        use olo_kit::{MouseButton, point, px};
+        let _lint = olo_kit::lint::Lint::new();
+        let said = [
+            (6, ActivityKind::Job, Some("c-1"), "job build-j-2 failed"),
+            (5, ActivityKind::File, Some("b-1"), "b-1 sent notes.txt"),
+            (4, ActivityKind::Job, None, "job build-j-1 failed"),
+            (3, ActivityKind::Agent, Some("c-1"), "c-1 stopped"),
+            (2, ActivityKind::File, Some("b-1"), "b-1 sent report.pdf"),
+            (1, ActivityKind::Agent, Some("b-2"), "b-2 stopped"),
+        ];
+        let items: Vec<ActivityItem> = said.iter().map(|&(seq, kind, by, line)| ActivityItem { kind, by: by.map(Into::into), line: line.into(), seen: true, ..item(seq) }).collect();
+        let dir = crate::test_dir::TestDir::new("activity-sort");
+        let sock = dir.join("d.sock");
+        // (The host: its list in the order asked, by the order's own rule, a page past `skip`.)
+        let asked = serve(&sock, move |request| {
+            Ok(match request {
+                Request::ActivityList { sort, skip, .. } => {
+                    let mut listed = items.clone();
+                    if let Some(sort) = sort {
+                        listed.sort_by(|a, b| sort.cmp(a, b));
+                    }
+                    ResponseData::Activity(ActivityPage { total: 6, items: listed.into_iter().skip(*skip as usize).collect(), marked: true, ..ActivityPage::default() })
+                }
+                _ => ResponseData::Ok,
+            })
+        });
+        let orders = || asked.try_iter().filter_map(|r| if let Request::ActivityList { sort, .. } = r { Some(sort) } else { None }).collect::<Vec<_>>();
+        let open = |saved: Option<crate::SavedWindowState>, sorts: bool| {
+            let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+            let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: String::new(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+            let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock.clone(), user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+            let status: olo_armada_proto::DaemonStatus = serde_json::from_value(serde_json::json!({
+                "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "dana", "home": "/home/dana",
+                "uptime_secs": 1, "trees": 1, "live_agents": 0, "connected_users": 1, "activity": true, "activity_sort": sorts
+            }))
+            .unwrap();
+            let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 900.0, 680.0), move |cx| ArmadaApp::with_config(saved, config, cx));
+            ask(&window, move |app, cx| {
+                (app.connecting, app.conn, app.status) = (false, Some(conn), Some(status));
+                (app.active_tree, app.activity.tree_id, app.tab) = (Some("t".into()), Some("t".into()), MainTab::Activity);
+                app.activity_ask(false, cx);
+            });
+            window
+        };
+        // (The list as it shows, by its items, once it has come: in `order`.)
+        let comes = |window: &olo_kit::WindowHandle<ArmadaApp>, order: [u64; 6]| {
+            let until = std::time::Instant::now() + WAIT;
+            while ask(window, |app, _| app.activity.items.iter().map(|i| i.seq).collect::<Vec<u64>>()) != order {
+                assert!(std::time::Instant::now() < until, "the list never came in the order {order:?}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // (Each title: its name, whether it takes a click, the way it sorts where it does,
+        // and its middle.)
+        let titles = |window: &olo_kit::WindowHandle<ArmadaApp>| {
+            ask(window, |_, _| ());
+            olo_kit::lint::nodes(window)
+                .into_iter()
+                .filter(|n| n.role == "ColumnHeader")
+                .map(|n| (n.name.unwrap_or_default(), n.clickable, n.value.filter(|_| n.selected == Some(true)), point(px(n.x + n.width / 2.0), px(n.y + n.height / 2.0))))
+                .collect::<Vec<_>>()
+        };
+        let way = |titles: &[(String, bool, Option<String>, olo_kit::Point<olo_kit::Pixels>)]| titles.iter().map(|t| (t.0.clone(), t.1, t.2.clone())).collect::<Vec<_>>();
+        let arrow = |on: &str, which: &str| ["", "", "What", "Who", "When"].map(|t| (t.to_owned(), !t.is_empty(), (t == on).then(|| which.to_owned()))).to_vec();
+        let click = |window: &olo_kit::WindowHandle<ArmadaApp>, at| {
+            let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(WAIT).expect("the display thread takes it");
+            queued(ask(window, move |_, cx| cx.headless_move(at, None, Default::default())));
+            queued(ask(window, move |_, cx| cx.headless_button(at, MouseButton::Left, true)));
+            queued(ask(window, move |_, cx| cx.headless_button(at, MouseButton::Left, false)));
+        };
+
+        let window = open(None, true);
+        comes(&window, [6, 5, 4, 3, 2, 1]);
+        let first = titles(&window);
+        assert_eq!(way(&first), arrow("When", "descending"), "newest first, as it comes");
+        // (b-2's, the last row, selected and the keyboard on it.)
+        ask(&window, |app, cx| {
+            app.activity.list.state_mut().select(5);
+            app.message(Msg::Activity(ActivityMsg::Picked), cx);
+        });
+        click(&window, first.iter().find(|t| t.0.is_empty()).unwrap().3);
+        assert_eq!(way(&titles(&window)), arrow("When", "descending"), "a column of marks sorted the list");
+        click(&window, first.iter().find(|t| t.0 == "Who").unwrap().3);
+        let who = ActivitySort { by: ActivitySortBy::Who, up: true };
+        comes(&window, [5, 2, 1, 6, 3, 4]);
+        assert_eq!(way(&titles(&window)), arrow("Who", "ascending"));
+        assert_eq!(orders(), [None, Some(who)], "the host isn't asked for the list by Who");
+        let (rows, chosen) = ask(&window, |app, _| (app.activity.list.state().clone(), app.activity.selected.clone()));
+        assert_eq!((rows.selected.into_iter().collect::<Vec<_>>(), rows.cursor, chosen.into_iter().collect::<Vec<_>>()), (vec![2], Some(2), vec![1]), "b-2's isn't selected on its new row");
+        let saved: crate::SavedWindowState = serde_json::from_str(&ask(&window, |app, cx| app.save_state(cx)).unwrap()).unwrap();
+        window.close();
+
+        // (Opened again, as after a restart: by Who still.)
+        let window = open(Some(saved), true);
+        comes(&window, [5, 2, 1, 6, 3, 4]);
+        assert_eq!((orders(), way(&titles(&window))), (vec![Some(who)], arrow("Who", "ascending")));
+        window.close();
+
+        // (On a host that sorts nothing: as it comes, and no title to press.)
+        let window = open(None, false);
+        comes(&window, [6, 5, 4, 3, 2, 1]);
+        let titles = titles(&window);
+        assert_eq!(way(&titles), ["", "", "What", "Who", "When"].map(|t| (t.to_owned(), false, None)).to_vec());
+        click(&window, titles.iter().find(|t| t.0 == "Who").unwrap().3);
+        assert_eq!((ask(&window, |app, _| (app.activity.sort, app.activity.list.state().sort)), orders()), ((None, None), vec![None]));
+        window.close();
     }
 
     /// The list's columns are laid out for the page's own width, its tabs folded into their

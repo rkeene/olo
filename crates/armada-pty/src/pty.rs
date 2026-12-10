@@ -200,8 +200,9 @@ pub fn set_cloexec(fd: RawFd, on: bool) {
     }
 }
 
-/// Token Pool & proxy env vars stripped automatically whenever `allow_token_pool == false`.
-const TOKEN_POOL_ENV_VARS: &[&str] = &[
+/// Token Pool & proxy env vars stripped automatically whenever `allow_token_pool == false`;
+/// an entry can't set one (`olo_armada_core::harness::env_name_refused`).
+pub const TOKEN_POOL_ENV_VARS: &[&str] = &[
     "OLO_POOL_URL",
     "OLO_POOL_HOST",
     "OLO_POOL_PORT",

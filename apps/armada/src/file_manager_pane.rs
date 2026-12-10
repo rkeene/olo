@@ -5,12 +5,42 @@
 //! (`file_manager`) is opened by the first one's first ask and let go [`FILES_LINGER`]
 //! after the last one closes; on a connection made, each lists again and what it shows is
 //! followed again.
+//!
+//! A path an agent's, a person's or a job's terminal names is asked of the host on the
+//! same stream (`file_manager::look`, request 89), read against that terminal's folder,
+//! and a click on one the host has shows it here ([`ArmadaApp::show_path`]).
 
 use super::*;
 use std::path::PathBuf;
 
-use crate::file_manager::FileManager;
+use crate::{
+    file_manager::FileManager,
+    terminal_view::{FoundPath, PathAsk, PathLook},
+};
 use olo_folder_view::{FolderAsk, SavedFolder, ViewMode, folder::FolderMsg};
+
+/// Whose terminal asked of a path: the agent's (a person's terminal too), or the Jobs
+/// view's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathsOf {
+    Agent,
+    Job,
+}
+
+/// `path`, as a terminal's text names it, as the host's file managers ask it: a full path
+/// or one from home as it is, any other read against `folder` (the terminal's: none where
+/// it has none, and the path can't be read).
+fn path_from(path: &str, folder: Option<&str>) -> Option<String> {
+    if path.starts_with('/') || path == "~" || path.starts_with("~/") {
+        return Some(path.to_owned());
+    }
+    let folder = folder.filter(|f| !f.is_empty())?.trim_end_matches('/');
+    let mut rest = path;
+    while let Some(after) = rest.strip_prefix("./") {
+        rest = after;
+    }
+    Some(format!("{folder}/{rest}"))
+}
 
 impl ArmadaApp {
     /// The file manager shown, if one is.
@@ -31,6 +61,61 @@ impl ArmadaApp {
         let id = fm.id;
         self.file_managers.push(fm);
         id
+    }
+
+    /// A path terminal `of`'s text names (`ask`), read against its folder (`folder`: its
+    /// agent's or job's), asked of the host connected to on a worker: the answer to the
+    /// terminal ([`Msg::PathLooked`]).
+    pub(crate) fn look_path(&mut self, of: PathsOf, ask: PathAsk, folder: Option<String>, cx: &mut Cx<Self>) {
+        let PathAsk { written, path, host: on } = ask;
+        let Some(host) = self.connected_host_id.clone() else {
+            let look = Err(olo_kit::tr!("This host isn’t connected.").to_owned());
+            return self.path_looked(of, written, look, None, cx);
+        };
+        // (Its daemon older than file managers: asked nothing, and said so where it's clicked.)
+        if !self.status.as_ref().is_some_and(|s| s.home_files) {
+            let look = Err(olo_kit::tr!("This host’s Olo Agent Armada is older: update it to see its files.").to_owned());
+            return self.path_looked(of, written, look, None, cx);
+        }
+        let Some(path) = path_from(&path, folder.as_deref()) else { return self.path_looked(of, written, Ok(None), None, cx) };
+        let asked = host.clone();
+        cx.work(move || crate::file_manager::look(&asked, &path, on.as_deref()), move |look| Msg::PathLooked(of, written, look, Some(host)));
+    }
+
+    /// What the host (`host`: none, none was asked) said of a path terminal `of` asked of,
+    /// written `written`, told to the terminal. The host's stream is let go a while after,
+    /// where no file manager of its holds it.
+    pub(crate) fn path_looked(&mut self, of: PathsOf, written: String, look: PathLook, host: Option<String>, cx: &mut Cx<Self>) {
+        if let Some(host) = host.filter(|h| !self.file_managers.iter().any(|f| f.host == *h)) {
+            cx.after(FILES_LINGER, Msg::FileManagersGone(host));
+        }
+        let term = match of {
+            PathsOf::Agent => &self.terminal,
+            PathsOf::Job => &self.jobs_pane.output,
+        };
+        term.update(cx, move |t, cx| t.path_looked(&written, look, cx));
+    }
+
+    /// A path the host has (`found`), clicked in a terminal, shown in a file manager of
+    /// the host's: a folder opened, a file selected in its folder and scrolled to. One
+    /// already at that folder shows it (the one in front, else the last opened, which is
+    /// the one a person most likely opened for it); else a new one, as New File Manager
+    /// makes it.
+    pub(crate) fn show_path(&mut self, found: FoundPath, cx: &mut Cx<Self>) {
+        let Some(host) = self.connected_host_id.clone() else { return };
+        let folder = match found.folder {
+            true => found.path.clone(),
+            false => found.path.rsplit_once('/').map_or_else(|| "~".to_owned(), |(folder, _)| folder.to_owned()),
+        };
+        let at = |f: &FileManager| f.host == host && f.place == folder;
+        let open = self.shown_file_manager().filter(|f| at(f)).or_else(|| self.file_managers.iter().rev().find(|f| at(f))).map(|f| f.id);
+        let id = open.unwrap_or_else(|| self.add_file_manager(&host, crate::file_manager::view_path(&host, &folder), None, cx));
+        if !found.folder
+            && let Some(fm) = self.file_managers.iter().find(|f| f.id == id)
+        {
+            fm.view.send(cx, FolderMsg::Select(vec![crate::file_manager::view_path(&host, &found.path)]));
+        }
+        self.show_file_manager(id, cx);
     }
 
     /// File manager `id` shown where the agent's terminal is, with the keyboard.

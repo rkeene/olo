@@ -391,6 +391,8 @@ fn session(host: &str) -> Result<Arc<Session>, String> {
 struct Session {
     /// The full path of the host's account's home, as it said.
     home: String,
+    /// The host's own name, as it said (what a `file:` address of its own names).
+    name: String,
     next: AtomicU64,
     shared: Arc<Shared>,
     asks: mpsc::Sender<Ask>,
@@ -427,8 +429,8 @@ impl Session {
         let _ = stream.set_read_timeout(Some(HOST_SILENT));
         let mut from = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
         let older = || olo_kit::tr!("This host’s Olo Agent Armada is older: update it to see its files.").to_owned();
-        let home = match read_said(&mut from) {
-            Ok(Some(Said::Hello { home, .. })) => home,
+        let (home, name) = match read_said(&mut from) {
+            Ok(Some(Said::Hello { home, host })) => (home, host),
             Ok(Some(Said::Refused { words, .. })) => return Err(olo_kit_base::words::of_said(&words)),
             _ => return Err(older()),
         };
@@ -463,7 +465,7 @@ impl Session {
                 read_shared.end();
             })
             .map_err(|e| e.to_string())?;
-        Ok(Session { home, next: AtomicU64::new(1), shared, asks, stream })
+        Ok(Session { home, name, next: AtomicU64::new(1), shared, asks, stream })
     }
 
     /// An ask sent, its answers to come to the waiter given.
@@ -679,6 +681,26 @@ fn info(session: &Session, path: String, cancel: Option<&AtomicBool>, wake: Opti
             _ => {}
         }
     }
+}
+
+/// What `host` has at `path` (full, or from home: `~/…`), as its file managers ask it, on
+/// a worker (request 89: a path a terminal's text names, under a person's click): where it
+/// is as they name it (`~/…`) and whether it is a folder; none where nothing is, or where
+/// `on` (the host a `file:` address names: `""` or `localhost` for its own) is another.
+/// Why it couldn't be asked, in words: the host not connected, its daemon older than file
+/// managers, a path out of its home.
+pub fn look(host: &str, path: &str, on: Option<&str>) -> Result<Option<crate::terminal_view::FoundPath>, String> {
+    let session = session(host)?;
+    if on.is_some_and(|on| !olo_rex_term::links::authority_matches_host(on, &[&session.name])) {
+        return Ok(None);
+    }
+    let (found, item) = info(&session, session.relative(path)?, None, None)?;
+    Ok(item.map(|item| crate::terminal_view::FoundPath { path: from_home(&found), folder: item.kind == ItemKind::Folder }))
+}
+
+/// `path` (`~/…`) on `host`, as a file manager's view names it (`armada://HOST/~/…`).
+pub fn view_path(host: &str, path: &str) -> PathBuf {
+    at(host, path).to_path_buf()
 }
 
 /// The folder views' way to a host's home (`armada://HOST/~/…`).

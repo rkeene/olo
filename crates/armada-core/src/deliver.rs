@@ -201,6 +201,17 @@ pub const PERSON_TYPING: Duration = Duration::from_secs(2);
 /// How long messages are kept behind a person's draft before that is said, once a run.
 pub const DRAFT_NOTICE_AFTER: Duration = Duration::from_secs(60);
 
+/// How many consecutive watch-loop delivery tries kept messages wait on an unrecognized
+/// screen (no prompt, not working, no known box or dialog) before the daemon raises one
+/// stall event and tells the agent's lead. Counted by tries, never by clock.
+pub(super) const UNKNOWN_SCREEN_TRIES: u32 = 100;
+
+/// Most non-empty trailing screen lines included in a stall event and lead message.
+const STALL_TAIL_LINES: usize = 8;
+
+/// Character cap for the redacted trailing screen snippet in a stall event and lead message.
+const STALL_TAIL_CHARS: usize = 600;
+
 /// How long a Claude Code with hooks stands idle at its prompt, neither its turn going on
 /// nor a waiting hook of its there, before the typed road types for it.
 pub(super) const TYPED_AFTER_IDLE: Duration = Duration::from_secs(2);
@@ -301,6 +312,8 @@ pub fn sender_line(item: &InboxItem) -> String {
             format!("{}: {taken}, not by you; id {id}]", olo_armada_proto::OPENS_ARMADA)
         }
         InboxKind::JobAsking => format!("{}: a job you asked for may be waiting for an answer; id {id}]", olo_armada_proto::OPENS_ARMADA),
+        InboxKind::PressUnanswered => format!("{}: a person's press on your pin waits for your answer; id {id}]", olo_armada_proto::OPENS_ARMADA),
+        InboxKind::AgentScreenStalled => format!("{}: an agent of yours holds messages on a screen it can't read; id {id}]", olo_armada_proto::OPENS_ARMADA),
         InboxKind::Message | InboxKind::Unknown => format!("{OPENS_PERSON}{from}{place}, through Olo Agent Armada; id {id}]"),
     }
 }
@@ -1013,9 +1026,12 @@ impl ArmadaEngine {
     pub(super) fn given(&self, tree: &str, handle: &str, road: DeliveryRoad, items: &[InboxItem]) {
         let Some(first) = items.first() else { return };
         let _ = self.db.confirm_given(&items.iter().map(|i| i.id.clone()).collect::<Vec<_>>());
+        // (A person's press on its pin, given: taken, on the press, for every app to show.)
+        self.presses_taken(tree, handle, items);
         // (Keep It Going: a message, anyone's, is news, and its count begins again; its own
         // nudge given is said now, by whichever road. A reminder is the daemon's own words.)
         let key = (tree.to_owned(), handle.to_owned());
+        self.unknown_screen_moved(&key);
         if items.iter().any(|i| matches!(i.kind, InboxKind::Message | InboxKind::Unknown)) {
             self.keep_going_heard(&key);
         } else if items.iter().any(|i| i.kind == InboxKind::KeepGoing) {
@@ -1039,7 +1055,9 @@ impl ArmadaEngine {
         let agent_id = stored.map(|a| a.agent_id);
         let from = match first.kind {
             InboxKind::KeepGoing => "Keep It Going".to_owned(),
-            InboxKind::JobEnded | InboxKind::PinSourceFailed | InboxKind::BoardDismissed | InboxKind::JobAsking => "Olo Agent Armada".to_owned(),
+            InboxKind::JobEnded | InboxKind::PinSourceFailed | InboxKind::BoardDismissed | InboxKind::JobAsking | InboxKind::PressUnanswered | InboxKind::AgentScreenStalled => {
+                "Olo Agent Armada".to_owned()
+            }
             _ => sender_words(&first.envelope),
         };
         let what = match first.kind {
@@ -1051,6 +1069,8 @@ impl ArmadaEngine {
             InboxKind::PinSourceFailed => "a pin's source failing",
             InboxKind::BoardDismissed => "word of board items taken off",
             InboxKind::JobAsking => "a job asking",
+            InboxKind::PressUnanswered => "a reminder of presses unanswered",
+            InboxKind::AgentScreenStalled => "word of an agent holding messages on an unknown screen",
             InboxKind::Message | InboxKind::Unknown => "a message",
         };
         let more = if items.len() > 1 { format!(" (and {} more)", items.len() - 1) } else { String::new() };
@@ -1312,6 +1332,112 @@ impl ArmadaEngine {
             json!({ "kept_because": olo_armada_proto::KeptBecause::PersonsDraft, "messages_kept": kept }),
             None,
         );
+    }
+
+    /// Resets the consecutive unknown-screen delivery-try count for `key` while keeping any
+    /// already-raised stall latched until the agent actually moves ([`Self::unknown_screen_moved`]).
+    pub(super) fn reset_unknown_screen_tries(&self, key: &(String, String)) {
+        self.with_run(key, |m| m.unknown_screen_tries = 0);
+    }
+
+    /// The agent moved (prompt seen, working, or a message delivered): clears both the
+    /// consecutive try count and the per-stall latch so a later stall can report again, and
+    /// records the cleared stall's sequence number so an unled Activity item flips to
+    /// `AsItStood` immediately even before a new DB event is written (e.g. prompt back with a
+    /// person's draft).
+    pub(super) fn unknown_screen_moved(&self, key: &(String, String)) {
+        self.with_run(key, |m| {
+            m.unknown_screen_tries = 0;
+            if let Some(seq) = m.unknown_screen_seq.take() {
+                m.unknown_screen_cleared_seq = m.unknown_screen_cleared_seq.max(seq);
+            }
+            m.unknown_screen_told = false;
+        });
+    }
+
+    /// Counts watch-loop delivery tries where `stored` holds kept messages on a screen the
+    /// shared reader does not recognize (not at its prompt, not working, no known box or
+    /// person dialog). Once [`UNKNOWN_SCREEN_TRIES`] is reached, raises one `daemon_notice`
+    /// (`unknown_screen_hold: true`, waking `oa wait` as `asking`) and, when the agent has a
+    /// lead, puts one daemon message in that lead's conversation (skipped if the lead is a
+    /// plain command or person's terminal). When the agent has no lead, marks `no_lead: true`
+    /// so it surfaces in the person's Activity and notifies connected people.
+    pub(super) fn kept_on_unknown_screen(
+        &self,
+        stored: &StoredAgent,
+        now: &olo_armada_proto::AgentState,
+        why: Option<olo_armada_proto::KeptBecause>,
+        screen: &str,
+        kept: &[InboxItem],
+    ) {
+        let key = (stored.manifest.tree_id.clone(), stored.manifest.handle.clone());
+        let unknown_screen = !kept.is_empty()
+            && why == Some(olo_armada_proto::KeptBecause::NoPrompt)
+            && !matches!(now, olo_armada_proto::AgentState::Working)
+            && !now.on_box()
+            && !stored.state.on_box()
+            && super::PersonsDialog::on_screen(stored.manifest.cli, screen).is_none()
+            && super::PersonsDialog::in_record(&stored.state).is_none()
+            && crate::harness::screen_agent(stored.manifest.cli).is_some_and(|agent| !olo_agent_screen::at_prompt(agent, screen));
+        let due = self.with_run(&key, |m| {
+            if !unknown_screen {
+                m.unknown_screen_tries = 0;
+                return None;
+            }
+            m.unknown_screen_tries = m.unknown_screen_tries.saturating_add(1);
+            if !m.unknown_screen_told && m.unknown_screen_tries >= UNKNOWN_SCREEN_TRIES {
+                m.unknown_screen_told = true;
+                Some(m.unknown_screen_tries)
+            } else {
+                None
+            }
+        });
+        let Some(tries) = due else { return };
+        let (tree, handle) = (&key.0, &key.1);
+        let screen_tail = bounded_screen_tail(screen);
+        let lead = stored.manifest.parent_handle.as_deref().map(str::trim).filter(|p| !p.is_empty());
+        let no_lead = lead.is_none();
+        let oldest = &kept[0];
+        let first_line = first_words(oldest);
+        let from = sender_words(&oldest.envelope);
+        let kept_said = if kept.len() == 1 { "1 message".to_owned() } else { format!("{} messages", kept.len()) };
+        let summary = format!("{handle}: {kept_said} kept behind an unknown screen after {tries} delivery tries (oldest from {from}: {first_line}). Inspect with `oa read {tree} {handle}`");
+        if let Ok(ev) = self.emit(
+            tree,
+            Some(&stored.agent_id),
+            Some(handle),
+            EventKind::DaemonNotice,
+            summary.clone(),
+            json!({
+                "unknown_screen_hold": true,
+                "no_lead": no_lead,
+                "kept_because": olo_armada_proto::KeptBecause::NoPrompt,
+                "tries": tries,
+                "messages_kept": kept.len(),
+                "msg_ids": kept.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
+                "first_words": first_line,
+                "screen_tail": screen_tail,
+            }),
+            None,
+        ) {
+            self.with_run(&key, |m| {
+                if m.unknown_screen_told {
+                    m.unknown_screen_seq = Some(ev.seq);
+                } else {
+                    m.unknown_screen_cleared_seq = m.unknown_screen_cleared_seq.max(ev.seq);
+                }
+            });
+        }
+        if let Some(lead_handle) = lead {
+            let words = stalled_screen_words(tree, handle, kept, &screen_tail);
+            if self.keep_own_words(tree, lead_handle, &words, InboxKind::AgentScreenStalled).is_some()
+                && self.with_run(&(tree.clone(), lead_handle.to_owned()), |m| m.hooked)
+            {
+                let _ = self.offer_waiter_then(tree, lead_handle, false);
+            }
+        } else {
+            self.notify_users(tree, Some(handle), &format!("{handle}: messages kept behind an unknown screen"), &summary, false);
+        }
     }
 
     /// The typed road, for `stored` on `sess`, whose screen was just read (`screen`, and
@@ -1604,4 +1730,66 @@ impl ArmadaEngine {
 /// `text`'s words, single-spaced.
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Bounded, redacted trailing non-empty lines of a stalled agent's screen: at most
+/// [`STALL_TAIL_LINES`] lines and [`STALL_TAIL_CHARS`] characters, with secrets and emails
+/// redacted ([`crate::redact::redact_text`]).
+fn bounded_screen_tail(screen: &str) -> String {
+    let lines: Vec<String> = screen.lines().map(|l| super::hooks::one_line(l, 160)).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return "(screen is blank)".to_owned();
+    }
+    let slice = &lines[lines.len().saturating_sub(STALL_TAIL_LINES)..];
+    let redacted = crate::redact::redact_text(&slice.join("\n"), true);
+    let chars: Vec<char> = redacted.chars().collect();
+    if chars.len() <= STALL_TAIL_CHARS {
+        redacted
+    } else {
+        let kept: String = chars[chars.len() - STALL_TAIL_CHARS..].iter().collect();
+        match kept.find('\n') {
+            Some(pos) if pos + 1 < kept.len() => kept[pos + 1..].to_owned(),
+            _ => kept,
+        }
+    }
+}
+
+/// Distinct senders across `kept`, in order of first appearance (at most three named).
+fn stalled_senders(kept: &[InboxItem]) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    let mut more = false;
+    for item in kept {
+        let who = sender_words(&item.envelope);
+        if !seen.contains(&who) {
+            if seen.len() < 3 {
+                seen.push(who);
+            } else {
+                more = true;
+            }
+        }
+    }
+    if more {
+        format!("{} and others", seen.join(", "))
+    } else {
+        seen.join(", ")
+    }
+}
+
+/// Daemon message body sent to an agent's lead when kept messages stall behind an unknown
+/// screen: who, count and senders, oldest message's first words, redacted screen tail, and
+/// `oa read` / `oa key ... esc` commands to inspect or clear it.
+fn stalled_screen_words(tree: &str, handle: &str, kept: &[InboxItem], screen_tail: &str) -> String {
+    let n = kept.len();
+    let count_said = if n == 1 { "1 message is".to_owned() } else { format!("{n} messages are") };
+    let senders = stalled_senders(kept);
+    let oldest = &kept[0];
+    let oldest_from = sender_words(&oldest.envelope);
+    let oldest_words = first_words(oldest);
+    format!(
+        "{count_said} kept for `{handle}` (from {senders}) because its screen shows no prompt or known dialog.\n\
+         Oldest kept message (from {oldest_from}): {oldest_words}\n\
+         Last lines of `{handle}`'s screen:\n\
+         {screen_tail}\n\
+         Inspect it with `oa read {tree} {handle}`, or dismiss a stray prompt with `oa key {tree} {handle} esc`."
+    )
 }

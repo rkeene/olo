@@ -289,6 +289,16 @@ Each note: what to do, then why (what happened), then how to apply it.
   read from the tree by title may be of a window that isn't showing:
   one window a test, started fresh, its view set
   (`{"invoke":"view-list"}`) after every start.
+- **A drop from Chrome is tried on an Agent Screen** (2026-12-10):
+  `olo-screen down` on the picture or the selected text, a few
+  `olo-screen move`s to the target, `look` while held, then `up`.
+  Chrome drags a page's picture as `application/octet-stream;name="…"`
+  with its bytes and no `text/uri-list` (`olo_kit::dropped`), so a
+  target that works with Tracker's files can still miss Chrome's; try
+  both. A drag the window refused (text over a target taking files)
+  ends with a leave, not a drop: what was said while it was over the
+  target goes with it. A screen stopped while Chrome ran brings Chrome
+  back with "Restore pages?" over the right of its page.
 - **Terminal is one program per session, a test session too**: a
   second `tsession run NAME olo-terminal` hands its window to the one
   running and exits, so the PID `run` printed is gone and the window is
@@ -723,6 +733,20 @@ Learned making To-Do (2026-11-19 and 20):
   screen's middle: its tab lies on its window's, grey. Opened from the
   menu it is over its window and active. Reviewers flag it each round:
   say so in the brief (it is in docs/TODO.md to root-cause).
+- **An Armada window at a size of your choosing** (2026-12-10): the
+  app opens at the size its main window was left at, kept in
+  `HOME/.local/state/olo/windows/olo.armada.json` (`{"main":[W,H]}`,
+  points). Write that in the session's home before the app first
+  starts (Ben's window, 1408 × 984, on a `3200x2400` session at 2×):
+  a session that has shown the window opens it again at its last
+  frame, whatever the file says. There, size it with app_server's
+  `arrange` (`tsession ipc NAME '{"type":"arrange","windows":[{"id":
+  ID,"x":0,"y":0,"w":0.4,"h":0.105}]}'`, fractions of the tiling
+  area; a short window, 230 points, at 1× on that session). An
+  agent of Olo Agent Armada keeps scratch in `$TMPDIR`, inside the
+  account's home, so a seeded project's folder (an agent's header, its
+  terminal's title) names the account there: crop it out of what goes
+  in the journal.
 
 ### What a window does on the way: pictures mid-move, and the wire
 
@@ -850,6 +874,15 @@ Wayland client (wayland-client 0.31) takes an absolute `WAYLAND_DISPLAY`
 as the socket's path; the app's own socket, `olo-menus-PID.sock`
 (`{"tree":true}`, `{"frames":true}`), is then in DIR, not where
 `tools/dev/cost` looks unless it is given `XDG_RUNTIME_DIR=DIR` too.
+
+On an Agent Screen it is the same: `olo-screen tree`, `click --name` and
+`wait --text` read an app through that socket in the screen's runtime
+folder, so an app started with a runtime folder of its own shows its
+window (`windows`, `look`) and an empty tree. Give the app the screen's
+(`olo-screen env NAME`) and the scratch daemon its own: Armada's app
+finds its daemon by `OLO_ARMADA_SOCK` (else `~/.local/state/olo-armada`)
+and reads `XDG_RUNTIME_DIR` only in a remote host's setup scripts
+(2026-12-10, jobs-view).
 
 ### A session's name used before brings back its apps' settings (2026-12-09)
 
@@ -1158,6 +1191,69 @@ longer needed?"):
   left a scratch daemon running an hour and a half, its folder removed
   under it (that day; `timeout` around the script ends only the
   script).
+- The release's machine keeps a build cache on purpose (2026-12-09,
+  release-fast): `armada-vm`'s `kept/release.img` under its root (the
+  lead's `OLO_ARMADA_VM_ROOT`, else `/var/tmp/olo-armada-vm[-ACCOUNT]`),
+  sparse, bounded by its two Jato caches' budgets, its size said on the
+  release log's "kept cache:" line, and its prepared images beside the
+  base ones (`armada-vm images`). `tools/dev/armada-vm drop-kept
+  release`, run with no release running, empties it. Reflinks
+  between its subvolumes, each mounted at a path of its own, are one
+  file system's (Linux allows a clone across mounts of one btrfs since
+  5.18), so a cache and a target there share their blocks.
+
+### Jato's record of a build doesn't hold after a build script's nested Cargo (2026-12-10, release-fast)
+
+A build script that runs Cargo itself (`crates/armadad-carried`,
+`crates/rex-link-carried`: the daemons carried for hosts, built into
+`target/armadad/TRIPLE`) makes files under the target folder that Jato's
+record of the whole build takes for absent inputs: the nested Cargo
+looked for them before it made them. The next command finds them there
+and misses the record (`[cargo] miss:
+…/target/armadad/aarch64-unknown-linux-musl/.rustc_info.json now exists
+(of 1 recorded)`), then checks again what it had restored and
+compiles. Only the top-level `target/.rustc_info.json` is excepted
+(`~/src/jato/src/command.rs`). It shows where the target folder starts
+empty, as a release machine's does each time: `test-budget --run-only`
+after `--build-only` refused dry run 2. Two crates show it, one whose
+build script runs `cargo build --target-dir TARGET/nested` of the other:
+`test-budget --repo . --build-only`, then `--run-only`. Until Jato
+counts the nested Cargo's files as the build's own, a release runs both
+of test-budget's halves at 2b, the build first.
+
+### `jato test` says Cargo's "Compiling" when it can: at once, or only at the end (2026-12-09, release-fast)
+
+A program that reads `jato test`'s output to stop a build at its first
+"Compiling" line (`tools/dev/test-budget --run-only`) can't count on the
+line coming as Cargo says it. Where Cargo builds alone, Jato passes its
+lines on as they come (0.8 s into a build that had 2 s to go). Where
+Jato builds ahead of Cargo (its record of the build found missing,
+then its own build before Cargo's test run), Cargo's lines come only at
+the end, with the tests' output: by then the tests have run. So a
+refusal on the line holds whenever the line comes (the run is refused,
+its results not taken), and what can be checked before (the tree's
+files, the programs built) is checked before anything runs. Cargo is in
+`jato test`'s process group (Jato gives it a terminal only when its own
+stderr is one, and no session of its own), so a signal to the group
+reaches it; Jato also passes a SIGTERM on to Cargo and waits for it.
+
+### Two Cargo homes on one registry: one fails to unpack (2026-12-10, release-fast)
+
+Cargo's lock over unpacking a crate into `registry/src` is
+`$CARGO_HOME/.package-cache` (and `.package-cache-mutate`), at the top
+of its home, not in `registry/`. Two Cargos with two homes whose
+`registry` is one folder (a symlink, or a container given only
+`registry/` of another home, as the release's was) take two locks, and
+when both unpack one crate at once one fails: "failed to unpack package
+`defmt-macros v1.2.0` … failed to open `…/.cargo-ok` … File exists (os
+error 17)", the suite's build in dry run 1 of release-fast, beside the
+release's. Seen again here at once with two `cargo fetch --offline` of
+olo over one registry with two homes (`zvariant 5.15.1`). Builds that
+run at the same time get a registry each (copies of `index` and `cache`
+cost nothing on btrfs with `--reflink`), or one home whole. Cargo also
+says "failed to download" here; of a crate that isn't there it says
+"attempting to make an HTTP request, but --offline was specified" or
+"no matching package named".
 
 ### `jato diag` can answer for the file as it was (2026-12-01)
 
@@ -1310,6 +1406,25 @@ lead's full runs and 0 of 5 of an entry alone. To see such a race, delay the sid
 the seed (a `sleep` at the top of b-api's script) until it lands where it hurts, and log both
 ends with the wall clock; a finding seen only under load is a race until shown otherwise.
 
+### Acting as a scratch daemon's agent, and its desktop notes, by hand (2026-12-10, pin-badges)
+
+An agent's own socket answers only that agent's processes: `oa` run from your shell with the
+agent's `OLO_ARMADA_SOCK` is refused `not_yours`, and `oa pin set … --kind` then says "olo-armadad
+here is older than kinds of pin" (it reads any refusal of `DaemonStatus` as an older daemon).
+To set pins as an agent of an `armada-lint seed` daemon, add a command agent that runs what you
+hand it, so its `oa` is its own child: `oa agent add TREE NAME --cli command --cwd DIR --start --
+/bin/sh runner.sh NAME`, where the runner makes a pipe and loops `sh NAME.in >> NAME.out 2>&1;
+echo "exit $?" >> NAME.out` (append: a `>` would empty the file as the next turn opens it);
+write a script into the pipe with `printf '%s\n' "…" > NAME.in` and wait for its `exit` line.
+An agent tells or asks 3 times in 10 minutes, so a run that needs more asks adds another agent.
+A headless session shows the app's desktop notes once its own notification centre runs:
+`tsession run NAME olo-notifications --bus ADDRESS` (`tsession env NAME` gives
+`DBUS_SESSION_BUS_ADDRESS`); `olo-notifications --bus ADDRESS --list` lists those still open
+and `--invoke ID` presses one's Show. Armada holds a note while its tab of its project is in
+front in the active window, so a run that wants one puts another tab in front, another window
+over it, or another project in the picker, whose menu opens with the chosen project under the
+pointer.
+
 ### Armada's widths in a test: a folded page, the agents' list, a language's fold (2026-12-09, found-6)
 
 A folded page is told the window's width less 24 points (the tab view's width, the window's
@@ -1346,6 +1461,19 @@ sockets at `/nonexistent/…`, in six tests and a helper, and two tests' folders
 two more in Armada's German test went there with them).
 Still run builds and tests from a script that unsets `OLO_ARMADA_SOCK`, `OLO_ARMADA_AGENT`,
 `OLO_ARMADA_TREE` and `OLO_ARMADA_SESSION`: the release build has no guard.
+`oa slot exec build -- CMD` is itself a client of the host's daemon, found by
+`OLO_ARMADA_SOCK`: a scratch daemon's `OLO_ARMADA_STATE_DIR` and `OLO_ARMADA_SOCK` (and the
+`env -u …` above) go after the `--` (`oa slot exec build -- env -u OLO_ARMADA_AGENT …
+OLO_ARMADA_SOCK=… jato test …`). Put before it, the slot is asked of the scratch socket, where
+nothing listens: "cannot connect to `olo-armadad` at …", and nothing runs (activity-sort,
+2026-12-10).
+
+### A Claude Code lead in auto mode writes to another project only at the keyboard (2026-12-10, leads-talk)
+
+Asked by a message through Armada to `oa tell` another project's lead, a Claude Code lead in
+auto mode was refused by its classifier ("[Unsanctioned Communication]"), both leads of a live
+run alike; typed as `! oa tell …` in its own terminal, which the app's refusal panel asks for,
+it went. With Full Permissions there is no classifier.
 
 ### An Armada test window ran the Token Pool's probe as the account (2026-12-10, heard-left-test)
 
@@ -4881,6 +5009,16 @@ Learned on the second pass (2026-11-20):
   computer to list devices (thirteen libraries here, NVIDIA's waking
   its card each time). A crash "at exit" in a test with all tests
   passed: `coredumpctl info PID` and look at every thread.
+- **What std's backtrace reads to name a frame** (the crash report's,
+  `Backtrace::force_capture`; tried 2026-12-10 with a probe and a
+  release olo-armada made to panic, `OLO_CRASH_CHECK=panic`): the
+  symbol table alone names every function (`strip --strip-debug`);
+  plain `strip` leaves the frames `<unknown>`. File and line come from
+  line tables in the program, zlib-compressed ones too
+  (`objcopy --compress-debug-sections=zlib`) but not zstd-compressed
+  ones, or from a `.gnu_debuglink` file beside the program or in a
+  `.debug/` folder beside it. Reading olo-armada's line tables took the
+  panic hook 0.38 s and about 200 MB; its symbols 0.01 s.
 - **Writing "on" to a device's `power/control` wakes it.** It is the
   kernel's `pm_runtime_forbid`: it resumes the device then and there
   (a sleeping one is woken, one in the middle of suspending is waited
@@ -5010,6 +5148,41 @@ tests). `cargo test -p CRATE` with no filter before committing to it.
 And a lint that asks the computer something (whether the session is
 divided) comes out differently the day the computer changes: what a
 test's windows show mustn't depend on where it runs.
+
+### A test that waits for a program it started, and runs beside a build
+
+A test that waits for what a program it started writes waits for that
+program, never a count of tries (2026-12-10: a file read 100 times 20
+ms apart failed `launches_find_our_programs_first` at load 120). Hand
+the program the writing end of a pipe (`pipe2(O_CLOEXEC)`, then
+`fcntl(F_SETFD, 0)` on that end; the shell writes to `/dev/fd/N`, as
+POSIX promises `>&N` only for 0 to 9) and read to its end: the end
+comes when the program ends, written or not, killed too. A named pipe
+waits for ever if its writer dies before opening it. To see a test
+pass beside a build, run it from a second worktree (`git worktree add
+$TMPDIR/…`): in one tree each `jato test` waited for a `jato build`
+beside it to end (Cargo's lock on the target folder), and 20 runs were
+never beside it.
+
+A test that feeds input to a program that may end without reading it
+(a refusal, an older program) takes a broken pipe on that write as the
+program's choice and judges what it read by its output and exit; any
+other error still fails (2026-12-10:
+`a_line_carried_to_a_host_is_the_lines_own` unwrapped the write and
+failed at load 130 whenever the refusing stand-in ended first). To see
+such a race fail once, hold the writing thread on a channel until the
+child has been waited for.
+
+A test never waits for the flush of a window its own message closes
+(2026-12-10: `a_project_is_made_as_its_host_makes_one` sent Make Folder
+with `test_host::ask`, which answers from `after_flush`, and failed once
+at load 45 with `Disconnected`). A looper draws when its queue is dry or
+4 ms into a busy spell (`BUSY_FOR`), so a thread's answer queued inside
+that spell is taken first; the dialog closed, and the callback went with
+the window. Send such a message with `WindowHandle::update` and wait for
+what the window reports. To see it fail once, set `BUSY_FOR` long in
+that build alone and hold the looper inside the message until the
+thread's answer is queued.
 
 ### What a review signed off is what gets built
 
@@ -5582,6 +5755,17 @@ their host's"):
   agent's tree and one a person's). Give the outer one a word of its own
   (`<<'PY'`), and start every command line that could run `oa` with `env
   -u OLO_ARMADA_SOCK -u OLO_ARMADA_AGENT …`.
+- **`olo-armadad daemon` binds `STATE/armadad.sock` whatever
+  `OLO_ARMADA_SOCK` says**; `--sock PATH` moves it, and `oa` asks
+  wherever `OLO_ARMADA_SOCK` says (`run_daemon_cmd` against
+  `default_socket_path`). A scratch daemon given only the variable binds
+  in its state folder while its `oa` asks elsewhere: armada-lint's seed
+  moved its socket out of a deep HOME by the variable, and the daemon
+  still bound the long path and ended, "path must be shorter than
+  SUN_LEN" (2026-12-10). Under Olo Agent Armada an agent's `TMPDIR` is
+  in the account's home (49 bytes here) and its `XDG_RUNTIME_DIR` 68
+  bytes, so sockets under either reach 107 bytes sooner than under
+  `/var/tmp` or `/run/user/UID`.
 
 - **Boxes in a row are each laid on whole pixels by themselves**: a
   row of 13-point boxes 6 points apart at 1.5× (19.5 and 9 pixels) had
@@ -7389,14 +7573,26 @@ above is of the days before). What met:
   already made, signal it: it hands its terminals over and re-executes
   the new build, agents kept (`oa daemon status` says `uptime 2s`). Only
   the seeded daemon: never the host's own service.
-- **Armada's lint seed has no Agent Screens (2026-12-09).** The host
-  `tools/dev/armada-lint seed` makes isn't set up for them: its Screens
-  tab says "Agent Screens Aren't Set Up on This Computer", and no
-  screen's pane is drawn there, by the lint or for a picture. A layout
-  that needs one (the pane's head at a width, a screen beside or under
-  Fill Password…) is driven in a test, with a stub `ScreenSource` (the
-  `Stopped` of `screens_tab.rs`'s tests), and read from the window's
-  tree.
+- **Armada's lint seed has no Agent Screens (2026-12-09), and a
+  stand-in gives it some (2026-12-10).** The host `tools/dev/armada-lint
+  seed` makes isn't set up for them: its Screens tab says "Agent Screens
+  Aren't Set Up on This Computer". Olo counts as installed there when
+  `$HOME/.local/share/olo/desktop/bin/olo-screen` is a file and
+  `share/olo/version` beside it exists; a shell script there answering
+  `list` (and `stop`, `delete`) is enough for the tab to list agents'
+  screens, and the account's are the `screen.json` files under
+  `$HOME/.local/state/olo/screens/NAME/` (read by the host's helper,
+  not the script). Real agent screens can't be started from a seed made
+  under an agent's `TMPDIR`: the screen's socket path comes to about
+  120 bytes, over the 107 a Unix socket takes, and the daemon refuses
+  (`sockets_fit`). The daemon runs the script once an agent run, with
+  that run's `XDG_RUNTIME_DIR`, so the script answers by `basename
+  "$XDG_RUNTIME_DIR"` (the run id each refusal names) to give each
+  agent screens of its own (screens-project, request 112). A selected
+  agent screen's pane then says it isn't running, as there is none to
+  watch; what the pane draws for a live one is still driven in a test,
+  with a stub `ScreenSource` (the `Stopped` of `screens_tab.rs`'s tests),
+  and read from the window's tree.
 - **What the Armada app asks its daemon, seen on its socket
   (2026-12-05).** No log says which requests a window sends; `strace
   -f -qq -p APP -e trace=sendto -s 600 -o FILE` does, for a test app
@@ -7580,12 +7776,16 @@ above is of the days before). What met:
   guest's own outgoing UDP (its DNS, dnf) goes out on ephemeral sockets
   bound to 0.0.0.0, which expire. In a test, `setsid CMD &` forks where
   the shell's child leads its group, so `$!` is a process already gone:
-  run the stand-in owner plainly. This host's `build` slot takes four
-  holders (`oa slot list`: `held=N/4`), so holding it doesn't make two
-  runs of your own wait for each other: start the next release-sized run
-  when the last one has ended (its own exit), not when the slot takes it.
-  A suite's run queued "behind" a release's dry run, 2026-12-08, got the
-  slot at once and was starting a second 96 GB machine with 89 GB free.
+  run the stand-in owner plainly. This host's `build` slot takes many
+  holders (`oa slot list`: 4 on 2026-12-08, `2/32 held` on 2026-12-10),
+  so holding it doesn't make two runs of your own wait for each other:
+  start the next release-sized run when the last one has ended (its own
+  exit), not when the slot takes it. A suite's run queued "behind" a
+  release's dry run, 2026-12-08, got the slot at once and was starting a
+  second 96 GB machine with 89 GB free. The same of forced reds, which
+  change the tree's sources for a run: queued while a check of the same
+  tree still built (2026-12-10), they ran beside it, their faults in the
+  files it compiled. Run them in the same script, after the check.
 - **An Armada fixture made by hand, and the SSH fallback (2026-12-07).**
   An account made with `useradd` rather than by Set Up doesn't linger:
   when its last login ended (the app's own connection is one), logind
@@ -8182,3 +8382,24 @@ above is of the days before). What met:
   account's default has no Token Pool and asks none (HACKING, "A daemon
   that isn't the account's own has no Token Pool");
   `OLO_ARMADA_POOL_SOCK` names one for it.
+- **A host's installed `~/.local/share/olo/desktop` bundle can lag
+  `olo-armadad` and break per-agent screen isolation (2026-12-10,
+  screens-shared).** `olo-armadad` isolates each agent's screens by
+  setting `OLO_SCREENS_STATE`, which `olo-screen` started honouring in
+  `5fcf3ed2f` (2026-12-08 09:29 UTC). A host whose dedicated account
+  (`olo-agent-armada`) still has an earlier bundle (such as
+  `2026.12.07-084b6a61`) runs a `olo-screen` that ignores
+  `OLO_SCREENS_STATE` and always reads `$HOME/.local/state/olo/screens`.
+  `olo-armadad` now checks `bin/olo-screen` for `OLO_SCREENS_STATE` and
+  fails closed when absent, `olo-rex-link screen --protocol` reports
+  `"screens-state"` only when supported, and Manage Host / Set Up Again
+  plans **Update Agent Screens** (`olo-rex-link screen install
+  --no-chrome` as the target account). To bring a host up to date once a
+  release carrying `5fcf3ed2f` (and this change) is published: stop any
+  running screens on that account (including agent screens under
+  `~/.local/state/olo-armada/run/r/*/olo-screens`, which `screen
+  install` now checks before replacing `olo-app-server`), then run
+  Manage Host ▸ Update (or Agent Screens ▸ Set Up Again), or as the
+  dedicated account run its `olo-rex-link screen install --no-chrome`.
+  `tools/dev/host-upgrade` updates only the calling user's `$HOME`, not
+  `olo-agent-armada`'s desktop bundle.

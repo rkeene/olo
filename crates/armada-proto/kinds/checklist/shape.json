@@ -1,6 +1,7 @@
 {
   "version": 1,
   "about": "Items for the person to tick: each tick a press told to its agent (tick:ID, its own true or false alone), which sets the item done or not; a bar of how many are done.",
+  "pressed": "A tick reaches you as tick:ID with its own value alone ({\"ID\":true}, or false), and the person sees their tick held, with what became of its press under it. 1. At once, in a line: oa pin answer TREE NAME \"Docs checked\"; where checking takes long, say what you are doing in its place (--working \"Checking the backups\", with --progress N/M as it goes on), and answer when it is done. 2. Set the item as ticked (the whole items list again, its done changed). To leave it as it was, say why first with oa pin answer, then set the pin: their app shows their tick until its item is set to it, or the pin is set after your answer. Once ended, their press stays ended: a later reset of the item doesn't bring their tick back.",
   "data": {
     "items": [{ "id": "id", "text": "text", "done?": "bool", "detail?": "text" }],
     "note?": "text"

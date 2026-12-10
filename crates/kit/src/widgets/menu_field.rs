@@ -8,6 +8,10 @@
 //! hold any item; with no choices it says what there is instead
 //! ([`MenuField::empty`]: "No Project"), and opens on its commands alone.
 //!
+//! Closed, it can carry a count at its right, before its drop-down mark
+//! ([`MenuField::mark`]: how many of the choices not shown need the
+//! person), drawn as a tab's count is, with a tip of its own.
+//!
 //! Or several choices ([`MenuField::many`]): the field says those chosen
 //! ("Weekly, Weekly Fable", cut short with "…"), and its menu opens under
 //! it with what none chosen means first, then each choice checked or not;
@@ -22,7 +26,7 @@ use olo_kit_base::metrics as m;
 
 use super::control::control;
 use crate::menu::DetailText;
-use crate::{Menu, menu, style, theme};
+use crate::{Menu, agent, menu, style, theme};
 
 /// Where the controls of a column of labelled ones begin: the widest of
 /// `labels` as they're shown, in the language chosen, and the gap after
@@ -76,6 +80,8 @@ pub struct MenuField {
     /// What it says with no choices ([`MenuField::empty`]).
     empty: Option<SharedString>,
     tip: Option<SharedString>,
+    /// A count at its right ([`MenuField::mark`]): its figures, its fill, its tip.
+    mark: Option<(SharedString, olo_theme::Rgba, SharedString)>,
 }
 
 /// What a field of several hands its `on_change` for its first item:
@@ -112,6 +118,7 @@ impl MenuField {
             actions: None,
             empty: None,
             tip: None,
+            mark: None,
         }
     }
 
@@ -211,6 +218,22 @@ impl MenuField {
         self.tip = Some(text.into());
         self
     }
+
+    /// A count on the closed field, at its right before its drop-down
+    /// mark: `figures` in a disc of `fill`, as a tab's count is drawn
+    /// (`TabView::badges`), `tip` what it counts, in words, its own tip
+    /// where the pointer rests on it and what agents read of it (a
+    /// project picker's "2 other projects need you"). The choice is cut
+    /// short before it, never under it.
+    pub fn mark(mut self, figures: impl Into<SharedString>, fill: olo_theme::Rgba, tip: impl Into<SharedString>) -> Self {
+        self.mark = Some((figures.into(), fill, tip.into()));
+        self
+    }
+}
+
+/// How wide a [`MenuField::mark`] saying `figures` is, with its gap from the choice.
+fn mark_width(figures: &str) -> f32 {
+    m::MARK_GAP + style::count_width(figures, super::tabs::TAB_BADGE, super::tabs::TAB_BADGE_FONT_SIZE)
 }
 
 impl IntoElement for MenuField {
@@ -234,7 +257,8 @@ impl IntoElement for MenuField {
             }
             None => 0.0,
         };
-        let width = self.width.unwrap_or((label_w + m::TEXT_INSET + widest + 12.0 + 18.0).ceil());
+        let marked = self.mark.as_ref().map_or(0.0, |(figures, _, _)| mark_width(figures));
+        let width = self.width.unwrap_or((label_w + m::TEXT_INSET + widest + marked + 12.0 + 18.0).ceil());
         let current = match &self.many {
             Some((chosen, none)) => {
                 let on: Vec<&str> = self.options.iter().zip(chosen).filter(|(_, c)| **c).map(|(o, _)| o.as_ref()).collect();
@@ -252,6 +276,7 @@ impl IntoElement for MenuField {
         let id = self.id.clone();
         let shown = current.clone();
         let quiet = self.quiet;
+        let mark = self.mark.clone();
         let field = control(self.id.clone(), width, m::CONTROL_HEIGHT, move |g, r, s| {
             let p = theme::palette();
             let color = if s.enabled { style::c(p.panel_text) } else { style::disabled_text(&p) };
@@ -267,7 +292,17 @@ impl IntoElement for MenuField {
             // where the edge would be between pixels, they stood a pixel
             // left of a text field's under them at 1.25× and 1.75×.)
             let left = style::snap_coord(g, inside.left()) + px(m::TEXT_INSET);
-            let room = inside.right() - left;
+            let mut room = inside.right() - left;
+            // (Its count, at the right of where the choice goes; the choice
+            // cut short before it.)
+            if let Some((figures, fill, tip)) = &mark {
+                let (size, font_size) = (super::tabs::TAB_BADGE, super::tabs::TAB_BADGE_FONT_SIZE);
+                let x = inside.right() - px(style::count_width(figures, size, font_size));
+                let disc = style::count(g, x, field.center().y, figures, size, font_size, style::c(*fill), style::ink_on(*fill), (field.top(), field.bottom()));
+                crate::cut::note(g, tip.clone(), disc);
+                g.agent(agent::Node { role: "Status", name: Some(tip.clone()), value: Some(figures.clone()), bounds: disc, enabled: true, ..Default::default() });
+                room = disc.left() - px(m::MARK_GAP) - left;
+            }
             let value = g.with_content_mask(Some(ContentMask { bounds: inside }), |g| {
                 style::label_fit(g, left, field.center().y, style::Align::Left, shown.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL), value_color, room)
             });
@@ -277,7 +312,7 @@ impl IntoElement for MenuField {
                 super::buttons::focus_underline(g, named.unwrap_or(value), &p);
             }
         })
-        .look((&self.label, &current, quiet, label_w.to_bits(), unchosen))
+        .look((&self.label, &current, quiet, label_w.to_bits(), unchosen, &self.mark))
         .enabled(self.enabled)
         .shrinks()
         .focusable()

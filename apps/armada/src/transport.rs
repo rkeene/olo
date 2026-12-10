@@ -2173,7 +2173,15 @@ mod tests {
                 .unwrap();
             let mut stdin = child.stdin.take().unwrap();
             let input = input.to_vec();
-            let fed = std::thread::spawn(move || stdin.write_all(&input));
+            // (A program that ends without reading what it is given, as an older daemon's
+            // refusal does, closes its input: a write then is a broken pipe, and whether the
+            // write or its end comes first is the scheduler's. What it read is judged by its
+            // output and exit below, so a broken pipe is that and passes; any other error
+            // fails.)
+            let fed = std::thread::spawn(move || match stdin.write_all(&input) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                fed => fed,
+            });
             let out = child.wait_with_output().unwrap();
             fed.join().unwrap().unwrap();
             (out.status.code(), out.stdout, out.stderr)

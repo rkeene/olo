@@ -251,7 +251,7 @@ impl<B: Buffer> ScanoutBuffer<B> {
 
 enum DrmFramebuffer<F: Framebuffer> {
     Exporter(F),
-    Gbm(super::gbm::GbmFramebuffer),
+    Gbm(Arc<super::gbm::GbmFramebuffer>),
 }
 
 impl<F> AsRef<framebuffer::Handle> for DrmFramebuffer<F>
@@ -262,7 +262,7 @@ where
     fn as_ref(&self) -> &framebuffer::Handle {
         match self {
             DrmFramebuffer::Exporter(e) => e.as_ref(),
-            DrmFramebuffer::Gbm(g) => g.as_ref(),
+            DrmFramebuffer::Gbm(g) => g.as_ref().as_ref(),
         }
     }
 }
@@ -842,6 +842,19 @@ pub(crate) type RenderFrameErrorType<A, F, R> = RenderFrameError<
     <R as RendererSuper>::Error,
 >;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CursorCacheKey {
+    id: Id,
+    commit: CommitCounter,
+    element_size: (i32, i32),
+    plane_size: (i32, i32),
+    transform: Transform,
+    element_transform: Transform,
+    scale_x: u64,
+    scale_y: u64,
+    pixels_set: u64,
+}
+
 #[derive(Debug)]
 struct CursorState<G: AsFd + 'static> {
     allocator: GbmAllocator<G>,
@@ -856,6 +869,10 @@ struct CursorState<G: AsFd + 'static> {
     pixels: Option<CursorPixels>,
     pixels_set: u64,
     previous_pixels_set: Option<u64>,
+    /// Cached cursor BOs + DRM framebuffers keyed by cursor shape/commit/size/scale
+    /// so hovering across UI elements or screen edges doesn't reallocate and CPU-map
+    /// GBM buffers on every transition (avoids multi-millisecond stalls on amdgpu).
+    cache: HashMap<CursorCacheKey, (Arc<GbmBuffer>, Arc<super::gbm::GbmFramebuffer>)>,
 }
 
 /// (Olo) What a cursor plane's pixels go through as they're copied into
@@ -1265,6 +1282,7 @@ where
                             pixels: None,
                             pixels_set: 0,
                             previous_pixels_set: None,
+                            cache: HashMap::new(),
                         }
                     });
 
@@ -1450,6 +1468,7 @@ where
                 pixels: None,
                 pixels_set: 0,
                 previous_pixels_set: None,
+                cache: HashMap::new(),
             }
         });
 
@@ -2719,6 +2738,7 @@ where
         if let Some(c) = self.cursor_state.as_mut() {
             c.pixels = pixels;
             c.pixels_set += 1;
+            c.cache.clear();
         }
     }
 
@@ -3328,171 +3348,213 @@ where
             return Some(plane_info.into());
         }
 
-        trace!(
-            "trying to render element {:?} on cursor {:?}",
-            element.id(),
-            plane_info.handle
-        );
-
-        // if we fail to create a buffer we can just return false and
-        // force the cursor to be rendered on the primary plane
-        let mut cursor_buffer = match cursor_state.allocator.create_buffer(
-            cursor_plane_size.w as u32,
-            cursor_plane_size.h as u32,
-            DrmFourcc::Argb8888,
-            &[DrmModifier::Linear],
-        ) {
-            Ok(buffer) => buffer,
-            Err(err) => {
-                debug!("failed to create cursor buffer: {}", err);
-                return None;
-            }
+        let cache_key = CursorCacheKey {
+            id: element.id().clone(),
+            commit: element.current_commit(),
+            element_size: (element_size.w, element_size.h),
+            plane_size: (cursor_plane_size.w, cursor_plane_size.h),
+            transform: output_transform,
+            element_transform: element.transform(),
+            scale_x: scale.x.to_bits(),
+            scale_y: scale.y.to_bits(),
+            pixels_set: cursor_state.pixels_set,
         };
 
-        // if we fail to export a framebuffer for our buffer we can skip the rest
-        let framebuffer = match cursor_state.framebuffer_exporter.add_framebuffer(
-            self.surface.device_fd(),
-            ExportBuffer::Allocator(&cursor_buffer),
-            false,
-        ) {
-            Ok(Some(fb)) => fb,
-            Ok(None) => {
-                debug!(
-                    "failed to export framebuffer for cursor {:?}: no framebuffer available",
-                    plane_info.handle
-                );
-                return None;
-            }
-            Err(err) => {
-                debug!(
-                    "failed to export framebuffer for cursor {:?}: {}",
-                    plane_info.handle, err
-                );
-                return None;
-            }
-        };
+        let (cursor_buffer, framebuffer) = if let Some((bo, fb)) = cursor_state.cache.get(&cache_key) {
+            (bo.clone(), fb.clone())
+        } else {
+            trace!(
+                "trying to render element {:?} on cursor {:?}",
+                element.id(),
+                plane_info.handle
+            );
 
-        let cursor_buffer_size = cursor_plane_size.to_logical(1).to_buffer(1, Transform::Normal);
-
-        let pixels = cursor_state.pixels.clone();
-
-        #[cfg(not(feature = "renderer_pixman"))]
-        if !copy_element_to_cursor_bo(
-            renderer,
-            element,
-            element_size,
-            cursor_plane_size,
-            output_transform,
-            &mut cursor_buffer,
-            pixels.as_ref(),
-        ) {
-            tracing::trace!("failed to copy element to cursor bo, skipping element on cursor plane");
-            return None;
-        }
-
-        #[cfg(feature = "renderer_pixman")]
-        if !copy_element_to_cursor_bo(
-            renderer,
-            element,
-            element_size,
-            cursor_plane_size,
-            output_transform,
-            &mut cursor_buffer,
-            pixels.as_ref(),
-        ) {
-            profiling::scope!("render cursor plane");
-            tracing::trace!("cursor fast-path copy failed, falling back to rendering using offscreen buffer");
-
-            let Some(storage) = element.underlying_storage(renderer) else {
-                trace!("Can't obtain cursor's underlying storage");
-                return None;
+            // if we fail to create a buffer we can just return false and
+            // force the cursor to be rendered on the primary plane
+            let mut cursor_buffer = match cursor_state.allocator.create_buffer(
+                cursor_plane_size.w as u32,
+                cursor_plane_size.h as u32,
+                DrmFourcc::Argb8888,
+                &[DrmModifier::Linear],
+            ) {
+                Ok(buffer) => buffer,
+                Err(err) => {
+                    debug!("failed to create cursor buffer: {}", err);
+                    return None;
+                }
             };
 
-            let pixman_renderer = cursor_state.pixman_renderer.as_mut()?;
+            // if we fail to export a framebuffer for our buffer we can skip the rest
+            let framebuffer = match cursor_state.framebuffer_exporter.add_framebuffer(
+                self.surface.device_fd(),
+                ExportBuffer::Allocator(&cursor_buffer),
+                false,
+            ) {
+                Ok(Some(fb)) => fb,
+                Ok(None) => {
+                    debug!(
+                        "failed to export framebuffer for cursor {:?}: no framebuffer available",
+                        plane_info.handle
+                    );
+                    return None;
+                }
+                Err(err) => {
+                    debug!(
+                        "failed to export framebuffer for cursor {:?}: {}",
+                        plane_info.handle, err
+                    );
+                    return None;
+                }
+            };
 
-            // Create a pixman image from the source cursor data. This will either be set by the
-            // client, or the compositor's choice.
-            let cursor_texture = match storage {
-                UnderlyingStorage::Wayland(buffer) => pixman_renderer
-                    .import_buffer(buffer, None, &[element.src().to_i32_up()])
-                    .transpose()
-                    .ok()
-                    .flatten(),
-                UnderlyingStorage::Memory(memory) => {
-                    let format = memory.format();
-                    let size = memory.size();
-                    let Ok(pixman_format) = pixman::FormatCode::try_from(format) else {
-                        debug!("No pixman format for {format}");
-                        return None;
-                    };
-                    unsafe {
-                        match pixman::Image::from_raw_mut(
-                            pixman_format,
-                            size.w as usize,
-                            size.h as usize,
-                            memory.as_ptr() as *mut u32,
-                            memory.stride() as usize,
-                            false,
-                        ) {
-                            Ok(image) => Some(PixmanTexture::from(image)),
-                            Err(e) => {
-                                debug!("pixman cursor: {e}");
-                                None
+            let cursor_buffer_size = cursor_plane_size.to_logical(1).to_buffer(1, Transform::Normal);
+
+            let pixels = cursor_state.pixels.clone();
+
+            #[cfg(not(feature = "renderer_pixman"))]
+            if !copy_element_to_cursor_bo(
+                renderer,
+                element,
+                element_size,
+                cursor_plane_size,
+                output_transform,
+                &mut cursor_buffer,
+                pixels.as_ref(),
+            ) {
+                tracing::trace!("failed to copy element to cursor bo, skipping element on cursor plane");
+                return None;
+            }
+
+            #[cfg(feature = "renderer_pixman")]
+            if !copy_element_to_cursor_bo(
+                renderer,
+                element,
+                element_size,
+                cursor_plane_size,
+                output_transform,
+                &mut cursor_buffer,
+                pixels.as_ref(),
+            ) {
+                profiling::scope!("render cursor plane");
+                tracing::trace!("cursor fast-path copy failed, falling back to rendering using offscreen buffer");
+
+                let Some(storage) = element.underlying_storage(renderer) else {
+                    trace!("Can't obtain cursor's underlying storage");
+                    return None;
+                };
+
+                let pixman_renderer = cursor_state.pixman_renderer.as_mut()?;
+
+                // Create a pixman image from the source cursor data. This will either be set by the
+                // client, or the compositor's choice.
+                let cursor_texture = match storage {
+                    UnderlyingStorage::Wayland(buffer) => pixman_renderer
+                        .import_buffer(buffer, None, &[element.src().to_i32_up()])
+                        .transpose()
+                        .ok()
+                        .flatten(),
+                    UnderlyingStorage::Memory(memory) => {
+                        let format = memory.format();
+                        let size = memory.size();
+                        let Ok(pixman_format) = pixman::FormatCode::try_from(format) else {
+                            debug!("No pixman format for {format}");
+                            return None;
+                        };
+                        unsafe {
+                            match pixman::Image::from_raw_mut(
+                                pixman_format,
+                                size.w as usize,
+                                size.h as usize,
+                                memory.as_ptr() as *mut u32,
+                                memory.stride() as usize,
+                                false,
+                            ) {
+                                Ok(image) => Some(PixmanTexture::from(image)),
+                                Err(e) => {
+                                    debug!("pixman cursor: {e}");
+                                    None
+                                }
                             }
                         }
                     }
+                }?;
+
+                // Render into a cached system-RAM staging buffer instead of mapping the
+                // cursor BO directly: on discrete GPUs (e.g. amdgpu), a mapped cursor BO
+                // lives in uncached WC VRAM over PCIe, where pixman blending and per-pixel
+                // color conversion reads stall ~1 µs/pixel (~65 ms for a 256x256 cursor).
+                let w = cursor_buffer_size.w as usize;
+                let h = cursor_buffer_size.h as usize;
+                let stride = cursor_buffer.stride() as usize;
+                if stride < w * 4 || stride % 4 != 0 {
+                    debug!("unexpected cursor BO stride {stride} for width {w}");
+                    return None;
                 }
-            }?;
+                let mut staging = vec![0u32; (stride / 4) * h];
+                let ret: Result<(), PixmanError> = (|| {
+                    let plane_pixman_format = pixman::FormatCode::try_from(DrmFourcc::Argb8888).unwrap();
+                    let mut cursor_dst = unsafe {
+                        pixman::Image::from_raw_mut(
+                            plane_pixman_format,
+                            w,
+                            h,
+                            staging.as_mut_ptr(),
+                            stride,
+                            false,
+                        )
+                    }
+                    .map_err(|_| PixmanError::ImportFailed)?;
+                    let mut framebuffer = pixman_renderer.bind(&mut cursor_dst)?;
+                    let mut frame =
+                        pixman_renderer.render(&mut framebuffer, cursor_plane_size, output_transform)?;
+                    frame.clear(Color32F::TRANSPARENT, &[Rectangle::from_size(cursor_plane_size)])?;
+                    let src = element.src();
+                    let dst = Rectangle::from_size(element_geometry.size);
+                    frame.render_texture_from_to(
+                        &cursor_texture,
+                        src,
+                        dst,
+                        &[dst],
+                        &[],
+                        element.transform(),
+                        element.alpha(),
+                    )?;
+                    let _ = frame.finish()?.wait(); // what can we do?
+                    if let Some(pixels) = &pixels {
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts_mut(staging.as_mut_ptr() as *mut u8, staging.len() * 4)
+                        };
+                        (pixels.0)(bytes, stride, w, h);
+                    }
+                    Ok(())
+                })();
 
-            let ret = cursor_buffer
-                .map_mut::<_, Result<_, PixmanError>>(
-                    0,
-                    0,
-                    cursor_buffer_size.w as u32,
-                    cursor_buffer_size.h as u32,
-                    |mbo| {
-                        let plane_pixman_format = pixman::FormatCode::try_from(DrmFourcc::Argb8888).unwrap();
-                        let mut cursor_dst = unsafe {
-                            pixman::Image::from_raw_mut(
-                                plane_pixman_format,
-                                mbo.width() as usize,
-                                mbo.height() as usize,
-                                mbo.buffer_mut().as_mut_ptr() as *mut u32,
-                                mbo.stride() as usize,
-                                false,
-                            )
-                        }
-                        .map_err(|_| PixmanError::ImportFailed)?;
-                        let mut framebuffer = pixman_renderer.bind(&mut cursor_dst)?;
-                        let mut frame =
-                            pixman_renderer.render(&mut framebuffer, cursor_plane_size, output_transform)?;
-                        frame.clear(Color32F::TRANSPARENT, &[Rectangle::from_size(cursor_plane_size)])?;
-                        let src = element.src();
-                        let dst = Rectangle::from_size(element_geometry.size);
-                        frame.render_texture_from_to(
-                            &cursor_texture,
-                            src,
-                            dst,
-                            &[dst],
-                            &[],
-                            element.transform(),
-                            element.alpha(),
-                        )?;
-                        let _ = frame.finish()?.wait(); // what can we do?
-                        if let Some(pixels) = &pixels {
-                            let (stride, w, h) =
-                                (mbo.stride() as usize, mbo.width() as usize, mbo.height() as usize);
-                            (pixels.0)(mbo.buffer_mut(), stride, w, h);
-                        }
-                        Ok(())
-                    },
-                )
-                .expect("Lost track of cursor device");
+                if let Err(err) = ret {
+                    debug!("{err}");
+                    return None;
+                }
 
-            if let Err(err) = ret {
-                debug!("{err}");
-                return None;
+                let staging_bytes =
+                    unsafe { std::slice::from_raw_parts(staging.as_ptr() as *const u8, staging.len() * 4) };
+                if cursor_buffer.write(staging_bytes).is_err() {
+                    let res = cursor_buffer.map_mut(0, 0, w as u32, h as u32, |mbo| {
+                        let dst = mbo.buffer_mut();
+                        let len = dst.len().min(staging_bytes.len());
+                        dst[..len].copy_from_slice(&staging_bytes[..len]);
+                    });
+                    if let Err(err) = res {
+                        debug!("failed to upload cursor buffer: {err}");
+                        return None;
+                    }
+                }
+            };
+            let bo = Arc::new(cursor_buffer);
+            let fb = Arc::new(framebuffer);
+            if cursor_state.cache.len() >= 64 {
+                cursor_state.cache.clear();
             }
+            cursor_state.cache.insert(cache_key, (bo.clone(), fb.clone()));
+            (bo, fb)
         };
 
         let src = cursor_plane_src;
@@ -3507,7 +3569,7 @@ where
                 format: framebuffer.format(),
             },
             buffer: DrmScanoutBuffer {
-                buffer: ScanoutBuffer::Cursor(Arc::new(cursor_buffer)),
+                buffer: ScanoutBuffer::Cursor(cursor_buffer),
                 fb: CachedDrmFramebuffer::new(DrmFramebuffer::Gbm(framebuffer)),
             },
             damage_clips: None,
@@ -4398,22 +4460,29 @@ where
             }
             None => src,
         };
-        if src_stride == bo_stride as i32 {
+        if src_stride == bo_stride as i32 && src_height == cursor_size.h {
             bo.write(src).is_ok()
         } else {
-            let res = bo.map_mut(0, 0, cursor_size.w as u32, cursor_size.h as u32, |mbo| {
-                let dst = mbo.buffer_mut();
-                for row in 0..src_height {
-                    let src_row_start = (row * src_stride) as usize;
-                    let src_row_end = src_row_start + src_stride as usize;
-                    let src_row = &src[src_row_start..src_row_end];
-                    let dst_row_start = (row * bo_stride as i32) as usize;
-                    let dst_row_end = dst_row_start + src_stride as usize;
-                    let dst_row = &mut dst[dst_row_start..dst_row_end];
-                    dst_row.copy_from_slice(src_row);
-                }
-            });
-            res.is_ok()
+            let bo_stride_usize = bo_stride as usize;
+            let h = cursor_size.h as usize;
+            let mut staging = vec![0u8; bo_stride_usize * h];
+            for row in 0..(src_height as usize).min(h) {
+                let src_row_start = row * src_stride as usize;
+                let dst_row_start = row * bo_stride_usize;
+                let copy_len = (src_stride as usize).min(bo_stride_usize);
+                staging[dst_row_start..dst_row_start + copy_len]
+                    .copy_from_slice(&src[src_row_start..src_row_start + copy_len]);
+            }
+            if bo.write(&staging).is_ok() {
+                true
+            } else {
+                let res = bo.map_mut(0, 0, cursor_size.w as u32, cursor_size.h as u32, |mbo| {
+                    let dst = mbo.buffer_mut();
+                    let len = dst.len().min(staging.len());
+                    dst[..len].copy_from_slice(&staging[..len]);
+                });
+                res.is_ok()
+            }
         }
     };
 

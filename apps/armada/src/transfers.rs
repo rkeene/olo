@@ -826,7 +826,7 @@ mod tests {
     }
 
     fn conn(sock: PathBuf) -> Arc<ArmadaConn> {
-        let user = olo_armada_proto::UserIdentity { handle: "ben".into(), email: String::new(), display_name: String::new(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let user = olo_armada_proto::UserIdentity { handle: "zoe".into(), email: String::new(), display_name: String::new(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
         Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: std::sync::atomic::AtomicU64::new(1), wait: crate::transport::ANSWER_WAIT })
     }
 

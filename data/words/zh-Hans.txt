@@ -430,8 +430,14 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 看板上的每一列都是列表中的一个分组，对应一个工作阶段。最后一列放已完成的任务。拖动任务即可将它移到另一列。
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Olo 正在构建中。完成后将自动升级。点击打开软件更新。
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 正在构建 Olo，完成后会立即升级。
+
+A build of Olo is still running.
+Olo 构建仍在进行中。
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Olo 仍在构建中。完成后会立即升级，已打开的窗口会保留。
@@ -490,6 +496,9 @@ A host needs an address.
 A job is a command the host runs for an agent or for you, which outlives a turn. Agents start them with oa job run.
 作业是主机为智能体或为您运行的命令，在一个回合结束后仍会继续。智能体用 oa job run 启动作业。
 
+A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it.
+作业是主机为智能体或为您运行的命令，在一个回合结束后仍会继续。选择一个作业可查看其运行情况和输出，选择列表下方的插槽或锁可查看由谁持有。
+
 A key with no name
 未命名密钥
 
@@ -526,6 +535,12 @@ A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 Olo 新构建版本（{}）和 {} 已就绪。点击选择。
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+Olo 新构建版本（{}）和 {} 已就绪。点击打开软件更新。
+
+A new build of Olo is ready ({}). Click to open Software Update.
+Olo 新构建版本已就绪（{}）。点击打开软件更新。
+
 A new build of Olo is ready ({}). Click to upgrade.
 Olo 新构建版本已就绪（{}）。点击升级。
 
@@ -535,6 +550,9 @@ Olo 新构建版本已就绪（{}）。现在安装吗？打开的窗口会保�
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 Olo 新构建版本已就绪（{}）。安装时会重启窗口服务器。Olo 的窗口会保留，但 {} 将关闭。
 
+A new build of Olo is ready.
+Olo 新构建版本已就绪。
+
 A new name for the session “{}”:
 会话“{}”的新名称：
 
@@ -543,6 +561,9 @@ A new name for the tab “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 此版 Olo 附带了更新的 Token Pool。“更新”会把工作交给它；正在应答的请求不会中断。
+
+A newer release
+较新版本
 
 A newer version was installed after {} started. Restart it to use the new one.
 {} 启动后安装了更新的版本。重启它即可使用新版本。
@@ -1432,8 +1453,8 @@ An agent is working here
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and it shows here. You can start one too, below.
 代理需要图形应用或浏览器时会启动一个屏幕（olo-screen start），它会显示在这里。您也可以在下方启动一个。
 
-An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start it yourself.
-代理需要图形应用或浏览器时会启动一个屏幕（olo-screen start），您可以在这里实时观看并接管它。在下方起个名字即可自己启动一个。
+An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
+代理需要图形应用或浏览器时会启动一个屏幕（olo-screen start），您可以在这里实时观看并接管它。在下方起个名字，即可自己启动一个不属于任何项目的屏幕。
 
 An agent’s screens are filled from its project’s Vault.
 代理的屏幕由其项目的保险库填充。
@@ -1645,6 +1666,9 @@ Approve requests without asking, for a while
 Approved
 已批准
 
+Approved by you
+您已批准
+
 Approving without asking: {} left (until {})
 正在自动批准：剩余 {}（至 {}）
 
@@ -1671,6 +1695,9 @@ Archive
 
 Archive All
 全部归档
+
+Archive All Ended
+归档所有已结束的作业
 
 Archive {} Chats
 归档 {} 个聊天
@@ -1878,6 +1905,12 @@ Asking how Rex is set up there
 
 Asking it…
 正在请求…
+
+Asking the host for its projects.
+正在向主机询问它的项目。
+
+Asking the host for this project’s agents.
+正在向主机询问此项目的代理。
 
 Asking the host what screens it has.
 正在询问主机有哪些屏幕。
@@ -2662,6 +2695,9 @@ Cancel It
 Cancel Job
 取消作业
 
+Cancel Jobs…
+取消所选作业…
+
 Cancel Job…
 取消作业…
 
@@ -2680,11 +2716,20 @@ Cancel echo from the speakers
 Cancel the job {}?
 要取消作业 {} 吗？
 
+Cancel {n} Jobs
+other: 取消 {n} 个作业
+
+Cancel {n} jobs?
+other: 要取消 {n} 个作业吗？
+
 Cancelled
 已取消
 
 Cancelled the job {}.
 已取消作业 {}。
+
+Cancelled {n} jobs.
+other: 已取消 {n} 个作业。
 
 Cannot download olo-armadad on this host
 无法在此主机上下载 olo-armadad
@@ -2916,6 +2961,9 @@ Checking the packages…
 
 Checking your password…
 正在验证密码…
+
+Checking {}…
+正在检查 {}…
 
 Checking…
 正在检查…
@@ -3568,6 +3616,9 @@ Connected.
 Connecting again…
 正在重新连接…
 
+Connecting to Host…
+正在连接主机…
+
 Connecting to Telegram…
 正在连接 Telegram…
 
@@ -3817,6 +3868,9 @@ Couldn't look for a newer release: {}
 Couldn't paste: {}
 无法粘贴：{}
 
+Couldn't reach {} on GitHub.
+无法在 GitHub 上访问 {}。
+
 Couldn't reload: {}
 无法重启：{}
 
@@ -3825,6 +3879,9 @@ Couldn't save the change: {}
 
 Couldn't save the setting: {}
 无法保存设置：{}
+
+Couldn't save update settings: {}
+无法保存更新设置：{}
 
 Couldn't save what was dropped: {}
 无法保存拖入的项目：{}
@@ -3837,6 +3894,9 @@ Couldn't search for devices.
 
 Couldn’t Inspect {}
 无法检查 {}
+
+Couldn’t Read Project
+无法读取项目
 
 Couldn’t Sign In to {}@{}
 无法登录 {}@{}
@@ -4378,6 +4438,15 @@ Delete this backup? The space only it took is freed; files other backups hold to
 Delete to the line's start
 删除至行首
 
+Delete {n} Screens
+other: 删除 {n} 个屏幕
+
+Delete {n} Screens…
+other: 删除 {n} 个屏幕…
+
+Delete {n} screens?
+other: 要删除 {n} 个屏幕吗？
+
 Delete {} ({}) for good? They won’t go to the Trash, and this can’t be undone.
 永久删除 {}（{}）吗？这些项目不会移入废纸篓，此操作无法撤销。
 
@@ -4389,6 +4458,9 @@ Delete {} Chats…
 
 Delete {} chats? Their messages go from this account{}. This can’t be undone.
 删除这 {} 个聊天吗？此账户中的聊天消息将被删除{}。此操作无法撤销。
+
+Delete {} of {} Screens…
+删除 {} 个屏幕（共 {} 个）…
 
 Delete “{}” ({}) for good? It won’t go to the Trash, and this can’t be undone.
 永久删除“{}”（{}）吗？此项不会移入废纸篓，此操作无法撤销。
@@ -4405,6 +4477,9 @@ Deleted in 1Password
 Deleted in 1Password but changed here: kept here, to be added back
 已在 1Password 中删除，但本机有更改；已保留本机副本，稍后会重新添加
 
+Deleted the screen {}.
+已删除屏幕 {}。
+
 Deleted the vault “{}” and its item.
 已删除保险库“{}”及其中的项目。
 
@@ -4413,6 +4488,9 @@ Deleted the vault “{}” and its {} items.
 
 Deleted the vault “{}”.
 已删除保险库“{}”。
+
+Deleted {n} screens.
+other: 已删除 {n} 个屏幕。
 
 Deleted:
 删除时间：
@@ -4440,9 +4518,6 @@ Deleting backups
 
 Deleting the backups’ folder in Google Drive
 正在删除 Google Drive 中的备份文件夹
-
-Deleting the screen didn’t work: {}
-删除屏幕失败：{}
 
 Deleting the unfinished backup
 正在删除未完成的备份
@@ -4882,6 +4957,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 按住标签拖移窗口时，在某个位置松开，或按下该位置的字母，窗口就会移到那里。在另一个窗口的位置松开，两个窗口互换位置。按 Escape 可全部恢复原状。
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+按住标签拖移窗口时，按下指南中的字母即可将其放置到对应位置或与另一个窗口互换。按 Escape 恢复原状。
+
 Drag with:
 拖移方式：
 
@@ -5023,6 +5101,12 @@ Each box {} shows that Auto Approve may answer is answered Yes at once.
 Each cluster's cores change speed together; the governor decides how
 同一簇的核心一起变频，调频策略决定如何调节
 
+Each command acts on every job selected that it can. Choose one alone to see its output.
+每个命令都会作用于所选作业中可以作用的每一个。只选一个即可查看其输出。
+
+Each command acts on every screen selected that it can. Choose one alone to watch it.
+每个命令都会作用于所选屏幕中所有适用的屏幕。只选一个即可观看它。
+
 Each core ({})
 每个核心（{}）
 
@@ -5076,6 +5160,12 @@ Each shows in the Deskbar as it changes. A click on one there opens its app: Act
 
 Each window takes half of the room left, round in a spiral.
 每个窗口占用剩余空间的一半，呈螺旋排列。
+
+Earlier Message
+上一条消息
+
+Earlier message
+上一条消息
 
 Edge
 EDGE
@@ -5256,6 +5346,9 @@ Enter an SSH address such as user@host or user@host:2222.
 
 Enter an op://VAULT/ITEM/private key reference.
 输入 op://VAULT/ITEM/private key 引用。
+
+Enter owner/name or a github.com/owner/name address.
+请输入 owner/name 或 github.com/owner/name 地址。
 
 Enter secret…
 输入密钥…
@@ -6268,6 +6361,9 @@ Get Info
 Get items from Passwords
 从 Passwords 获取项目
 
+Get releases from a fork
+从分支仓库获取发布版本
+
 Getting ready
 正在准备
 
@@ -6369,6 +6465,9 @@ Go
 
 Go Back
 回退
+
+Go back to {}?
+要回退到 {} 吗？
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 要回退到 {} 吗？\n\n它将替换 {}。Olo 会下载该版本（约 {} MB）、安装并就地重启。您的设置会保留；此版本之后新增的功能在再次升级前将不可用。
@@ -7066,6 +7165,15 @@ Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 包含密码和登录信息，使用密码加密
 
+Includes {}. Built {}. Your windows stay open.
+包含 {}。构建于 {}。打开的窗口会保留。
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+包含 {}。安装时会重启窗口服务器。Olo 的窗口会保留，但 {} 将关闭。
+
+Includes {}. Your windows stay open.
+包含 {}。打开的窗口会保留。
+
 Incoming call
 来电
 
@@ -7171,6 +7279,9 @@ Install the program on the host first.
 Install what Agent Screens draw with
 安装智能体屏幕绘制所需的组件
 
+Install {}?
+要安装 {} 吗？
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 要安装 {} 吗？\n\nOlo 会下载该版本（约 {} MB）、安装并就地重启。
 
@@ -7194,6 +7305,9 @@ Installed, but its service isn’t running.
 
 Installing
 正在安装
+
+Installing {} ({}, {}%). Click to open Software Update.
+正在安装 {}（{}，{}%）。点击打开软件更新。
 
 Installing {}: {} ({}%)…
 正在安装 {}：{}（{}%）…
@@ -7341,6 +7455,9 @@ It needs at least three palms and three fingers among the touches it learns from
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 无论当前音量如何，都会以最大音量的四分之一播放。静音时不会播放。
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+它将替换 {}。Olo 会下载该版本（约 {} MB）、安装并就地重启。您的设置会保留；此版本之后新增的功能在再次升级前将不可用。
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 它运行本机的 Rex 服务器。打开它可让您的其他设备访问这些会话。
@@ -7633,6 +7750,9 @@ Jitter:
 Job
 作业
 
+Job {}
+作业 {}
+
 Job {} failed
 作业 {} 失败
 
@@ -7788,6 +7908,12 @@ Keep {} going when it stops with work left
 
 Keeping it in Passwords…
 正在存入 Passwords…
+
+Keeping official releases.
+继续使用官方发布版本。
+
+Keeping releases from {}.
+继续使用 {} 的发布版本。
 
 Keeping the key in Passwords (unlock it if it asks)…
 正在将密钥存入 Passwords（如有提示，请解锁）…
@@ -8010,6 +8136,12 @@ Lately
 
 Latency
 延迟
+
+Later Message
+下一条消息
+
+Later message
+下一条消息
 
 Later: until more is waiting
 稍后：等待更多项目
@@ -8389,6 +8521,9 @@ Lock when the screen locks
 Lock when you walk away:
 离开后锁定：
 
+Lock {}
+锁 {}
+
 Locked: Agent ▸ Interrupt ({}) stops {}’s turn
 已锁定：智能体 ▸ 中断（{}）可停止 {} 的这一轮
 
@@ -8493,6 +8628,9 @@ Looking for network devices…
 
 Looking for phones nearby…
 正在查找附近的手机…
+
+Looking for releases in {}…
+正在 {} 中查找发布版本…
 
 Looking for security keys…
 正在查找安全密钥…
@@ -9649,6 +9787,9 @@ No Agent Screens
 No Agent Selected
 未选择代理
 
+No Agent of {} Has a Screen
+{} 的代理没有屏幕
+
 No Conversation Yet
 还没有对话
 
@@ -9874,6 +10015,9 @@ No host “{}”
 No in {} s
 {} 秒后拒绝
 
+No jobs match among the newest {}.
+最新的 {} 个作业中没有匹配的。
+
 No jobs match.
 没有匹配的作业。
 
@@ -9906,6 +10050,12 @@ No mouse is connected. These settings are for any you connect.
 
 No new notifications
 没有新通知
+
+No newer official release (installed from {}).
+没有更新的官方发布版本（当前安装自 {}）。
+
+No newer release in {}.
+{} 中没有更新的发布版本。
 
 No notes.
 没有备注。
@@ -9961,6 +10111,9 @@ No repositories yet.
 No screen recordings yet. Record one with ⌘⇧6.
 尚无屏幕录像。按 ⌘⇧6 开始录制。
 
+No screens in {}
+{} 中没有屏幕
+
 No screens yet.
 还没有屏幕。
 
@@ -10006,8 +10159,14 @@ No, Exit
 No: it did no better ({}), so the weights before stay
 否：效果未改善（{}），保留原权重
 
+Nobody holds it.
+无人持有。
+
 Nobody is in the rex group.
 rex 组中还没有成员。
+
+Nobody waits.
+无人等候。
 
 Noise
 噪声
@@ -10203,6 +10362,9 @@ Not imported: {}
 
 Not in a Repository
 不在仓库中
+
+Not in a project
+不属于任何项目
 
 Not in a vault
 不在保险库中
@@ -10807,6 +10969,9 @@ Olo 没有适用于 {} 的输入助手。
 Olo installs its skills for agents at each agent’s start, or now.
 Olo 会在每个智能体启动时安装其智能体技能，也可以现在安装。
 
+Olo installs whatever that repository publishes.
+Olo 会安装该仓库发布的任何版本。
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo 只放在主机上该账户的主目录下，别处都不放。需下载约 600 MB：几分钟。
 
@@ -10837,6 +11002,15 @@ Olo 每小时检查一次新版本。
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo 在启动两分钟后检查新版本，之后每小时检查一次。
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+此主机上的 Olo（{}）将所有智能体的屏幕保存在账户文件夹中。以 {} 身份将 Olo 最新版本（经校验和验证，不含壁纸和 Chrome）下载到 ~/.local/share/olo/desktop。有屏幕正在运行时不会替换任何内容。
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+此主机上的 Olo 将所有智能体的屏幕保存在账户文件夹中。
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+此主机上的 Olo 将所有智能体的屏幕保存在账户文件夹中。以 {} 身份将 Olo 最新版本（经校验和验证，不含壁纸和 Chrome）下载到 ~/.local/share/olo/desktop。有屏幕正在运行时不会替换任何内容。
+
 Olo runs on this computer: there is nothing to install on it.
 Olo 就在本机上运行：无需在本机安装任何内容。
 
@@ -10845,6 +11019,12 @@ Olo 读出自己的名字
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo 会在每个智能体启动时更新其智能体技能，也可以现在更新。
+
+Olo upgrades once the build finishes. Your windows stay open.
+构建完成后 Olo 将自动升级。打开的窗口会保留。
+
+Olo will download it (about {} MB), install it and reload in place.
+Olo 会下载该版本（约 {} MB）、安装并就地重启。
 
 Olo {} is on the host
 Olo {} 已在主机上
@@ -11082,6 +11262,12 @@ Only an agent’s own screens are filled from the Vault: this one is the account
 
 Only an https:// address: one that can be listened in on could be changed on its way.
 只接受 https:// 地址，明文连接的内容可能在传输中被篡改。
+
+Only files and pictures can be attached, not text or links.
+只能附加文件和图片，不能附加文本或链接。
+
+Only github.com repositories are supported.
+仅支持 github.com 仓库。
 
 Only on battery power
 仅在电池供电时
@@ -12343,6 +12529,9 @@ Raise the limits on open files and file watches
 Ran for
 运行时长
 
+Ran {n} jobs again.
+other: 已再次运行 {n} 个作业。
+
 Range
 范围
 
@@ -12396,6 +12585,9 @@ Reading /etc/hosts…
 
 Reading Activity…
 正在读取活动…
+
+Reading Project…
+正在读取项目…
 
 Reading Your Password Store
 正在读取您的密码库
@@ -12613,6 +12805,9 @@ Reject
 Release:
 版本：
 
+Releases from {}.
+发布来源：{}。
+
 Reload
 重新加载
 
@@ -12624,6 +12819,9 @@ Reload Server Configuration
 
 Reload Without the Cache
 忽略缓存重新加载
+
+Reloading…
+正在重新载入…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 重新加载 olo-armadad.service：守护进程会重新执行自身，所有智能体和终端都保持运行。（不支持就地更新的旧守护进程则会被重启；其智能体可以恢复。）
@@ -12948,6 +13146,9 @@ Repositories
 
 Repository
 仓库
+
+Repository:
+仓库：
 
 Req/hr
 请求/小时
@@ -14353,6 +14554,9 @@ Show in Activity Monitor
 Show in Context
 显示上下文
 
+Show in File Manager
+在文件管理器中显示
+
 Show in Folder
 在文件夹中显示
 
@@ -14563,6 +14767,9 @@ Signs in with:
 Sign…
 签名…
 
+Since
+开始于
+
 Since Startup
 自启动以来
 
@@ -14619,6 +14826,9 @@ Sleeping
 
 Sleet
 雨夹雪
+
+Slot {}
+插槽 {}
 
 Slots
 插槽
@@ -15040,6 +15250,9 @@ Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 停止并移除 {} 的用户级 olo-armadad.service
 
+Stop asked
+已请求停止
+
 Stop charging at {}% (and start again below {}%)
 充到 {}% 时停止，低于 {}% 时恢复充电
 
@@ -15054,6 +15267,12 @@ Stop syncing with {}? Their items are removed from this computer, along with cha
 
 Stop the upload: what came of it is taken away on the host.
 停止上传：已到达的部分会从主机上移除。
+
+Stop {n} Screens
+other: 停止 {n} 个屏幕
+
+Stop {} of {} Screens
+停止 {} 个屏幕（共 {} 个）
 
 Stop {} to choose its conversation.
 停止 {} 以选择它的对话。
@@ -15081,6 +15300,12 @@ Stopped before step {} of {} ({}). No further changes were made.
 
 Stopped part way, {}
 中途停止，{}
+
+Stopped the screen {}.
+已停止屏幕 {}。
+
+Stopped {n} screens.
+other: 已停止 {n} 个屏幕。
 
 Stopped · {}
 已停止 · {}
@@ -15595,6 +15820,9 @@ That host has no session to forward through. Connect to it and open a session fi
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 无法从此处管理该主机的 Rex 服务器：它不是以账户身份通过 SSH 连接的。
 
+That is the official Olo repository.
+这是 Olo 的官方仓库。
+
 That isn't a telephone number or an address.
 这不是电话号码或地址。
 
@@ -16051,6 +16279,9 @@ The last install didn't go through.
 The last install didn't go through: {}
 上次安装未成功：{}
 
+The last message’s files are still being put in the agent’s folder. Attach more once they are.
+上一条消息的文件仍在放入智能体的文件夹。放好后再附加更多。
+
 The last whole one was {}
 上次完整备份：{}
 
@@ -16399,6 +16630,9 @@ The {} wasn't changed: an administrator's password is needed.
 Their new windows open there, on the display they open on. Uncheck an app to open its windows where you are again.
 这些应用的新窗口会出现在对应显示器的指定工作区。取消勾选后，新窗口会重新在当前工作区打开。
 
+Their programs are stopped where they run, and those waiting for their turn wait no more. What they wrote is kept.
+其程序会在运行处停止；仍在排队等待的作业不再等待。已输出的内容会保留。
+
 Their windows float over the tiles, and over the window Focus shows. Uncheck an app to tile its windows again.
 这些应用的窗口会浮在平铺窗口及专注模式的窗口之上。取消勾选即可恢复平铺。
 
@@ -16702,11 +16936,17 @@ This host’s Olo Agent Armada is older: update it with {} to install skills fro
 This host’s daemon is older than Run Again: update Olo there.
 此主机的守护进程版本早于“再次运行”：请在该主机上更新 Olo。
 
+This host’s daemon is older than archiving jobs: update Olo there.
+此主机的守护进程版本早于作业归档：请在该主机上更新 Olo。
+
 This host’s daemon is older than the Jobs view: update Olo there to see a job’s output here.
 此主机的守护进程版本早于作业视图：请在该主机上更新 Olo，以便在这里查看作业输出。
 
 This host’s daemon is older than this app and can’t list folders. Update it with Hosts… ▸ Set Up Host, or type the folder’s path.
 此主机的守护进程比此应用旧，无法列出文件夹。请通过“主机… ▸ 设置主机”更新它，或输入文件夹的路径。
+
+This host’s daemon names who holds it, not what each runs or since when: update Olo there for more.
+此主机的守护进程只说明由谁持有，不说明各自运行什么或从何时开始：请在该主机上更新 Olo 以查看更多。
 
 This host’s kernel refused the new file-watch limits, as it does inside a container.
 此主机的内核拒绝了新的文件监视限制，在容器内就是如此。
@@ -16746,6 +16986,9 @@ This kernel’s build hasn’t been checked yet: Olo’s module stays out until 
 
 This keyboard has no backlight.
 此键盘没有背光。
+
+This message had {n} files attached; only its words are filled in.
+other: 此消息附带了 {n} 个文件；仅填入文字内容。
 
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 此页面属于一次已不再等待的登录。请关闭它，然后在 Token Pool 中重新开始。
@@ -17629,6 +17872,9 @@ Upcoming
 Update
 更新
 
+Update Agent Screens
+更新智能体屏幕
+
 Update Interval
 更新间隔
 
@@ -17731,6 +17977,9 @@ Upgrade
 Upgrade & Reload
 升级并重新载入
 
+Upgrade Build
+升级构建版本
+
 Upgrade Fedora
 升级 Fedora
 
@@ -17760,6 +18009,12 @@ Upload stopped: nothing of it is left on the host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 已上传到 {} 的文件夹（现在显示的是另一个智能体，因此没有输入任何内容）：{}
+
+Uploading Olo’s screen helper failed.
+上传 Olo 屏幕助手失败。
+
+Uploading Olo’s screen helper…
+正在上传 Olo 屏幕助手…
 
 Uploading binary over SSH failed.
 通过 SSH 上传二进制文件失败。
@@ -17808,6 +18063,9 @@ Use Default
 
 Use F1, F2, etc. as standard function keys
 将 F1、F2 等键用作标准功能键
+
+Use Fork
+使用分支仓库
 
 Use Google Drive Instead…
 改用 Google Drive…
@@ -18799,11 +19057,17 @@ Yesterday {}
 You
 你
 
+You asked for changes
+您已请求修改
+
 You can keep using {} meanwhile.
 在此期间您可以继续使用 {}。
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 复制文件期间您可以继续使用 {}。之后在最后一次复制更改后，它将彻底停止；其文件会保留。
+
+You chose {}
+您选择了 {}
 
 You don't have permission to see inside this folder.
 您没有权限查看此文件夹的内容。
@@ -19186,6 +19450,9 @@ backing up
 behind
 未同步
 
+being controlled
+正被控制
+
 bell rang
 铃声已响
 
@@ -19209,6 +19476,9 @@ busy
 
 by {}, of {}
 由 {} 运行，源自 {}
+
+by {}, {}
+{}，{}
 
 cancelled
 已取消
@@ -19393,6 +19663,9 @@ for the agent that asked for it, those above that agent, and the project’s lea
 for {}
 持续 {}
 
+free
+空闲
+
 from {}
 来自 {}
 
@@ -19422,6 +19695,9 @@ has notifications ({})
 
 has notifications ({}, the dot {}% full)
 有通知（{}，圆点已填充 {}%）
+
+held
+已持有
 
 here now and in 1Password at the next sync (after you review it)
 立即在本机生效，经您确认后会在下次同步时更新到 1Password
@@ -19513,14 +19789,26 @@ it ended before all of it came
 it is a socket or a device, which can’t be copied
 它是套接字或设备，无法复制
 
+it is another project’s
+它属于另一个项目
+
+it is being controlled: it must be handed back first
+它正被控制：须先交还
+
 it is bigger than a pin’s picture can be
 超出了固定项图片允许的大小
+
+it is no longer on the host
+它已不在主机上
 
 it is on a different volume from the Trash, so it can only be deleted
 它与废纸篓不在同一卷上，只能直接删除
 
 it took too long
 等待超时
+
+it was started again
+它又被启动了
 
 its accounts are behind
 账户未同步
@@ -19825,6 +20113,9 @@ olo-agent-armada 在这里有免密码的 sudo，来自之前的设置：没有�
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 olo-armadad 和“oa”命令已在此主机上安装、处于活动状态且运行正常。无需任何更改 — 保存连接即可立即开始使用。
 
+olo-armadad didn’t answer
+olo-armadad 没有响应
+
 olo-armadad gets them when it next starts.
 olo-armadad 会在下次启动时获得这些限制。
 
@@ -19948,6 +20239,9 @@ out of the archive
 overdue, {}
 已逾期，{}
 
+owner/name
+owner/name
+
 part of the screen
 屏幕的一部分
 
@@ -19977,6 +20271,9 @@ process {}
 
 pull request #{} {}{}
 拉取请求 #{} {}{}
+
+putting it in place
+正在部署
 
 quitting in {} s at most
 最迟 {} 秒后退出
@@ -20220,6 +20517,9 @@ other: 过去 {n} 分钟
 
 the last {n} seconds
 other: 过去 {n} 秒
+
+the newest {}
+最新的 {}
 
 the package {}
 软件包 {}
@@ -20524,11 +20824,17 @@ other: 已降低 {n} 个后台进程的优先级
 {n} Events Found
 other: 找到 {n} 个日程
 
+{n} Jobs Selected
+other: 已选 {n} 个作业
+
 {n} More in Calendar…
 other: 在日历中查看更多（{n} 个）…
 
 {n} SSH keys
 other: {n} 个 SSH 密钥
+
+{n} Screens Selected
+other: 已选 {n} 个屏幕
 
 {n} Token Pool accounts can’t serve
 other: Token Pool 中有 {n} 个账户无法使用
@@ -20656,6 +20962,9 @@ other: {n} 小时
 {n} hours ago
 other: {n} 小时前
 
+{n} in other projects
+other: 其他项目中有 {n} 个
+
 {n} items
 other: {n} 项
 
@@ -20679,6 +20988,12 @@ other: 已取出 {n} 项。
 
 {n} jobs
 other: {n} 个作业
+
+{n} jobs archived: Archived in the Status filter lists them.
+other: 已归档 {n} 个作业：状态筛选中的“已归档”会列出它们。
+
+{n} jobs put back in the list.
+other: 已将 {n} 个作业放回列表。
 
 {n} kept
 other: 已保留 {n} 项
@@ -20719,8 +21034,14 @@ other: Fedora {} 有 {n} 项待安装的更新，请先在“更新”中安装�
 {n} of them SSH keys
 other: 其中 {n} 个是 SSH 密钥
 
+{n} of them are being controlled: each can be stopped once it is handed back.
+other: 其中 {n} 个正被控制：交还后才能停止。
+
 {n} other private keys in ~/.ssh
 other: ~/.ssh 中的 {n} 个其他私钥
+
+{n} other projects need you
+other: 另有 {n} 个项目需要你处理
 
 {n} overdue
 other: {n} 项已逾期
@@ -20742,6 +21063,12 @@ other: {n} 个置顶
 
 {n} pins ask you to look at them
 other: {n} 个置顶项请您查看
+
+{n} pins wait for you
+other: {n} 个置顶项在等您
+
+{n} pins wait for your answer
+other: {n} 个置顶项等待您的回答
 
 {n} pins you haven’t seen
 other: {n} 个您尚未查看的置顶项
@@ -20781,6 +21108,9 @@ other: 正在共享 {n} 个屏幕。点击停止。
 
 {n} screens
 other: {n} 个屏幕
+
+{n} screens are in other projects.
+other: 其他项目中有 {n} 个屏幕。
 
 {n} screens shown on AirPlay receivers. Click to pause or stop them.
 other: AirPlay 接收器上正在显示 {n} 个屏幕。点击暂停或停止。
@@ -21229,6 +21559,12 @@ other: {n} 个已在那里。
 {} freed
 已释放 {}
 
+{} from {}
+来自 {1} 的 {0}
+
+{} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
+{} 会移到主机上该账户的废纸篓，每个都连同它的历史记录、Chrome 配置文件和它保存的内容。
+
 {} graphics:
 {} 图形：
 
@@ -21247,8 +21583,20 @@ other: {n} 个已在那里。
 {} has changed · open Armada again
 {} 已更改 · 请再次打开 Armada
 
+{} has had this since {} and hasn’t answered.
+{} 自 {} 起已收到，尚未回复。
+
+{} has had this since {}.
+{} 自 {} 起已收到。
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {} 还没有自己的 Token Pool。“安装”会在那里放一个；它的账户归它自己所有。
+
+{} has no releases for {}.
+{} 没有适用于 {} 的发布版本。
+
+{} has no releases.
+{} 尚无发布版本。
 
 {} has this in its inbox: it’s given to it at its prompt.
 {} 的收件箱中已有此项：将在其提示符处交给它。
@@ -21397,6 +21745,9 @@ other: {n} 个已在那里。
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {0} 已就绪，构建于 {1}（需下载 {2}）。现在安装吗？Olo 会在后台下载，完成后切换到新版本，打开的窗口会保留。{3}
 
+{} is ready. Click to open Software Update.
+{} 已就绪。点击打开软件更新。
+
 {} is ready. Click to upgrade.
 {} 已就绪。点击升级。
 
@@ -21504,6 +21855,9 @@ other: {n} 个已在那里。
 
 {} isn’t installed on this host, and it’s used by {}, which can’t start without it: install it there.
 {} 未安装在此主机上，而启动 {} 需要它：请在那里安装。
+
+{} isn’t on the host.
+主机上没有 {}。
 
 {} isn’t removed.
 未移除 {}。
@@ -21667,6 +22021,9 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 {} of {} freed
 已释放 {}，共 {}
 
+{} of {} in use
+已用 {}/{}
+
 {} of {} pages
 第 {} 页，共 {} 页
 
@@ -21729,6 +22086,9 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 
 {} pressed in the last minute
 过去一分钟按下 {} 次
+
+{} pressed {}
+{} 按下了 {}
 
 {} profile · not in force: {}
 {} 配置 · 未生效：{}
@@ -21844,6 +22204,12 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 {} to deal with, {}
 有 {} 项待处理，{}
 
+{} to download · {}
+需下载 {} · {}
+
+{} to download.
+需下载 {}。
+
 {} to nice {}
 将 {} 的 nice 值改为 {}
 
@@ -21918,6 +22284,12 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 
 {} was turned on.
 已开启 {}。
+
+{} wasn’t deleted: {}.
+{} 未删除：{}。
+
+{} wasn’t stopped: {}.
+{} 未停止：{}。
 
 {} were not imported. “{}”: {}
 {} 未导入。“{}”：{}
@@ -22267,6 +22639,9 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 {}’s command is taken off:
 {} 的命令将被移除：
 
+{}’s command, not a job
+{} 的命令，不是作业
+
 {}’s conversation is chosen here once the host has this version of Olo Agent Armada.
 主机有此版本的 Olo Agent Armada 后，可在此选择 {} 的对话。
 
@@ -22600,6 +22975,9 @@ other: “{}”和另外 {n} 个程序仍在此窗口中运行。仍要关闭吗
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 “{}”可能已关闭：Olo Rex Client 无法确认。
 
+“{}” needs you
+“{}”需要你处理
+
 “{}” no longer has a “{}” field: choose another field.
 “{}”已不再有“{}”字段：请选择另一个字段。
 
@@ -22665,3 +23043,6 @@ Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model
 
 Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude Code 或 GitHub Copilot 使用 Passwords 共享的登录信息，在专用屏幕上配置账户的 Google Cloud 应用。可在 Terminal 中查看进度。
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome 尚未通过 NixOS 安装。\n\n请将 pkgs.google-chrome 添加到 NixOS 或 Home Manager 软件包中，按需允许非自由软件包，然后重新构建配置。Olo 不会在 NixOS 上另行下载浏览器。

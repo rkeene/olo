@@ -864,7 +864,7 @@ vanished.
 | `BStringView` | `StringView::new(text)` | `.dim(true)`, `.wrap(true)`, `.lines(n)`, `.cut(true)`; `.name(true)` for a file's name, cut in its middle with its extension whole (`BFont::TruncateString`'s `B_TRUNCATE_MIDDLE`) |
 | `BBox` | `BBox::new("Title").child(..)` | `.action("Reset", ..)`; `.folds(id, open, on_toggle)`: its label a latch that opens and closes it, you keep `open` and give it what it holds closed; `.marked(said, ink)`: a dot after its label for what is news in it (a neutral slate, never a status's colour), read by agents as a Status named `said` |
 | `BScrollView`, `BScrollBar` | `ScrollView::new(&handle).child(..)` | `.horizontal(true)`, `.auto_hide(true)`, `.sticky(item, height, header)` |
-| `BListView`, `BColumnListView` | `ColumnListView::new(cx, id, &model, columns, rows, cell)` | virtual; sort, type-select, drag, context menus |
+| `BListView`, `BColumnListView` | `ColumnListView::new(cx, id, &model, columns, rows, cell)` | virtual; sort, type-select, drag, context menus; a title sorts only with `.on_sort(..)`, and `Column::no_sort()` for one that sorts nothing; `ListModel::sort_rows(cx, rows, \|row, column\| SortKey)` orders the app's rows by it, as people mean it, the selection following |
 | (none: a segmented control) | `SegmentedControl::new(id, [Segment::new("Sessions").mark(Mark::Terminal), Segment::new("Activity").count(n)], chosen).on_choose(..)` | two to four choices in one sunken trough, each a plate, the chosen one pushed in, in a bar or a header; `.width(w)`; tabs own a panel, this doesn't |
 | `BTabView` | `TabView::new(id, tabs, chosen).on_select(..).child(..)` | folder tabs, as `TabStrip`'s (document tabs: Terminal's, with groups led by labels in the look's `Palette::group_colors`) |
 | `BMenuBar`, `BMenu`, `BPopUpMenu` | `MenuBar::of(self, cx, \|v, cx\| v.menus(cx))`, `Menu::new("File").item(label, command).key("s")`, `menu::context_menu` | commands arrive in `View::command`; titles that don't fit a narrow window go under a » at the bar's end |
@@ -990,7 +990,10 @@ opening, the command palette or an agent asking. This is BeOS's
 they showed or a shortcut was looked up. So an item is on or off,
 checked and named as things are when it's chosen, whatever it goes by
 (a child view's state too), and nothing has to remember to say the
-window's body again for the menus' sake. (Made once from a list, a
+window's body again for the menus' sake. They're said as a chord comes,
+before anything in the window has it, and never from inside one of
+your views, so your `menus` may read any view of the window's.
+(Made once from a list, a
 bar's menus were as the last body left them, and an item that was off
 then had no keys: Viewer's Find Again, which goes by what its preview
 has found, did nothing.) The window review fails a bar that isn't made
@@ -1376,8 +1379,10 @@ their screen).
   View { .. })`, then `assert_clean`). A test that presses what a
   window drew opens it with `olo_kit::open_window` under a `Lint`
   (no display), finds the node in `olo_kit::lint::nodes(&window)`,
-  and queues the press on its looper (`cx.headless_button`), with
-  whatever else must land before the next frame in the same step.
+  and queues the press on its looper (`cx.headless_button`;
+  `cx.headless_button_with` for one with Shift, ⌘ or Ctrl held, as a
+  list's multiple selection reads them), with whatever else must land
+  before the next frame in the same step.
 - `tools/dev/ui-lint`: the same of every app, live, each in a session
   of its own (the pre-push hook runs it).
 - Changing something global (a metric, hinting, how a control draws)?

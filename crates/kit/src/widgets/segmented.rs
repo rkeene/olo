@@ -225,7 +225,7 @@ const SIZES: Sizes = Sizes { height: m::CONTROL_HEIGHT, font: style::PLAIN_SIZE,
 /// How wide a count's disc is: round for one numeral, longer for more.
 fn count_width(text: &str, sz: Sizes) -> f32 {
     let (h, font) = sz.count;
-    (f32::from(style::text_width(text.to_owned(), font, style::ui_font(FontWeight::BOLD))) + 8.0).max(h).ceil()
+    style::count_width(text, h, font)
 }
 
 /// What a segment holds, left to right: how wide its mark, its name (in
@@ -553,14 +553,9 @@ fn paint(g: &mut Painter, outer: Bounds<Pixels>, segments: &[Segment], shares: &
             // was about 2.6 to 1 there, and smeared at 1×. Opus's look.)
             let ink_on = |tone| if seg.waiting { style::c([0x2b, 0x16, 0x00, 0xff]) } else { style::ink_on(tone) };
             let (ground, numerals) = if seg_enabled { (style::c(tone), ink_on(tone)) } else { (ink, style::shade(&p, p.panel_background, 1.1)) };
-            let middle = point(x + px(placed + GAP + disc / 2.0), baseline - px(sz.font * style::CAP_HEIGHT / 2.0));
-            let disc_at = style::snap_centred(g, middle, disc, h);
-            g.paint_quad(fill(disc_at, ground).corner_radii(disc_at.size.height / 2.0));
-            crate::review::fill(g, disc_at);
-            // (The box: the disc's width, the plate's height, so the
-            // numerals' whole line is in it at every scale.)
-            crate::review::container(g, Bounds::from_corners(point(disc_at.left(), slot.top()), point(disc_at.right(), slot.bottom())));
-            style::label(g, disc_at.center().x, disc_at.center().y, style::Align::Center, badge.clone(), size, style::ui_font(FontWeight::BOLD), numerals);
+            // (Its box to the review the plate's height, so the numerals'
+            // whole line is in it at every scale.)
+            style::count(g, x + px(placed + GAP), baseline - px(sz.font * style::CAP_HEIGHT / 2.0), &badge, h, size, ground, numerals, (slot.top(), slot.bottom()));
         }
         g.agent(agent::Node {
             role: "Segment",

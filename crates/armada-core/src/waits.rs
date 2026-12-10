@@ -431,16 +431,27 @@ impl ArmadaEngine {
     }
 
     /// Where a first wait of `kinds` on `agent` begins: before what stands now (its last
-    /// turn's end where it is at rest after it, its box, its end), else at the tree's last
-    /// event.
+    /// turn's end where it is at rest after it, its box, its end, or an unknown-screen
+    /// stall currently holding its messages), else at the tree's last event.
     fn first_cursor(&self, agent: &StoredAgent, kinds: &[WaitFor]) -> u64 {
         let latest = self.db.latest_seq(&agent.manifest.tree_id).unwrap_or(0);
-        let Some(standing) = WaitFor::standing(&agent.state).filter(|w| kinds.contains(w)) else { return latest };
-        let of: Vec<EventKind> = WAITED_KINDS.iter().filter(|(_, w)| *w == standing).map(|(k, _)| *k).collect();
-        let recent = self.db.agent_events_latest(&agent.agent_id, &of, 8).unwrap_or_default();
-        // (Not a turn's words told again, nor a state's change that is no news: the event
-        // that put it where it stands.)
-        recent.iter().find(|e| WaitFor::of(e.kind, &e.payload) == Some(standing) && e.payload.get("corrects").is_none()).map_or(latest, |e| e.seq - 1)
+        let mut start = latest;
+        if let Some(standing) = WaitFor::standing(&agent.state).filter(|w| kinds.contains(w)) {
+            let of: Vec<EventKind> = WAITED_KINDS.iter().filter(|(_, w)| *w == standing).map(|(k, _)| *k).collect();
+            let recent = self.db.agent_events_latest(&agent.agent_id, &of, 8).unwrap_or_default();
+            // (Not a turn's words told again, nor a state's change that is no news: the event
+            // that put it where it stands.)
+            if let Some(ev) = recent.iter().find(|e| WaitFor::of(e.kind, &e.payload) == Some(standing) && e.payload.get("corrects").is_none()) {
+                start = start.min(ev.seq - 1);
+            }
+        }
+        if kinds.contains(&WaitFor::Asking) && self.with_run(&(agent.manifest.tree_id.clone(), agent.manifest.handle.clone()), |m| m.unknown_screen_told) {
+            let recent = self.db.agent_events_latest(&agent.agent_id, &[EventKind::DaemonNotice], 8).unwrap_or_default();
+            if let Some(ev) = recent.iter().find(|e| WaitFor::of(e.kind, &e.payload) == Some(WaitFor::Asking)) {
+                start = start.min(ev.seq - 1);
+            }
+        }
+        start
     }
 
     /// Agent `agent_id`'s happenings of `kinds` after `cursor`, oldest first: a turn's end
@@ -720,6 +731,9 @@ impl ArmadaEngine {
             }
             EventKind::AgentExited => h.code = ev.payload.get("code").and_then(|c| c.as_i64()).map(|c| c as i32),
             EventKind::StateChanged | EventKind::ResumeMismatch => h.became = serde_json::from_value(ev.payload.clone()).ok(),
+            EventKind::DaemonNotice if ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true) => {
+                h.words = ev.payload.get("screen_tail").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+            }
             _ => {}
         }
         h

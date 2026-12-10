@@ -89,10 +89,28 @@ pub struct ScreensPane {
     status: Option<HostScreenStatus>,
     /// The account's screens, as the host tells of them.
     account: Vec<HostScreen>,
-    /// Those and the agents' (each in its sandbox, as the daemon lists them), in the
-    /// list's order: what the list shows.
+    /// What the list shows: the chosen project's agents' screens (each in its sandbox, as
+    /// the daemon lists them), then those in no project (the account's own, and an older
+    /// daemon's agents', which name none), each part in the list's order.
     screens: Vec<HostScreen>,
+    /// The list's rows, of `screens` and the two lines that are none of them.
+    rows: Vec<ScreenRow>,
+    /// How many of the host's screens are other projects' agents': counted, never listed.
+    elsewhere: usize,
     list: ListModel,
+    /// The screens selected, by name, in the list's order, with where a ⇧ range starts and
+    /// where the keyboard is: kept by name as screens come and go, and for each project
+    /// while another is shown ([`ScreensKept`]).
+    picked: Vec<String>,
+    anchor: Option<String>,
+    cursor: Option<String>,
+    /// The selection before the list's last change, for a heading's row right-clicked,
+    /// which the list selects as it does any row (and that moves to the screen beside it).
+    before: (Vec<String>, Option<String>, Option<String>),
+    /// The first screen listed is selected once there is one: at first, and in a project
+    /// chosen for the first time. (Not after the person has selected none: every word of
+    /// an agent's screen lists them again.)
+    pick_first: bool,
     pane: Option<Child<ScreenPane>>,
     /// The screen the pane shows: its name, and when it was started; and its source.
     shown: Option<(String, Option<u64>)>,
@@ -142,7 +160,14 @@ impl Default for ScreensPane {
             status: None,
             account: Vec::new(),
             screens: Vec::new(),
-            list: ListModel::new(false),
+            rows: Vec::new(),
+            elsewhere: 0,
+            list: ListModel::new(true),
+            picked: Vec::new(),
+            anchor: None,
+            cursor: None,
+            before: (Vec::new(), None, None),
+            pick_first: true,
             pane: None,
             shown: None,
             shown_source: None,
@@ -177,9 +202,59 @@ pub enum ScreensMsg {
     New,
     /// A row's menu asked for: the row, and where.
     Context(usize, Point<Pixels>),
-    DeleteShown,
-    Ran(String, Result<(), String>),
+    /// Every screen listed selected (Edit ▸ Select All).
+    SelectAll,
+    /// The screens selected that run stopped; those stopped deleted, once asked.
+    Stop,
+    Delete,
+    /// What became of each screen a command was asked of (by the name it is shown by),
+    /// and those it was refused before anything was asked, and why.
+    Acted(Act, Vec<(String, Result<(), String>)>, Vec<(String, String)>),
+    /// New Screen's screen started, or why not.
+    Started(Result<(), String>),
     NameTyped,
+}
+
+/// What is done to the screens selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Stop,
+    Delete,
+}
+
+/// A row of the screens' list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenRow {
+    /// `screens[.0]`.
+    Screen(usize),
+    /// The project has no screen of its own, said over those in no project.
+    NoneHere,
+    /// The heading over the screens in no project.
+    Apart,
+}
+
+/// What the tab keeps of a project while another is shown: the screens selected there,
+/// as [`ScreensPane`] keeps them.
+pub(crate) struct ScreensKept {
+    picked: Vec<String>,
+    anchor: Option<String>,
+    cursor: Option<String>,
+    pick_first: bool,
+}
+
+impl Default for ScreensKept {
+    fn default() -> Self {
+        ScreensKept { picked: Vec::new(), anchor: None, cursor: None, pick_first: true }
+    }
+}
+
+/// The command of a menu's item on the screens selected.
+fn screens_command(command: &str) -> Option<ScreensMsg> {
+    match command {
+        "screens.stop" => Some(ScreensMsg::Stop),
+        "screens.delete" => Some(ScreensMsg::Delete),
+        _ => None,
+    }
 }
 
 impl ScreensPane {
@@ -188,10 +263,127 @@ impl ScreensPane {
         &self.list
     }
 
-    /// The screen selected in the list, by name.
+    /// The screen selected in the list, by name: one alone (several are said in the
+    /// screen's place, none of them shown).
     pub fn selected_name(&self) -> Option<String> {
-        let row = self.list.state().single()?;
-        self.screens.get(row).map(|s| s.name.clone())
+        match self.picked.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the list has any screen.
+    pub(crate) fn lists_any(&self) -> bool {
+        !self.screens.is_empty()
+    }
+
+    /// The screens selected, as listed.
+    fn picked_screens(&self) -> Vec<&HostScreen> {
+        self.picked.iter().filter_map(|name| self.screens.iter().find(|s| s.name == *name)).collect()
+    }
+
+    /// The row of screen `name`, where it is listed.
+    fn row_of(&self, name: &str) -> Option<usize> {
+        self.rows.iter().position(|r| matches!(r, ScreenRow::Screen(i) if self.screens[*i].name == name))
+    }
+
+    /// The name of the screen in row `row`: none for a row that is no screen.
+    fn name_at(&self, row: usize) -> Option<&str> {
+        match self.rows.get(row) {
+            Some(ScreenRow::Screen(i)) => Some(self.screens[*i].name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The list's selection as the screens picked are: their rows, where a ⇧ range starts
+    /// and where the keyboard is.
+    fn mark_selection(&self) {
+        let rows: BTreeSet<usize> = self.picked.iter().filter_map(|name| self.row_of(name)).collect();
+        let first = rows.first().copied();
+        let anchor = self.anchor.as_deref().and_then(|name| self.row_of(name)).or(first);
+        let cursor = self.cursor.as_deref().and_then(|name| self.row_of(name)).filter(|c| rows.contains(c)).or(first);
+        let mut state = self.list.state_mut();
+        if state.selected != rows {
+            state.selected = rows;
+        }
+        if (state.anchor, state.cursor) != (anchor, cursor) {
+            (state.anchor, state.cursor) = (anchor, cursor);
+        }
+    }
+
+    /// The list's selection, as the person left it, taken as the screens picked. The two
+    /// rows that are no screen are never selected: a press on one is taken, and the
+    /// keyboard landing on one goes on past it the way it was going (back, at the end).
+    fn take_selection(&mut self) {
+        let was = self.cursor.as_deref().and_then(|name| self.row_of(name));
+        {
+            let mut state = self.list.state_mut();
+            if let Some(at) = state.cursor.filter(|c| self.name_at(*c).is_none()) {
+                let screen = |r: &usize| self.name_at(*r).is_some();
+                let (after, before) = ((at + 1..self.rows.len()).find(screen), (0..at).rev().find(screen));
+                let on = if was.is_none_or(|w| w < at) { after.or(before) } else { before.or(after) };
+                match on {
+                    Some(to) => {
+                        let extend = state.selected.len() > 1;
+                        state.move_to(to, extend);
+                    }
+                    None => {
+                        state.selected.clear();
+                        state.cursor = None;
+                    }
+                }
+            }
+        }
+        let state = self.list.state();
+        let picked = state.selected.iter().filter_map(|r| self.name_at(*r).map(str::to_owned)).collect();
+        let name = |row: Option<usize>| row.and_then(|r| self.name_at(r)).map(str::to_owned);
+        let (anchor, cursor) = (name(state.anchor), name(state.cursor));
+        drop(state);
+        self.before = (std::mem::replace(&mut self.picked, picked), std::mem::replace(&mut self.anchor, anchor), std::mem::replace(&mut self.cursor, cursor));
+        self.mark_selection();
+    }
+
+    /// The selection as it was before the list's last change.
+    fn put_back_selection(&mut self) {
+        (self.picked, self.anchor, self.cursor) = std::mem::take(&mut self.before);
+        self.mark_selection();
+    }
+
+    /// Screen `name` alone selected.
+    fn pick(&mut self, name: &str) {
+        self.picked = vec![name.to_owned()];
+        (self.anchor, self.cursor) = (Some(name.to_owned()), Some(name.to_owned()));
+        self.mark_selection();
+    }
+
+    /// What is kept of the project shown as another is chosen.
+    pub(crate) fn keep(&mut self) -> ScreensKept {
+        ScreensKept { picked: std::mem::take(&mut self.picked), anchor: self.anchor.take(), cursor: self.cursor.take(), pick_first: std::mem::replace(&mut self.pick_first, true) }
+    }
+
+    /// The project chosen's own, as it was left (or as one never shown is), listed next.
+    pub(crate) fn restore(&mut self, kept: ScreensKept) {
+        (self.picked, self.anchor, self.cursor, self.pick_first) = (kept.picked, kept.anchor, kept.cursor, kept.pick_first);
+    }
+
+    /// The screen this window controls (Take Control in its own pane), by its name: of the
+    /// screens the host says are controlled, the one "you" control. Another may be
+    /// controlled by someone else, in another app or on the host.
+    fn mine(&self, cx: &olo_kit::WindowCx) -> Option<String> {
+        let (name, _) = self.shown.as_ref()?;
+        self.pane.as_ref()?.read(cx).controlling().then(|| name.clone())
+    }
+
+    /// The screens selected that each command acts on: those running that nobody has
+    /// taken over (one a person controls the host refuses to stop: `olo-screen stop`),
+    /// those a person controls, and those stopped (only a stopped screen is deleted).
+    fn fits(&self) -> (Vec<&HostScreen>, Vec<&HostScreen>, Vec<&HostScreen>) {
+        let picked = self.picked_screens();
+        let running = |s: &&HostScreen| s.state == HostScreenState::Running;
+        let stop = picked.iter().copied().filter(|s| running(s) && !s.controlled).collect();
+        let held = picked.iter().copied().filter(|s| running(s) && s.controlled).collect();
+        let delete = picked.iter().copied().filter(|s| !running(s)).collect();
+        (stop, held, delete)
     }
 
     /// The host was connected to again: what was asked over the old connection is asked
@@ -213,10 +405,11 @@ impl ScreensPane {
         self.busy = None;
     }
 
-    /// The screen `name` is the one selected: now, or once the host has told of it.
+    /// The screen `name` is the one selected: now, or once the host has told of it (never
+    /// one of another project's).
     pub fn select_named(&mut self, name: &str) {
-        match self.screens.iter().position(|s| s.name == name) {
-            Some(row) => self.list.state_mut().select(row),
+        match self.row_of(name) {
+            Some(_) => self.pick(name),
             None => self.want = Some(name.to_owned()),
         }
     }
@@ -334,6 +527,14 @@ impl ArmadaApp {
         }
     }
 
+    /// Whether the host's installed `olo-screen` keeps each agent's screens in its own folder
+    /// (advertised as `"screens-state"` by `olo-rex-link screen --protocol`). True before the
+    /// helper is ready so nothing flashes stale while connecting.
+    fn host_screens_state(&self) -> bool {
+        let Helper::Ready(says) = &self.screens_pane.helper else { return true };
+        self.screens_pane.caps.get().unwrap_or_else(|| says.host.clone()).screens_state
+    }
+
     fn screens_caps(&self) -> PaneCapabilities {
         let says = match &self.screens_pane.helper {
             Helper::Ready(says) => says.clone(),
@@ -433,79 +634,167 @@ impl ArmadaApp {
         }
     }
 
-    /// A command of the helper's on the host's screens (`start NAME`, `stop NAME`), on a
-    /// worker; what it answered comes back as `Ran`.
-    fn screens_run(&mut self, doing: &str, args: Vec<String>, cx: &mut Cx<Self>) {
+    /// `act` asked of each of `screens` (its name, and the name it is shown by), one after
+    /// another on a worker, by the host's helper (an agent's in its sandbox): one refused
+    /// doesn't stop the rest. What became of each is said once all are done, with those
+    /// `refused` before anything was asked, and why.
+    fn screens_act(&mut self, act: Act, screens: Vec<(String, String)>, refused: Vec<(String, String)>, cx: &mut Cx<Self>) {
+        if screens.is_empty() {
+            self.screens_message(ScreensMsg::Acted(act, Vec::new(), refused), cx);
+            return;
+        }
         let Some(opener) = self.screens_pane.opener.clone() else { return };
+        let (doing, verb) = match act {
+            Act::Stop => ("Stopping", "stop"),
+            Act::Delete => ("Deleting", "delete"),
+        };
         self.screens_pane.busy = Some(doing.to_owned());
         self.screens_pane.failed = None;
-        let doing = doing.to_owned();
         cx.work(
-            move || match opener.run_command(&args, Arc::new(AtomicBool::new(false))) {
-                Ok(out) if out.success() => Ok(()),
-                Ok(out) => Err(out.error_words()),
-                Err(why) => Err(why),
+            move || {
+                screens
+                    .into_iter()
+                    .map(|(name, shown)| {
+                        let ran = match opener.run_command(&[verb.to_owned(), name], Arc::new(AtomicBool::new(false))) {
+                            Ok(out) if out.success() => Ok(()),
+                            Ok(out) => Err(out.error_words()),
+                            Err(why) => Err(why),
+                        };
+                        (shown, ran)
+                    })
+                    .collect::<Vec<_>>()
             },
-            move |ran| Msg::Screens(ScreensMsg::Ran(doing.clone(), ran)),
+            move |ran| Msg::Screens(ScreensMsg::Acted(act, ran, refused.clone())),
         );
         cx.invalidate();
     }
 
-    /// A stopped screen and what it kept, to the Trash of the account on the host.
-    pub(crate) fn screens_delete(&mut self, name: String, cx: &mut Cx<Self>) {
-        self.screens_run("Deleting", vec!["delete".into(), name], cx);
-    }
-
-    /// The list again, of the account's screens and the agents' (an agent's, as the daemon
-    /// lists it, named `NAME@RUN`: started in its sandbox, by it or for it). Running first,
-    /// then by name in natural order (screen-2 before screen-10); the selection stays on
-    /// its screen, or goes to one asked for from elsewhere once it is listed.
-    pub(crate) fn screens_listed(&mut self, cx: &mut Cx<Self>) {
-        let before = self.screens_pane.selected_name();
-        self.screens_follow_agents(cx);
-        let told = &self.screens_pane.agent_told;
-        let agents: Vec<HostScreen> = self
-            .screens
-            .iter()
-            .filter(|s| s.runtime.is_some())
-            .map(|s| {
-                let told = told.get(&s.screen_id);
-                HostScreen {
-                    name: s.screen_id.clone(),
-                    title: Some(s.name.clone()),
-                    state: if s.running { HostScreenState::Running } else { HostScreenState::Stopped },
-                    width: s.width,
-                    height: s.height,
-                    scale: f64::from(s.scale_pct.max(100)) / 100.0,
-                    sound: told.is_some_and(|t| t.sound),
-                    pid: None,
-                    started: (s.created_at > 0).then_some((s.created_at / 1000) as u64),
-                    last_used: told.and_then(|t| t.last_used),
-                    actions: told.and_then(|t| t.actions),
-                    controlled: told.is_some_and(|t| t.controlled),
-                    owner: told.and_then(|t| t.owner.clone()),
-                    started_by: told.and_then(|t| t.started_by.clone()),
-                }
-            })
-            .collect();
-        let pane = &mut self.screens_pane;
-        pane.screens = pane.account.iter().cloned().chain(agents).collect();
-        pane.screens.sort_by(|a, b| (a.state != HostScreenState::Running).cmp(&(b.state != HostScreenState::Running)).then_with(|| olo_kit_base::files::natural_cmp(&a.name, &b.name)));
-        let wanted_row = pane.want.clone().and_then(|name| pane.screens.iter().position(|s| s.name == name));
-        if wanted_row.is_some() {
-            pane.want = None;
-        }
-        let row = wanted_row.or_else(|| before.and_then(|name| pane.screens.iter().position(|s| s.name == name))).or(if pane.screens.is_empty() { None } else { Some(0) });
-        let mut state = pane.list.state_mut();
-        match row {
-            Some(row) => state.select(row),
-            None => {
-                state.selected.clear();
-                state.anchor = None;
-                state.cursor = None;
+    /// Stopped screens and what each kept, to the Trash of the account on the host: each
+    /// still listed here (this project's, or in none) and stopped still. One started again
+    /// since the question was asked, or another project's by now, is refused and said.
+    pub(crate) fn screens_delete(&mut self, screens: Vec<(String, String)>, cx: &mut Cx<Self>) {
+        let (mut go, mut refused) = (Vec::new(), Vec::new());
+        for (name, shown) in screens {
+            match self.screens_pane.screens.iter().find(|s| s.name == name) {
+                Some(s) if s.state != HostScreenState::Running => go.push((name, shown)),
+                Some(_) => refused.push((shown, olo_kit::words::tr("it was started again").to_owned())),
+                None if self.screens.iter().any(|s| s.screen_id == name && s.tree_id.is_some()) => refused.push((shown, olo_kit::words::tr("it is another project’s").to_owned())),
+                None => refused.push((shown, olo_kit::words::tr("it is no longer on the host").to_owned())),
             }
         }
-        drop(state);
+        self.screens_act(Act::Delete, go, refused, cx);
+    }
+
+    /// Screen `name` selected and shown, where it is listed here (the Fleet's).
+    pub(crate) fn screens_select(&mut self, name: &str, cx: &mut Cx<Self>) {
+        self.screens_pane.select_named(name);
+        self.screens_show_selected(cx);
+    }
+
+    /// Whether the tab lists the host's screens (its helper there, and Olo on the host able
+    /// to draw them).
+    pub(crate) fn screens_ready(&self) -> bool {
+        matches!(self.screens_pane.helper, Helper::Ready(_)) && self.screens_pane.status.as_ref().is_some_and(|s| s.installed.is_some() && s.not_set_up_reason.is_none())
+    }
+
+    /// The project shown, by its name.
+    fn project_name(&self) -> Option<String> {
+        let tree = self.active_tree.as_deref()?;
+        Some(self.trees.iter().find(|t| t.tree_id == tree).map_or_else(|| tree.to_owned(), |t| t.name.clone()))
+    }
+
+    /// The commands on the screens selected, each saying how many of them it acts on, in
+    /// a row's menu and the menu bar's Screen menu: Stop for those running (not one a
+    /// person controls, which the host refuses to stop), Delete… for those stopped.
+    pub(crate) fn screens_menu(&self, menu: Menu) -> Menu {
+        let pane = &self.screens_pane;
+        let (stop, _, delete) = pane.fits();
+        let n = pane.picked.len();
+        let idle = pane.busy.is_none() && pane.opener.is_some();
+        let confirming = matches!(self.pending_confirm, Some(ConfirmAction::DeleteScreens { .. }));
+        menu.item(stop_label(stop.len(), n), "screens.stop").enabled(idle && !stop.is_empty()).item(delete_label(delete.len(), n), "screens.delete").enabled(idle && !confirming && !delete.is_empty())
+    }
+
+    /// The list again: the project shown's agents' screens (an agent's, as the daemon lists
+    /// it, named `NAME@RUN`: started in its sandbox, by it or for it), then, under a heading
+    /// of their own, those in no project (the account's, and an older daemon's agents',
+    /// which name none); another project's counted alone. Running first in each, then by
+    /// name in natural order (screen-2 before screen-10). The selection stays on its
+    /// screens where they are listed still, or goes to one asked for from elsewhere once
+    /// it is listed here (one of another project's never is).
+    pub(crate) fn screens_listed(&mut self, cx: &mut Cx<Self>) {
+        self.screens_follow_agents(cx);
+        let told = &self.screens_pane.agent_told;
+        let tree = self.active_tree.as_deref();
+        let as_listed = |s: &RemoteScreenInfo| {
+            let told = told.get(&s.screen_id);
+            HostScreen {
+                name: s.screen_id.clone(),
+                title: Some(s.name.clone()),
+                state: if s.running { HostScreenState::Running } else { HostScreenState::Stopped },
+                width: s.width,
+                height: s.height,
+                scale: f64::from(s.scale_pct.max(100)) / 100.0,
+                sound: told.is_some_and(|t| t.sound),
+                pid: None,
+                started: (s.created_at > 0).then_some((s.created_at / 1000) as u64),
+                last_used: told.and_then(|t| t.last_used),
+                actions: told.and_then(|t| t.actions),
+                controlled: told.is_some_and(|t| t.controlled),
+                owner: told.and_then(|t| t.owner.clone()),
+                started_by: told.and_then(|t| t.started_by.clone()),
+            }
+        };
+        let (mut ours, mut none, mut elsewhere) = (Vec::new(), Vec::new(), 0);
+        for s in self.screens.iter().filter(|s| s.runtime.is_some()) {
+            match s.tree_id.as_deref() {
+                None => none.push(as_listed(s)),
+                Some(t) if Some(t) == tree => ours.push(as_listed(s)),
+                Some(_) => elsewhere += 1,
+            }
+        }
+        let pane = &mut self.screens_pane;
+        none.extend(pane.account.iter().cloned());
+        let order = |a: &HostScreen, b: &HostScreen| (a.state != HostScreenState::Running).cmp(&(b.state != HostScreenState::Running)).then_with(|| olo_kit_base::files::natural_cmp(&a.name, &b.name));
+        ours.sort_by(order);
+        none.sort_by(order);
+        let (mine, apart) = (ours.len(), none.len());
+        let mut rows: Vec<ScreenRow> = (0..mine).map(ScreenRow::Screen).collect();
+        if mine == 0 && apart > 0 && tree.is_some() {
+            rows.push(ScreenRow::NoneHere);
+        }
+        if apart > 0 {
+            rows.push(ScreenRow::Apart);
+            rows.extend((mine..mine + apart).map(ScreenRow::Screen));
+        }
+        pane.screens = ours.into_iter().chain(none).collect();
+        pane.rows = rows;
+        pane.elsewhere = elsewhere;
+        // (Asked for from the Fleet or by New Screen: selected once it is listed here; one
+        // of another project's never, and forgotten.)
+        if let Some(want) = pane.want.clone() {
+            if pane.row_of(&want).is_some() {
+                pane.want = None;
+                pane.pick(&want);
+            } else if self.screens.iter().any(|s| s.screen_id == want && s.tree_id.as_deref().is_some_and(|t| Some(t) != tree)) {
+                pane.want = None;
+            }
+        }
+        let had = !pane.picked.is_empty();
+        // (None listed, the host's doing: the first to come again is selected, as at first.)
+        if pane.screens.is_empty() {
+            pane.pick_first = true;
+        }
+        let listed: BTreeSet<String> = pane.screens.iter().map(|s| s.name.clone()).collect();
+        pane.picked.retain(|name| listed.contains(name));
+        if pane.picked.is_empty()
+            && (had || pane.pick_first)
+            && let Some(first) = pane.rows.iter().find_map(|r| if let ScreenRow::Screen(i) = r { Some(pane.screens[*i].name.clone()) } else { None })
+        {
+            pane.pick_first = false;
+            pane.pick(&first);
+        }
+        pane.mark_selection();
         self.screens_show_selected(cx);
         cx.invalidate();
     }
@@ -616,6 +905,14 @@ impl ArmadaApp {
                 }
             }
             ScreensMsg::Selected => {
+                self.screens_pane.take_selection();
+                self.screens_show_selected(cx);
+                cx.invalidate();
+            }
+            ScreensMsg::SelectAll => {
+                let rows = self.screens_pane.rows.len();
+                self.screens_pane.list.state_mut().select_all(rows);
+                self.screens_pane.take_selection();
                 self.screens_show_selected(cx);
                 cx.invalidate();
             }
@@ -728,36 +1025,90 @@ impl ArmadaApp {
                         }
                         Ok(())
                     },
-                    |ran| Msg::Screens(ScreensMsg::Ran("Starting".into(), ran)),
+                    |ran| Msg::Screens(ScreensMsg::Started(ran)),
                 );
                 cx.invalidate();
             }
             ScreensMsg::Context(row, at) => {
-                let Some(screen) = self.screens_pane.screens.get(row).cloned() else { return };
-                self.screens_pane.list.state_mut().select(row);
-                self.screens_show_selected(cx);
+                // (On a row of the selection, its menu is the selection's; on another, the
+                // list selected that row alone first, as Tracker and Mail have it. A heading
+                // has no menu, and the selection it took is put back.)
+                if self.screens_pane.name_at(row).is_none() {
+                    self.screens_pane.put_back_selection();
+                    self.screens_show_selected(cx);
+                    cx.invalidate();
+                    return;
+                }
                 // (A screen is its agent's from when it starts, in the agent's sandbox: none is
                 // given to an agent afterwards, which would let it out. Ben, 2026-12-06.)
-                let menu = Menu::new("Screen").item("Delete Screen…", "delete").enabled(screen.state != HostScreenState::Running);
+                let menu = self.screens_menu(Menu::new("Screen"));
                 let view = cx.view_ref();
                 olo_kit::menu::context_menu(cx, menu, at, move |command, wcx| {
-                    if command == "delete" {
-                        view.send(wcx, Msg::Screens(ScreensMsg::DeleteShown));
+                    if let Some(msg) = screens_command(command) {
+                        view.send(wcx, Msg::Screens(msg));
                     }
                 });
                 cx.invalidate();
             }
-            ScreensMsg::DeleteShown => {
-                if let Some(name) = self.screens_pane.selected_name() {
-                    self.sheet = InlineSheet::None;
-                    self.pending_confirm = Some(ConfirmAction::DeleteScreen { name });
-                    cx.invalidate();
+            ScreensMsg::Stop => {
+                let (stop, held, _) = self.screens_pane.fits();
+                if stop.is_empty() {
+                    return;
                 }
+                let shown = |s: &HostScreen| (s.name.clone(), s.title.clone().unwrap_or_else(|| s.name.clone()));
+                let stop: Vec<(String, String)> = stop.into_iter().map(shown).collect();
+                // (One a person has taken over is never stopped from a selection: the host
+                // refuses it until it is handed back, and that is said of it here, naming no
+                // one: Stop acts only where a screen can be stopped, so with this window's own
+                // controlled screen alone selected there is nothing to stop, and with several
+                // selected the pane shows none.)
+                let held: Vec<(String, String)> = held.into_iter().map(|s| (shown(s).1, controlled_said())).collect();
+                self.screens_act(Act::Stop, stop, held, cx);
             }
-            ScreensMsg::Ran(doing, ran) => {
+            ScreensMsg::Delete => {
+                let (_, _, delete) = self.screens_pane.fits();
+                let screens: Vec<(String, String)> = delete.into_iter().map(|s| (s.name.clone(), s.title.clone().unwrap_or_else(|| s.name.clone()))).collect();
+                if screens.is_empty() {
+                    return;
+                }
+                self.sheet = InlineSheet::None;
+                self.pending_confirm = Some(ConfirmAction::DeleteScreens { screens });
+                cx.invalidate();
+            }
+            ScreensMsg::Acted(act, ran, refused) => {
+                // (Only refusals, nothing asked of the host: another command's busy is its own.)
+                if !ran.is_empty() {
+                    self.screens_pane.busy = None;
+                }
+                let done = ran.iter().filter(|(_, r)| r.is_ok()).count();
+                let alone = ran.len() + refused.len() == 1;
+                let mut said: Vec<String> = Vec::new();
+                if done > 0 {
+                    said.push(match (act, alone) {
+                        (Act::Stop, true) => olo_kit::tr!("Stopped the screen {}.", ran[0].0),
+                        (Act::Delete, true) => olo_kit::tr!("Deleted the screen {}.", ran[0].0),
+                        (Act::Stop, false) => olo_kit::words::count(done as u64, "Stopped 1 screen.", "Stopped {n} screens."),
+                        (Act::Delete, false) => olo_kit::words::count(done as u64, "Deleted 1 screen.", "Deleted {n} screens."),
+                    });
+                }
+                let not = ran.into_iter().filter_map(|(shown, r)| r.err().map(|why| (shown, host_refusal(&why)))).chain(refused);
+                let mut failed = false;
+                for (shown, why) in not {
+                    failed = true;
+                    said.push(match act {
+                        Act::Stop => olo_kit::tr!("{} wasn’t stopped: {}.", shown, why),
+                        Act::Delete => olo_kit::tr!("{} wasn’t deleted: {}.", shown, why),
+                    });
+                }
+                if !said.is_empty() {
+                    self.say(said.join(" "), failed, cx);
+                }
+                cx.invalidate();
+            }
+            ScreensMsg::Started(ran) => {
                 self.screens_pane.busy = None;
                 if let Err(why) = ran {
-                    self.screens_pane.failed = Some(run_failed(&doing, why.trim()));
+                    self.screens_pane.failed = Some(run_failed(why.trim()));
                 }
                 cx.invalidate();
             }
@@ -917,13 +1268,51 @@ impl ArmadaApp {
         let list_w = if side_by_side { 216.0 } else { page_w };
         let name_w = list_w - 4.0 - olo_kit::widgets::SCROLL_BAR;
         let cols = vec![Column::new("Screen", name_w)];
-        let list = ColumnListView::new(cx, "armada-screens", &self.screens_pane.list, cols, self.screens_pane.screens.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
-            let Some(screen) = this.screens_pane.screens.get(cell.row) else { return };
+        // (What the two rows that are no screen say: the project's name, and how many
+        // screens are other projects'.)
+        let project = self.project_name().unwrap_or_default();
+        let elsewhere = self.screens_pane.elsewhere;
+        let mine = self.screens_pane.mine(cx);
+        // (A press on either is taken: neither is ever selected.)
+        let lines: Rc<BTreeSet<usize>> = Rc::new(self.screens_pane.rows.iter().enumerate().filter(|(_, r)| !matches!(r, ScreenRow::Screen(_))).map(|(i, _)| i).collect());
+        let list = ColumnListView::new(cx, "armada-screens", &self.screens_pane.list, cols, self.screens_pane.rows.len(), move |this: &Self, cell: &mut Cell, g: &mut Painter| {
             let p = theme::palette();
+            let left = cell.bounds.left() + px(m::CELL_INSET);
+            let width = cell.bounds.size.width - px(2.0 * m::CELL_INSET);
+            let line = cell.bounds.size.height / 2.0;
+            let quiet = style::secondary_text(&p);
+            let screen = match this.screens_pane.rows.get(cell.row) {
+                Some(ScreenRow::Screen(i)) => &this.screens_pane.screens[*i],
+                // (The project has none of its own: said where they would be, and how many
+                // are other projects', over those in no project.)
+                // (Its words whole in every language at the list's least width: the project's
+                // name alone is cut, in its middle, its whole in its tip. "No agent of
+                // Website has a screen." was cut at its end at 216 points: Ben's lead,
+                // 2026-12-10.)
+                Some(ScreenRow::NoneHere) => {
+                    let template = olo_kit::words::tr("No screens in {}");
+                    named_line(g, left, cell.bounds.top() + line / 2.0 + px(2.0), template, &project, quiet, width);
+                    let mut said = template.replacen("{}", &project, 1);
+                    if elsewhere > 0 {
+                        let other = olo_kit::words::count(elsewhere as u64, "1 in another project", "{n} in other projects");
+                        style::label_fit(g, left, cell.bounds.top() + line * 1.5 - px(2.0), style::Align::Left, other.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL), quiet, width);
+                        said = format!("{said} {other}");
+                    }
+                    cell.say(said);
+                    return;
+                }
+                // (The heading over those in no project, as the kit's sidebar heads its
+                // sections: on the row's lower line, the room over it setting them apart.)
+                Some(ScreenRow::Apart) => {
+                    let heading = olo_kit::words::tr("Not in a project");
+                    style::label_fit(g, left, cell.bounds.top() + line * 1.5 - px(2.0), style::Align::Left, heading.to_uppercase(), style::SMALL_SIZE, style::ui_font(FontWeight::BOLD), quiet, width);
+                    cell.say(heading);
+                    return;
+                }
+                None => return,
+            };
             let row_bg = if cell.selected { p.list_selected_background } else { p.document_background };
             let quiet = if cell.selected { cell.text_color } else { style::secondary_text(&p) };
-            let left = cell.bounds.left() + px(m::CELL_INSET);
-            let line = cell.bounds.size.height / 2.0;
             let mark = if screen.state == HostScreenState::Running { StatusMark::Healthy } else { StatusMark::Off };
             paint_status_mark(g, point(left + px(4.0), cell.bounds.top() + line / 2.0 + px(2.0)), 7.5, mark, row_bg);
             let width = cell.bounds.size.width - px(2.0 * m::CELL_INSET + 14.0);
@@ -947,7 +1336,7 @@ impl ArmadaApp {
             }
             under.push(if screen.state == HostScreenState::Running { format!("{} × {}", screen.width, screen.height) } else { olo_kit::words::tr("stopped").to_owned() });
             if screen.controlled {
-                under.push(olo_kit::words::tr("you control it").into());
+                under.push(if mine.as_deref() == Some(screen.name.as_str()) { olo_kit::words::tr("you control it") } else { olo_kit::words::tr("being controlled") }.into());
             }
             let under = under.join(" · ");
             style::label_fit(g, left + px(14.0), cell.bounds.top() + line * 1.5 - px(2.0), style::Align::Left, under.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL), quiet, width);
@@ -956,6 +1345,7 @@ impl ArmadaApp {
         .no_header()
         .row_height(2.0 * m::LIST_ROW - 4.0)
         .empty_text("No screens yet.")
+        .on_press(move |(row, _): &(usize, Point<Pixels>), _| lines.contains(row).then_some(true))
         .on_select(cx.msg(Msg::Screens(ScreensMsg::Selected)))
         .on_context(cx.msg_with(|(row, at): &(usize, Point<Pixels>)| Msg::Screens(ScreensMsg::Context(*row, *at))));
 
@@ -1005,6 +1395,7 @@ impl ArmadaApp {
                 });
                 pane.element()
             }
+            _ if self.screens_pane.picked.len() > 1 => self.build_screens_picked(cx, compact),
             _ => armada_empty_well(
                 "agent-screens",
                 "No Screen Selected",
@@ -1024,12 +1415,25 @@ impl ArmadaApp {
         };
         let body: Element = if self.screens_pane.screens.is_empty() {
             // No screens at all: one thing said, in the middle, not an empty list beside
-            // an empty pane.
-            filled(armada_empty_well(
+            // an empty pane. Of the project shown, with how many are other projects'
+            // (never which: they are theirs).
+            let title = match self.project_name() {
+                Some(project) => olo_kit::tr!("No Agent of {} Has a Screen", project),
+                None => olo_kit::words::tr("No Screens Yet").to_owned(),
+            };
+            let mut more: Vec<Element> = Vec::new();
+            if self.screens_pane.elsewhere > 0 {
+                let other = olo_kit::words::count(self.screens_pane.elsewhere as u64, "1 screen is in another project.", "{n} screens are in other projects.");
+                // (Centred under the well's words, as they are.)
+                more.push(div().w_full().text_center().text_size(px(style::SMALL_SIZE)).text_color(style::secondary_text(&theme::palette())).child(other).into_element());
+            }
+            filled(armada_empty_well_with(
                 "agent-screens",
-                "No Screens Yet",
-                "An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start it yourself.",
+                title,
+                "An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.",
                 compact,
+                300.0,
+                more,
             ))
         } else if beside {
             let left: Element = match fill_sheet.take() {
@@ -1037,7 +1441,7 @@ impl ArmadaApp {
                 None => div().w(px(list_w)).flex_shrink_0().h_full().child(list).into_element(),
             };
             div().flex().flex_row().gap(px(GUTTER)).size_full().child(left).child(div().flex_1().min_w_0().h_full().child(filled(shown))).into_element()
-        } else if (self.screens_pane.screens.len() <= 1 && selected.is_some()) || fill_sheet.is_some() {
+        } else if (self.screens_pane.rows.len() <= 1 && selected.is_some()) || fill_sheet.is_some() {
             shown
         } else {
             div()
@@ -1062,7 +1466,7 @@ impl ArmadaApp {
         let can_fill = !footless
             && is_running
             && kept.as_ref().is_some_and(|s| if s.tree_id.is_some() && self.screen_in_active_tree(s) { !self.vault_items_for_screen(s).is_empty() } else { s.assigned_agent.is_some() });
-        let confirming = matches!(self.pending_confirm, Some(ConfirmAction::DeleteScreen { .. }));
+        let confirming = matches!(self.pending_confirm, Some(ConfirmAction::DeleteScreens { .. }));
         let long = page_w >= 584.0;
         let mut footer = div()
             .flex()
@@ -1087,12 +1491,14 @@ impl ArmadaApp {
             footer = footer.child(fill);
         }
         if page_w >= 584.0 {
-            footer = footer.child(Button::new("Delete Screen…").enabled(selected.is_some() && !is_running && idle && !confirming).on_click(cx.msg(Msg::Screens(ScreensMsg::DeleteShown))));
+            footer = footer.child(Button::new("Delete Screen…").enabled(selected.is_some() && !is_running && idle && !confirming).on_click(cx.msg(Msg::Screens(ScreensMsg::Delete))));
         }
         footer = footer.child(div().flex_1().min_w_0());
+        let stale_isolation = self.conn.is_some() && matches!(self.screens_pane.helper, Helper::Ready(_)) && !self.host_screens_state();
         let said = match (&self.screens_pane.busy, &self.screens_pane.failed) {
             (Some(doing), _) => Some((doing_said(doing).to_owned(), false)),
             (None, Some(why)) => Some((failure_said(why), true)),
+            _ if stale_isolation => Some((olo_kit::words::tr("Olo on this host keeps every agent’s screens in the account’s folder.").to_owned(), true)),
             _ => None,
         };
         if let Some((said, failed)) = said {
@@ -1101,11 +1507,11 @@ impl ArmadaApp {
             line = if failed { line.color(style::c(olo_theme::readable(p.failure, p.panel_background, 4.5))) } else { line.dim(true) };
             footer = footer.child(div().flex_shrink().min_w_0().child(line));
         }
-        // (Olo on the host is older than its screens need, so a Stop or Take Control is
-        // refused in words that name this: what mends it, where they name it. Not on a host
-        // not connected; while it is being set up, that is said in the list's place.)
+        // (Olo on the host is older than its screens need, so Stop, Take Control, or per-agent
+        // screen isolation isn't supported yet: offer Set Up Again to upgrade the host's bundle.
+        // Not on a host not connected; while it is being set up, that is said in the list's place.)
         let caps = self.screens_caps();
-        if self.conn.is_some() && !(caps.can_control && caps.stop_expected) {
+        if self.conn.is_some() && !(caps.can_control && caps.stop_expected && self.host_screens_state()) {
             footer = footer.child(Button::new("Set Up Again").enabled(idle).on_click(cx.msg(Msg::Screens(ScreensMsg::SetUp))));
         }
         let mut page = page(head, body);
@@ -1123,17 +1529,105 @@ impl ArmadaApp {
     }
 }
 
+impl ArmadaApp {
+    /// Several screens selected, said in a screen's place: how many, and their commands,
+    /// each naming how many it acts on (as the Jobs view says several jobs).
+    fn build_screens_picked(&self, cx: &mut Cx<Self>, compact: bool) -> Element {
+        let pane = &self.screens_pane;
+        let n = pane.picked.len();
+        let title = olo_kit::words::count(n as u64, "1 Screen Selected", "{n} Screens Selected");
+        let (stop, held, delete) = pane.fits();
+        // (Who controls them unnamed: with several selected the pane shows none, so none is
+        // this window's.)
+        let (stop, held, delete) = (stop.len(), held.len(), delete.len());
+        let mut detail = olo_kit::words::tr("Each command acts on every screen selected that it can. Choose one alone to watch it.").to_owned();
+        if held > 0 {
+            detail.push(' ');
+            detail.push_str(&olo_kit::words::count(held as u64, "1 of them is being controlled: it can be stopped once it is handed back.", "{n} of them are being controlled: each can be stopped once it is handed back."));
+        }
+        let idle = pane.busy.is_none() && pane.opener.is_some();
+        let confirming = matches!(self.pending_confirm, Some(ConfirmAction::DeleteScreens { .. }));
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(m::TIGHT))
+            .pt(px(m::STACK))
+            .child(Button::new(stop_label(stop, n)).enabled(idle && stop > 0).on_click(cx.msg(Msg::Screens(ScreensMsg::Stop))))
+            .child(Button::new(delete_label(delete, n)).enabled(idle && !confirming && delete > 0).on_click(cx.msg(Msg::Screens(ScreensMsg::Delete))));
+        armada_empty_well_with("agent-screens", title, detail, compact, 300.0, vec![buttons.into_element()])
+    }
+}
+
 /// The width of Fill Password…'s sheet in the list's place, beside the screen.
 const FILL_SHEET_W: f32 = 260.0;
 
-/// What the footer says while a screen's command runs (`Starting`, `Deleting`: the
-/// command's own name for it), and when it failed: whole sentences, each language's own.
+/// What the footer says while a screen's command runs (`Starting`, `Stopping`, `Deleting`:
+/// the command's own name for it): whole words, each language's own.
 fn doing_said(doing: &str) -> &'static str {
-    if doing == "Deleting" { olo_kit::words::tr("Deleting…") } else { olo_kit::words::tr("Starting…") }
+    match doing {
+        "Deleting" => olo_kit::words::tr("Deleting…"),
+        "Stopping" => olo_kit::words::tr("Stopping…"),
+        _ => olo_kit::words::tr("Starting…"),
+    }
 }
 
-fn run_failed(doing: &str, why: &str) -> String {
-    if doing == "Deleting" { olo_kit::tr!("Deleting the screen didn’t work: {}", why) } else { olo_kit::tr!("Starting the screen didn’t work: {}", why) }
+fn run_failed(why: &str) -> String {
+    olo_kit::tr!("Starting the screen didn’t work: {}", why)
+}
+
+/// Stop's name on the screens selected: `n` of them, `fit` of which it stops.
+fn stop_label(fit: usize, n: usize) -> String {
+    match n {
+        0 | 1 => olo_kit::words::tr("Stop Screen").to_owned(),
+        _ if fit == 0 || fit == n => olo_kit::words::count(n as u64, "Stop 1 Screen", "Stop {n} Screens"),
+        _ => olo_kit::tr!("Stop {} of {} Screens", fit, n),
+    }
+}
+
+/// Delete…'s name on the screens selected: `n` of them, `fit` of which it deletes.
+fn delete_label(fit: usize, n: usize) -> String {
+    match n {
+        0 | 1 => olo_kit::words::tr("Delete Screen…").to_owned(),
+        _ if fit == 0 || fit == n => olo_kit::words::count(n as u64, "Delete 1 Screen…", "Delete {n} Screens…"),
+        _ => olo_kit::tr!("Delete {} of {} Screens…", fit, n),
+    }
+}
+
+/// `template`'s words on one line from `x` (its middle at `y`), `name` in its "{}", at most
+/// `width` across: the words whole, the name cut in its middle to the room they leave (the
+/// kit's tip shows it whole).
+fn named_line(g: &mut Painter, x: Pixels, y: Pixels, template: &str, name: &str, color: olo_kit::Hsla, width: Pixels) {
+    let font = style::ui_font(FontWeight::NORMAL);
+    let (before, after) = template.split_once("{}").unwrap_or((template, ""));
+    let measure = |t: &str| style::text_width(SharedString::from(t.to_owned()), style::PLAIN_SIZE, font.clone());
+    let room = width - measure(before) - measure(after);
+    let mut at = x;
+    if !before.is_empty() {
+        at = style::label(g, at, y, style::Align::Left, before.to_owned(), style::PLAIN_SIZE, font.clone(), color).right();
+    }
+    at = style::label_fit_middle(g, at, y, style::Align::Left, name.to_owned(), style::PLAIN_SIZE, font.clone(), color, room).right();
+    if !after.is_empty() {
+        style::label(g, at, y, style::Align::Left, after.to_owned(), style::PLAIN_SIZE, font, color);
+    }
+}
+
+/// Why a screen someone controls isn't stopped, naming no one (the host can't say who).
+fn controlled_said() -> String {
+    olo_kit::words::tr("it is being controlled: it must be handed back first").to_owned()
+}
+
+/// Why the host's helper refused a screen's command, in the window's words: one someone
+/// controls said as the row says it, unnamed (`olo-screen` tells an agent at length, and
+/// can't say who), the rest as the host put it, its last full stop taken off for the
+/// sentence it goes into.
+fn host_refusal(why: &str) -> String {
+    if olo_screen_pane::screens::says_controlled(why) {
+        return controlled_said();
+    }
+    let said = failure_said(why.trim());
+    said.strip_suffix('.').map(str::to_owned).unwrap_or(said)
 }
 
 /// What the host's helper said went wrong, in a window's words: its marks for a
@@ -1162,6 +1656,7 @@ fn failure_said(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use olo_kit::WindowHandle;
 
     /// The setting up is said from the lines the host's helper writes (`olo-rex-link
     /// screen install`, as `crates/rex-link/src/screens.rs` writes them): each step with
@@ -1242,6 +1737,52 @@ mod tests {
         }
     }
 
+    /// A screen of the host's, running, that the pane can take control of: what is typed on
+    /// it while it is controlled, kept.
+    struct Controllable(ScreenId, Arc<std::sync::Mutex<Vec<olo_protocol::SyntheticEvent>>>);
+
+    impl olo_screen_pane::ScreenSource for Controllable {
+        fn id(&self) -> &ScreenId {
+            &self.0
+        }
+        fn info(&self) -> ScreenInfo {
+            ScreenInfo { state: ScreenState::Running, size: Some((1280, 800)), ..Stopped(self.0.clone()).info() }
+        }
+        fn watch_live(&self, _: Vec<u64>, _: Box<dyn Fn(olo_screen_pane::LiveEvent) + Send + Sync>) -> Box<dyn olo_screen_pane::LiveHandle> {
+            Box::new(olo_screen_pane::NoopHandle)
+        }
+        fn set_controlled(&self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn send_input(&self, events: Vec<olo_protocol::SyntheticEvent>) {
+            self.1.lock().unwrap().extend(events);
+        }
+        fn join_clipboard(&self) -> Option<Box<dyn Send>> {
+            None
+        }
+        fn follow_history(&self, _: Box<dyn Fn(olo_screen_pane::HistoryEvent) + Send + Sync>) -> Box<dyn olo_screen_pane::HistoryHandle> {
+            Box::new(olo_screen_pane::NoopHandle)
+        }
+        fn frame_at(&self, _: u64) -> Result<Option<(u64, olo_screen_pane::Frame)>, String> {
+            Ok(None)
+        }
+        fn export_video(&self, _: Option<&[usize]>, _: usize, _: &std::path::Path, _: &mut dyn FnMut(f32) -> bool) -> Result<olo_screen_pane::export::Made, String> {
+            Err("not in this test".into())
+        }
+        fn start(&self) -> Result<ScreenInfo, String> {
+            Ok(self.info())
+        }
+        fn stop(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn clear_history(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn rename(&self, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     /// A screen is told the page's own width, its tabs folded into their pop-up or not: at
     /// a page 466 points wide, folded, its head is one row, Start Screen beside its name, as
     /// it is at 584 unfolded. (Fault: folded, no panel is round the page and it is told its
@@ -1262,9 +1803,8 @@ mod tests {
             app.tab = MainTab::Screens;
             app.screens_pane.helper = Helper::Ready(HelperSays::default());
             app.screens_pane.status = Some(HostScreenStatus { installed: Some("0.1.0".into()), ..Default::default() });
-            app.screens_pane.account = vec![screen.clone()];
-            app.screens_pane.screens = vec![screen];
-            app.screens_pane.list.state_mut().select(0);
+            app.screens_pane.account = vec![screen];
+            app.screens_listed(cx);
             let pane = cx.new_view(|cx| ScreenPane::new(Tab::Live, cx));
             let source: Arc<dyn olo_screen_pane::ScreenSource> = Arc::new(Stopped(ScreenId::local("web")));
             pane.update(cx, |p, cx| p.set_source(Some(source), cx));
@@ -1308,9 +1848,8 @@ mod tests {
             app.tab = MainTab::Screens;
             app.screens_pane.helper = Helper::Ready(HelperSays::default());
             app.screens_pane.status = Some(HostScreenStatus { installed: Some("0.1.0".into()), ..Default::default() });
-            app.screens_pane.account = vec![screen.clone()];
-            app.screens_pane.screens = vec![screen];
-            app.screens_pane.list.state_mut().select(0);
+            app.screens_pane.account = vec![screen];
+            app.screens_listed(cx);
             let pane = cx.new_view(|cx| ScreenPane::new(Tab::Live, cx));
             let source: Arc<dyn olo_screen_pane::ScreenSource> = Arc::new(Stopped(ScreenId::local("web")));
             pane.update(cx, |p, cx| p.set_source(Some(source), cx));
@@ -1326,6 +1865,448 @@ mod tests {
             row.zip(name).is_some_and(|(row, name)| row.width < 216.0 && name.x >= row.x + row.width)
         };
         folded_shows(&window, 680.0, &[(448.0, "Fill Password…", &fill), (588.0, "Delete Screen…", &delete), (608.0, "the list beside the screen", &beside)]);
+        window.close();
+    }
+
+    /// What the host's shell was asked, as the screens' tests record it.
+    type Asked = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A daemon's listing of an agent's screen `name`, of project `tree`: `NAME@RUN`, as the
+    /// daemon names one in an agent's sandbox.
+    fn agents_screen(name: &str, tree: &str, running: bool) -> RemoteScreenInfo {
+        serde_json::from_value(serde_json::json!({
+            "screen_id": format!("{name}@r{}", name.len()), "name": name, "width": 1280, "height": 800, "scale_pct": 100,
+            "running": running, "created_at": 1_765_000_000_000_i64, "runtime": "/run/user/1000/olo-armada/e/r", "tree_id": tree
+        }))
+        .unwrap()
+    }
+
+    /// One of the account's own screens, in no project.
+    fn accounts_screen(name: &str, running: bool) -> HostScreen {
+        serde_json::from_value(serde_json::json!({ "name": name, "state": if running { "running" } else { "stopped" }, "width": 1280, "height": 800, "scale": 1.0 })).unwrap()
+    }
+
+    /// The app on its Screens tab, project website shown, its host's helper there and each
+    /// command asked of it answered by `answer` (whether it went well, and its words) and
+    /// recorded. The daemon lists website's shop, web and mail running (mail controlled by
+    /// the person) and api stopped, and billing's ledger running; the account has scratch,
+    /// stopped, in no project. Docs is a project with none.
+    fn screens_on_a_host(answer: impl Fn(&str) -> (bool, String) + Send + Sync + 'static) -> (WindowHandle<ArmadaApp>, Asked, crate::test_dir::TestDir) {
+        use crate::projects::test_host::{ask, project};
+        let dir = crate::test_dir::TestDir::new("screens-tab-test");
+        let sock = dir.join("d.sock");
+        let asked: Asked = Arc::default();
+        let kept = asked.clone();
+        crate::transport::test_roads::shell_answers(&sock, move |command| {
+            kept.lock().unwrap().push(command.to_owned());
+            answer(command)
+        });
+        let shell = crate::transport::test_roads::shell(&sock);
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 1060.0, 680.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, move |app, cx| {
+            app.connecting = true;
+            app.trees = vec![project("website", "website", 4), project("billing", "billing", 1), project("docs", "docs", 1)];
+            app.active_tree = Some("website".into());
+            app.tab = MainTab::Screens;
+            app.screens_pane.helper = Helper::Ready(HelperSays::default());
+            app.screens_pane.status = Some(HostScreenStatus { installed: Some("0.1.0".into()), ..Default::default() });
+            app.screens_pane.opener = Some(Arc::new(ArmadaScreens::new(shell)));
+            app.screens = vec![agents_screen("web", "website", true), agents_screen("mail", "website", true), agents_screen("shop", "website", true), agents_screen("api", "website", false), agents_screen("ledger", "billing", true)];
+            let mail = agents_screen("mail", "website", true).screen_id;
+            app.screens_pane.agent_told.insert(mail.clone(), HostScreen { controlled: true, ..accounts_screen(&mail, true) });
+            app.screens_pane.account = vec![accounts_screen("scratch", false)];
+            app.screens_listed(cx);
+        });
+        (window, asked, dir)
+    }
+
+    /// The screens' rows the window shows, in order, by the first word of each.
+    fn rows_shown(window: &WindowHandle<ArmadaApp>) -> Vec<String> {
+        crate::projects::test_host::ask(window, |_, _| ());
+        let names = ["web", "mail", "shop", "api", "ledger", "scratch"];
+        let mut rows: Vec<_> = olo_kit::lint::nodes(window).into_iter().filter(|n| n.role == "Row" && n.name.as_deref().and_then(|n| n.split(' ').next()).is_some_and(|w| names.contains(&w))).collect();
+        rows.sort_by_key(|n| n.row);
+        rows.iter().map(|n| n.name.as_deref().unwrap_or_default().split(' ').next().unwrap_or_default().to_owned()).collect()
+    }
+
+    /// Whether the window says `words`, in a node's name or within one.
+    fn says(window: &WindowHandle<ArmadaApp>, words: &str) -> bool {
+        crate::projects::test_host::ask(window, |_, _| ());
+        olo_kit::lint::nodes(window).iter().any(|n| n.name.as_deref().is_some_and(|n| n.contains(words)))
+    }
+
+    /// The row of screen `name` pressed with `button`, `modifiers` held (a Shift- or ⌘-click).
+    fn press_row(window: &WindowHandle<ArmadaApp>, name: &str, button: olo_kit::MouseButton, modifiers: olo_kit::Modifiers) {
+        use crate::projects::test_host::{WAIT, ask};
+        let nodes = olo_kit::lint::nodes(window);
+        let row = nodes.iter().find(|n| n.role == "Row" && n.name.as_deref().and_then(|n| n.split(' ').next()) == Some(name)).unwrap_or_else(|| panic!("no row {name}"));
+        let at = olo_kit::point(olo_kit::px(row.x + 24.0), olo_kit::px(row.y + row.height / 2.0));
+        ask(window, move |_, cx| cx.headless_move(at, None, modifiers)).recv_timeout(WAIT).expect("the display thread takes the move");
+        ask(window, move |_, cx| cx.headless_button_with(at, button, true, modifiers)).recv_timeout(WAIT).expect("the display thread takes the press");
+        ask(window, move |_, cx| cx.headless_button_with(at, button, false, modifiers)).recv_timeout(WAIT).expect("the display thread takes the release");
+        ask(window, |_, _| ());
+    }
+
+    /// What the app says once the host has answered what it was asked (its toast), within
+    /// the tests' bound.
+    fn said_once_done(window: &WindowHandle<ArmadaApp>) -> (String, bool) {
+        let until = std::time::Instant::now() + crate::projects::test_host::WAIT;
+        loop {
+            if let Some(said) = crate::projects::test_host::ask(window, |app, _| app.screens_pane.busy.is_none().then(|| app.toast.clone()).flatten()) {
+                return said;
+            }
+            assert!(std::time::Instant::now() < until, "the host's answers never came");
+            std::thread::yield_now();
+        }
+    }
+
+    /// The Agent Screens tab lists the project shown's screens, then the account's under
+    /// "Not in a project"; another project's never, only counted. Each project keeps its
+    /// own selection across a switch. A project with none says so and how many are in
+    /// others. A screen selected for Delete that is another project's by the time it is
+    /// confirmed is refused, and the host asked nothing. (Faults: every project's screens
+    /// listed together, Ben 2026-12-10; another project's screen left selected and acted
+    /// on after a switch.)
+    #[test]
+    fn the_tab_lists_the_project_shown_s_screens_and_keeps_each_project_s_selection() {
+        use crate::projects::test_host::ask;
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, asked, _dir) = screens_on_a_host(|_| (true, String::new()));
+        let none = olo_kit::Modifiers::default();
+        assert_eq!(rows_shown(&window), ["mail", "shop", "web", "api", "scratch"], "not website's, running first, then the account's");
+        assert!(says(&window, "Not in a project"), "no heading over the account's screens");
+        press_row(&window, "api", olo_kit::MouseButton::Left, none);
+        let to = |tree: &'static str| ask(&window, move |app, cx| app.set_active_tree(Some(tree.into()), cx));
+        to("billing");
+        assert_eq!(rows_shown(&window), ["ledger", "scratch"]);
+        assert_eq!(ask(&window, |app, _| app.screens_pane.selected_name()), Some("ledger@r6".to_owned()), "billing's first isn't selected, or website's api still is");
+        to("website");
+        assert_eq!(ask(&window, |app, _| app.screens_pane.selected_name()), Some("api@r3".to_owned()), "website's selection wasn't kept");
+
+        // (A project with none: said, with how many are in the others, never their names.)
+        to("docs");
+        assert_eq!(rows_shown(&window), ["scratch"]);
+        assert!(says(&window, "No screens in docs") && says(&window, "5 in other projects"), "docs' empty part says nothing");
+        ask(&window, |app, cx| {
+            app.screens_pane.account.clear();
+            app.screens_listed(cx);
+        });
+        assert!(says(&window, "No Agent of docs Has a Screen") && says(&window, "5 screens are in other projects."), "an empty tab says nothing of the others");
+        assert!(!says(&window, "ledger") && !says(&window, "web"), "another project's screen is named");
+        ask(&window, |app, cx| {
+            app.screens_pane.account = vec![accounts_screen("scratch", false)];
+            app.screens_listed(cx);
+        });
+        assert_eq!(ask(&window, |app, _| app.screens_pane.selected_name()), Some("scratch".to_owned()), "a screen come again after none was listed isn't selected");
+
+        // (Delete asked of api, which is billing's by the time it is confirmed: refused.)
+        ask(&window, |app, cx| {
+            app.screens_pane.account = vec![accounts_screen("scratch", false)];
+            app.set_active_tree(Some("website".into()), cx);
+        });
+        ask(&window, |app, cx| app.screens_message(ScreensMsg::Delete, cx));
+        assert!(says(&window, "Delete the Screen “api”?"), "Delete asked nothing");
+        ask(&window, |app, cx| {
+            for s in app.screens.iter_mut().filter(|s| s.name == "api") {
+                s.tree_id = Some("billing".into());
+            }
+            app.screens_listed(cx);
+            app.message(Msg::ExecuteConfirm, cx);
+        });
+        assert_eq!(said_once_done(&window), ("api wasn’t deleted: it is another project’s.".to_owned(), true));
+        assert!(asked.lock().unwrap().is_empty(), "the host was asked: {:?}", asked.lock().unwrap());
+        window.close();
+    }
+
+    /// Several screens selected as Tracker selects files: a Shift-click a range (the
+    /// heading between left out), a ⌘-click one more or one less, ⇧↓ on from the last
+    /// (across the heading), Select All every one. With several the pane says how many,
+    /// and the menu bar's and a row's menus say how many each command acts on. A right-click
+    /// outside the selection selects that row alone first; within it, keeps it. (Faults: one
+    /// screen at a time, Ben 2026-12-10; a heading counted as a screen; a row's menu acting
+    /// on a selection the row isn't in.)
+    #[test]
+    fn several_screens_are_selected_by_mouse_and_keys_and_the_menus_say_how_many() {
+        use crate::projects::test_host::{WAIT, ask};
+        use olo_kit::{Modifiers, MouseButton};
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, _asked, _dir) = screens_on_a_host(|_| (true, String::new()));
+        let picked = |window: &WindowHandle<ArmadaApp>| ask(window, |app, _| app.screens_pane.picked.iter().map(|id| id.split('@').next().unwrap_or_default().to_owned()).collect::<Vec<_>>());
+        let bar = |window: &WindowHandle<ArmadaApp>| -> Vec<(String, bool)> {
+            let mut menus = ask(window, |app, cx| app.menus(cx));
+            olo_kit::menu::resolve(&mut menus, true);
+            let screen = menus.into_iter().find(|m| m.title.as_ref() == "Screen").expect("no Screen menu in the bar");
+            screen.items.iter().filter_map(|i| if let olo_kit::menu::MenuItem::Action(a) = i { Some((a.label.to_string(), a.enabled)) } else { None }).collect()
+        };
+        let key = |keys: &'static str| ask(&window, move |_, cx| cx.headless_key(keys)).recv_timeout(WAIT).expect("the display thread takes the key");
+        let (plain, shift, command) = (Modifiers::default(), Modifiers { shift: true, ..Default::default() }, Modifiers { platform: true, ..Default::default() });
+
+        press_row(&window, "api", MouseButton::Left, plain);
+        press_row(&window, "scratch", MouseButton::Left, shift);
+        assert_eq!(picked(&window), ["api", "scratch"], "the range took the heading, or not both");
+        press_row(&window, "Not", MouseButton::Right, plain);
+        assert_eq!(picked(&window), ["api", "scratch"], "a right-click on the heading changed the selection");
+        assert!(ask(&window, |_, cx| olo_kit::menu::shown(cx)).is_none(), "a heading opened a menu");
+        assert!(says(&window, "2 Screens Selected"));
+        assert_eq!(bar(&window), [("Stop 2 Screens".to_owned(), false), ("Delete 2 Screens…".to_owned(), true)]);
+        press_row(&window, "web", MouseButton::Left, command);
+        assert_eq!(picked(&window), ["web", "api", "scratch"]);
+        assert_eq!(bar(&window), [("Stop 1 of 3 Screens".to_owned(), true), ("Delete 2 of 3 Screens…".to_owned(), true)]);
+        press_row(&window, "api", MouseButton::Left, command);
+        assert_eq!(picked(&window), ["web", "scratch"], "⌘-click didn't take one out");
+
+        press_row(&window, "web", MouseButton::Left, plain);
+        key("shift-down");
+        key("shift-down");
+        assert_eq!(picked(&window), ["web", "api", "scratch"], "⇧↓ didn't go on across the heading");
+        ask(&window, |app, cx| app.message(Msg::RunCommand("terminal.select_all".into()), cx));
+        assert_eq!(picked(&window), ["mail", "shop", "web", "api", "scratch"], "Select All didn't select every screen listed");
+        assert!(says(&window, "5 Screens Selected") && says(&window, "1 of them is being controlled"), "the pane doesn't say how many, or the one someone controls");
+        assert_eq!(bar(&window), [("Stop 2 of 5 Screens".to_owned(), true), ("Delete 2 of 5 Screens…".to_owned(), true)], "mail, controlled, counted as one Stop stops");
+
+        // (A row's menu: within the selection, the selection's; outside it, that row alone.)
+        press_row(&window, "web", MouseButton::Right, plain);
+        let shown = ask(&window, |_, cx| olo_kit::menu::shown(cx)).expect("no menu on the row");
+        let labels: Vec<String> = shown.items.iter().filter_map(|i| if let olo_kit::menu::MenuItem::Action(a) = i { Some(a.label.to_string()) } else { None }).collect();
+        assert_eq!(labels, ["Stop 2 of 5 Screens", "Delete 2 of 5 Screens…"]);
+        // (Another row's menu, opened over it, puts this one away.)
+        press_row(&window, "web", MouseButton::Left, plain);
+        press_row(&window, "shop", MouseButton::Left, shift);
+        press_row(&window, "scratch", MouseButton::Right, plain);
+        assert_eq!(picked(&window), ["scratch"], "a right-click outside the selection didn't select its row alone");
+        let shown = ask(&window, |_, cx| olo_kit::menu::shown(cx)).expect("no menu on the row");
+        let items: Vec<(String, bool)> = shown.items.iter().filter_map(|i| if let olo_kit::menu::MenuItem::Action(a) = i { Some((a.label.to_string(), a.enabled)) } else { None }).collect();
+        assert_eq!(items, [("Stop Screen".to_owned(), false), ("Delete Screen…".to_owned(), true)]);
+        window.close();
+    }
+
+    /// Stop and Delete act on each screen selected that they fit, one after another, one
+    /// refused never stopping the rest: what was done and each refusal said once, by name
+    /// and why. One the person controls is never asked of the host. Delete asks once,
+    /// naming five and how many more. (Faults: one host refusal ended the rest; a
+    /// controlled screen stopped from a selection; a confirmation that didn't say what
+    /// goes.)
+    #[test]
+    fn stop_and_delete_act_on_each_screen_selected_and_say_each_refusal() {
+        use crate::projects::test_host::ask;
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, asked, _dir) = screens_on_a_host(|command| match command.contains("'shop") {
+            true => (false, "olo-screen: screen shop: its desktop didn't answer in 10 s.\n".into()),
+            false => (true, String::new()),
+        });
+        let commands = |asked: &Asked| -> Vec<String> {
+            asked.lock().unwrap().drain(..).map(|c| ["stop", "delete"].iter().find(|v| c.contains(&format!("'{v}'"))).map_or(c.clone(), |v| format!("{v} {}", ["web", "mail", "shop", "api", "scratch", "s1", "s2", "s3", "s4", "s5", "s6", "s7"].iter().find(|n| c.contains(&format!("'{n}")) ).unwrap_or(&"?")))).collect()
+        };
+        ask(&window, |app, cx| app.message(Msg::RunCommand("terminal.select_all".into()), cx));
+        ask(&window, |app, cx| app.screens_message(ScreensMsg::Stop, cx));
+        let (said, failed) = said_once_done(&window);
+        assert_eq!(commands(&asked), ["stop shop", "stop web"], "not each running one but mail, in turn");
+        assert_eq!(said, "Stopped 1 screen. shop wasn’t stopped: olo-screen: screen shop: its desktop didn’t answer in 10 s. mail wasn’t stopped: it is being controlled: it must be handed back first.");
+        assert!(failed);
+
+        // (Delete: asked once, naming them; then each.)
+        ask(&window, |app, cx| app.screens_message(ScreensMsg::Delete, cx));
+        assert!(says(&window, "Delete 2 screens?") && says(&window, "api and scratch go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept."), "the confirmation doesn't say what goes");
+        assert!(commands(&asked).is_empty(), "deleted before it was confirmed");
+        ask(&window, |app, cx| app.message(Msg::ExecuteConfirm, cx));
+        assert_eq!(said_once_done(&window), ("Deleted 2 screens.".to_owned(), false));
+        assert_eq!(commands(&asked), ["delete api", "delete scratch"]);
+
+        // (Nine: five named, and how many more.)
+        ask(&window, |app, cx| {
+            app.screens_pane.account.extend((1..=7).map(|n| accounts_screen(&format!("s{n}"), false)));
+            app.screens_listed(cx);
+            app.message(Msg::RunCommand("terminal.select_all".into()), cx);
+            app.screens_message(ScreensMsg::Delete, cx);
+        });
+        assert!(says(&window, "Delete 9 screens?") && says(&window, "api, s1, s2, s3, s4 and 4 more go to the Trash"), "nine aren't named five and how many more");
+        ask(&window, |app, cx| app.message(Msg::CancelConfirm, cx));
+        assert!(commands(&asked).is_empty());
+        window.close();
+    }
+
+    /// Delete, confirmed once the screens chosen changed on the host: one started again
+    /// meanwhile and one gone from the host are each refused, by name and why, and the host is
+    /// asked nothing of either. (Faults: a screen running again deleted, session and all,
+    /// though Delete was asked of it stopped; one gone meanwhile said nothing.)
+    #[test]
+    fn delete_refuses_a_screen_started_again_or_gone_since_it_was_asked() {
+        use crate::projects::test_host::ask;
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, asked, _dir) = screens_on_a_host(|_| (true, String::new()));
+        let (plain, shift) = (olo_kit::Modifiers::default(), olo_kit::Modifiers { shift: true, ..Default::default() });
+        press_row(&window, "api", olo_kit::MouseButton::Left, plain);
+        press_row(&window, "scratch", olo_kit::MouseButton::Left, shift);
+        ask(&window, |app, cx| app.screens_message(ScreensMsg::Delete, cx));
+        assert!(says(&window, "Delete 2 screens?"), "Delete asked nothing");
+        ask(&window, |app, cx| {
+            for s in app.screens.iter_mut().filter(|s| s.name == "api") {
+                s.running = true;
+            }
+            app.screens_pane.account.clear();
+            app.screens_listed(cx);
+            app.message(Msg::ExecuteConfirm, cx);
+        });
+        assert_eq!(said_once_done(&window), ("api wasn’t deleted: it was started again. scratch wasn’t deleted: it is no longer on the host.".to_owned(), true));
+        assert!(asked.lock().unwrap().is_empty(), "the host was asked: {:?}", asked.lock().unwrap());
+        window.close();
+    }
+
+    /// Who controls a screen, said as this window knows it: "you" in the row of the one its
+    /// own pane controls; of one controlled elsewhere (another person's app, a viewer on the
+    /// host), that it is being controlled, in its row, in the count of several selected and
+    /// in Stop's refusal, the host's own refusal too (in `olo-screen`'s words, as it prints
+    /// them). While the pane controls its screen, the bar's Select All chord goes to the
+    /// screen, not the list; Select All chosen from the menu selects the list. (Faults: "you
+    /// control it" said of someone else's control; the host's refusal of a controlled screen
+    /// said in the helper's words for an agent, once they changed.)
+    #[test]
+    fn a_screen_is_yours_only_where_this_window_controls_it() {
+        use crate::projects::test_host::{WAIT, ask};
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, _asked, _dir) = screens_on_a_host(|command| match command.contains("'web") {
+            true => (false, format!("olo-screen: {}\n", olo_screen_pane::screens::controlled_answer("web@r3"))),
+            false => (true, String::new()),
+        });
+        let picked = |window: &WindowHandle<ArmadaApp>| ask(window, |app, _| app.screens_pane.picked.iter().map(|id| id.split('@').next().unwrap_or_default().to_owned()).collect::<Vec<_>>());
+        let rows = |window: &WindowHandle<ArmadaApp>| -> Vec<String> {
+            ask(window, |_, _| ());
+            olo_kit::lint::nodes(window).into_iter().filter(|n| n.role == "Row").filter_map(|n| n.name).filter(|n| n.starts_with("mail")).collect()
+        };
+        let select_all = || ask(&window, |app, cx| app.message(Msg::RunCommand("terminal.select_all".into()), cx));
+        // (mail is controlled, not from this window.)
+        assert!(rows(&window).iter().any(|r| r.contains("being controlled")) && !says(&window, "you control it"), "mail's row: {:?}", rows(&window));
+        select_all();
+        assert!(says(&window, "1 of them is being controlled: it can be stopped once it is handed back."), "the count of several doesn't say one is controlled");
+        ask(&window, |app, cx| app.screens_message(ScreensMsg::Stop, cx));
+        assert_eq!(
+            said_once_done(&window),
+            ("Stopped 1 screen. web wasn’t stopped: it is being controlled: it must be handed back first. mail wasn’t stopped: it is being controlled: it must be handed back first.".to_owned(), true)
+        );
+
+        // (The bar's Select All chord, as it is now: with the list's, it selects every screen.)
+        let chord = ask(&window, |app, cx| {
+            let mut menus = app.menus(cx);
+            olo_kit::menu::resolve(&mut menus, true);
+            let keys = menus.iter().flat_map(|m| m.items.iter()).find_map(|i| match i {
+                olo_kit::MenuItem::Action(a) if a.command.as_str() == "terminal.select_all" && a.enabled => a.shortcut,
+                _ => None,
+            });
+            keys.map(|s| format!("{}{}", if s.command { "ctrl-" } else { "" }, olo_kit::keys::key_name(s.key).unwrap_or_default()))
+        })
+        .expect("Select All has no keys, or is off");
+        let press_chord = |chord: String| {
+            ask(&window, move |_, cx| cx.headless_key(&chord)).recv_timeout(WAIT).expect("the display thread takes the chord");
+            ask(&window, |_, _| ());
+        };
+        press_row(&window, "mail", olo_kit::MouseButton::Left, olo_kit::Modifiers::default());
+        press_chord(chord.clone());
+        assert_eq!(picked(&window), ["mail", "shop", "web", "api", "scratch"], "the chord isn't Select All's");
+
+        // (mail controlled from this window's own pane: "you", and the chord typed on it.)
+        press_row(&window, "mail", olo_kit::MouseButton::Left, olo_kit::Modifiers::default());
+        let typed: Arc<std::sync::Mutex<Vec<olo_protocol::SyntheticEvent>>> = Arc::default();
+        let on_screen = typed.clone();
+        let took = ask(&window, move |app, cx| {
+            let pane = app.screens_pane.pane.as_ref().expect("mail is shown in the pane");
+            let source: Arc<dyn olo_screen_pane::ScreenSource> = Arc::new(Controllable(ScreenId::local("mail@r4"), on_screen));
+            pane.update(cx, |p, cx| {
+                p.set_source(Some(source), cx);
+                p.take_control(cx);
+            });
+            pane.read(cx).controlling()
+        });
+        assert!(took, "the pane didn't take control of mail");
+        assert!(rows(&window).iter().any(|r| r.contains("you control it")), "mail's row: {:?}", rows(&window));
+        press_chord(chord);
+        assert_eq!(picked(&window), ["mail"], "the chord selected the list while the screen is controlled");
+        assert!(typed.lock().unwrap().iter().any(|e| matches!(e, olo_protocol::SyntheticEvent::Key { key: 30, pressed: true })), "the screen wasn't sent A: {:?}", typed.lock().unwrap());
+        select_all();
+        assert_eq!(picked(&window), ["mail", "shop", "web", "api", "scratch"], "Select All chosen from the menu didn't select the list");
+        window.close();
+    }
+
+    /// Status ▸ Fleet tows behind a ship the screens of that agent of this project alone, and
+    /// moors at the quay those of this project's terminals alone: billing has a b-1 and a t-1
+    /// with screens of their own, which website's Fleet never shows. (Faults: billing's
+    /// b-1's screen towed behind website's b-1; billing's t-1's moored at website's quay.)
+    #[test]
+    fn the_fleet_shows_this_project_s_agents_screens_alone() {
+        use crate::projects::test_host::ask;
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, _asked, _dir) = screens_on_a_host(|_| (true, String::new()));
+        ask(&window, |app, cx| {
+            let agent = |handle: &str, role: Option<&str>| -> AgentView {
+                serde_json::from_value(serde_json::json!({
+                    "agent_id": handle, "handle": handle, "tree_id": "website", "cli": olo_armada_proto::CliKind::Claude, "cwd": "/var/tmp",
+                    "state": olo_armada_proto::AgentState::Idle, "updated_at": 0, "role": role
+                }))
+                .unwrap()
+            };
+            let of = |name: &str, tree: &str, agent: &str| RemoteScreenInfo { assigned_agent: Some(agent.into()), ..agents_screen(name, tree, true) };
+            app.agents = vec![agent("b-1", None), agent("t-1", Some(olo_armada_proto::TERMINAL_ROLE))];
+            app.screens = vec![of("web", "website", "b-1"), of("ledger", "billing", "b-1"), of("mail", "website", "t-1"), of("audit", "billing", "t-1")];
+            app.tab = MainTab::Board;
+            app.board_pane.view = crate::board::BoardView::Fleet;
+            cx.invalidate();
+        });
+        ask(&window, |_, _| ());
+        let mut barges: Vec<String> = olo_kit::lint::nodes(&window).into_iter().filter(|n| n.role == "Button").filter_map(|n| n.name).filter(|n| n.ends_with("’s screen")).collect();
+        barges.sort();
+        assert_eq!(barges, ["mail: t-1’s screen", "web: b-1’s screen"], "not this project's screens alone");
+        window.close();
+    }
+
+    /// The line where a project with no screens of its own would list them holds its words
+    /// whole in a longer language at the list's width, beside the screen and with the page's
+    /// tabs folded: the words on either side of the project's name drawn whole, and the count
+    /// under it; the name alone cut, in its middle, drawn with its start, its "…" and its end
+    /// inside the list. A project of twenty letters, in German, whose words come before the
+    /// name, and in Japanese, whose words come after it; each run alone, in a process of its
+    /// own. (Faults: "No agent of Website has a screen." cut at its end at the list's 216
+    /// points, and in German for every name; the name given the line's whole width, run past
+    /// the list and clipped there with its end lost, or the words after it pushed out.)
+    #[test]
+    fn the_empty_projects_line_holds_its_words_whole_in_german_and_japanese() {
+        use crate::projects::test_host::{WAIT, alone_in, ask, drawn_at, project};
+        const TEST: &str = "screens_tab::tests::the_empty_projects_line_holds_its_words_whole_in_german_and_japanese";
+        if !alone_in("de", TEST) {
+            alone_in("ja", TEST);
+            return;
+        }
+        let _lint = olo_kit::lint::Lint::new();
+        let (window, _asked, _dir) = screens_on_a_host(|_| (true, String::new()));
+        let template = olo_kit::words::tr("No screens in {}");
+        assert!(["Keine Bildschirme in {}", "{} の画面はありません"].contains(&template), "not in German or Japanese: no catalog in Olo's data? {template}");
+        let name = "Zahlungsverkehr Nord";
+        ask(&window, |app, cx| {
+            app.trees.push(project("kasse", name, 1));
+            app.set_active_tree(Some("kasse".into()), cx);
+        });
+        let (before, after) = template.split_once("{}").map(|(b, a)| (b.trim(), a.trim())).unwrap();
+        let other = olo_kit::words::count(5, "1 in another project", "{n} in other projects");
+        let whole = format!("{} {other}", template.replacen("{}", name, 1));
+        for width in [1060.0, 490.0] {
+            let (_, folded) = drawn_at(&window, width, |nodes| nodes.iter().any(|n| n.role == "Row" && n.name.as_deref() == Some(whole.as_str())));
+            assert_eq!(folded, width < 500.0, "the tabs aren't as meant at {width}");
+            // (What the line draws, as the review reads it: each run of words drawn whole
+            // inside what holds it, none clipped there.)
+            let (tx, rx) = std::sync::mpsc::channel();
+            window.with(move |cx| {
+                let _ = tx.send(olo_kit::review::drawn_lines(cx).into_iter().map(|(words, _, _)| words).collect::<Vec<_>>());
+            });
+            let drawn = rx.recv_timeout(WAIT).expect("the window's looper answers");
+            for words in [before, after, other.as_str()].into_iter().filter(|w| !w.is_empty()) {
+                assert!(drawn.contains(&words.to_owned()), "at {width}, “{words}” isn't drawn whole: {drawn:?}");
+            }
+            let cut_in_its_middle = |shown: &str| shown.split_once('…').is_some_and(|(start, end)| !start.is_empty() && !end.is_empty() && name.starts_with(start) && name.ends_with(end));
+            let shown: Vec<&String> = drawn.iter().filter(|d| d.as_str() == name || cut_in_its_middle(d)).collect();
+            assert_eq!(shown.len(), 1, "at {width}, the name isn't drawn once, whole or cut in its middle inside the list: {drawn:?}");
+            if width > 1000.0 {
+                assert!(cut_in_its_middle(shown[0]), "beside the screen, the name must be cut in its middle, or the case tests nothing: {shown:?}");
+            }
+        }
         window.close();
     }
 }

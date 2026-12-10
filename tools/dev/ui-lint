@@ -1973,6 +1973,12 @@ def lint_one(spec, slot, master, screen, scales, show_review, work, all_themes=F
                 said = [l for l in said if not l.startswith("armada-lint: its daemon (pid ")]
                 return 1, 0, [f"{app}{where}: not linted: its daemon wasn't seeded (tools/dev/armada-lint seed, exit {seeded.returncode})" + (f": {why}" if why else "")
                               + (f"; {state}" if state else "") + f"; {keep_seed(app, home, seeded.stderr)}"] + [f"    {l[:300]}" for l in said], 0, None
+            # (Its daemon's socket where the seed put it: under HOME where it fits, else in a
+            # short folder of its own, as `.armada-lint/sock` says, tools/dev/armada-lint.)
+            try:
+                env["OLO_ARMADA_SOCK"] = open(os.path.join(home, ".armada-lint", "sock")).read().strip() or env["OLO_ARMADA_SOCK"]
+            except OSError:
+                pass
         go_on()
         sh("run", name, f"HOME={home}", f"PULSE_SERVER=unix:{pulse}", "OLO_NO_FINGERPRINT=1", "OLO_ACTIVITY_HELPER=off", "OLO_DOCTOR_HELPER=off", *[f"{k}={v}" for k, v in env.items()], *argv)
         exe = argv[0]
@@ -3164,6 +3170,29 @@ def looks_self_test(scratch, missing):
                    run.returncode == 0 and len(told) == 1 and bool(under) and len(tiled_in) == 1 and not any("zoomed" in l or "a vertical half" in l for l in under)
                    and out[-1].startswith("ui-lint: 0 errors, ")))
     gone_within(work_in, 60)
+    # (Homes too deep for their seeds' sockets, as under an agent's TMPDIR (2026-12-10: every
+    # seed stopped, "29 errors"): the seed puts them in a short folder of its own, TMPDIR's
+    # here, and the window is linted; that folder goes with its daemon. The work folder deep
+    # enough that a home can't hold them, shallow enough for the sound server's.)
+    deep, deep_home = os.path.join(scratch, "w-deep-deep-deep-deep"), os.path.join(scratch, "hdeep")
+    os.makedirs(deep)
+    os.makedirs(deep_home)
+    run = subprocess.Popen([*me, "--no-cache", "--scales", "1", "Armada's Hosts"], env={**base, "HOME": deep_home, "UI_LINT_WORK_IN": deep, "TMPDIR": scratch},
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # (The folder its seed chose, as the seed says it, read while the run lasts.)
+    bound, chosen = Deadline(300, 120, run.pid), None
+    while chosen is None and run.poll() is None and not bound.reached(*children_of(run.pid)):
+        for said in glob.glob(os.path.join(deep, "olo-live-lint-*", "home0", ".armada-lint", "run")):
+            try:
+                chosen = open(said).read().strip() or None
+            except OSError:
+                pass
+        time.sleep(0.1)
+    out = run.communicate(timeout=600)[0].splitlines()
+    after = gone_within(deep, 60)
+    checks.append((f"homes too deep for their seeds' sockets, linted, the short folder chosen ({chosen}) gone: {not (chosen and os.path.exists(chosen))}, {out[-3:]}, exit {run.returncode}, left {after}",
+                   run.returncode == 0 and chosen is not None and os.path.basename(chosen).startswith("al-") and not chosen.startswith(deep + os.sep)
+                   and not os.path.exists(chosen) and not any("not linted" in l for l in out) and out[-1].startswith("ui-lint: 0 errors") and after == ([], [])))
     # (Names asked for, one an entry's and one nobody's: the run fails at once, naming it,
     # and nothing is started.)
     work_in, run = lint_in("u", ["DeskCalc", "no-such-entry"])
@@ -3641,6 +3670,30 @@ def main():
     ACCOUNT_WORD, ACCOUNT_WHY = account_check(pwd.getpwuid(os.getuid()).pw_name)
     if ACCOUNT_WHY and any(s[2].get("@armada") for s, _ in todo):
         print(f"ui-lint: Armada's windows aren't read for this computer's account's name: {ACCOUNT_WHY}", flush=True)
+    # (Armada's windows show their project's folder, made under the work folder: where that
+    # folder's path holds the account's name (a work folder in the account's home, as an
+    # agent's TMPDIR is), every window fails for it. Said once, before anything is started,
+    # in words that don't say the name: from an agent's TMPDIR, 30 errors, each that path,
+    # 2026-12-10.)
+    if ACCOUNT_WORD and ACCOUNT_WORD.search(work) and any(s[2].get("@armada") for s, _ in todo):
+        print("ui-lint: not run: Armada's windows show their project's folder, made under the work folder, whose path names this computer's account; UI_LINT_WORK_IN names a folder outside the account's home for the run", flush=True)
+        return 1
+    # (The sockets made under its work folder, judged once, before anything is started: a
+    # socket's path has at most 107 bytes. Each app's sound server's, and Armada's daemons'
+    # for the run's deepest home, where no folder keeps those short enough, in armada-lint's
+    # words. Each seed refused alone before, and a run from an agent's TMPDIR said "29
+    # errors", every one "not linted", 2026-12-10.)
+    deepest_sound = os.path.join(work, f"pulse{len(todo) - 1}.sock")
+    if todo and len(deepest_sound.encode()) > 107:
+        print(f"ui-lint: not run: its sound servers' sockets would be {len(deepest_sound.encode())} bytes under {work}, and a socket's path has at most 107; UI_LINT_WORK_IN names a shorter folder for the run", flush=True)
+        return 1
+    if any(s[2].get("@armada") for s, _ in todo):
+        deepest = os.path.join(work, f"home{len(todo) - 1}")
+        fits = subprocess.run([os.path.join(ROOT, "tools/dev/armada-lint"), "fits"], env={**os.environ, "HOME": deepest}, capture_output=True, text=True)
+        if fits.returncode:
+            words = (fits.stderr.strip().splitlines() or [f"exit {fits.returncode}"])[-1]
+            print(f"ui-lint: not run: Armada's seeds can't make their sockets under {work}: {words}; UI_LINT_WORK_IN names a shorter folder for the run", flush=True)
+            return 1
     # (Made only now: --list and an empty pick leave nothing behind.
     # fixture-home's pictures need the system's Python, which has PIL. Made
     # once; each app's session gets a copy, reflinked.)

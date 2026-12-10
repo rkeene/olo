@@ -23,7 +23,7 @@
     { "if": "output", "type": "text", "text": "{{output}}", "small": true, "mono": true },
     { "if": "note", "type": "text", "text": "{{note}}", "small": true, "dim": true },
     { "if": { "state": ["queued", "running"] }, "type": "row", "align": "end", "children": [
-      { "type": "button", "label": "Stop", "action": "stop:{{=id}}", "words": "app" }
+      { "type": "button", "label": "Stop", "action": "stop:{{=id}}", "pressed": "Stop asked", "words": "app" }
     ] }
   ]
 }

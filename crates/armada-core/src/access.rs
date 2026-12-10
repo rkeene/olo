@@ -9,7 +9,7 @@
 //! tree, and nothing else: a request not named is refused. The tree's lead (its owner) may
 //! run the tree; any other agent may act for itself and the agents below it.
 
-use olo_armada_proto::{CallerContext, CliKind, Principal, Request, ResponseData};
+use olo_armada_proto::{CallerContext, CliKind, MessageEnvelope, Principal, Request, ResponseData};
 
 use crate::db::StoredAgent;
 use crate::engine::ArmadaEngine;
@@ -32,14 +32,41 @@ pub(crate) fn refuse_path_limits(acl: &olo_armada_proto::PathAcl, whose: &str) -
 }
 
 /// `manifest`, of an agent that agent `me` makes or changes, given no more than `me` has
-/// itself: no full permissions or Token Pool it hasn't. Done again once the tree's template
-/// for its kind is applied, which may give a whole policy.
+/// itself: no full permissions or Token Pool it hasn't, and every tool it is denied denied
+/// too. Done again once the tree's template for its kind is applied, which may give a whole
+/// policy.
 pub(crate) fn narrow_to_maker(manifest: &mut olo_armada_proto::AgentManifest, me: &StoredAgent) {
     manifest.policy.full_permissions &= me.manifest.policy.full_permissions;
     manifest.policy.allow_token_pool &= me.manifest.policy.allow_token_pool;
+    for tool in &me.manifest.policy.deny_tools {
+        if !manifest.policy.deny_tools.contains(tool) {
+            manifest.policy.deny_tools.push(tool.clone());
+        }
+    }
     // (Read by the daemon: a person's to name.)
     manifest.brief_path = None;
 }
+
+/// An agent's flags for another agent's harness (`flags`, a `cli` agent's), held to what
+/// `me` has: one that names a permission mode or sets it aside
+/// ([`crate::harness::flags_name_a_mode`]) is a person's, or a maker's with Full Permissions,
+/// unless they are the flags the entry has already (`existing`'s). They stand as given, the
+/// daemon's auto mode not given with them: `--dangerously-skip-permissions` from an agent
+/// without Full Permissions gave another what it hadn't.
+fn flags_held_to(me: &StoredAgent, existing: Option<&StoredAgent>, cli: CliKind, flags: &[String]) -> Result<(), Refusal> {
+    if me.manifest.policy.full_permissions || !crate::harness::flags_name_a_mode(cli, flags) || existing.is_some_and(|e| e.manifest.flags == flags) {
+        return Ok(());
+    }
+    Err(refuse(format!(
+        "flags that name a permission mode ({}) are a person’s to give, or an agent’s with Full Permissions: `{}` has none",
+        flags.join(" "),
+        me.manifest.handle
+    )))
+}
+
+/// The most messages two projects' leads send each other, both ways, before a person writes
+/// to one of them again ([`ArmadaEngine::leads_talk_left`]): ten exchanges.
+pub const LEADS_TALK_MOST: usize = 20;
 
 fn refuse(why: impl Into<String>) -> Refusal {
     ("forbidden".into(), why.into())
@@ -84,6 +111,18 @@ pub(crate) fn named_lead<'a>(tree: &olo_armada_proto::TreeManifest, agents: &'a 
     agents.iter().find(|a| a.manifest.handle == owner && a.manifest.cli != CliKind::Command && !a.lineage.read_only_fork)
 }
 
+/// Of `agents`, project `tree`'s, its lead ([`ArmadaEngine::tree_owner`]): the one it names
+/// ([`named_lead`]), else the one parentless harness agent that isn't a fork, where there is
+/// exactly one; else none.
+pub(crate) fn lead_of<'a>(tree: &olo_armada_proto::TreeManifest, agents: &'a [crate::db::StoredAgent]) -> Option<&'a crate::db::StoredAgent> {
+    if let Some(owner) = named_lead(tree, agents) {
+        return Some(owner);
+    }
+    let mut leads = agents.iter().filter(|a| a.manifest.parent_handle.is_none() && a.manifest.cli != CliKind::Command && !a.lineage.is_fork);
+    let lead = leads.next()?;
+    leads.next().is_none().then_some(lead)
+}
+
 impl ArmadaEngine {
     /// Who `caller` is: a person, or the agent whose socket it came in on (if that agent is
     /// still kept, and that run is its current one and still open). Nobody (a request no
@@ -110,12 +149,7 @@ impl ArmadaEngine {
     pub(crate) fn tree_owner(&self, tree_id: &str) -> Option<String> {
         let tree = self.db.get_tree(tree_id).ok()?;
         let agents = self.db.list_stored_agents(Some(tree_id)).ok()?;
-        if let Some(owner) = named_lead(&tree, &agents) {
-            return Some(owner.manifest.handle.clone());
-        }
-        let mut leads = agents.iter().filter(|a| a.manifest.parent_handle.is_none() && a.manifest.cli != CliKind::Command && !a.lineage.is_fork);
-        let lead = leads.next()?;
-        leads.next().is_none().then(|| lead.manifest.handle.clone())
+        lead_of(&tree, &agents).map(|lead| lead.manifest.handle.clone())
     }
 
     /// `manifest` with its tree's template for its kind applied (once applied, again changes
@@ -191,6 +225,70 @@ impl ArmadaEngine {
                 || job.requested_by.as_deref().is_some_and(|by| by == handle || self.is_below(&job.tree_id, by, handle)))
     }
 
+    /// Whether `who` may read what a hold of `owner`'s runs (`oa slot exec`, `oa lock exec`;
+    /// `owner` `TREE/HANDLE`, or `@NAME`), by a job's command's rule ([`Self::may_read_job`]):
+    /// a person; the agent itself, one above it, or its tree's lead. A person's hold is a
+    /// person's to read alone.
+    pub(crate) fn may_read_hold(&self, who: &Who, owner: &str) -> bool {
+        let Who::Agent(me) = who else { return true };
+        let Some((tree, handle)) = owner.split_once('/') else { return false };
+        let mine = &me.manifest.handle;
+        me.manifest.tree_id == tree && (handle == mine || self.is_below(tree, handle, mine) || self.tree_owner(tree).as_deref() == Some(mine.as_str()))
+    }
+
+    /// Whether agent `me` may message `to` of project `to_tree`, another project than its
+    /// own, sending `envelope`: lead to lead alone (Ben, 2026-12-10: "any lead agent can
+    /// message any other lead agent"), as itself. A person's words it passes on come from the
+    /// person, never across. Each refusal says what is allowed; one that isn't a lead is told
+    /// nothing of the other project, as its project list shows it none.
+    pub(crate) fn may_tell_across(&self, me: &StoredAgent, to_tree: &str, to: &str, envelope: &MessageEnvelope) -> Result<(), Refusal> {
+        const RULE: &str = "only a project’s lead may message another project, and only its lead";
+        let (tree, handle) = (me.manifest.tree_id.as_str(), me.manifest.handle.as_str());
+        if self.is_persons_terminal(tree, handle) {
+            return Err(refuse(format!(
+                "`{handle}` is a terminal inside Olo Agent Armada, and what runs in it asks as that terminal, not as you: {RULE}. A person writes to another project from the Olo Agent Armada app, or with `oa` in a terminal outside Armada"
+            )));
+        }
+        match self.tree_owner(tree) {
+            Some(lead) if lead == handle => {}
+            Some(lead) => return Err(refuse(format!("{RULE}: `{handle}` isn’t `{tree}`’s lead. Ask yours, `{lead}`, to write there"))),
+            None => return Err(refuse(format!("{RULE}: `{handle}` isn’t `{tree}`’s lead, and `{tree}` has none now"))),
+        }
+        if matches!(envelope, MessageEnvelope::Relayed { .. }) {
+            return Err(refuse(format!("a person’s words reach another project from the person: `--relayed-from` stays inside `{tree}`. Write to `{to_tree}` as yourself")));
+        }
+        if matches!(self.db.get_tree(to_tree), Err(crate::db::DbError::NotFound(_))) {
+            return Err(refuse(format!("there’s no project `{to_tree}` on this host: `oa project list` names each project and its lead")));
+        }
+        match self.tree_owner(to_tree) {
+            None => Err(refuse(format!("{RULE}, and `{to_tree}` has none now"))),
+            Some(lead) if lead != to => Err(refuse(format!("{RULE}: `{to_tree}/{to}` isn’t `{to_tree}`’s lead. Write to `{to_tree}/{lead}`"))),
+            // (A lead is a harness's agent, never a terminal; asked again as it is found.)
+            Some(_) if self.is_persons_terminal(to_tree, to) => Err(refuse(format!("`{to}` is a person’s terminal: no agent types in it"))),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Whether lead `me` may send one more message to lead `to` of another project: two
+    /// leads answering each other for ever is held at [`LEADS_TALK_MOST`] messages between
+    /// them, both ways, since a person last wrote to either (counted in their inboxes as
+    /// kept, whole: [`crate::db::Db::messages_between_since_a_person`]; nothing else stored).
+    /// Between agents of one project nothing bounds it, as before.
+    pub(crate) fn leads_talk_left(&self, me: &StoredAgent, to: &StoredAgent) -> Result<(), Refusal> {
+        let (a, b) = ((me.manifest.tree_id.as_str(), me.manifest.handle.as_str()), (to.manifest.tree_id.as_str(), to.manifest.handle.as_str()));
+        let sent = self.db.messages_between_since_a_person(a, b).map_err(|e| ("db".to_owned(), e.to_string()))?;
+        if sent < LEADS_TALK_MOST {
+            return Ok(());
+        }
+        Err((
+            "leads_talk_bound".into(),
+            format!(
+                "`{}/{}` and `{}/{}` have sent each other {sent} messages since a person last wrote to either: the next waits for a person’s message to one of you, so two leads can’t answer each other for ever. Tell the person you work for, in words, what you need from `{}`",
+                me.manifest.tree_id, me.manifest.handle, to.manifest.tree_id, to.manifest.handle, to.manifest.tree_id
+            ),
+        ))
+    }
+
     /// Whether `who` may make request `req`; what it asks may be narrowed to what it may
     /// see (a cursor is its own).
     pub(crate) fn authorize(&self, who: &Who, req: &mut Request) -> Result<(), Refusal> {
@@ -234,8 +332,14 @@ impl ArmadaEngine {
                 if !(parent == handle || (lead && self.db.get_agent(&tree, &parent).is_ok())) && !self.is_below(&tree, &parent, &handle) {
                     return Err(refuse(format!("`{handle}` may make agents only below itself")));
                 }
+                // (A variable that is the daemon's to give each run is no entry's: what it
+                // sent, before its kind's, which is a person's.)
+                if let Some(why) = manifest.env.keys().find_map(|name| crate::harness::env_name_refused(name)) {
+                    return Err(refuse(why));
+                }
                 let mut connectors = false;
                 let existing = self.db.get_agent(&tree, &manifest.handle).ok();
+                flags_held_to(me, existing.as_ref(), manifest.cli, &manifest.flags)?;
                 if let Some(existing) = &existing {
                     on(&existing.manifest.handle)?;
                     if existing.manifest.handle == handle {
@@ -322,6 +426,22 @@ impl ArmadaEngine {
                 }
                 Ok(())
             }
+            // (What an entry holds for its next start, on one below it: never itself, and no
+            // more than it has. A variable that is the daemon's to give each run is refused for
+            // anyone, by the engine.)
+            Request::AgentSetEntry { tree_id, handle: h, allow_tools, flags, .. } => {
+                own(tree_id).and(on(h))?;
+                if *h == handle {
+                    return Err(refuse("an agent can’t change its own entry"));
+                }
+                if let Some(tool) = allow_tools.iter().find(|t| me.manifest.policy.deny_tools.contains(t)) {
+                    return Err(refuse(format!("`{handle}` is denied `{tool}` itself, so it can’t give it to `{h}`: a person can")));
+                }
+                match (flags, self.db.get_agent(tree_id, h)) {
+                    (Some(flags), Ok(existing)) => flags_held_to(me, Some(&existing), existing.manifest.cli, flags),
+                    _ => Ok(()),
+                }
+            }
             // (Holding Auto Approve back from a box is a person's: an agent may answer a box of
             // one below it, never keep it from being answered.)
             Request::AgentAutoAnswerHold { .. } => Err(refuse("stopping Auto Approve’s countdown is a person’s to do, not an agent’s")),
@@ -337,7 +457,16 @@ impl ArmadaEngine {
                 }
                 Ok(())
             }
-            Request::Tell { target_tree, target_handle, .. } => own(target_tree).and(no_terminal(target_tree, target_handle)),
+            // (Within its project, any agent but a person's terminal; to another, lead to lead
+            // alone. Nothing else of another project's is any agent's: only this arm looks
+            // past its own.)
+            Request::Tell { target_tree, target_handle, envelope, .. } => {
+                if *target_tree == tree {
+                    no_terminal(target_tree, target_handle)
+                } else {
+                    self.may_tell_across(me, target_tree, target_handle, envelope)
+                }
+            }
             Request::InboxList { tree_id, handle: h, .. } | Request::InboxUnpin { tree_id, handle: h, .. } => own(tree_id).and(on(h)),
             // (Its own entries alone: the daemon answers any other as never there.)
             Request::InboxGet { tree_id, .. } => own(tree_id),
@@ -391,7 +520,24 @@ impl ArmadaEngine {
                 }
                 Ok(())
             }
-            Request::JobList { tree_id } => own(tree_id),
+            Request::JobList { tree_id, .. } => own(tree_id),
+            // (Archived and put back by cancel's rule: its own jobs, those of the agents below
+            // it, and, the lead, any of its project's. All or none: one not its own refuses
+            // the lot.)
+            Request::JobArchive { job_ids, archived } => {
+                for id in job_ids.iter() {
+                    let job = self.db.get_job(id).ok().flatten().ok_or_else(|| refuse(format!("no job `{id}`")))?;
+                    own(&job.tree_id)?;
+                    if !lead && !job.requested_by.as_deref().is_some_and(|by| by == handle || self.is_below(&tree, by, &handle)) {
+                        let whose = job.requested_by.as_deref().map_or_else(|| "nobody's".to_owned(), |by| format!("{by}'s"));
+                        let verb = if *archived { "archive" } else { "put back" };
+                        return Err(refuse(format!("an agent may {verb} its own jobs and those of the agents below it: job `{}` is {whose}. Nothing was {}", job.name, if *archived { "archived" } else { "put back" })));
+                    }
+                }
+                Ok(())
+            }
+            // (Those it may archive, the engine's to choose: `may_read_job`.)
+            Request::JobArchiveEnded { tree_id } => own(tree_id),
             // (Run Again is a person's: what an agent runs it asks for itself.)
             Request::JobRerun { .. } => Err(refuse("Run Again is a person’s: an agent runs a job again by asking for it, with `oa job run`")),
             // (Tree-wide, as `job list` is: its command, folder and log are for those who may
@@ -504,6 +650,7 @@ impl ArmadaEngine {
             | Request::SessionImport { .. }
             | Request::SessionUse { .. }
             | Request::SessionList { .. }
+            | Request::MessageHistory { .. }
             | Request::ProfileGet { .. }
             | Request::ProfileSave { .. }
             | Request::PresenceUpdate { .. }
@@ -579,6 +726,29 @@ impl ArmadaEngine {
         e.payload = serde_json::to_value(&seen).unwrap_or_default();
     }
 
+    /// An unknown-screen stall event as agent `me` sees it: the screen's last lines (which
+    /// may show an account header or prompt context) and the held message's words are for the
+    /// stalled agent's lead (or a person) alone, never for siblings or other subagents.
+    fn unknown_screen_event_as_seen(&self, me: &StoredAgent, e: &mut olo_armada_proto::ArmadaEvent) {
+        if e.kind != olo_armada_proto::EventKind::DaemonNotice || e.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) != Some(true) {
+            return;
+        }
+        let tree = &me.manifest.tree_id;
+        let mine = me.manifest.handle.as_str();
+        let may_read_tail = self.tree_owner(tree).as_deref() == Some(mine) || e.handle.as_deref().is_some_and(|h| self.is_below(tree, h, mine));
+        if !may_read_tail {
+            let count = e.payload.get("messages_kept").and_then(|v| v.as_u64()).unwrap_or(1);
+            if let Some(map) = e.payload.as_object_mut() {
+                map.remove("screen_tail");
+                map.remove("first_words");
+            }
+            if let Some(handle) = e.handle.as_deref() {
+                let kept_said = if count == 1 { "1 message".to_owned() } else { format!("{count} messages") };
+                e.summary = format!("{handle}: {kept_said} kept behind an unknown screen");
+            }
+        }
+    }
+
     /// What an agent is answered, narrowed to what it may see: its own tree alone, and no
     /// other agent's environment.
     pub(crate) fn narrow(&self, who: &Who, data: &mut ResponseData) {
@@ -594,7 +764,18 @@ impl ArmadaEngine {
         let Who::Agent(me) = who else { return };
         let tree = me.manifest.tree_id.as_str();
         match data {
-            ResponseData::Trees(trees) => trees.retain(|t| t.tree_id == tree),
+            // (Its own project; to its lead, every other too with the lead it may write to, its
+            // name and how many run there, never its folder or what needs a person there.)
+            ResponseData::Trees(trees) => {
+                let leads = trees.iter().any(|t| t.tree_id == tree && t.lead.as_deref() == Some(me.manifest.handle.as_str()));
+                trees.retain(|t| t.tree_id == tree || leads);
+                for other in trees.iter_mut().filter(|t| t.tree_id != tree) {
+                    other.root_cwd.clear();
+                    other.owner_role_handle = None;
+                    other.attention_count = 0;
+                    other.pins_wanting = 0;
+                }
+            }
             ResponseData::TreeManifest(manifest) => {
                 // (Another's environment and brief are theirs, and a kind's environment may
                 // hold a provider's key: the daemon gives each what it is to have as it
@@ -620,6 +801,7 @@ impl ArmadaEngine {
             ResponseData::Events { events, .. } => {
                 for event in events {
                     self.job_event_as_seen(who, event);
+                    self.unknown_screen_event_as_seen(me, event);
                     if let Some(map) = event.payload.as_object_mut() {
                         map.remove("by_known");
                     }

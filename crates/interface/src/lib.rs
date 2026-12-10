@@ -10,6 +10,7 @@ mod asset_cache;
 mod assets;
 mod bounds_tree;
 pub mod clipboard;
+pub mod dropped;
 mod color;
 mod dispatch;
 mod display;

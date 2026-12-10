@@ -432,8 +432,14 @@ Una batería siempre llena se desgasta antes: para un ordenador que casi siempre
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 Cada sección de la lista es una columna del tablero para una etapa del trabajo. La última contiene las tareas terminadas. Arrastra las tareas de una columna a otra.
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Hay una compilación de Olo en curso. Olo se actualizará cuando termine. Haz clic para abrir Actualización de software.
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Se está compilando Olo: Olo se actualiza en cuanto termine.
+
+A build of Olo is still running.
+Todavía hay una compilación de Olo en curso.
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Olo aún se está compilando. Olo se actualiza en cuanto termine: tus ventanas siguen abiertas.
@@ -492,6 +498,9 @@ Un host necesita una dirección.
 A job is a command the host runs for an agent or for you, which outlives a turn. Agents start them with oa job run.
 Un trabajo es un comando que el host ejecuta para un agente o para ti y que dura más que un turno. Los agentes los inician con oa job run.
 
+A job is a command the host runs for an agent or for you, which outlives a turn. Choose one to see how it went and what it wrote, or a slot or lock under the list to see who holds it.
+Un trabajo es un comando que el host ejecuta para un agente o para ti y que dura más que un turno. Elige uno para ver cómo fue y qué escribió, o un hueco o bloqueo bajo la lista para ver quién lo retiene.
+
 A key with no name
 Una clave sin nombre
 
@@ -528,6 +537,12 @@ Un nombre, sin «/».
 A new build of Olo ({}) and {} are ready. Click to choose.
 Una nueva compilación de Olo ({}) y {} están listas. Haz clic para elegir.
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+Una nueva compilación de Olo ({}) y {} están listas. Haz clic para abrir Actualización de software.
+
+A new build of Olo is ready ({}). Click to open Software Update.
+Una nueva compilación de Olo está lista ({}). Haz clic para abrir Actualización de software.
+
 A new build of Olo is ready ({}). Click to upgrade.
 Una nueva compilación de Olo está lista ({}). Haz clic para actualizar.
 
@@ -537,6 +552,9 @@ Una nueva compilación de Olo está lista ({}). ¿Instalarla ahora? Tus ventanas
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 Una nueva compilación de Olo está lista ({}). Instalarla reinicia el servidor de ventanas: las ventanas de Olo siguen abiertas, pero {} se cerrará.
 
+A new build of Olo is ready.
+Una nueva compilación de Olo está lista.
+
 A new name for the session “{}”:
 Nuevo nombre para la sesión «{}»:
 
@@ -545,6 +563,9 @@ Nuevo nombre para la pestaña «{}»:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 Con este Olo llegó un Token Pool más nuevo. Actualizar le cede el paso; nada de lo que está respondiendo se corta.
+
+A newer release
+Una versión más reciente
 
 A newer version was installed after {} started. Restart it to use the new one.
 Se instaló una versión más reciente después de que {} se iniciara. Reinícialo para usarla.
@@ -1438,8 +1459,8 @@ Aquí trabaja un agente
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and it shows here. You can start one too, below.
 Un agente inicia una pantalla cuando necesita una app gráfica o un navegador (olo-screen start), y aparece aquí. Tú también puedes iniciar una abajo.
 
-An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start it yourself.
-Un agente inicia una pantalla cuando necesita una app gráfica o un navegador (olo-screen start), y la ves aquí, en directo, y puedes tomar el control. Ponle nombre a una abajo para iniciarla tú.
+An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
+Un agente inicia una pantalla cuando necesita una app gráfica o un navegador (olo-screen start), y la ves aquí, en directo, y puedes tomar el control. Ponle nombre a una abajo para iniciar una tuya, sin proyecto.
 
 An agent’s screens are filled from its project’s Vault.
 Las pantallas de un agente se rellenan desde la bóveda de su proyecto.
@@ -1653,6 +1674,9 @@ Aprobar solicitudes sin preguntar, durante un rato
 Approved
 Aprobado
 
+Approved by you
+Aprobado por ti
+
 Approving without asking: {} left (until {})
 Aprobando sin preguntar: quedan {} (hasta {})
 
@@ -1679,6 +1703,9 @@ Archivar
 
 Archive All
 Archivar todo
+
+Archive All Ended
+Archivar todos los terminados
 
 Archive {} Chats
 Archivar {} chats
@@ -1886,6 +1913,12 @@ Consultando cómo está configurado Rex allí
 
 Asking it…
 Preguntando…
+
+Asking the host for its projects.
+Preguntando al host por sus proyectos.
+
+Asking the host for this project’s agents.
+Preguntando al host por los agentes de este proyecto.
 
 Asking the host what screens it has.
 Preguntando al host qué pantallas tiene.
@@ -2675,6 +2708,9 @@ Cancelar
 Cancel Job
 Cancelar trabajo
 
+Cancel Jobs…
+Cancelar trabajos…
+
 Cancel Job…
 Cancelar trabajo…
 
@@ -2693,11 +2729,23 @@ Eliminar el eco de los altavoces
 Cancel the job {}?
 ¿Cancelar el trabajo {}?
 
+Cancel {n} Jobs
+one: Cancelar {n} trabajo
+other: Cancelar {n} trabajos
+
+Cancel {n} jobs?
+one: ¿Cancelar {n} trabajo?
+other: ¿Cancelar {n} trabajos?
+
 Cancelled
 Cancelado
 
 Cancelled the job {}.
 Trabajo {} cancelado.
+
+Cancelled {n} jobs.
+one: {n} trabajo cancelado.
+other: {n} trabajos cancelados.
 
 Cannot download olo-armadad on this host
 No se puede descargar olo-armadad en este host
@@ -2929,6 +2977,9 @@ Comprobando los paquetes…
 
 Checking your password…
 Comprobando tu contraseña…
+
+Checking {}…
+Comprobando {}…
 
 Checking…
 Comprobando…
@@ -3586,6 +3637,9 @@ Conectado.
 Connecting again…
 Conectando de nuevo…
 
+Connecting to Host…
+Conectando con el host…
+
 Connecting to Telegram…
 Conectando con Telegram…
 
@@ -3839,6 +3893,9 @@ No se pudo buscar una versión más reciente: {}
 Couldn't paste: {}
 No se pudo pegar: {}
 
+Couldn't reach {} on GitHub.
+No se pudo conectar con {} en GitHub.
+
 Couldn't reload: {}
 No se pudo reiniciar: {}
 
@@ -3847,6 +3904,9 @@ No se ha podido guardar el cambio: {}
 
 Couldn't save the setting: {}
 No se pudo guardar el ajuste: {}
+
+Couldn't save update settings: {}
+No se pudieron guardar los ajustes de actualización: {}
 
 Couldn't save what was dropped: {}
 No se pudo guardar lo que se soltó: {}
@@ -3859,6 +3919,9 @@ No se pudieron buscar dispositivos.
 
 Couldn’t Inspect {}
 No se pudo inspeccionar {}
+
+Couldn’t Read Project
+No se pudo leer el proyecto
 
 Couldn’t Sign In to {}@{}
 No se pudo iniciar sesión en {}@{}
@@ -4400,6 +4463,18 @@ Delete this backup? The space only it took is freed; files other backups hold to
 Delete to the line's start
 Borrar hasta el inicio de la línea
 
+Delete {n} Screens
+one: Eliminar {n} pantalla
+other: Eliminar {n} pantallas
+
+Delete {n} Screens…
+one: Eliminar {n} pantalla…
+other: Eliminar {n} pantallas…
+
+Delete {n} screens?
+one: ¿Eliminar {n} pantalla?
+other: ¿Eliminar {n} pantallas?
+
 Delete {} ({}) for good? They won’t go to the Trash, and this can’t be undone.
 ¿Eliminar {} ({}) para siempre? No irán a la papelera y no se puede deshacer.
 
@@ -4411,6 +4486,9 @@ Eliminar {} chats…
 
 Delete {} chats? Their messages go from this account{}. This can’t be undone.
 ¿Eliminar {} chats? Sus mensajes desaparecen de esta cuenta{}. No se puede deshacer.
+
+Delete {} of {} Screens…
+Eliminar {} de {} pantallas…
 
 Delete “{}” ({}) for good? It won’t go to the Trash, and this can’t be undone.
 ¿Eliminar «{}» ({}) para siempre? No irá a la papelera y no se puede deshacer.
@@ -4427,6 +4505,9 @@ Eliminado en 1Password
 Deleted in 1Password but changed here: kept here, to be added back
 Eliminado en 1Password pero cambiado aquí: se conserva aquí para volver a añadirlo
 
+Deleted the screen {}.
+Pantalla {} eliminada.
+
 Deleted the vault “{}” and its item.
 Se eliminó la bóveda «{}» y su elemento.
 
@@ -4435,6 +4516,10 @@ Se eliminó la bóveda «{}» y sus {} elementos.
 
 Deleted the vault “{}”.
 Se eliminó la bóveda «{}».
+
+Deleted {n} screens.
+one: {n} pantalla eliminada.
+other: {n} pantallas eliminadas.
 
 Deleted:
 Eliminado:
@@ -4462,9 +4547,6 @@ Eliminando copias
 
 Deleting the backups’ folder in Google Drive
 Eliminando la carpeta de copias en Google Drive
-
-Deleting the screen didn’t work: {}
-No se pudo eliminar la pantalla: {}
 
 Deleting the unfinished backup
 Eliminando la inacabada
@@ -4909,6 +4991,9 @@ Descargas ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 Mientras arrastra una ventana por su pestaña, suéltela en un lugar, o pulse su letra, para ponerla allí. Suéltela en el lugar de otra ventana para intercambiarlas. Escape lo deja todo como estaba.
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+Arrastre una ventana por su pestaña y pulse una letra de la guía para colocarla o intercambiarla con otra ventana. Escape la devuelve a su sitio.
+
 Drag with:
 Arrastrar con:
 
@@ -5050,6 +5135,12 @@ Cada cuadro de {} que Aprobar solo puede responder se responde Sí al instante.
 Each cluster's cores change speed together; the governor decides how
 Los núcleos de un clúster cambian de velocidad juntos; el gobernador decide cómo
 
+Each command acts on every job selected that it can. Choose one alone to see its output.
+Cada comando actúa sobre cada trabajo seleccionado al que puede aplicarse. Elige solo uno para ver su salida.
+
+Each command acts on every screen selected that it can. Choose one alone to watch it.
+Cada orden actúa sobre todas las pantallas seleccionadas a las que se aplica. Elige una sola para verla.
+
 Each core ({})
 Cada núcleo ({})
 
@@ -5103,6 +5194,12 @@ Cada uno se muestra en la Deskbar según cambia. Un clic en uno abre su app: el 
 
 Each window takes half of the room left, round in a spiral.
 Cada ventana ocupa la mitad del espacio que queda, girando en espiral.
+
+Earlier Message
+Mensaje anterior
+
+Earlier message
+Mensaje anterior
 
 Edge
 Borde
@@ -5283,6 +5380,9 @@ Introduce una dirección SSH como user@host o user@host:2222.
 
 Enter an op://VAULT/ITEM/private key reference.
 Introduce una referencia op://VAULT/ITEM/private key.
+
+Enter owner/name or a github.com/owner/name address.
+Introduce propietario/nombre o una dirección github.com/propietario/nombre.
 
 Enter secret…
 Escribe el secreto…
@@ -6302,6 +6402,9 @@ Obtener información
 Get items from Passwords
 Obtener elementos de Passwords
 
+Get releases from a fork
+Obtener versiones de una bifurcación
+
 Getting ready
 Preparando
 
@@ -6403,6 +6506,9 @@ Ir
 
 Go Back
 Volver
+
+Go back to {}?
+¿Volver a {}?
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 ¿Volver a {}?\n\nSustituye a {}. Olo la descargará (unos {} MB), la instalará y se reiniciará sin cerrar tus ventanas. Tus ajustes se mantienen; lo que Olo añadió desde entonces desaparecerá hasta que vuelvas a actualizar.
@@ -7104,6 +7210,15 @@ Pulgadas de mercurio
 Include passwords and sign-ins, sealed with a password
 Incluir contraseñas e inicios de sesión, sellados con una contraseña
 
+Includes {}. Built {}. Your windows stay open.
+Incluye {}. Compilado {}. Tus ventanas siguen abiertas.
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+Incluye {}. Instalarla reinicia el servidor de ventanas. Las ventanas de Olo siguen abiertas, pero {} se cerrará.
+
+Includes {}. Your windows stay open.
+Incluye {}. Tus ventanas siguen abiertas.
+
 Incoming call
 Llamada entrante
 
@@ -7209,6 +7324,9 @@ Instala primero el programa en el host.
 Install what Agent Screens draw with
 Instalar lo que usan las Pantallas de agentes para dibujar
 
+Install {}?
+¿Instalar {}?
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 ¿Instalar {}?\n\nOlo la descarga (unos {} MB), la instala y se reinicia sin cerrar tus ventanas.
 
@@ -7232,6 +7350,9 @@ Instalado, pero su servicio no está en marcha.
 
 Installing
 Instalando
+
+Installing {} ({}, {}%). Click to open Software Update.
+Instalando {} ({}, {}%). Haz clic para abrir Actualización de software.
 
 Installing {}: {} ({}%)…
 Instalando {}: {} ({} %)…
@@ -7379,6 +7500,9 @@ Necesita al menos tres palmas y tres dedos entre los toques de los que aprende. 
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 Suena a un cuarto del volumen máximo, tengas el tuyo como lo tengas, y no mientras el sonido esté silenciado.
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+Sustituye a {}. Olo la descargará (unos {} MB), la instalará y se reiniciará sin cerrar tus ventanas. Tus ajustes se mantienen; lo que Olo añadió desde entonces desaparecerá hasta que vuelvas a actualizar.
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 Ejecuta el servidor Rex de este ordenador. Ábrelo para que tus otros dispositivos accedan a estas sesiones.
@@ -7673,6 +7797,9 @@ Fluctuación:
 Job
 Trabajo
 
+Job {}
+Trabajo {}
+
 Job {} failed
 El trabajo {} falló
 
@@ -7828,6 +7955,12 @@ Que {} siga cuando se detenga con trabajo pendiente
 
 Keeping it in Passwords…
 Guardándola en Passwords…
+
+Keeping official releases.
+Se mantienen las versiones oficiales.
+
+Keeping releases from {}.
+Se mantienen las versiones de {}.
 
 Keeping the key in Passwords (unlock it if it asks)…
 Guardando la clave en Passwords (desbloquéalo si lo pide)…
@@ -8050,6 +8183,12 @@ Lately
 
 Latency
 Latencia
+
+Later Message
+Mensaje siguiente
+
+Later message
+Mensaje siguiente
 
 Later: until more is waiting
 Más tarde: hasta que haya más esperando
@@ -8429,6 +8568,9 @@ Bloquear cuando se bloquee la pantalla
 Lock when you walk away:
 Bloquear cuando te alejes:
 
+Lock {}
+Bloqueo {}
+
 Locked: Agent ▸ Interrupt ({}) stops {}’s turn
 Bloqueado: Agente ▸ Interrumpir ({}) detiene el turno de {}
 
@@ -8533,6 +8675,9 @@ Buscando dispositivos de red…
 
 Looking for phones nearby…
 Buscando teléfonos cercanos…
+
+Looking for releases in {}…
+Buscando versiones en {}…
 
 Looking for security keys…
 Buscando llaves de seguridad…
@@ -9689,6 +9834,9 @@ Sin pantallas de agentes
 No Agent Selected
 Ningún agente seleccionado
 
+No Agent of {} Has a Screen
+Ningún agente de {} tiene una pantalla
+
 No Conversation Yet
 Aún no hay conversación
 
@@ -9914,6 +10062,9 @@ No hay ningún host «{}»
 No in {} s
 No en {} s
 
+No jobs match among the newest {}.
+Ningún trabajo coincide entre los {} más recientes.
+
 No jobs match.
 Ningún trabajo coincide.
 
@@ -9946,6 +10097,12 @@ No hay ningún ratón conectado. Estos ajustes son para los que conectes.
 
 No new notifications
 No hay notificaciones nuevas
+
+No newer official release (installed from {}).
+No hay una versión oficial más reciente (instalada desde {}).
+
+No newer release in {}.
+No hay una versión más reciente en {}.
 
 No notes.
 Sin notas.
@@ -10001,6 +10158,9 @@ Aún no hay repositorios.
 No screen recordings yet. Record one with ⌘⇧6.
 Aún no hay grabaciones de pantalla. Graba una con ⌘⇧6.
 
+No screens in {}
+No hay pantallas en {}
+
 No screens yet.
 Aún no hay pantallas.
 
@@ -10046,8 +10206,14 @@ No, salir
 No: it did no better ({}), so the weights before stay
 No: no fue mejor ({}), así que se quedan los pesos anteriores
 
+Nobody holds it.
+Nadie lo retiene.
+
 Nobody is in the rex group.
 Nadie está en el grupo rex.
+
+Nobody waits.
+Nadie espera.
 
 Noise
 Ruido
@@ -10243,6 +10409,9 @@ No importado: {}
 
 Not in a Repository
 No está en un repositorio
+
+Not in a project
+Sin proyecto
 
 Not in a vault
 En ninguna bóveda
@@ -10847,6 +11016,9 @@ Olo no tiene asistente de escritura para {}.
 Olo installs its skills for agents at each agent’s start, or now.
 Olo instala sus skills para agentes en cada inicio de un agente, o ahora.
 
+Olo installs whatever that repository publishes.
+Olo instala todo lo que publique ese repositorio.
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo se pone en la carpeta personal de la cuenta en el host, y en ningún otro sitio. Se descargan unos 600 MB: unos minutos.
 
@@ -10877,6 +11049,15 @@ Olo busca una versión más reciente cada hora.
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo busca una versión más reciente dos minutos después de arrancar y luego cada hora.
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo en este host ({}) guarda las pantallas de todos los agentes en la carpeta de la cuenta. Descarga la última versión de Olo (comprobada con su suma de verificación, sin fondos ni Chrome) en ~/.local/share/olo/desktop como {}. No se reemplaza nada mientras haya una pantalla en ejecución.
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+Olo en este host guarda las pantallas de todos los agentes en la carpeta de la cuenta.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo en este host guarda las pantallas de todos los agentes en la carpeta de la cuenta. Descarga la última versión de Olo (comprobada con su suma de verificación, sin fondos ni Chrome) en ~/.local/share/olo/desktop como {}. No se reemplaza nada mientras haya una pantalla en ejecución.
+
 Olo runs on this computer: there is nothing to install on it.
 Olo se ejecuta en este ordenador: no hay nada que instalar en él.
 
@@ -10885,6 +11066,12 @@ Olo diciendo su nombre
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo actualiza sus skills para agentes en cada inicio de un agente, o ahora.
+
+Olo upgrades once the build finishes. Your windows stay open.
+Olo se actualizará cuando termine la compilación. Tus ventanas siguen abiertas.
+
+Olo will download it (about {} MB), install it and reload in place.
+Olo la descargará (unos {} MB), la instalará y se reiniciará sin cerrar tus ventanas.
 
 Olo {} is on the host
 Olo {} está en el host
@@ -11122,6 +11309,12 @@ Solo las pantallas propias de un agente se rellenan desde la bóveda: esta es de
 
 Only an https:// address: one that can be listened in on could be changed on its way.
 Solo una dirección https://: una que se puede escuchar podría cambiarse por el camino.
+
+Only files and pictures can be attached, not text or links.
+Solo se pueden adjuntar archivos e imágenes, no texto ni enlaces.
+
+Only github.com repositories are supported.
+Solo se admiten repositorios de github.com.
 
 Only on battery power
 Solo con batería
@@ -12385,6 +12578,10 @@ Subir los límites de archivos abiertos y vigilancia de archivos
 Ran for
 Duró
 
+Ran {n} jobs again.
+one: {n} trabajo ejecutado de nuevo.
+other: {n} trabajos ejecutados de nuevo.
+
 Range
 Periodo
 
@@ -12438,6 +12635,9 @@ Leyendo /etc/hosts…
 
 Reading Activity…
 Leyendo la actividad…
+
+Reading Project…
+Leyendo el proyecto…
 
 Reading Your Password Store
 Leyendo tu almacén de contraseñas
@@ -12655,6 +12855,9 @@ Rechazar
 Release:
 Versión:
 
+Releases from {}.
+Versiones de {}.
+
 Reload
 Recargar
 
@@ -12666,6 +12869,9 @@ Recargar configuración del servidor
 
 Reload Without the Cache
 Recargar sin la caché
+
+Reloading…
+Recargando…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 Recarga olo-armadad.service: el daemon se vuelve a ejecutar a sí mismo y mantiene en marcha cada agente y cada terminal. (Un daemon anterior a las actualizaciones en el sitio se reinicia en su lugar; sus agentes se pueden reanudar.)
@@ -12991,6 +13197,9 @@ Repositorios
 
 Repository
 Repositorio
+
+Repository:
+Repositorio:
 
 Req/hr
 Sol./h
@@ -14401,6 +14610,9 @@ Mostrar en el Monitor de actividad
 Show in Context
 Mostrar en contexto
 
+Show in File Manager
+Mostrar en el gestor de archivos
+
 Show in Folder
 Mostrar en la carpeta
 
@@ -14611,6 +14823,9 @@ Inicia sesión con:
 Sign…
 Firmar…
 
+Since
+Desde
+
 Since Startup
 Desde el arranque
 
@@ -14667,6 +14882,9 @@ Durmiendo
 
 Sleet
 Aguanieve
+
+Slot {}
+Hueco {}
 
 Slots
 Huecos
@@ -15090,6 +15308,9 @@ Detener y eliminar el servicio del sistema olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 Detener y eliminar el servicio de usuario olo-armadad.service de {}
 
+Stop asked
+Detención solicitada
+
 Stop charging at {}% (and start again below {}%)
 Dejar de cargar al {} % (y volver a empezar por debajo del {} %)
 
@@ -15104,6 +15325,13 @@ Stop syncing with {}? Their items are removed from this computer, along with cha
 
 Stop the upload: what came of it is taken away on the host.
 Detener la subida: lo que ya llegó se quita del host.
+
+Stop {n} Screens
+one: Detener {n} pantalla
+other: Detener {n} pantallas
+
+Stop {} of {} Screens
+Detener {} de {} pantallas
 
 Stop {} to choose its conversation.
 Detén {} para elegir su conversación.
@@ -15131,6 +15359,13 @@ Detenido antes del paso {} de {} ({}). No se hicieron más cambios.
 
 Stopped part way, {}
 Detenida a medias, {}
+
+Stopped the screen {}.
+Pantalla {} detenida.
+
+Stopped {n} screens.
+one: {n} pantalla detenida.
+other: {n} pantallas detenidas.
 
 Stopped · {}
 Detenido · {}
@@ -15645,6 +15880,9 @@ Ese host no tiene ninguna sesión por la que reenviar. Primero conéctate a él 
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 El servidor Rex de ese host no se puede gestionar desde aquí: no se accede a él como cuenta por SSH.
 
+That is the official Olo repository.
+Ese es el repositorio oficial de Olo.
+
 That isn't a telephone number or an address.
 Eso no es un número de teléfono ni una dirección.
 
@@ -16105,6 +16343,9 @@ La última instalación no salió adelante.
 The last install didn't go through: {}
 La última instalación no salió adelante: {}
 
+The last message’s files are still being put in the agent’s folder. Attach more once they are.
+Los archivos del último mensaje aún se están poniendo en la carpeta del agente. Adjunta más cuando estén allí.
+
 The last whole one was {}
 La última completa fue {}
 
@@ -16454,6 +16695,9 @@ The {} wasn't changed: an administrator's password is needed.
 Their new windows open there, on the display they open on. Uncheck an app to open its windows where you are again.
 Sus ventanas nuevas se abren ahí, en la pantalla en la que se abren. Desmarca una app para que sus ventanas vuelvan a abrirse donde estés.
 
+Their programs are stopped where they run, and those waiting for their turn wait no more. What they wrote is kept.
+Sus programas se detienen donde se ejecutan, y los que esperan su turno dejan de esperar. Lo que escribieron se conserva.
+
 Their windows float over the tiles, and over the window Focus shows. Uncheck an app to tile its windows again.
 Sus ventanas flotan sobre el mosaico y sobre la ventana que muestra Enfoque. Desmarca una app para volver a ponerlas en mosaico.
 
@@ -16768,11 +17012,17 @@ El Olo Agent Armada de este host es más antiguo: actualízalo con {} para insta
 This host’s daemon is older than Run Again: update Olo there.
 El daemon de este host es anterior a «Ejecutar de nuevo»: actualiza Olo allí.
 
+This host’s daemon is older than archiving jobs: update Olo there.
+El daemon de este host es anterior al archivado de trabajos: actualiza Olo allí.
+
 This host’s daemon is older than the Jobs view: update Olo there to see a job’s output here.
 El daemon de este host es anterior a la vista de trabajos: actualiza Olo allí para ver aquí la salida de un trabajo.
 
 This host’s daemon is older than this app and can’t list folders. Update it with Hosts… ▸ Set Up Host, or type the folder’s path.
 El daemon de este host es más antiguo que esta app y no puede listar carpetas. Actualízalo con Hosts… ▸ Configurar host, o escribe la ruta de la carpeta.
+
+This host’s daemon names who holds it, not what each runs or since when: update Olo there for more.
+El daemon de este host dice quién lo retiene, pero no qué ejecuta cada uno ni desde cuándo: actualiza Olo allí para ver más.
 
 This host’s kernel refused the new file-watch limits, as it does inside a container.
 El kernel de este host rechazó los nuevos límites de vigilancia de archivos, como hace dentro de un contenedor.
@@ -16812,6 +17062,10 @@ Esta compilación del núcleo aún no se ha comprobado: el módulo de Olo se que
 
 This keyboard has no backlight.
 Este teclado no tiene retroiluminación.
+
+This message had {n} files attached; only its words are filled in.
+one: Este mensaje llevaba {n} archivo adjunto; solo se rellena su texto.
+other: Este mensaje llevaba {n} archivos adjuntos; solo se rellena su texto.
 
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 Esta página es de un inicio de sesión que ya no se espera. Ciérrala y empieza de nuevo en Token Pool.
@@ -17695,6 +17949,9 @@ Próximas
 Update
 Actualizar
 
+Update Agent Screens
+Actualizar Pantallas de agentes
+
 Update Interval
 Intervalo de actualización
 
@@ -17797,6 +18054,9 @@ Actualizar
 Upgrade & Reload
 Actualizar y recargar
 
+Upgrade Build
+Actualizar compilación
+
 Upgrade Fedora
 Actualizar Fedora
 
@@ -17826,6 +18086,12 @@ Subida detenida: no queda nada de ella en el host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 Subido a la carpeta de {} (ahora se muestra otro agente, así que no se escribió nada): {}
+
+Uploading Olo’s screen helper failed.
+Error al subir el asistente de pantallas de Olo.
+
+Uploading Olo’s screen helper…
+Subiendo el asistente de pantallas de Olo…
 
 Uploading binary over SSH failed.
 Falló la subida del binario por SSH.
@@ -17874,6 +18140,9 @@ Usar el predeterminado
 
 Use F1, F2, etc. as standard function keys
 Usar F1, F2, etc. como teclas de función estándar
+
+Use Fork
+Usar bifurcación
 
 Use Google Drive Instead…
 Usar Google Drive en su lugar…
@@ -18865,11 +19134,17 @@ Ayer {}
 You
 Tú
 
+You asked for changes
+Pediste cambios
+
 You can keep using {} meanwhile.
 Mientras tanto, puedes seguir usando {}.
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 Puedes seguir usando {} mientras se copian tus archivos. Después se detiene para siempre, tras una última copia de lo que cambió; sus archivos se conservan.
+
+You chose {}
+Elegiste {}
 
 You don't have permission to see inside this folder.
 No tienes permiso para ver dentro de esta carpeta.
@@ -19257,6 +19532,9 @@ copiando
 behind
 desactualizado
 
+being controlled
+bajo control
+
 bell rang
 sonó la campana
 
@@ -19280,6 +19558,9 @@ ocupado
 
 by {}, of {}
 por {}, de {}
+
+by {}, {}
+por {}, {}
 
 cancelled
 cancelado
@@ -19466,6 +19747,9 @@ para el agente que lo pidió, los que están por encima de ese agente y el líde
 for {}
 desde hace {}
 
+free
+libre
+
 from {}
 del {}
 
@@ -19495,6 +19779,9 @@ tiene notificaciones ({})
 
 has notifications ({}, the dot {}% full)
 tiene notificaciones ({}, el punto al {} %)
+
+held
+retenido
 
 here now and in 1Password at the next sync (after you review it)
 aquí ahora y en 1Password en la próxima sincronización (cuando lo revises)
@@ -19589,14 +19876,26 @@ terminó antes de que llegara entera
 it is a socket or a device, which can’t be copied
 es un socket o un dispositivo, que no se puede copiar
 
+it is another project’s
+es de otro proyecto
+
+it is being controlled: it must be handed back first
+alguien la controla: primero tiene que devolverla
+
 it is bigger than a pin’s picture can be
 es más grande de lo que puede ser la imagen de un pin
+
+it is no longer on the host
+ya no está en el host
 
 it is on a different volume from the Trash, so it can only be deleted
 está en un volumen distinto del de la papelera, así que solo se puede eliminar
 
 it took too long
 tardó demasiado
+
+it was started again
+se inició de nuevo
 
 its accounts are behind
 sus cuentas están desactualizadas
@@ -19902,6 +20201,9 @@ olo-agent-armada tiene aquí sudo sin contraseña, de una configuración anterio
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 olo-armadad y el comando «oa» ya están instalados, activos y en buen estado en este host. No hace falta ningún cambio: guarda la conexión para empezar a usarlo ya.
 
+olo-armadad didn’t answer
+olo-armadad no respondió
+
 olo-armadad gets them when it next starts.
 olo-armadad los recibe en su próximo arranque.
 
@@ -20029,6 +20331,9 @@ fuera del archivo
 overdue, {}
 vencida, {}
 
+owner/name
+propietario/nombre
+
 part of the screen
 parte de la pantalla
 
@@ -20058,6 +20363,9 @@ proceso {}
 
 pull request #{} {}{}
 pull request #{} {}{}
+
+putting it in place
+colocándola en su sitio
 
 quitting in {} s at most
 saliendo en {} s como mucho
@@ -20306,6 +20614,9 @@ other: los últimos {n} minutos
 the last {n} seconds
 one: el último segundo
 other: los últimos {n} segundos
+
+the newest {}
+los {} más recientes
 
 the package {}
 el paquete {}
@@ -20616,6 +20927,10 @@ other: {n} procesos en segundo plano rebajados
 one: {n} evento encontrado
 other: {n} eventos encontrados
 
+{n} Jobs Selected
+one: {n} trabajo seleccionado
+other: {n} trabajos seleccionados
+
 {n} More in Calendar…
 one: {n} más en Calendario…
 other: {n} más en Calendario…
@@ -20623,6 +20938,10 @@ other: {n} más en Calendario…
 {n} SSH keys
 one: {n} clave SSH
 other: {n} claves SSH
+
+{n} Screens Selected
+one: {n} pantalla seleccionada
+other: {n} pantallas seleccionadas
 
 {n} Token Pool accounts can’t serve
 one: {n} cuenta del Token Pool no se puede usar
@@ -20792,6 +21111,10 @@ other: {n} horas
 one: hace una hora
 other: hace {n} horas
 
+{n} in other projects
+one: {n} en otro proyecto
+other: {n} en otros proyectos
+
 {n} items
 one: {n} elemento
 other: {n} elementos
@@ -20823,6 +21146,14 @@ other: Se extrajeron {n} elementos.
 {n} jobs
 one: {n} trabajo
 other: {n} trabajos
+
+{n} jobs archived: Archived in the Status filter lists them.
+one: {n} trabajo archivado: Archivados, en el filtro de estado, lo muestra.
+other: {n} trabajos archivados: Archivados, en el filtro de estado, los muestra.
+
+{n} jobs put back in the list.
+one: {n} trabajo devuelto a la lista.
+other: {n} trabajos devueltos a la lista.
 
 {n} kept
 one: {n} conservada
@@ -20876,9 +21207,17 @@ other: Hay {n} actualizaciones de Fedora {} esperando: instálalas primero, en U
 one: {n} de ellos clave SSH
 other: {n} de ellos claves SSH
 
+{n} of them are being controlled: each can be stopped once it is handed back.
+one: Alguien controla {n} de ellas: se podrá detener cuando la devuelva.
+other: Alguien controla {n} de ellas: cada una se podrá detener cuando la devuelva.
+
 {n} other private keys in ~/.ssh
 one: {n} otra clave privada en ~/.ssh
 other: {n} otras claves privadas en ~/.ssh
+
+{n} other projects need you
+one: {n} proyecto más te necesita
+other: {n} proyectos más te necesitan
 
 {n} overdue
 one: {n} vencida
@@ -20907,6 +21246,14 @@ other: {n} pines
 {n} pins ask you to look at them
 one: {n} pin te pide que lo mires
 other: {n} pines te piden que los mires
+
+{n} pins wait for you
+one: {n} pin te espera
+other: {n} pines te esperan
+
+{n} pins wait for your answer
+one: {n} pin espera tu respuesta
+other: {n} pines esperan tu respuesta
 
 {n} pins you haven’t seen
 one: {n} pin que no has visto
@@ -20959,6 +21306,10 @@ other: {n} pantallas compartidas. Haz clic para detenerlas.
 {n} screens
 one: {n} pantalla
 other: {n} pantallas
+
+{n} screens are in other projects.
+one: {n} pantalla está en otro proyecto.
+other: {n} pantallas están en otros proyectos.
 
 {n} screens shown on AirPlay receivers. Click to pause or stop them.
 one: {n} pantalla mostrada en un receptor AirPlay. Haz clic para pausarla o detenerla.
@@ -21426,6 +21777,12 @@ esfuerzo {}
 {} freed
 {} liberados
 
+{} from {}
+{} de {}
+
+{} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
+{} van a la Papelera de la cuenta en el host, cada una con su historial, su perfil de Chrome y lo que guardó.
+
 {} graphics:
 Gráficos {}:
 
@@ -21444,8 +21801,20 @@ hace {} h
 {} has changed · open Armada again
 {} ha cambiado · vuelve a abrir Armada
 
+{} has had this since {} and hasn’t answered.
+{} lo tiene desde las {} y no ha respondido.
+
+{} has had this since {}.
+{} lo tiene desde las {}.
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {} aún no tiene un Token Pool propio. Instalar pone uno allí; sus cuentas son suyas.
+
+{} has no releases for {}.
+{} no tiene versiones para {}.
+
+{} has no releases.
+{} no tiene versiones.
 
 {} has this in its inbox: it’s given to it at its prompt.
 {} tiene esto en su bandeja de entrada: se le da en su prompt.
@@ -21594,6 +21963,9 @@ Instalando {} ({}, {} %). Olo pasa a ella cuando termine: tus ventanas siguen ab
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {} está lista, de {} ({} para descargar). ¿Instalarla? Olo la descarga en segundo plano y pasa a ella cuando termine: tus ventanas siguen abiertas.{}
 
+{} is ready. Click to open Software Update.
+{} está lista. Haz clic para abrir Actualización de software.
+
 {} is ready. Click to upgrade.
 {} está lista. Haz clic para actualizar.
 
@@ -21701,6 +22073,9 @@ A {} no se le volverá a dar.
 
 {} isn’t installed on this host, and it’s used by {}, which can’t start without it: install it there.
 {} no está instalado en este host y es necesario para iniciar {}: instálalo allí.
+
+{} isn’t on the host.
+{} no está en el host.
 
 {} isn’t removed.
 {} no se quitó.
@@ -21864,6 +22239,9 @@ hace {} minutos
 {} of {} freed
 {} de {} liberados
 
+{} of {} in use
+{} de {} en uso
+
 {} of {} pages
 {} de {} páginas
 
@@ -21926,6 +22304,9 @@ hace {} minutos
 
 {} pressed in the last minute
 {} pulsadas en el último minuto
+
+{} pressed {}
+{} pulsó {}
 
 {} profile · not in force: {}
 Perfil {} · sin efecto: {}
@@ -22041,6 +22422,12 @@ Se quedó en la papelera: {}.
 {} to deal with, {}
 {} por atender, {}
 
+{} to download · {}
+{} para descargar · {}
+
+{} to download.
+{} para descargar.
+
 {} to nice {}
 {} a nice {}
 
@@ -22115,6 +22502,12 @@ Se desactivó {}.
 
 {} was turned on.
 Se activó {}.
+
+{} wasn’t deleted: {}.
+{} no se eliminó: {}.
+
+{} wasn’t stopped: {}.
+{} no se detuvo: {}.
 
 {} were not imported. “{}”: {}
 No se importaron {}. «{}»: {}
@@ -22464,6 +22857,9 @@ El Token Pool de {} es de un Olo anterior. Actualízalo para verlo y gestionarlo
 {}’s command is taken off:
 Se quita el comando de {}:
 
+{}’s command, not a job
+Comando de {}, no es un trabajo
+
 {}’s conversation is chosen here once the host has this version of Olo Agent Armada.
 La conversación de {} se elige aquí cuando el host tenga esta versión de Olo Agent Armada.
 
@@ -22801,6 +23197,9 @@ No se reconoce la hora «{}». Prueba con 14:30 o 2:30 PM.
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 «{}» puede que se haya cerrado: Olo Rex Client no pudo confirmarlo.
 
+“{}” needs you
+«{}» te necesita
+
 “{}” no longer has a “{}” field: choose another field.
 «{}» ya no tiene un campo «{}»: elige otro campo.
 
@@ -22867,3 +23266,6 @@ Deja el comando vacío para buscar Claude Code o GitHub Copilot en PATH. Los aju
 
 Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude Code o GitHub Copilot configura la app de Google Cloud de la cuenta en su propia pantalla con el inicio de sesión compartido desde Passwords. Sigue su trabajo en Terminal.
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome no está instalado mediante NixOS.\n\nAñade pkgs.google-chrome a tus paquetes de NixOS o Home Manager, permite paquetes no libres si es necesario y reconstruye la configuración. Olo no descargará otro navegador en NixOS.

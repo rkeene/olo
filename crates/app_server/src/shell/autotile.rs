@@ -3875,61 +3875,12 @@ impl<B: Backend + 'static> AnvilState<B> {
                 }
             }
         }
-        info!(window = ia, with = ib, "swapped auto-tiled windows via hotspot");
+        info!(window = ia, with = ib, "swapped auto-tiled windows via drag guide");
         self.auto_put(key, tree);
         true
     }
 
-    /// Compute where a currently locked window `w` would land if unlocked right
-    /// now, so hovering the `U` Unlock hotspot glides to an accurate live preview.
-    pub fn auto_unlock_preview(&self, w: &WindowElement) -> Option<Rectangle<i32, Logical>> {
-        let key = self.tree_of(w)?;
-        let tree = self.auto.trees.get(&key)?;
-        let output = self.space.outputs().find(|o| o.name() == key.1)?;
-        let (area, gap) = self.auto_area(output, tree)?;
-        let layout_kind = self.layout_of(&key);
-        let (place, _) = self.main_places(&key);
-        let count = self.main_count_of(&key) as usize;
-        let m = self.auto.mains.get(&key).copied().unwrap_or_default();
-        let aspect = area.size.w as f32 / area.size.h.max(1) as f32;
-        let mut locks = self.auto.locked.get(&key).cloned().unwrap_or_default();
-        locks.retain(|(id, _)| *id != w.id());
-        let all = in_order(layout_kind, place, tree);
-        let locked_ids: HashSet<u64> = locks.iter().map(|(id, _)| *id).collect();
-        let mut unlocked = Vec::new();
-        let mut away = Vec::new();
-        for n in all {
-            if n == Node::hole() || n.is_gap() {
-                continue;
-            }
-            if let Node::Window(id) = n
-                && locked_ids.contains(&id)
-            {
-                continue;
-            }
-            if has_room(&n) {
-                unlocked.push(n);
-            } else {
-                away.push(n);
-            }
-        }
-        let preview = if locks.is_empty() {
-            let flat = evenly(Cut::Columns, unlocked);
-            match layout_kind {
-                olo_protocol::TilingLayout::MainAndStack => main_and_stack_again(&flat, place, None, count, None, None, m.now, m.before).unwrap_or(flat),
-                olo_protocol::TilingLayout::Halves => dwindle(&flat, aspect).unwrap_or(flat),
-                other => built_again(other, &flat, aspect).unwrap_or(flat),
-            }
-        } else {
-            compose_with_locks(&locks, unlocked, away, layout_kind, place, count, m, aspect)?
-        };
-        let units = self.all_windows();
-        let mins = self.auto_mins(&units, area);
-        let min = |id: u64| mins.get(&id).copied().unwrap_or((0.0, 0.0));
-        layout(&preview, &min, Inset::of(area, gap)).into_iter().find_map(|(n, f)| (*n == Node::Window(w.id())).then(|| fit(part(area, f, gap), self.min_frame(w), area)))
-    }
-
-    /// Clear `auto.moving` when snap handles a drag drop or cancel directly.
+    /// Clear `auto.moving` when snap handles a drag key or cancel directly.
     pub fn auto_stop_moving(&mut self, w: &WindowElement) {
         if self.auto.moving.as_ref() == Some(w) {
             self.auto.moving = None;
@@ -4500,11 +4451,13 @@ impl<B: Backend + 'static> AnvilState<B> {
         let Some(from) = self.tree_of(w) else { return };
         let Some(output) = self.space.output_under(pointer).next().cloned() else {
             self.auto.dirty = true;
+            self.auto_tick();
             return;
         };
         let to = (self.showing(&output), output.name());
         let (Some(area), true) = (self.tile_area(&output), self.auto.trees.contains_key(&to)) else {
             self.auto.dirty = true;
+            self.auto_tick();
             return;
         };
         let p = area_part(area, pointer);
@@ -4518,13 +4471,15 @@ impl<B: Backend + 'static> AnvilState<B> {
         let id = w.id();
         let Some((target, r)) = target else {
             self.auto.dirty = true;
+            self.auto_tick();
             return;
         };
         let drop = drop_at(r, p);
         if from == to && drop != Drop::Swap && self.auto.locked.get(&to).is_some_and(|v| v.iter().any(|(lid, _)| *lid == target)) {
             // Do not split a locked slot's tile via an edge drop; dropping on
-            // its centre (or swap pad) swaps windows and transfers the lock.
+            // its centre (or pressing its swap letter) swaps windows and transfers the lock.
             self.auto.dirty = true;
+            self.auto_tick();
             return;
         }
         let mut before = self.auto.trees.remove(&from);

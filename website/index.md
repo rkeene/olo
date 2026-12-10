@@ -69,7 +69,7 @@ Run Claude Code, Codex, Antigravity, and Pi locally or on remote Linux hosts, wi
 
   Standalone single-file downloads (no Olo Desktop required):
   - Its own page (what it is, with pictures; it can be used without Olo): <https://olo-desktop.com/armada>
-  - Linux Wayland (x86_64 AppImage): <https://github.com/benmyles/olo/releases/latest/download/Olo-Agent-Armada-x86_64.AppImage>
+  - Linux Wayland (x86_64 AppImage): <https://github.com/benmyles/olo/releases/latest/download/Olo-Agent-Armada-x86_64.AppImage>. Needs x86_64 Linux, Wayland, and glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40).
   - Linux Host Daemon (`olo-armadad` / `oa`): <https://github.com/benmyles/olo/releases/latest/download/olo-armadad-linux-x86_64> & <https://github.com/benmyles/olo/releases/latest/download/oa-linux-x86_64> (arm64 hosts: <https://github.com/benmyles/olo/releases/latest/download/olo-armadad-linux-aarch64> & <https://github.com/benmyles/olo/releases/latest/download/oa-linux-aarch64>)
 
   ```

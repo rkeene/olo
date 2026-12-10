@@ -503,3 +503,76 @@ fn an_update_to_a_build_that_takes_no_jobs_terminal_hangs_them_up_and_tells_thei
     let _ = std::fs::File::open(d.dir.join("daemon.log")).and_then(|mut f| f.read_to_string(&mut log));
     assert!(log.contains("takes up no job's terminal"), "{log}");
 }
+
+/// Who holds a slot and who waits for it is said: a job by its id and name, someone's own
+/// command (`oa slot exec`) as theirs and no job, each with what it runs, in which folder,
+/// and since when; those waiting in turn. Asked as a person, `--json` and in words.
+/// (Before: "build 2/32 held: …" named holders by their process alone, and the app showed
+/// two places in use and nothing using them.)
+#[test]
+fn who_holds_a_slot_is_said_with_what_it_runs_and_since_when() {
+    let d = Daemon::start("holders");
+    assert_eq!(d.run(&["slot", "set", "build", "2"]).0, 0);
+    let mut own = d.spawn("own", &["slot", "exec", "build", "--", "sleep", "60"]);
+    let job = d.job(&["t", "lint", "--slot", "build", "--", "sleep", "60"]);
+    until(10, "both holding", || d.slot("build").holders.len() == 2);
+    let mut waiter = d.spawn("waiter", &["slot", "exec", "build", "--", "true"]);
+    until(10, "one waiting", || d.slot("build").waiting.len() == 1);
+
+    let slot = d.slot("build");
+    let theirs = slot.holders.iter().find(|h| h.job_id.is_none()).expect("the person's own command");
+    assert_eq!((theirs.who.as_deref(), theirs.command.as_slice(), theirs.cwd.as_deref()), (Some("@olo-test"), ["sleep", "60"].map(String::from).as_slice(), d.work().to_str()));
+    assert!(theirs.since.is_some(), "{theirs:?}");
+    let jobs = slot.holders.iter().find(|h| h.job_id.as_deref() == Some(job.as_str())).expect("the job");
+    assert_eq!((jobs.job_name.as_deref(), jobs.command.as_slice()), (Some("lint"), ["sleep", "60"].map(String::from).as_slice()));
+    assert_eq!(slot.waiting[0].command, ["true"]);
+
+    let (code, out, _) = d.run(&["slot", "list"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&format!("holds: job {job} [lint] of @olo-test, since ")), "{out}");
+    assert!(out.contains(&format!("@olo-test's command (pid {}, not a job), since ", own.id())) && out.contains(&format!(": sleep 60 (in {})", d.work().display())), "{out}");
+    assert!(out.contains("waits, 1: @olo-test's command"), "{out}");
+
+    kill(&mut own, libc::SIGKILL);
+    assert_eq!(waiter.wait().unwrap().code(), Some(0), "{}", d.said("waiter"));
+    assert_eq!(d.run(&["job", "cancel", &job]).0, 0);
+    until(10, "nobody holding", || d.slot("build").holders.is_empty());
+}
+
+/// An ended job is archived and put back with `oa job`: out of `oa job list`, listed with
+/// `--archived` (the archived alone) or `--all`, `oa job show` saying who archived it and
+/// when; every ended one with `--ended TREE`; a running one refused in words, and a flag a
+/// verb doesn't take, as everywhere. (New: jobs couldn't be archived.)
+#[test]
+fn jobs_are_archived_and_put_back_with_oa_job() {
+    let d = Daemon::start("archive");
+    let done = d.job(&["t", "done", "--", "true"]);
+    assert_eq!(d.run(&["job", "wait", &done, "--timeout", "20"]).0, 0);
+    let long = d.job(&["t", "long", "--", "sleep", "60"]);
+
+    let (code, _, err) = d.run(&["job", "archive", &done, &long]);
+    assert_eq!(code, 1);
+    assert!(err.contains("job `long` is running: a job is archived once it has ended") && err.contains("Nothing was archived"), "{err}");
+    let (code, out, err) = d.run(&["job", "archive", &done]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, format!("archived {done} [done]\n"));
+    let listed = |flag: &[&str]| d.run(&[&["job", "list", "t"], flag].concat()).1;
+    assert!(!listed(&[]).contains(&done) && listed(&[]).contains(&long));
+    assert!(listed(&["--archived"]).contains(&done) && !listed(&["--archived"]).contains(&long));
+    assert!(listed(&["--all"]).lines().any(|l| l.starts_with(&done) && l.ends_with(" archived")), "{}", listed(&["--all"]));
+    let (code, _, err) = d.run(&["job", "list", "t", "--archived", "--all"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--archived (the archived alone) or --all (both), not both"), "{err}");
+    let (_, shown, _) = d.run(&["job", "show", &done]);
+    assert!(shown.contains("  archived ") && shown.contains(&format!("by @olo-test (oa job unarchive {done} puts it back)")), "{shown}");
+
+    assert_eq!(d.run(&["job", "unarchive", &done]).1, format!("put back {done} [done]\n"));
+    assert!(listed(&[]).contains(&done));
+    let (code, out, _) = d.run(&["job", "archive", "--ended", "t", "--json"]);
+    let reply: RpcReply = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert!(code == 0 && matches!(&reply.data, Some(ResponseData::Jobs(jobs)) if jobs.len() == 1 && jobs[0].job_id == done), "{out}");
+    let (code, _, err) = d.run(&["job", "unarchive", &done, "--ended"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("doesn't take --ended"), "{err}");
+    assert_eq!(d.run(&["job", "cancel", &long]).0, 0);
+}

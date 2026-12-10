@@ -52,9 +52,18 @@ pub struct TreeSummary {
     pub root_cwd: String,
     #[serde(default)]
     pub owner_role_handle: Option<String>,
+    /// Its lead now, as the daemon decides it: the agent it names, else its one parentless
+    /// harness agent (none from a daemon from before). What a lead writes to from another
+    /// project ([`Request::Tell`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
     pub total_agents: usize,
     pub live_agents: usize,
     pub attention_count: usize,
+    /// How many of its pins want the person: their agents ask, or they wait on them
+    /// ([`crate::PinInfo::wants_person`]). (0 from an older daemon.)
+    #[serde(default)]
+    pub pins_wanting: usize,
 }
 
 /// What a folder on the host holds ([`Request::FsList`]): for choosing an agent's or a
@@ -180,6 +189,11 @@ pub struct DaemonStatus {
     /// (None from a daemon older: the app lists what was sent alone, `DeliveryList`.)
     #[serde(default)]
     pub activity: bool,
+    /// Its `ActivityList` reads `sort` and `skip`: the list in the order a person chose.
+    /// (None from a daemon older, which lists newest first whatever is asked: the app's
+    /// Activity sorts nothing on one.)
+    #[serde(default)]
+    pub activity_sort: bool,
     /// It shows a person the home of its account ([`crate::folders`]: the folders stream,
     /// and [`crate::files::FileAsk::HomeGet`]). (None from a daemon older: the app's file
     /// manager says the host is to be updated.)
@@ -195,6 +209,11 @@ pub struct DaemonStatus {
     /// alone: the app's hint names no selection for one.)
     #[serde(default)]
     pub sent_about: bool,
+    /// Its `MessageHistory` returns what the calling person sent from a message bar.
+    /// (False from a daemon older: the app asks no `MessageHistory` and keeps what this
+    /// session sends in memory.)
+    #[serde(default)]
+    pub message_history: bool,
     /// How many waits it holds now (`oa wait`); none from a daemon before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_held: Option<u32>,
@@ -244,6 +263,12 @@ pub struct DaemonStatus {
     /// off for one, saying so, and `oa pin press --attach` refuses before anything is put.
     #[serde(default)]
     pub pin_attach: u32,
+    /// Whether it archives jobs ([`Request::JobArchive`], [`Request::JobArchiveEnded`],
+    /// `JobList`'s `listed`): false from a daemon older, which would read `listed` as nothing
+    /// and list every job as not archived. The app offers no Archive for one, saying why, and
+    /// `oa job archive` and `oa job list --archived` refuse in words.
+    #[serde(default)]
+    pub job_archive: bool,
 }
 
 /// A kind of pin as a daemon makes it ([`Request::PinKinds`]).
@@ -257,6 +282,10 @@ pub struct PinKindInfo {
     pub shape: serde_json::Value,
     /// Data that sets as it stands.
     pub example: serde_json::Value,
+    /// What its presses are and how to answer each, in a few lines: none for a kind that
+    /// isn't pressed, and from a daemon older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<String>,
 }
 
 /// The variable an agent's run, its jobs and terminals are given the account's own podman
@@ -283,6 +312,10 @@ pub struct Containers {
 pub const LINGER_LINE: &str = "loginctl enable-linger \"$(id -un)\"";
 
 fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+fn none_skipped(n: &u32) -> bool {
     *n == 0
 }
 
@@ -399,9 +432,17 @@ pub struct OldSshFolder {
     pub private_keys: Vec<String>,
 }
 
-/// [`DaemonStatus::pins`] of this build: [`PINS_ASK`]. A level says a host has what every
-/// level under it brings too; each is checked by its own name, never by this.
-pub const PINS_LEVEL: u32 = PINS_ASK;
+/// [`DaemonStatus::pins`] of this build: [`PINS_FEEDBACK`]. A level says a host has what
+/// every level under it brings too; each is checked by its own name, never by this.
+pub const PINS_LEVEL: u32 = PINS_FEEDBACK;
+
+/// The pins' level that keeps when a press was given its agent (`PinPress::taken`), what
+/// its agent says it is doing for it (`PinAnswer`'s `working`, `PinPress::working`), its
+/// one reminder (`PinPress::reminded`), a grid's place (`PinAction`'s `grid`), a tick's
+/// value (`PinAction`'s `ticked`) and when a row's or a tick's item was acted on
+/// (`PinPress::acted`). An older host would take a word of work for the press's
+/// answer: `oa pin answer --working` asks first and refuses in words.
+pub const PINS_FEEDBACK: u32 = 5;
 
 /// The pins' level that brings folds (`PinFold` of whole pins), a pin's picture for its
 /// agent (`PinLook`, `look` on `PinSet` and `PinData`) and what its caps cut, said.
@@ -986,6 +1027,19 @@ pub enum Request {
         handle: String,
         item_id: String,
     },
+    /// Past messages sent by the calling person from one message bar (`place`), oldest
+    /// first, up to `limit` (clamped to [`crate::MESSAGE_HISTORY_MAX`]). For
+    /// [`crate::MessageBarPlace::Agent`], `handle` names the agent; for `Status` and `Pins`,
+    /// it covers messages sent by this person from that bar in `tree_id`. A person's request
+    /// alone: an agent's is refused, and another person's messages are never returned.
+    MessageHistory {
+        tree_id: String,
+        place: crate::MessageBarPlace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// An agent's own settings that take effect without a restart: Keep It Going's words
     /// (`Some("")`: the default), and for its next start its model (`Some("")`: the
     /// harness's default) and the Token Pool. Never restarts a running agent: its view
@@ -1013,6 +1067,35 @@ pub enum Request {
         auto_approve_after_secs: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kept_prompt: Option<crate::KeptPrompt>,
+    },
+    /// Change what agent `handle`'s entry holds for its next start (`oa agent set`):
+    /// environment variables set (`env`) or taken away (`env_unset`), tools denied or no
+    /// longer (`deny_tools`, `allow_tools`), tags added or taken away (`tags`, `untag`), and
+    /// its harness's flags replaced (`flags`, where given; empty takes them all away). Never
+    /// restarts it: its view says `restart_pending` while a run started with others goes on
+    /// (tags change no run). A variable that is the daemon's to give each run is refused by name
+    /// (olo-armada-core's `harness::env_name_refused`). A person's; an agent's on an agent
+    /// below it, never itself, held to what it has (no tool it is denied given back, no
+    /// permission mode named in flags without Full Permissions). A value is never told back:
+    /// the view names the variables alone. Answered [`ResponseData::Agent`]; a daemon from
+    /// before refuses it as a request it doesn't know.
+    AgentSetEntry {
+        tree_id: String,
+        handle: String,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        env: std::collections::BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env_unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        deny_tools: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_tools: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        untag: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flags: Option<Vec<String>>,
     },
     /// Stop in Auto Approve's countdown over `approval_id` (or, where it counts over a hook's
     /// request that no box is read as, over `request`: `AutoAnswer`'s): that box is the
@@ -1195,7 +1278,29 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keys: Vec<String>,
     },
+    /// A project's jobs (`oa job list`): every one not ended, and the newest 200 ended
+    /// besides, of those `listed` asks for (none said: those not archived, which is all an
+    /// app or `oa` from before archiving is given). [`JobsListed::Both`]: the newest 200 of
+    /// each, so the archived don't take the place of the rest.
     JobList {
+        tree_id: String,
+        #[serde(default, skip_serializing_if = "crate::JobsListed::is_default")]
+        listed: crate::JobsListed,
+    },
+    /// Ended jobs archived (`archived`), or put back (`oa job archive`, `oa job unarchive`,
+    /// the Jobs view's Archive and Unarchive): out of the list but where asked for, their
+    /// records, logs and events as they were, and removed with the project's other ended
+    /// jobs as any is. By cancel's rule: an agent its own jobs and those of the agents
+    /// below it, the project's lead any of its project's, a person any. All or none: one
+    /// that runs, waits or asks, or isn't the asker's, refuses the lot, in words. Answered
+    /// with each as it is now ([`crate::ResponseData::Jobs`]).
+    JobArchive {
+        job_ids: Vec<String>,
+        archived: bool,
+    },
+    /// Every ended job of project `tree_id` the asker may archive, archived (`oa job archive
+    /// --ended TREE`, the Jobs view's Archive All Ended): answered with those it archived.
+    JobArchiveEnded {
         tree_id: String,
     },
     JobCancel {
@@ -1388,7 +1493,10 @@ pub enum Request {
     /// alone where `archived` (a person's; an agent has no marks), older than `before_seq`
     /// where given, at most `limit` ([`crate::activity::ACTIVITY_PAGE_MAX`]). Where
     /// `news_after` is given, the page's `news` too: what is new since that event, of every
-    /// kind, whatever `kinds` asks (what the app's notes say).
+    /// kind, whatever `kinds` asks (what the app's notes say). Where `sort` is given, the
+    /// list in that order instead, the page past the first `skip` of it (`before_seq` is
+    /// the newest-first list's alone); a daemon that reads them says so,
+    /// [`DaemonStatus::activity_sort`].
     ActivityList {
         tree_id: String,
         #[serde(default)]
@@ -1401,6 +1509,10 @@ pub enum Request {
         limit: u32,
         #[serde(default)]
         news_after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<crate::activity::ActivitySort>,
+        #[serde(default, skip_serializing_if = "none_skipped")]
+        skip: u32,
     },
     /// The asking person's marks on items (by their events' `seqs`): seen or not, archived
     /// or not, where given. A person's alone.
@@ -1424,18 +1536,36 @@ pub enum Request {
         values: serde_json::Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attached: Option<crate::PinAttached>,
+        /// The place among the pin's grids of the grid whose row was pressed (its `row` in
+        /// `values`), kept on the press ([`crate::PinPress::grid`]); an older host reads no
+        /// such field, and keeps the row alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<u32>,
+        /// A `tick` block's press: the value the person gave it, kept on the press
+        /// ([`crate::PinPress::ticked`]); an older host reads no such field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticked: Option<bool>,
     },
     /// A pin's owner (or its tree's lead) answers a press on it, shown under its buttons in
     /// every app (`oa pin answer`): the press `press` names, else the latest. Its words are
     /// made one line and capped ([`crate::pin_words`]), under the agent's own name. An
     /// agent's alone: a person's word to an agent is a message. (A daemon from before
-    /// refuses it as a request it doesn't know.)
+    /// refuses it as a request it doesn't know.) With `working`, the words say what it is
+    /// doing for the press and how far (`done` of `of`), shown at the control pressed till
+    /// its answer ([`crate::PinPress::working`]): sent only to a host of
+    /// [`PINS_FEEDBACK`], as one older would take them for the answer.
     PinAnswer {
         tree_id: String,
         name: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         press: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<u32>,
     },
     /// A pin's ask for the person (`--attention`). From its owner or its tree's lead: `why`
     /// asks (at most one new ask a pin each [`crate::PIN_ASK_EVERY_MS`], and
@@ -1851,6 +1981,8 @@ pub enum ResponseData {
     Inbox(Vec<InboxItem>),
     /// One entry, as [`Request::InboxGet`] asked.
     InboxEntry(InboxItem),
+    /// Past messages sent by the calling person from a message bar ([`Request::MessageHistory`]).
+    MessageHistory(Vec<crate::SentMessage>),
     /// A reminder as kept now, and the receipt of its giving where it was given.
     Reminder {
         item: InboxItem,

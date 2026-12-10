@@ -405,6 +405,10 @@ pub struct DragState {
     serial: u32,
     from_us: bool,
     accept: Option<Option<crate::DropAccept>>,
+    /// Olo: the type of a file by its contents (a picture out of a web
+    /// page) taken the platform's way, read where it is dropped for what
+    /// takes files there (`crate::dropped`).
+    contents: Option<String>,
 }
 
 /// Olo: a surface showing a drag's picture, from shared memory: the
@@ -880,7 +884,7 @@ impl WaylandClient {
             keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
             keymap_state: None,
             compose_state: None,
-            drag: DragState { data_offer: None, window: None, position: Point::default(), types: Vec::new(), source_actions: DndAction::empty(), serial: 0, from_us: false, accept: None },
+            drag: DragState { data_offer: None, window: None, position: Point::default(), types: Vec::new(), source_actions: DndAction::empty(), serial: 0, from_us: false, accept: None, contents: None },
             drag_out: None,
             click: ClickState { last_click: Instant::now(), last_mouse_button: None, last_location: Point::default(), current_count: 0 },
             repeat: KeyRepeat { characters_per_second: 16, delay: Duration::from_millis(500), current_id: 0, current_keycode: None, current_keystroke: None },
@@ -2412,6 +2416,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                 state.drag.serial = serial;
                 state.drag.from_us = from_us;
                 state.drag.accept = None;
+                state.drag.contents = None;
                 let mut offer = crate::DropOffer {
                     types: types.clone(),
                     copy: source_actions.contains(DndAction::Copy),
@@ -2436,11 +2441,31 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     return;
                 }
                 if !types.iter().any(|t| t == FILE_LIST_MIME_TYPE) {
-                    // Not files: refused the platform's way (text from
-                    // other programs), offered to a window that decides.
-                    data_offer.accept(serial, None);
+                    // A file by its contents (a picture out of a web
+                    // page, from Chrome): taken the platform's way, as
+                    // files are, copied, and read where it's dropped for
+                    // what takes files there (`crate::dropped`); a window
+                    // that decides decides over it.
+                    let contents = crate::dropped::contents_type(&types).filter(|_| offer.copy).cloned();
+                    if let Some(mime) = &contents {
+                        data_offer.accept(serial, Some(mime.clone()));
+                        if data_offer.version() >= 3 {
+                            data_offer.set_actions(DndAction::Copy, DndAction::Copy);
+                        }
+                        state.drag.contents = contents.clone();
+                    } else {
+                        // Not files: refused the platform's way (text
+                        // from other programs), offered to a window that
+                        // decides.
+                        data_offer.accept(serial, None);
+                    }
                     drop(state);
                     drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Offered(offer)));
+                    // (Over the window as files are: what would take it
+                    // is hovered, and can show it.)
+                    if contents.is_some() {
+                        drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths: crate::ExternalPaths::default() }));
+                    }
                     return;
                 }
 
@@ -2511,6 +2536,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                 }
                 state.drag.window = None;
                 state.drag.accept = None;
+                state.drag.contents = None;
 
                 let input = PlatformInput::FileDrop(FileDropEvent::Exited {});
                 drop(state);
@@ -2571,6 +2597,39 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     data_offer.destroy();
                     drop(state);
                     drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited));
+                    return;
+                }
+                // A file by its contents, taken the platform's way: read
+                // off the looper, then handed to the window, which saves
+                // it for what takes files there.
+                if let Some(mime) = state.drag.contents.take() {
+                    let position = state.drag.position;
+                    let name = crate::dropped::named_file(&mime).unwrap_or_default();
+                    let pipe = Pipe::new().unwrap();
+                    data_offer.receive(mime, unsafe { BorrowedFd::borrow_raw(pipe.write.as_raw_fd()) });
+                    let fd = pipe.read;
+                    drop(pipe.write);
+                    let read = state.common.background_executor.spawn(async move { unsafe { read_fd(fd) } });
+                    state
+                        .common
+                        .foreground_executor
+                        .spawn(async move {
+                            let data = read.await;
+                            if data_offer.version() >= 3 {
+                                data_offer.finish();
+                            }
+                            data_offer.destroy();
+                            let event = match data {
+                                Ok(data) if !data.is_empty() => FileDropEvent::Contents { position, name, data },
+                                Ok(_) => FileDropEvent::Exited,
+                                Err(err) => {
+                                    log::error!("error reading a file dropped by its contents: {err:?}");
+                                    FileDropEvent::Exited
+                                }
+                            };
+                            drag_window.handle_input(PlatformInput::FileDrop(event));
+                        })
+                        .detach();
                     return;
                 }
                 data_offer.finish();

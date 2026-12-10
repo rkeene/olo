@@ -3,7 +3,9 @@
 //! (`Palette::group_colors`), tabs in none, the chosen one open onto the
 //! content. Click a tab to choose it, × or the middle button to close it
 //! (it comes back), + for another. And a tab view (`widgets::TabView`)
-//! in the same look, with more tabs than fit at their ease.
+//! in the same look, with more tabs than fit at their ease; and one with
+//! counts (`TabView::badges`) of one figure, two and "99+", in amber and in
+//! slate, as Agent Armada's tabs have them.
 
 use std::rc::Rc;
 
@@ -17,12 +19,14 @@ struct Tabs {
     active: usize,
     added: usize,
     page: usize,
+    counted: usize,
 }
 
 #[derive(Clone)]
 enum Msg {
     Act(StripAction),
     Page(usize),
+    Counted(usize),
 }
 
 impl Tabs {
@@ -46,6 +50,20 @@ impl Tabs {
     }
 }
 
+impl Tabs {
+    /// A tab view whose tabs have counts: one figure and two in amber,
+    /// "99+" in slate, and a tab with none.
+    fn counted(&self, cx: &mut Cx<Self>) -> TabView {
+        let p = theme::palette();
+        let amber = [0xE3, 0xA0, 0x08, 0xFF];
+        let slate = if p.mode == olo_kit::palette::ThemeMode::Dark { [0x8C, 0x9D, 0xB3, 0xFF] } else { [0x5E, 0x6E, 0x84, 0xFF] };
+        let count = |n: &str, fill| Some((n.to_owned().into(), fill));
+        TabView::new("counted", COUNTED.iter().map(|&t| t.into()).collect::<Vec<_>>(), self.counted)
+            .badges(vec![count("1", amber), count("12", amber), None, count("99+", slate)])
+            .on_select(cx.msg_with(|i: &usize| Msg::Counted(*i)))
+    }
+}
+
 impl View for Tabs {
     type Message = Msg;
 
@@ -54,6 +72,10 @@ impl View for Tabs {
             Msg::Act(a) => a,
             Msg::Page(i) => {
                 self.page = i;
+                return cx.invalidate();
+            }
+            Msg::Counted(i) => {
+                self.counted = i;
                 return cx.invalidate();
             }
         };
@@ -86,13 +108,29 @@ impl View for Tabs {
             .child(div().h(px(menu::BAR_HEIGHT)).flex_shrink_0())
             .child(div().h(px(STRIP_HEIGHT)).flex_shrink_0().child(top))
             .child(div().h(px(120.0)).flex_shrink_0().bg(ground))
-            .child(div().flex().flex_1().child(div().w(px(STRIP_SIDE_WIDTH)).h_full().flex_shrink_0().child(side)).child(div().flex_1().h_full().bg(ground).p(px(m::WINDOW_INSET)).child(
-                div().w(px(560.0)).h(px(150.0)).p(px(m::WINDOW_INSET)).bg(style::c(p.panel_background)).child(
-                    TabView::new("pages", PAGES.iter().map(|&t| t.into()).collect::<Vec<_>>(), self.page).on_select(cx.msg_with(|i: &usize| Msg::Page(*i))).child(StringView::new(PAGES[self.page])),
+            .child(
+                div().flex().flex_1().child(div().w(px(STRIP_SIDE_WIDTH)).h_full().flex_shrink_0().child(side)).child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .bg(ground)
+                        .p(px(m::WINDOW_INSET))
+                        .flex()
+                        .flex_col()
+                        .gap(px(m::WINDOW_INSET))
+                        .child(
+                            div().w(px(560.0)).h(px(150.0)).p(px(m::WINDOW_INSET)).bg(style::c(p.panel_background)).child(
+                                TabView::new("pages", PAGES.iter().map(|&t| t.into()).collect::<Vec<_>>(), self.page).on_select(cx.msg_with(|i: &usize| Msg::Page(*i))).child(StringView::new(PAGES[self.page])),
+                            ),
+                        )
+                        .child(div().w(px(560.0)).h(px(90.0)).p(px(m::WINDOW_INSET)).bg(style::c(p.panel_background)).child(self.counted(cx))),
                 ),
-            )))
+            )
     }
 }
+
+/// The tab view with counts: Agent Armada's tabs' names.
+const COUNTED: [&str; 4] = ["Agent", "Status", "Vault", "Activity"];
 
 /// A tab view's pages: Preferences ▸ Network's, more than fit at ease.
 const PAGES: [&str; 8] = ["Wi-Fi", "Ethernet", "VPN", "Service Order", "DNS", "Hosts", "Shaping", "Details"];
@@ -104,6 +142,7 @@ fn main() {
             active: 0,
             added: 0,
             page: 3,
+            counted: 1,
         });
     });
 }

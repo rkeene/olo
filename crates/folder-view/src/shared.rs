@@ -390,7 +390,7 @@ pub fn prepare_remote_paste(mime: &str, data: Vec<u8>) -> Option<PendingRemoteSa
 }
 
 fn prepare_remote_drop(mime: &str, data: Vec<u8>) -> Option<PendingRemoteSave> {
-    if let Some(name) = olo_kit_base::files::named_file(mime) {
+    if let Some(name) = olo_kit::dropped::named_file(mime) {
         return Some(PendingRemoteSave::Exact { name, data });
     }
     if data.is_empty() {
@@ -455,7 +455,7 @@ pub fn dropped_into(drop: &Dropped, paths: Vec<PathBuf>, dest: PathBuf, origin: 
             }
             return Ok(Vec::new());
         }
-        let saved = if let Some(name) = olo_kit_base::files::named_file(&drop.mime) {
+        let saved = if let Some(name) = olo_kit::dropped::named_file(&drop.mime) {
             Some(fs::save_new(&dest, &name, &drop.data))
         } else if let Some((url, title)) = (drop.mime == "text/x-moz-url").then(|| olo_kit_base::files::moz_url(&drop.data)).flatten() {
             Some(fs::link_clipping(&dest, &url, &title))

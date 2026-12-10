@@ -115,6 +115,9 @@ path = "smithay/smithay-drm-extras"
 
 # See vendor/README.md.
 [patch.crates-io]
+# rav1d: 1.1.0 as published, plus the src/arm/asm-offsets.h its arm64
+# assembly includes and its package left out (memorysafety/rav1d#1449).
+rav1d = { path = "vendor/rav1d" }
 blade-graphics = { path = "vendor/blade-graphics" }
 matroska-demuxer = { path = "vendor/matroska-demuxer" }
 blocking = { path = "vendor/blocking" }
@@ -135,7 +138,9 @@ debug = "line-tables-only"
 # hundreds of crates under Olo's own. Olo's crates keep their line tables,
 # in the executable itself (not split out: an installed copy's crash
 # report needs them, and target/ is swept), so a crash says file and line
-# in Olo's code, and a dependency's frame its function.
+# in Olo's code, and a dependency's frame its function. A release's
+# programs keep their symbol table and not these (tools/release.sh): their
+# reports name functions, without files or lines.
 [profile.release.package."*"]
 debug = false
 

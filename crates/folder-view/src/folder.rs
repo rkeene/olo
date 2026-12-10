@@ -672,6 +672,36 @@ impl FolderWin {
         self.path_edit.is_some()
     }
 
+    /// Gives the keyboard where a click in it would leave it, once it is drawn: a name's or
+    /// the address's field being edited, else List view's list, else the view. For an app
+    /// that shows it in another's place (Armada's file managers): the view's own first
+    /// element is its root, and the keyboard given there was never its list's (a file shown
+    /// selected in the colour of one without the keyboard, the arrows going nowhere).
+    pub fn take_keyboard(&mut self, cx: &mut Cx<Self>) {
+        if let Some(r) = &self.editing {
+            r.field.focus(cx);
+        } else if let Some(pe) = &self.path_edit {
+            pe.field.focus(cx);
+        } else if self.view == ViewMode::List {
+            self.list_model.focus(cx);
+        } else {
+            self.focus.focus(cx);
+        }
+    }
+
+    /// Whether it has the keyboard where [`Self::take_keyboard`] gives it.
+    pub fn has_keyboard(&self, cx: &WindowCx) -> bool {
+        if let Some(r) = &self.editing {
+            r.field.is_focused(cx)
+        } else if let Some(pe) = &self.path_edit {
+            pe.field.is_focused(cx)
+        } else if self.view == ViewMode::List {
+            self.list_model.is_focused(cx)
+        } else {
+            self.focus.is_focused(cx)
+        }
+    }
+
     /// Whether it may ask its app to change files.
     pub fn may_change(&self) -> bool {
         self.pane.as_ref().is_none_or(|p| p.changes)

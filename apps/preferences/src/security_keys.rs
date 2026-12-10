@@ -100,7 +100,7 @@ fn link(proxy: olo_kit::Proxy) -> &'static Link {
             s.set_up = vec![Sealed {
                 name: device.name,
                 aaguid: String::new(),
-                user: "ben".into(),
+                user: "kim".into(),
                 added: 1_793_000_000,
                 credential: String::new(),
                 salt: String::new(),

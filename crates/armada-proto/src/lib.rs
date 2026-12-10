@@ -27,7 +27,7 @@ pub mod types;
 pub mod wait;
 pub mod wire;
 
-pub use about::{ABOUT_ID_MAX, BoardViewShown, SentAbout};
+pub use about::{ABOUT_ID_MAX, BoardViewShown, MESSAGE_HISTORY_MAX, MessageBarPlace, PLACE_AGENT_TAB, PLACE_PINS_TAB, PLACE_STATUS_TAB, PLACE_STATUS_TAB_PREFIX, SentAbout, SentMessage};
 pub use brings::*;
 pub use events::*;
 pub use state::*;

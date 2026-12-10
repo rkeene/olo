@@ -201,6 +201,11 @@ impl SetBy {
 /// Pool): what a view's `restart_pending` compares with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedWith {
+    /// Its entry's environment, denied tools or flags changed since this run started
+    /// ([`crate::Request::AgentSetEntry`], or the entry saved again): its next start takes
+    /// them, and its view says `restart_pending` meanwhile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entry_changed: bool,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

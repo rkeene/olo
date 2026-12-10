@@ -1,0 +1,98 @@
+#!/usr/bin/python3 -I
+"""Check that an ELF binary imports no glibc symbol newer than MAX_GLIBC.
+
+Usage:
+  tools/glibc-floor-check <BINARY>
+  tools/glibc-floor-check --text <OBJDUMP_T_FILE>
+
+Exit codes:
+  0  every undefined GLIBC_* symbol is at or below MAX_GLIBC (and no GLIBC_PRIVATE)
+  1  usage, file, or objdump error
+  3  one or more undefined symbols require glibc newer than MAX_GLIBC (or GLIBC_PRIVATE)
+"""
+
+import re
+import subprocess
+import sys
+
+# Single source of truth for the standalone AppImage glibc floor.
+# Ubuntu 24.04 ships glibc 2.39, Debian 13 ships 2.41, Ubuntu 25.10 ships 2.42.
+MAX_GLIBC = "2.39"
+
+_GLIBC_RE = re.compile(r"(?:^|[\s(])(GLIBC_(PRIVATE|\d+(?:\.\d+)+))(?=$|[\s)])")
+
+
+def parse_version(ver: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in ver.split("."))
+
+
+def find_violations(objdump_text: str, max_ver: tuple[int, ...]) -> list[tuple[str, str]]:
+    seen: set[tuple[str, str]] = set()
+    for line in objdump_text.splitlines():
+        if "*UND*" not in line:
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        sym = parts[-1]
+        prefix = " ".join(parts[:-1])
+        match = _GLIBC_RE.search(prefix)
+        if not match:
+            continue
+        full_ver = match.group(1)
+        ver_part = match.group(2)
+        if ver_part != "PRIVATE" and parse_version(ver_part) <= max_ver:
+            continue
+        seen.add((sym, full_ver))
+    return sorted(seen, key=lambda item: (item[1], item[0]))
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[1] != "--text":
+        target = argv[1]
+        label = target
+        try:
+            res = subprocess.run(
+                ["objdump", "-T", target],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as exc:
+            print(f"glibc-floor-check: failed to run objdump: {exc}", file=sys.stderr)
+            return 1
+        if res.returncode != 0:
+            err = res.stderr.strip() or f"objdump exited {res.returncode}"
+            print(f"glibc-floor-check: objdump -T {target} failed: {err}", file=sys.stderr)
+            return 1
+        text = res.stdout
+    elif len(argv) == 3 and argv[1] == "--text":
+        path = argv[2]
+        label = path
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as exc:
+            print(f"glibc-floor-check: cannot read {path}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        print(
+            "usage: tools/glibc-floor-check <BINARY> | --text <OBJDUMP_T_FILE>",
+            file=sys.stderr,
+        )
+        return 1
+
+    violations = find_violations(text, parse_version(MAX_GLIBC))
+    if violations:
+        print(
+            f"glibc-floor-check: {label} requires glibc newer than GLIBC_{MAX_GLIBC}:",
+            file=sys.stderr,
+        )
+        for sym, ver in violations:
+            print(f"  {sym} ({ver})", file=sys.stderr)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

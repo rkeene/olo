@@ -260,11 +260,17 @@ pub fn band(g: &mut Painter, b: Bounds<Pixels>) {
 /// others, which the agent tree can't say (its nodes are boxes). Asked on the window's looper
 /// (`WindowHandle::with`), not in a view's update: the view an update holds isn't drawn.
 pub fn drawn_lines(cx: &mut WindowCx) -> Vec<(String, f32, f32)> {
+    drawn_parts(cx).texts.into_iter().map(|t| (t.label, t.baseline, t.size)).collect()
+}
+
+/// All the review records of what the window draws, in points (its words with their
+/// baselines, its fills, its boxes): for a test of where something is drawn against what is
+/// round it. Asked on the window's looper, as [`drawn_lines`].
+pub(crate) fn drawn_parts(cx: &mut WindowCx) -> Parts {
     let before = cx.set_paint_ext(Some(Box::new(Parts::default())));
     cx.refresh();
     cx.flush_now();
-    let parts = cx.set_paint_ext(before).and_then(|p| p.downcast::<Parts>().ok()).map(|p| *p).unwrap_or_default();
-    parts.texts.into_iter().map(|t| (t.label, t.baseline, t.size)).collect()
+    cx.set_paint_ext(before).and_then(|p| p.downcast::<Parts>().ok()).map(|p| *p).unwrap_or_default()
 }
 
 /// Reviews a window, on its looper: everything is drawn once more,

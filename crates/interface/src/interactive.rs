@@ -509,6 +509,12 @@ impl ExternalPaths {
     }
 }
 
+impl FromIterator<PathBuf> for ExternalPaths {
+    fn from_iter<I: IntoIterator<Item = PathBuf>>(paths: I) -> Self {
+        ExternalPaths(paths.into_iter().collect())
+    }
+}
+
 /// A file drop event from the platform, generated when files are dragged and dropped onto the window.
 #[derive(Debug, Clone)]
 pub enum FileDropEvent {
@@ -537,6 +543,17 @@ pub enum FileDropEvent {
     /// Olo: dropped where the window took it ([`crate::Window::accept_drop`]),
     /// its data read.
     Dropped(crate::Dropped),
+    /// Olo: a file by its contents (a picture out of a web page) dropped
+    /// where the window's own view didn't take it: its name and its
+    /// bytes, for what takes files under the pointer ([`crate::dropped`]).
+    Contents {
+        /// The position of the mouse relative to the window.
+        position: Point<Pixels>,
+        /// Its name, safe to save under.
+        name: String,
+        /// Its bytes.
+        data: Vec<u8>,
+    },
 }
 
 impl InputEvent for FileDropEvent {

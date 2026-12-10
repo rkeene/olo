@@ -21,8 +21,13 @@
 //! then refuses is taken away again. A host whose daemon doesn't take a message's files
 //! (`DaemonStatus::message_files`) has Attach… off, saying so: files never go another way.
 //! A drop ([`AttachMsg::Dropped`]) or a paste of files or a picture ([`AttachMsg::Paste`])
-//! attaches to the draft in the bar as to a pin's block; the bar sending them (a drop on
-//! it, Paste while its field has the keyboard) is ARMADA-HOST-2 B's.
+//! attaches to the draft in the bar as to a pin's block. Files dropped anywhere on the bar
+//! are attached (Ben, 2026-12-10: "i tried to drag and drop an image to attach in the
+//! message bar and it didn't attach (but worked when i used the button)": nothing on the
+//! bar took a drop until then), a picture dragged out of a web page as a file
+//! (`olo_kit::dropped`); while they are dragged over it, it outlines itself, and what it
+//! won't take (text, a folder, files for nobody or a program) it says why in its line. The
+//! bar's Paste of a picture, while its field has the keyboard, is ARMADA-HOST-2 B's.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -261,21 +266,14 @@ pub(crate) fn progress_line(p: &crate::transfers::Progress) -> Element {
 }
 
 impl ArmadaApp {
-    /// The bar's Attach button, and its width (taken from what is beside it).
+    /// The bar's Attach button, and its width (taken from what is beside it): off where
+    /// the bar takes no files, its tip saying why ([`ArmadaApp::bar_refuses_files`]).
     pub(crate) fn attach_button(&mut self, of: AttachFor, cx: &mut Cx<Self>) -> Option<(Element, f32)> {
         let AttachFor::Bar(from) = of else { return None };
-        let takes = self.status.as_ref().is_some_and(|s| s.message_files);
-        let to = self.draft_owner_of(from);
-        let harness = to.as_ref().is_some_and(|(_, cli)| *cli != CliKind::Command);
-        let busy = self.message_uploading(from);
-        let tip = if !takes {
-            olo_kit::tr!("This host’s Olo Agent Armada is older: to send files with a message, update it with {}.", olo_kit::words::menu_path(&["Armada", "Set Up This Host Again…"]))
-        } else if !harness {
-            olo_kit::tr!("A program is given your words alone: files go with a message to an agent.").to_owned()
-        } else {
-            olo_kit::tr!("Files to send with your message: each is put in the agent’s own folder, and the message tells it where.").to_owned()
-        };
-        Some(attach_button_of(None, takes && harness && !busy && self.conn.is_some(), tip, cx.msg(Msg::Attach(AttachMsg::Choose(AttachFor::Bar(from))))))
+        let refused = self.bar_refuses_files(from);
+        let enabled = refused.is_none();
+        let tip = refused.unwrap_or_else(|| olo_kit::tr!("Files to send with your message: each is put in the agent’s own folder, and the message tells it where.").to_owned());
+        Some(attach_button_of(None, enabled, tip, cx.msg(Msg::Attach(AttachMsg::Choose(AttachFor::Bar(from))))))
     }
 
     /// What is attached to the bar's draft, as a row `width` wide above what it goes with
@@ -325,10 +323,23 @@ impl ArmadaApp {
                 self.message_attach(from, &key, paths.into_iter().map(Attached::file).collect());
                 cx.invalidate();
             }
+            // (Anywhere on the bar. What it takes none of now, or can't be sent, isn't
+            // attached, and its line says why: a folder, as a pin's block says it.)
             AttachMsg::Dropped(_, paths) => {
-                let Some((key, _)) = self.draft_owner_of(from) else { return };
-                self.message_attach(from, &key, paths.into_iter().map(Attached::file).collect());
                 cx.invalidate();
+                if let Some(why) = self.bar_refuses_files(from) {
+                    self.bar_dropped(from, Some(why));
+                    return;
+                }
+                let Some((key, _)) = self.draft_owner_of(from) else { return };
+                let (files, unsent): (Vec<Attached>, Vec<Attached>) = paths.into_iter().map(Attached::file).partition(|file| file.size.is_ok());
+                self.message_attach(from, &key, files);
+                let why = unsent.first().map(|file| match file.size {
+                    Err(Unsized::Folder) => olo_kit::tr!("“{}” is a folder: attach the files in it.", file.name),
+                    Err(Unsized::NotAFile) => olo_kit::tr!("“{}” isn’t a file: it wasn’t attached.", file.name),
+                    _ => olo_kit::tr!("“{}” can’t be read: it wasn’t attached.", file.name),
+                });
+                self.bar_dropped(from, why);
             }
             AttachMsg::Paste(of) => {
                 let Some((key, _)) = self.draft_owner_of(from) else { return };

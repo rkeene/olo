@@ -829,7 +829,7 @@ impl IntoElement for FilterBar {
             let (at, w) = placed[i];
             let (facet, text, keys, on_change) = ((*f).clone(), self.text.clone(), keys_owned.clone(), self.on_change.clone());
             let shown = label.clone();
-            let pill = control(SharedString::from(format!("{}-{}", self.id, f.key)), w, m::CONTROL_HEIGHT, move |g, pill, _| {
+            let pill = control(SharedString::from(format!("{}-{}", self.id, f.key)), w, m::CONTROL_HEIGHT, move |g, pill, s| {
                 // Raised, as a menu field; tinted when it filters.
                 let p = theme::palette();
                 let base = if filters { olo_theme::mix(p.keyboard_navigation, p.menu_background, 0.82) } else { p.menu_background };
@@ -841,7 +841,11 @@ impl IntoElement for FilterBar {
                 let font = style::ui_font(if filters { FontWeight::BOLD } else { FontWeight::NORMAL });
                 // (Its middle on the device grid, as a row beside it puts its own.)
                 let cy = style::snap_coord(g, pill.center().y);
-                style::label_fit(g, pill.left() + px(m::TEXT_INSET), cy, style::Align::Left, shown.clone(), style::PLAIN_SIZE, font, ink, pill.size.width - px(m::TEXT_INSET + 15.0 + m::TIGHT));
+                let words = style::label_fit(g, pill.left() + px(m::TEXT_INSET), cy, style::Align::Left, shown.clone(), style::PLAIN_SIZE, font, ink, pill.size.width - px(m::TEXT_INSET + 15.0 + m::TIGHT));
+                // With the keyboard: its words underlined, as a menu field's are.
+                if s.focused {
+                    crate::widgets::buttons::focus_underline(g, words, &p);
+                }
                 let ax = pill.right() - px(11.0);
                 let ay = px(f32::from(pill.center().y).round());
                 let mut path = PathBuilder::fill();
@@ -854,6 +858,10 @@ impl IntoElement for FilterBar {
                 }
             })
             .look((label.clone(), filters))
+            // (Tab reaches it, and Space opens its menu, as a menu field's: the Jobs view's
+            // four were passed over, the keyboard going from the search to the list,
+            // jobs-view 2026-12-10.)
+            .focusable()
             .agent_value("ComboBox", f.label.clone(), label.clone())
             .on_click(move |_, cx| {
                 let pill = cx.listener_bounds();
@@ -904,9 +912,13 @@ impl IntoElement for FilterBar {
                     control(SharedString::from(format!("{}-clear", self.id)), w, m::CONTROL_HEIGHT, |g, r, s| {
                         let p = theme::palette();
                         let ink = if s.hovered { c(p.keyboard_navigation) } else { c(p.hues.blue) };
-                        style::label(g, r.left() + px(m::TEXT_INSET), r.center().y, style::Align::Left, "Clear", style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL), ink);
+                        let words = style::label(g, r.left() + px(m::TEXT_INSET), r.center().y, style::Align::Left, "Clear", style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL), ink);
+                        if s.focused {
+                            crate::widgets::buttons::focus_underline(g, words, &p);
+                        }
                     })
                     .pointing()
+                    .focusable()
                     .agent("Button", "Clear", None)
                     .on_click(move |_, cx| {
                         if let Some(f) = &on_change {

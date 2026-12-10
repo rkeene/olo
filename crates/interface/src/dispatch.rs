@@ -392,18 +392,31 @@ impl WindowCx<'_> {
                 self.update_hover();
                 self.end_drop();
                 let Some(paths) = self.core.dropping.take() else { return };
-                for id in self.core.hovered.clone() {
-                    let listeners: SmallVec<[Listener<crate::ExternalPaths>; 1]> =
-                        self.core.nodes.get(id).and_then(|n| n.inter.as_ref()).filter(|i| !i.disabled).map(|i| i.file_drop.clone()).unwrap_or_default();
-                    if listeners.is_empty() {
-                        continue;
+                self.hand_files(self.core.hovered.clone(), &paths);
+            }
+            // A file by its contents, dropped where the view didn't take
+            // it: saved on a worker for what takes files there, and
+            // handed to what takes them where it was dropped once it is
+            // (`crate::dropped`). Nothing is saved for nobody.
+            FileDropEvent::Contents { position, name, data } => {
+                self.core.mouse = position;
+                self.update_hover();
+                self.end_drop();
+                self.core.dropping = None;
+                if self.file_taker(&self.core.hovered).is_none() {
+                    return;
+                }
+                let (looper, window) = (self.looper.handle(), self.core.id);
+                let saving = std::thread::Builder::new().name("olo-drop-save".into()).spawn(move || match crate::dropped::save(&name, &data) {
+                    Ok(path) => {
+                        let _ = looper.post(move |looper| {
+                            crate::window::with_window(looper, window, |cx| cx.hand_files(cx.core.nodes_at(position), &[path].into_iter().collect()));
+                        });
                     }
-                    self.core.current = Some(id);
-                    for listener in listeners {
-                        listener(&paths, self);
-                    }
-                    self.core.current = None;
-                    break;
+                    Err(err) => log::warn!("a file dropped by its contents, “{name}”, couldn't be saved: {err}"),
+                });
+                if let Err(err) = saving {
+                    log::warn!("a file dropped by its contents couldn't be saved: {err}");
                 }
             }
             FileDropEvent::Exited => {
@@ -426,6 +439,23 @@ impl WindowCx<'_> {
                 }
             }
         }
+    }
+
+    /// The topmost of `under` that takes files (`on_drop`), if one does.
+    fn file_taker(&self, under: &[NodeId]) -> Option<NodeId> {
+        under.iter().copied().find(|id| self.core.nodes.get(*id).and_then(|n| n.inter.as_ref()).is_some_and(|i| !i.disabled && !i.file_drop.is_empty()))
+    }
+
+    /// `paths` handed to the topmost of `under` that takes files, and to
+    /// nothing under it.
+    fn hand_files(&mut self, under: Vec<NodeId>, paths: &crate::ExternalPaths) {
+        let Some(id) = self.file_taker(&under) else { return };
+        let listeners: SmallVec<[Listener<crate::ExternalPaths>; 1]> = self.core.nodes.get(id).and_then(|n| n.inter.as_ref()).map(|i| i.file_drop.clone()).unwrap_or_default();
+        self.core.current = Some(id);
+        for listener in listeners {
+            listener(paths, self);
+        }
+        self.core.current = None;
     }
 
     /// Asks the window's own view where it would take what's dragged

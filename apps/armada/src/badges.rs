@@ -176,8 +176,10 @@ impl ArmadaApp {
             FaultOf::Account(id) => (&self.pool_account_list, self.pool.accounts.iter().position(|a| &a.id == id)),
         };
         if let Some(row) = row {
-            list.state_mut().select(row);
-            list.reveal(cx, row);
+            list.select_row(row);
+            if let Some(shown) = list.shown_row(row) {
+                list.reveal(cx, shown);
+            }
             cx.invalidate();
         }
     }
@@ -194,12 +196,20 @@ impl ArmadaApp {
         // (Activity's: what the person hasn't seen, in slate; gone when the tab is shown.)
         let unseen = u64::from(self.activity_unseen());
         let new = (unseen > 0 && self.tab != MainTab::Activity).then(|| (SharedString::from(unseen.to_string()), slate()));
-        // (Agent Pins: in amber, the pins that ask for the person, which stay till each is
-        // dealt with; else in slate, those pinned that they haven't seen, gone once shown.)
-        let asking = self.pins.iter().filter(|p| p.attention.is_some()).count() as u64;
+        // (Agent Pins: in amber, the pins that want the person, each once: its agent asks
+        // (`--attention`) till they deal with it, or it waits on their answer by its kind's
+        // data (a decision's question, a plan to approve) till its agent sets the answer;
+        // else in slate, those pinned that they haven't seen, gone once shown.)
+        let wanting = self.pins.iter().filter(|p| p.wants_person()).count() as u64;
+        let waiting = self.pins.iter().filter(|p| p.waits.is_some()).count() as u64;
         let pinned = if self.tab == MainTab::Pins { 0 } else { self.activity.pins_new.iter().filter(|p| p.added).count() as u64 };
-        let (pins, pins_tip) = if asking > 0 {
-            (amber(asking), Some(olo_kit::words::count(asking, "1 pin asks you to look at it", "{n} pins ask you to look at them").into()))
+        let (pins, pins_tip) = if wanting > 0 {
+            let tip = match waiting {
+                0 => olo_kit::words::count(wanting, "1 pin asks you to look at it", "{n} pins ask you to look at them"),
+                w if w == wanting => olo_kit::words::count(wanting, "1 pin waits for your answer", "{n} pins wait for your answer"),
+                _ => olo_kit::words::count(wanting, "1 pin waits for you", "{n} pins wait for you"),
+            };
+            (amber(wanting), Some(tip.into()))
         } else if pinned > 0 {
             (Some((SharedString::from(pinned.to_string()), slate())), Some(olo_kit::words::count(pinned, "1 pin you haven’t seen", "{n} pins you haven’t seen").into()))
         } else {

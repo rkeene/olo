@@ -394,8 +394,13 @@ impl StreamOpener for ArmadaScreens {
                 let out = shell_runtime().block_on(crate::transport::ssh_exec(ssh, "Olo's screen helper", &command, crate::transport::LinePath::Account, None, Duration::from_secs(120), |_| {}))?;
                 Ok(CommandOutput { status: out.exit_code as i32, stdout: out.stdout, stderr: out.stderr })
             }
+            // (What the test answers for the helper's command: its words on its output where it
+            // went well, else on its errors, as the helper says a refusal.)
             #[cfg(test)]
-            HostShell::Test(_) => Err("a test's host runs no screen helper".into()),
+            HostShell::Test(answer) => {
+                let (ok, said) = answer(&command);
+                Ok(if ok { CommandOutput { status: 0, stdout: said, stderr: String::new() } } else { CommandOutput { status: 1, stdout: String::new(), stderr: said } })
+            }
         }
     }
 }

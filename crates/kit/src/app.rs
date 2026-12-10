@@ -833,6 +833,9 @@ impl Frame {
                 let at = cx.mouse_position();
                 crate::cut::modifiers(cx, at, crate::cut::command_held(&e.modifiers))
             })
+            // A chord's menus said as it comes, before anything in the
+            // window has it (`menu::chord_coming`).
+            .capture_key_down(|e, cx| crate::menu::chord_coming(cx, &e.keystroke))
             // The menu bar's keys, when nothing in the window took them
             // (a text field's ⌘C is its own).
             .on_key_down(|e, cx| {

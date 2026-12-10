@@ -80,7 +80,7 @@ impl PinsPane {
         };
         let going = person.then(|| self.attach_progress.get(&slot).cloned()).flatten();
         let said = person.then(|| self.attach_said.get(&slot).cloned()).flatten();
-        let sending = person && self.sending.contains_key(&pin.name);
+        let sending = person && self.sending_on(&pin.name).is_some();
         let full = files.len() + self.pressing.get(&slot).map_or(0, |held| held.files.files().len()) >= attach.most;
         let of = AttachFor::Pin(slot);
 
@@ -124,7 +124,7 @@ impl PinsPane {
         if let Some(said) = said {
             under = under.child(olo_kit::widgets::inline_error(said));
         }
-        // (A drop counts here alone: nothing else in the tab takes one.)
+        // (A drop on the block is for it alone: the bar at the tab's foot takes its own.)
         let (dropped, keyed) = (of.clone(), of);
         col.child(under)
             .on_drop(cx.msg_with(move |paths: &ExternalPaths| H::pin_msg(PinsMsg::Attach(AttachMsg::Dropped(dropped.clone(), paths.paths().to_vec())))))
@@ -579,9 +579,9 @@ mod tests {
 
     /// Deploy pressed, as its button does.
     fn press(window: &WindowHandle<ArmadaApp>) {
-        ask(window, |app, cx| app.message(Msg::Pins(PinsMsg::Press { pin: "deploy".into(), action: "deploy".into(), row: None, label: "Deploy".into(), button: "deploy".into() }), cx));
+        ask(window, |app, cx| app.message(Msg::Pins(PinsMsg::Press { pin: "deploy".into(), action: "deploy".into(), row: None, button: "deploy".into() }), cx));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !ask(window, |app, _| app.pins_pane.sending.is_empty()) {
+        while ask(window, |app, _| app.pins_pane.locals.values().any(|l| l.asking)) {
             assert!(std::time::Instant::now() < until, "the press never ended");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

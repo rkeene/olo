@@ -139,6 +139,24 @@ else
     lfs_pointer "$MODEL" && fail "Git LFS's files didn't come: try git lfs pull"
     ok "fetched ($(git lfs ls-files | wc -l) files)"
 fi
+# Ghostty's terminal library comes built in Git LFS for the targets
+# vendor/ghostty-vt/lib has (Git LFS brings those, above); for another
+# (aarch64 Fedora's, so far), tools/build-ghostty-vt.sh builds it from
+# the pinned commit, which needs ziglang.org and GitHub.
+VT_LIB=vendor/ghostty-vt/lib/$(uname -m)-linux-gnu/libghostty-vt.a
+if [ -s "$VT_LIB" ] && ! lfs_pointer "$VT_LIB"; then
+    :
+elif git ls-files --error-unmatch "$VT_LIB" > /dev/null 2>&1; then
+    [ $CHECK = 1 ] || fail "$VT_LIB didn't come from Git LFS: try git lfs pull"
+elif [ $CHECK = 1 ]; then
+    todo "no $VT_LIB yet (tools/build-ghostty-vt.sh builds it)"
+else
+    vt_log=$(mktemp /var/tmp/olo-ghostty-vt.XXXXXX.log)
+    todo "building $VT_LIB with Zig (a few minutes; $vt_log)"
+    tools/build-ghostty-vt.sh > "$vt_log" 2>&1 ||
+        fail "building $VT_LIB stopped (see $vt_log)"
+    ok "built $VT_LIB (tools/build-ghostty-vt.sh)"
+fi
 
 say "Rust"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"

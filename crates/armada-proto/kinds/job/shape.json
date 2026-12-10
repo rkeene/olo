@@ -1,6 +1,7 @@
 {
   "version": 1,
   "about": "A job of its agent's: its state, a bar, when it started and ended, its command and its last lines; Stop while it is queued or running, a press told to its agent, which stops its own job (oa job cancel).",
+  "pressed": "Stop reaches you as stop:ID, and the person sees “Stop asked” in place of it, waiting on you. 1. At once, in a line: oa pin answer TREE NAME \"Stopping it\", and set '{\"state\":\"stopping\"}' --merge (it says Stopping… and offers no Stop). 2. oa job cancel ID. 3. Once it has ended, set '{\"state\":\"cancelled\",\"ended\":…}' --merge. A Stop of a job already stopping or ended: answer it, and do nothing more.",
   "data": {
     "id": "id",
     "name": "text",

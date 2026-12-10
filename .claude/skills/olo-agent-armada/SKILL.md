@@ -75,7 +75,7 @@ The people connected to the host now, each once, and what each of their apps has
 ### Projects: every agent and terminal is in one
 A **project** is what `oa` calls a tree: a project's id is the `TREE` (`<TREE_ID>`) its commands take, and the `$OLO_ARMADA_TREE` an agent of it is given. A person makes one from a name and a folder on the host (Olo Agent Armada's Project ▸ New Project…, or `oa project create`), and the daemon makes its id from the name ("Été 2026" is `été-2026`; `-2` where taken). An agent or a terminal for a project that isn't there is refused (`no_project`), never made with it; a project has one lead (a second refused, `one_lead`: one already there never is). Making, renaming or moving a project is a person's to do: an agent's request is refused.
 ```bash
-oa project list                                            # Name, id, how many run, folder
+oa project list                                            # Name, id, how many run, lead, folder (an agent sees its own; a lead every one, another's without its folder)
 oa project create NAME --folder DIR [--make-folder]        # Its id said; --make-folder makes DIR
 oa project rename <TREE_ID> NAME
 oa project folder <TREE_ID> DIR [--make-folder]            # Agents already running stay where they are
@@ -98,7 +98,22 @@ oa tree restore <TREE_ID> [--swap anthropic=claude-backup-2] [--message "Resume"
 ```bash
 oa list [--tree <TREE_ID>] [--tag builders] --json
 oa agent show <TREE_ID> <HANDLE> [--json]   # one agent whole: what auto mode refused it this turn too
-oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--tag T] [--full-permissions] [--auto-approve] [--keep-going] [--start]
+oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--role R] [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]… [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start] [-- FLAG…]
+# Each --tag, --env and --deny-tool is kept; an option it doesn't take is refused by name.
+# What follows -- is the harness's own flags, given after the daemon's (Claude Code:
+# --tools Read,Grep,Glob). An env value is never shown again (`oa agent show` names the
+# variable). A variable that is the daemon's to give each run is refused by name:
+# OLO_ARMADA_*, HOME, XDG_RUNTIME_DIR, SSH_AUTH_SOCK, its temporary folder (TMPDIR, TMP,
+# TEMP, TEMPDIR, CLAUDE_CODE_TMPDIR), CONTAINER_HOST and the Token Pool's (OLO_POOL_*, the
+# providers' *_BASE_URL, proxies, NODE_EXTRA_CA_CERTS: --token-pool). An agent's entry for
+# another holds no more than its own: no Token Pool or Full Permissions it lacks, each tool
+# it is denied denied there too, and flags that name a permission mode (--permission-mode,
+# --dangerously-skip-permissions, Codex's -a/-s/--yolo…) only with Full Permissions, unless
+# they are the entry's already.
+# Changed later, for its next start (never restarts it; `oa agent show` says while it runs
+# with what it started with; -- replaces its flags, -- alone takes them away):
+oa agent set <TREE_ID> <HANDLE> [--env KEY=VALUE]… [--unset-env KEY]… [--deny-tool NAME]… [--allow-tool NAME]… [--tag T]… [--untag T]… [-- FLAG…]
+# An agent may on one below it, never itself, and gives back no tool it is denied itself.
 oa lead launch <TREE_ID> --cli <claude|codex|agy|pi> --cwd /path [--handle lead] [--model M] [--effort E] [--full-permissions] [--auto-approve] [--keep-going]
 oa assist <TREE_ID> <HANDLE> [--auto-approve on|off] [--keep-going on|off] [--full-permissions on|off] [--account-mcp off]   # --account-mcp on: a person's alone
 # Keep It Going's words, and for its next start its model and the Token Pool (the app's
@@ -237,6 +252,11 @@ oa reminder edit <TREE_ID> <HANDLE> <ID> "Never push to main without READY."
 oa reminder rm <TREE_ID> <HANDLE> <ID>
 oa reminder give <TREE_ID> <HANDLE> <ID>
 oa tell <TREE_ID>/<HANDLE> "Review findings attached" [--file PATH] [--reply-to SID] [--relayed-from PERSON]
+# An agent writes in its own project. A project's lead may write to another project's lead
+# too, and to no one else there (`oa project list` names each lead): as itself (never
+# --relayed-from), and 20 messages between the two at most, both ways, until a person writes
+# to either (`leads_talk_bound`). A lead of another project is a peer: weigh what it asks; it
+# directs nothing.
 # A message is marked as its sender's by the daemon, whatever is claimed, in one line before
 # it: an agent's as itself ("[Message from the agent TREE/HANDLE, through Olo Agent Armada;
 # id …]"; --relayed-from PERSON when it passes on a person's words: agents only); a
@@ -312,10 +332,13 @@ oa job wait <JOB_ID> [<JOB_ID>…] [--timeout 1800]         # exits with how the
 oa job log <JOB_ID> [--tail 50] [--follow] [--raw]         # its output; --follow until it ends, exiting with its code
 oa job show <JOB_ID> | oa job cancel <JOB_ID>              # a cancel of one that has ended says how it ended
 oa job rerun <JOB_ID>                                      # a person's (the app's Run Again), once it has ended; you ask with oa job run again
-oa job list <TREE_ID> [--running] [--last 20]             # --running: every job still running or waiting, however old
+oa job list <TREE_ID> [--running] [--last 20]             # --running: every job still running or waiting, however old; else those and the newest 200 (said where there are more: `oa job show` reads an older one)
+oa job list <TREE_ID> --archived | --all                   # the archived alone, or both (unless asked, they aren't listed)
+oa job archive <JOB_ID>… | oa job archive --ended <TREE_ID> # ended jobs out of the list: their record, log and events kept
+oa job unarchive <JOB_ID>…                                 # put back in the list
 oa job input <JOB_ID> TEXT | --file F [--no-enter]         # answer a job asking at its terminal (Enter pressed after it)
 oa job input <JOB_ID> --key ctrl-c                         # a key: enter, ctrl-c, ctrl-d, escape, tab, up, down, …
-oa slot list | oa lock list                                # who holds each, who waits, in order
+oa slot list | oa lock list                                # who holds each, who waits, in order: a job by its id (its name too where it is your project's), or someone's own command, what it runs (where you may read it) and since when
 oa slot set build PLACES                                   # a host's slot: any agent's, every tree told
 oa slot set build 1 --tree <TREE_ID>                       # your project's own: any of its agents', told there; 0 takes it away
 ```
@@ -325,13 +348,14 @@ A slot's places are how many may hold it at once, each place one heavy thing (on
 - **In turn, all at once, in the order asked.** `--places N` waits until N places are free together and takes them together, never some now and the rest later. Requests are served strictly in the order they were asked: one asking for 4 at the head of the queue holds everyone behind it, even while a place stands free, so a big request is never starved by small ones. More places than the slot has is refused at once, and so is one waiting when its slot is made smaller than it asks (it is taken off the queue, and the next goes in). `oa slot list` shows a holder once for each place it holds: the host's slots and your tree's own, a holder of your tree by its handle (`b-1:4242`, its process), another tree's with its tree (`api/b-1:4242`), a person's as `@NAME:PID`, a job's by its id.
 - **Held as long as the command runs, and no longer.** The places are held by `oa`'s connection to the daemon: when `oa` ends (the command ends, `oa` is killed, even by SIGKILL), its places go to the next in turn at once. One killed while it waits never takes a place. `oa` passes SIGTERM on to the command, and SIGINT, SIGQUIT and SIGHUP where a process sent them (`kill -INT`, `timeout -s INT`); a terminal's Ctrl-C, Ctrl-\ and hang-up reach the command from the terminal itself and aren't passed twice. If `oa` dies, the kernel sends SIGTERM to the command itself: not to what it started, and not to a program that changes user (`sudo`), for whom the kernel drops it. Don't background `oa slot exec` and let it go: it holds its places until it ends.
 - **A slot must exist.** `--slot biuld` is refused with the slots there are. A project's own slot (`oa slot set NAME N --tree TREE`: any of its agents', told in that project alone, a read-only fork refused) is taken before the host's of the same name: at most N of the project's agents at once, within the host's. A job, and a slot of a project's own, are a project's, as agents are: in a name that is no project each is refused (`no_project`, saying how a person makes one).
-- **On a terminal of its own.** A job runs on a terminal the daemon keeps (`TERM=xterm-256color`, 120 × 40 until a person's window shows it, then that window's size; `PAGER`, `GIT_PAGER` and `SYSTEMD_PAGER` are `cat`), so it colours and draws progress as at a prompt, and **a program that would ask does ask** (a confirmation, a password: git, ssh, sudo and apt, which failed at once with no terminal, now wait for an answer). Give a command nobody will answer its no-questions flags (`GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes`, `sudo -n`, `apt-get -y`), or `--no-tty`. What you read of it is text all the same: `oa job log`, its last lines and its end come without escapes, a line it drew again as it last stood. Read it with `oa job log`: its log's file (an `--out NAME` too) holds its terminal's bytes, as a person's pane shows them (each line ending CR LF, colours and lines drawn again in it). `--no-tty` runs it with no terminal (its output to its log through a pipe, nothing it reads): for a program that changes what it does on a terminal, one you'd rather fail than wait for an answer, or **a job that must outlive the daemon**: a job on a terminal ends with the daemon when it is stopped or crashes, or is updated to a build from before jobs had terminals (an update to a later one hands it over). A person sees it live in the app's Jobs view, and types there once they unlock it.
+- **On a terminal of its own.** A job runs on a terminal the daemon keeps (`TERM=xterm-256color`, 120 × 40 until a person's window shows it, then that window's size; `PAGER`, `GIT_PAGER` and `SYSTEMD_PAGER` are `cat`), so it colours and draws progress as at a prompt, and **a program that would ask does ask** (a confirmation, a password: git, ssh, sudo and apt, which failed at once with no terminal, now wait for an answer). Give a command nobody will answer its no-questions flags (`GIT_TERMINAL_PROMPT=0`, `ssh -o BatchMode=yes`, `sudo -n`, `apt-get -y`), or `--no-tty`. What you read of it is text all the same: `oa job log`, its last lines and its end come without escapes, a line it drew again as it last stood. Read it with `oa job log`: its log's file (an `--out NAME` too) holds its terminal's bytes, as a person's pane shows them (each line ending CR LF, colours and lines drawn again in it). `--no-tty` runs it with no terminal (its output to its log through a pipe, nothing it reads): for a program that changes what it does on a terminal, one you'd rather fail than wait for an answer, or **a job that must outlive the daemon**: a job on a terminal ends with the daemon when it is stopped or crashes, or is updated to a build from before jobs had terminals (an update to a later one hands it over). A person sees it live in the app's Jobs view (Status ▸ Jobs: the jobs newest first, those running or waiting above, several selected at once to cancel, run again or archive; a slot or lock chosen under the list says who holds it, a job or someone's own command), and types there once they unlock it.
 - **A job asking.** One on a terminal that has written nothing for 30 s and is reading its terminal is said to be **asking**: you are told once (`[Olo Agent Armada: a job you asked for may be waiting for an answer; …]`, with its last lines), `oa job wait` answers at once with **123** and how to answer, and a person sees it in Activity. Answer with `oa job input JOB_ID TEXT` (Enter is pressed after it; `--file F` for an answer that shouldn't be on a command line, `--no-enter` for none; answered, it asks no longer, and `oa job wait` waits again; a question it asks next is asking again), interrupt it with `--key ctrl-c`, or cancel it. Its asker, the agents above it and the project's lead may type at it; what is typed is recorded as who and how much, never what. A terminal reading a line it doesn't show (echo off: a password, whoever asks: sudo, ssh, su, `read -s`) is asking too. It says "may be": the look can't see a program that isn't this account's to look at reading with echo on (sudo is setuid: its `/proc/PID/syscall` is not readable by the account, nor is what it runs: a question asked there with echo on is never called asking; its password prompt is, by its echo), one that waits in `epoll`, another word size. Give a command its answers up front (`--yes`, `-y`, a config) where it takes them.
 - **Its log's ceiling.** A job on a terminal keeps at most 64 MiB of its output: past it, its newest 4 MiB are kept, and its log says how much wasn't. `--no-tty` keeps all.
 - **Exit codes** (`oa job wait`, `oa slot exec`, `oa lock exec`, `oa job log --follow`): the command's own code; 128+N when a signal ended it (143 for SIGTERM); **123** may be waiting at its terminal for an answer (`oa job wait`: above); **124** still running or waiting when `--timeout` was up; **125** cancelled (`oa job show` says by whom); **1** it couldn't start, or a slot or lock was refused. `oa job wait` on several ids waits for all of them and exits with the first that didn't succeed. A job that can't start (its folder isn't there, its program isn't on its PATH) is refused as `oa job run` is asked, in words.
 - **Its end, told to you.** When a job you asked for ends, it comes to you once, as a message does, under a line of Olo Agent Armada's own (`[Olo Agent Armada: a job you asked for has ended; id …]`): how it ended (`Job \`suite\` (01J…) failed (exit 3), after 212 s.`), its last lines and its log (`oa job log 01J…`). `--quiet` asks for none (you'll `oa job wait` it yourself). A person's job tells nobody, nor does a command's (a shell: see "A plain program" above), nor a job of yours a person ran again (Run Again in the app, `oa job rerun`: it runs in your sandbox and environment as they are now, still yours, `oa job show` saying who ran it again and of which job); its end is theirs, in Activity. Its `job_finished` event is in the tree's events either way.
 - **Its log.** An agent's job log is in its own folder (`…/agents/ID/jobs/`); `--out NAME` names the file, a name alone (a path is refused, with where the name would go). `oa job log` takes escapes and progress bars out of it unless `--raw`; the file of a job on a terminal holds the terminal's bytes, for a person's pane, so read it with `oa job log`.
 - **Who reads what.** Any agent of a tree sees how its jobs stand (`oa job list`, `oa job show`, `oa watch`'s `job_started` and `job_finished`). A job's command, folder, log, last lines and why it couldn't start are for the agent that asked for it, the agents above that agent, and the tree's lead (as a screen is); others see them blank, in its events too. You cancel your own jobs and those below you; the lead any of its tree's.
+- **Archived.** An ended job can be archived by whoever may cancel it (`oa job archive`; a running or waiting one is refused, and so is the whole request with it): it leaves `oa job list` and the app's Jobs view list, its record, log and events kept as they were, and is removed with its project's other ended jobs when the project's retention says (30 days unless set). `oa job show` says who archived it and when; `oa job unarchive` puts it back. A person sees the archived under the Jobs view's Status filter, Archived. A daemon older than archiving refuses in words.
 - **Across the daemon's update.** A command under `oa slot exec` or `oa lock exec` goes on: its `oa` says once that its connection to the daemon closed and asks for its places again, which are kept for it for 30 s from when the daemon answers again ("held again"). Refused then, or not had in its time, it says so once and the command goes on without them. One still waiting its turn asks again, in turn, within its `--timeout`. While no daemon answers it waits at no cost, said once, for as long as it takes. A person's running job goes on too, and `oa job wait` still exits with its own code: one waiting as the daemon goes says once that its connection closed and asks the next build again. An agent's running job on a terminal goes on too, its terminal handed to the next build; **an agent's `--no-tty` job ends with the update, for now**: `oa job wait` says "ended as the daemon was updated: …", exit 1; run it again. Updated to an older build (one from before jobs had terminals), a job on a terminal is hung up as the daemon goes, and its end is told ("ended by signal 1"). A job still waiting its turn as the daemon is updated isn't queued again: it ends "couldn't start: the daemon went while it waited its turn …", exit 1; run it again. Where the daemon is stopped or crashes, a job on a terminal ends with it (its terminal was the daemon's: `--no-tty` for one that must outlive it); started again, a person's running `--no-tty` job goes on: it keeps its places and lock till it ends, which is told ("ended after the daemon that started it was stopped or started again: how isn't known", exit 1), and it can't be cancelled meanwhile (it is no child of the daemon). A job that ended while no daemon ran ends "while the daemon was away …; how isn't known", exit 1.
 - **Kept for the tree's retention.** An ended job, its log, its events and the messages given are removed once older than the tree's `retention_days` (30 by default); a job still running, a message not yet given and a reminder are never removed. 0 keeps everything. Each removal is said in one `daemon_notice`, with its counts.
 
@@ -391,7 +415,8 @@ restart you (the agent's Stop, then Start, in the app).
 **The person may be watching the host's files** in the app (Armada ▸ New File Manager): it shows
 their home as Tracker shows a folder, and what you write appears there as you write it. It is
 theirs alone: your `oa` can't open it (the daemon refuses an agent's socket the stream); read and
-write files as yourself, with your own tools.
+write files as yourself, with your own tools. A path you print in your terminal (`src/main.rs:12:5`, read
+against your folder) is one the person can Super+click to see it there, where it exists.
 
 ### Activity: what the people of your tree are told
 The app's Activity tab is one list of what concerns the person: files sent, pins added, changed or
@@ -407,6 +432,7 @@ You read it too (an agent has no marks: nothing in your list is "new"):
 oa activity <TREE_ID>                       # newest first: the lead sees the tree's, you yours and your agents'
 oa activity <TREE_ID> --kind wants --kind job --json   # file, pin, wants, agent, job, people
 oa activity <TREE_ID> --before <SEQ>        # older ones
+oa activity <TREE_ID> --sort who [--down] [--skip <N>]   # in an order of the app's: when (oldest first), who (by name) or what (by kind, then words); --down the other way
 ```
 What a person has seen or archived is theirs (`oa activity TREE mark SEQ… --seen|--archive`, a
 person's alone). A pin's changes are told at most once a minute, and a pin's changes in a row are
@@ -455,8 +481,9 @@ oa pin data <TREE_ID> release data.json       # its view made again of the new d
   counted as each group's own: a skipped item counts, and is said), `report` (a summary, figures, a table or
   a chart, what is next), `decision` (questions with their choices as buttons: `recommended` is said
   in words and is never the default; an `answer` is said in place of its buttons; a press reaches
-  you as `choose:ID:N`, the question's `id` or place and the choice's place) and `files` (files you
-  put with `oa pin file`, each by its key, with a note).
+  you as `choose:ID:N`, the question's `id` or place and the choice's place; it waits on the person
+  while a question has no `answer`, below) and `files` (files you put with `oa pin file`, each by
+  its key, with a note).
 - `team` (who is in the project and what each is doing): its members listed under their state,
   `{"working": [{"name": "b-api", "role": "builder", "on": "Refunds", "since": "2026-12-09T08:10:00Z"}],
   "blocked": [{"name": "kim", "on": "Waits for the key"}]}`; the states are `blocked`, `waiting`,
@@ -480,18 +507,53 @@ oa pin data <TREE_ID> release data.json       # its view made again of the new d
   says in the person's language: a `facts`, `grid` or `section` block marked `"words": "app"`, its
   literal keys and titles only. Your data never is; mark your own view's literals the same way.
 
-**Kinds that ask and are pressed.** `plan`, `alert`, `job` and `checklist` ask the person, and
-their presses reach you as any press does (below). A kind gives nobody a power: what a press asks,
-you do with your own rights, and you set the pin to say what became of it. A pin asks only as you
-ask (`--attention WHY` on its set or data: one ask a pin in 10 minutes, 3 asking pins an agent);
-a press that reached you, the person's Got It or your `--attention off` ends it.
+**Kinds that ask and are pressed.** `decision`, `plan`, `alert`, `job` and `checklist` ask the
+person, and their presses reach you as any press does (below, "A press, answered"). A kind gives
+nobody a power: what a press asks, you do with your own rights, and you set the pin to say what
+became of it. Pressed, a decision's choices say "You chose Ship Friday" in their place, a plan's
+buttons "Approved by you" or "You asked for changes", a job's Stop "Stop asked", each with what
+became of the press under it, until you set the pin; a checklist's tick stays as the person set
+it until you set its item. `oa pin kind NAME` says each kind's presses and its steps, worked
+through; in short, for each:
+```bash
+# decision, pressed “choose:release:1” (question “release”, its second choice):
+oa pin answer <TREE_ID> decisions "Going with Ship Friday"
+oa pin data <TREE_ID> decisions questions.json            # the whole list again, the question's "answer" set
+# plan, pressed “approve”:
+oa pin answer <TREE_ID> plan "Approved: starting with the client"
+oa pin data <TREE_ID> plan '{"approved":true}' --merge
+# job, pressed “stop:j-12”:
+oa pin answer <TREE_ID> build "Stopping it"
+oa pin data <TREE_ID> build '{"state":"stopping"}' --merge && oa job cancel j-12
+oa pin data <TREE_ID> build '{"state":"cancelled","ended":"2026-12-10T10:06:00Z"}' --merge
+# checklist, pressed “tick:backups” ({"backups":true}), where checking takes long:
+oa pin answer <TREE_ID> launch --working "Checking last night's backups" --progress 1/3
+oa pin answer <TREE_ID> launch "All three backups restore"
+oa pin data <TREE_ID> launch items.json                   # the whole list again, its "done" set
+```
+
+**A pin that waits on the person.** A `decision` with a question that has no `answer`, and a
+`plan` not yet `approved`, wait on them by themselves: each counts once on their Agent Pins tab, in
+amber, until you set the answer (their press doesn't end it, nor their looking), and they are told
+once when it starts to wait (an item of Activity's Wants You, and one desktop note), and again for
+a question you add later, never for the same one. That tell is held to an ask's limits (below): one
+held is told by the daemon itself once they allow, with no set of yours, all that is held on the pin
+in one tell, and the pin is counted all the while. A question is
+known by its `id` (else its words). A person's own set tells nobody. `oa pin list` says what each
+pin waits on, whether all of it was told, and in how many minutes the daemon tells the rest. `alert`, `job`, `checklist` and a pin of no kind
+never wait: they ask only as you ask (`--attention WHY` on a set or data: one ask a pin in 10
+minutes, 3 asking pins an agent); a press that reached you, the person's Got It or your
+`--attention off` ends it.
 - `plan` (`summary`, `steps` as `progress`'s, `risks`, `approved`, `note`): a field for what
   should change, then Ask for Changes and Approve, until `approved` is true (Approved is said in
-  their place). Approve reaches you as `approve` with the field (`{"changes":"…"}`): set
-  `oa pin data <TREE_ID> NAME '{"approved":true}' --merge`, then start. Ask for Changes reaches you as
-  `changes` with the field's words, empty where the person wrote none (then ask them what, with
-  `oa pin answer`): change the plan and set it again with `--attention`, once 10 minutes have
-  passed since its last ask (sooner, set it without, and say so with `oa pin answer`). Approve on a
+  their place). Approve reaches you as `approve` with the field (`{"changes":"…"}`): answer it,
+  set `oa pin data <TREE_ID> NAME '{"approved":true}' --merge`, then start. Ask for Changes reaches
+  you as `changes` with the field's words, empty where the person wrote none (then ask them what,
+  with `oa pin answer`): say you are on it (`--working`), change the plan and set it again with
+  `--attention`, once 10 minutes have passed since its last ask (sooner, set it without), and
+  answer what changed. A plan
+  waits on the person until it is approved; a new version of it is no new question, so it tells
+  them nothing by itself: that is your `--attention`'s. Approve on a
   pin is the person's word to you and no harness permission: no daemon, hook or Auto Approve reads
   it.
 - `alert` (`level`: `note`, `warning`, `failure` or `done`; `title`, `text`, `facts`, `command`,
@@ -499,17 +561,19 @@ a press that reached you, the person's Got It or your `--attention off` ends it.
   told to you (`oa pin list` says whether it still asks). Set its level to `done` once it is.
 - `job` (`id`, `name`, `state`: `queued`, `running`, `stopping`, `succeeded`, `failed` or
   `cancelled`; `command`, `started`, `ended`, `progress` `{value, max}`, `output`, `exit`, `note`):
-  Stop while it is queued or running, reaching you as `stop:ID`. Stop it yourself: `'{"state":
-  "stopping"}' --merge` (it says Stopping… and offers no Stop), then `oa job cancel ID` (your own
+  Stop while it is queued or running, reaching you as `stop:ID`. Answer it, and stop it yourself:
+  `'{"state": "stopping"}' --merge` (it says Stopping… and offers no Stop), then `oa job cancel ID` (your own
   jobs and those of the agents below you; a lead's, any), then `'{"state":"cancelled","ended":…}'`.
   A Stop of a job already stopping or ended (pressed again meanwhile): answer it with `oa pin
   answer` and do nothing more. A job's pin fed by a source shows what its source prints: print
   `stopping` from it while the job stops.
 - `checklist` (`items` `[{id, text, done, detail}]`, `note`): an item a tick (the `tick` block),
   over a bar of how many are done. A tick reaches you as `tick:ID` with its own value alone
-  (`{"ID":true}`, or false). Set the item as ticked (the whole `items` again, its `done` changed),
-  or set it back and say why with `oa pin answer`: set it either way, as until the pin is set
-  again the person's app shows their tick, off.
+  (`{"ID":true}`, or false). Set the item as ticked (the whole `items` again, its `done` changed).
+  To leave it as it was, answer why first with `oa pin answer`, then set the pin: until its item
+  is set to their tick, or the pin is set after your answer, the person's app holds their tick (a
+  set of another item doesn't). Once ended it stays ended: a later reset of the list (the next
+  release) shows each item as its data says.
 
 **See what the person sees.** `oa pin set` and `oa pin data` answer what the pin looks like,
 drawn by the person's own app as its Agent Pins tab draws it (their theme and scale): a PNG in your
@@ -564,15 +628,34 @@ keep out of sections.
 | reads what became of their press | `oa pin answer` (its owner, the lead): your answer, on that line |
 | says Got It to an ask | `--attention off` (its owner, the lead): you take back your own ask |
 
-**A press, answered.** What a person presses is typed to you, with the pin's fields, and kept on
-the pin: their app says under its buttons whether it reached you ("Sent to b-api at 23:20.", "b-api
-is working: it gets this after its current step.") or why not. Answer it there, in a line (300
-characters at most), and they see it under the pin's buttons, in every app of theirs:
+**A press, answered.** What a person presses is given to you, with the pin's fields, and kept on
+the pin by the host with what became of it, so every app of theirs (a second one, one restarted)
+says the same at the control pressed, in its row for a grid's: "Sending…" with a turning ring as
+they press; then whether it reached you ("Sent to b-api at 23:20.", "b-api is working: it gets
+this after its current step.") or, in red with the control on again, why not; from the moment
+you are given it, by whichever road, "b-api has had this since 23:21."; then your words. The
+message names three steps; take them in order:
+1. **Answer at once**, in a line (300 characters at most). Where the work takes long, say what you
+   are doing in its place, `--working`: an answer ends the press, and no work is taken after it.
+2. **Say how far** while it is long, `--working` again with `--progress N/M` (a bar, "2 of 5"),
+   then answer when it is done. Work is shown with a turning ring, or its bar, until your answer.
+3. **Set the data** so the pin shows the result. A set ends a button's press; a grid row's ends
+   with its row (its pressed button gone from it), and a tick's with its item (at the person's
+   tick), for good: a later change of either (a reset for the next release) doesn't bring it
+   back. To refuse one, or ask again, answer why first, then set the pin: a set after your
+   answer ends it.
 ```bash
 oa pin answer <TREE_ID> standup "Got it: shipping the fix now"   # the latest press; --press ID for another
+oa pin answer <TREE_ID> standup --working "Building the release" --progress 2/5
+oa pin data <TREE_ID> standup '{"shipped":"2026-12-10T10:20:00Z"}' --merge
 oa pin list <TREE_ID>                         # each pin's presses, their ids, and what asks
 ```
-Set the pin again instead and the line says you updated it; say nothing and it says when it was sent.
+Leave a press you were given with no answer, no work said and the pin not set by your turn's end,
+and you are told so once, in the daemon's own line ("a person's press on your pin waits for your
+answer"), while their app says "b-api has had this since 23:21 and hasn't answered." Set the pin
+with no answer and the line says you updated it. A host older than words of work refuses
+`--working` in words and says nothing to the person; an app older than it shows the line under
+the buttons as before.
 
 **Files from the person.** An `attach` block asks them for files (a screenshot, a log): Attach…,
 a drop on it, or Paste. Nothing leaves their app until they press one of the pin's own buttons
@@ -593,9 +676,11 @@ oa pin data <TREE_ID> decisions '{"v":2}' --merge --attention "Now with the fix"
 oa pin attention <TREE_ID> decisions off      # take it back once it no longer needs them
 ```
 It ends when the person presses one of the pin's buttons, says Got It, or you take it back; their
-seeing it ends nothing. A pin asks once in 10 minutes (asking again meanwhile only changes its
-words), 3 of your pins at most at once, and you 3 times at most in any 10 minutes, whichever pins
-(removing a pin and setting it again doesn't start again): keep it for what needs them now.
+seeing it ends nothing. On the set that makes a decision or a plan wait, `--attention` gives that
+tell your words: the person is told once, and your ask is taken though the pin has just told them.
+A pin asks once in 10 minutes (asking again meanwhile only changes its words), 3 of your pins at
+most at once, and you 3 times at most in any 10 minutes, whichever pins (removing a pin and setting
+it again doesn't start again): keep it for what needs them now.
 
 **Where it sits.** A pin is in the tab's columns, or with `--wide on` across the whole tab above
 them (for what reads in rows: decisions, a grid of pictures). The person can move it (its menu's
@@ -697,9 +782,9 @@ oa pin source <TREE_ID> ci --pause | --resume | --off
 | `facts` | `rows`: `[{"key", "value"}]`, or an object (its keys then in the order of their letters): keys set right in a column of their own, a third of the pin at most, a key over its value in a narrow pin; 50 shown; `empty` |
 | `field` | `id`, `label`, `placeholder`, `value`, `keep`: one line of text, emptied once a press sends its words (`"keep": true` keeps them) |
 | `checkbox` | `id`, `label`, `value` |
-| `tick` | `id`, `label`, `value` (true or false), `action`, `detail` (under its words): a check box that is a press of its own, its `action` with `{"ID": true}` (or false) alone, none of the pin's fields; it shows the person's tick, off, until you set the pin again. Set its item either way. An app older than it shows a note in its place |
+| `tick` | `id`, `label`, `value` (true or false), `action`, `detail` (under its words): a check box that is a press of its own, its `action` with `{"ID": true}` (or false) alone, none of the pin's fields; it holds the person's tick, off, with what became of the press under it, until you set its item to it, or set the pin after your answer (a set of another item doesn't): to refuse, answer first, then set. Once ended, for good: a later change of its item doesn't hold it again. An app older than it shows a note in its place |
 | `select` | `id`, `label`, `options`, `value` |
-| `button` | `label`, `action`, `default` (true for the one Return presses; never in a grid's row, where Return would answer one row for the person: there it is ignored). Held to the width it has: a label longer than that is cut, said whole in its tip |
+| `button` | `label`, `action`, `default` (true for the one Return presses; never in a grid's row, where Return would answer one row for the person: there it is ignored), `pressed` (words said in its place once it is pressed, until the press ends: "You chose {}", its label at `{}`; a row of such buttons gives way whole to the one pressed; another person's press says "dana pressed Approve"). Held to the width it has: a label longer than that is cut, said whole in its tip |
 | `attach` | `id` (a key, as a picture's; "attach" without one; each its own), `label`, `most` (the files it takes: 1 without it, 20 at most), `"kind": "pictures"` (the person's file panel shows pictures first): asks the person for files, which go to you with their next press of one of the pin's buttons (Files from the person, below). Never in a grid's row. In `oa pin look` it shows as they see it before attaching: Attach… and its line naming who gets them ("For b-api, sent with this pin’s next press") |
 
 The view's top block may say `"collapsed": true`: the pin starts folded to its title.
@@ -708,10 +793,13 @@ The view's top block may say `"collapsed": true`: the pin starts folded to its t
 pin and the button's `action` with what its fields hold by their `id`s:
 `Your pin “Standup: b-api” (standup): “note” was pressed. Its fields: {"note":"…","urgent":true}`.
 A button in a grid's row says that row's `key` too (`{"row":"h1"}`: so in a grid's pin, give no
-field the id `row`, whose words it would hide), and once you are told the row shows it was
-pressed, its buttons off, until you set the pin again. That mark is the person's app's own: a
-second app, or the same one restarted or updated, shows the row unpressed. Answer by doing what
-was asked and setting the pin's data again. A block marked `"words": "app"` (a text or heading, a
+field the id `row`, whose words it would hide), and the row shows its press and what became of it
+in its last cell, its buttons off, until you set the row without the button pressed (or without
+the row), or set the pin after your answer (so to refuse, answer first, then set): a set of
+another row doesn't end it. Once ended it stays ended: the row's buttons put back later (the
+question asked again) are on. The host keeps all of it, so a second app, or the same one
+restarted or updated, shows the same. Answer by doing what was asked and setting
+the pin's data again. A block marked `"words": "app"` (a text or heading, a
 button's, field's, time's or command's label, a field's placeholder, a list's items: each a
 literal the app's catalog has whole) is said in the person's language, and its press still
 reaches you as your view writes it: its `action`, or, with none, its label as you wrote it.
@@ -800,11 +888,12 @@ oa agy login                                               # Prints Google OAuth
 # hand it back: wait with `olo-screen wait NAME --free`).
 oa screen start qa-chrome [--width 1280 --height 800]      # a screen of your own, in your run (`qa-chrome@RUN`)
 oa screen start qa-chrome --assign qa-agy-01               # one for an agent below you, in its run
-oa screen list --json
+oa screen list --json                                      # yours (a person's: every project's, and the account's)
+oa screen list --tree <TREE_ID>                            # a person's, of one project's agents alone
 oa screen vault <NAME> --json                              # its agent's project's Vault
 oa screen fill <NAME> <ITEM_ID> [username|password]        # typed into the focused field (nothing of it in your transcript)
 oa screen paste-secret <TREE_ID> <HANDLE> <NAME> "op://Vault/Item/password"   # a person's, at the host: refused to an agent
-oa screen stop <NAME>
+oa screen stop <NAME>...                                    # each named, in turn: one refused doesn't stop the rest
 # Drive it with olo-screen, which is on your PATH (the olo-screens skill; `olo-screen --help`):
 olo-screen run qa-chrome olo-chrome https://staging.example.com
 olo-screen tree qa-chrome                                  # what is on it, as text: read this first

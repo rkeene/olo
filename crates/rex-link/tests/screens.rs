@@ -6570,4 +6570,76 @@ mod live_and_follow {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(enc_code, Some(0), "agy-r2 F3: guarded delete inside 0700 ancestor -> 0775 state/Trash must succeed unconditionally: {enc_err}");
     }
+
+    /// Build a minimal valid ELF64 file with a single `.rodata` section (`SHT_PROGBITS`,
+    /// `SHF_ALLOC`) holding `payload`, so `screen --protocol` probes it as a real installed
+    /// binary without needing `OLO_ALLOW_TEST_SCREEN_CAPS=1`.
+    fn minimal_elf64_with_rodata(payload: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; 64];
+        buf[0..4].copy_from_slice(b"\x7fELF");
+        buf[4] = 2; // ELFCLASS64
+        buf[5] = 1; // ELFDATA2LSB
+        buf[6] = 1; // EV_CURRENT
+        let rodata_off = 64u64;
+        buf.extend_from_slice(payload);
+        let shoff = buf.len() as u64;
+        buf[0x28..0x30].copy_from_slice(&shoff.to_le_bytes());
+        buf[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        buf[0x3c..0x3e].copy_from_slice(&1u16.to_le_bytes()); // e_shnum
+        let mut sh = [0u8; 64];
+        sh[4..8].copy_from_slice(&1u32.to_le_bytes()); // SHT_PROGBITS
+        sh[8..16].copy_from_slice(&2u64.to_le_bytes()); // SHF_ALLOC (not EXECINSTR)
+        sh[24..32].copy_from_slice(&rodata_off.to_le_bytes()); // sh_offset
+        sh[32..40].copy_from_slice(&(payload.len() as u64).to_le_bytes()); // sh_size
+        buf.extend_from_slice(&sh);
+        buf
+    }
+
+    /// `olo-rex-link screen --protocol` must advertise `"screens-state"` if and only if
+    /// the installed `bin/olo-screen` ELF binary carries `OLO_SCREENS_STATE`.
+    #[test]
+    fn protocol_advertises_screens_state_only_when_installed_binary_supports_it() {
+        let dir = std::env::temp_dir().join(format!("olo-rex-proto-screens-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let rt = dir.join("run");
+        let desktop = dir.join("desktop");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::create_dir_all(desktop.join("bin")).unwrap();
+
+        let probe_caps = || -> Vec<String> {
+            let out = Command::new(HELPER)
+                .args(["screen", "--protocol"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home)
+                .env("XDG_RUNTIME_DIR", &rt)
+                .env("OLO_HOST_DESKTOP", &desktop)
+                .output()
+                .expect("run olo-rex-link screen --protocol");
+            assert!(out.status.success(), "screen --protocol failed: {}", String::from_utf8_lossy(&out.stderr));
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("protocol JSON");
+            v["capabilities"].as_array().expect("capabilities array").iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+        };
+
+        // 1. Absent binary -> no `screens-state`.
+        let absent = probe_caps();
+        assert!(!absent.iter().any(|c| c == "screens-state"), "absent binary must not advertise screens-state: {absent:?}");
+
+        // 2. Stale ELF binary (like v2026.12.07: has control-lock & lifecycle-lock, lacks OLO_SCREENS_STATE).
+        let tool = desktop.join("bin/olo-screen");
+        std::fs::write(&tool, minimal_elf64_with_rodata(b"olo-rex-link\0.control.lock\0.lifecycle.lock\0")).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stale = probe_caps();
+        assert!(stale.iter().any(|c| c == "control-lock") && stale.iter().any(|c| c == "stop-expected"), "stale binary still had control/lifecycle locks: {stale:?}");
+        assert!(!stale.iter().any(|c| c == "screens-state"), "stale binary must not advertise screens-state: {stale:?}");
+
+        // 3. Current ELF binary carrying `OLO_SCREENS_STATE`.
+        std::fs::write(&tool, minimal_elf64_with_rodata(b"olo-rex-link\0.control.lock\0.lifecycle.lock\0OLO_SCREENS_STATE\0")).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let current = probe_caps();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(current.iter().any(|c| c == "screens-state"), "current binary must advertise screens-state: {current:?}");
+    }
 }

@@ -1,4 +1,7 @@
 /target
+# Built here by tools/setup.sh where Git LFS has none for the machine
+# (vendor/ghostty-vt/lib's are LFS's): `git add -f` to ship one.
+/vendor/ghostty-vt/lib/aarch64-linux-gnu/
 *.png.tmp
 /data/icons/src/
 /data/themes/*/src/
