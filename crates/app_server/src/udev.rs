@@ -154,6 +154,8 @@ pub struct UdevData {
     /// thread, the keyboards and pointing devices it last said it has, and
     /// the way its events and asks come to the loop (for its start).
     input_thread: Option<crate::input_thread::Handle>,
+    /// The old thread is still closing devices before a replacement starts.
+    input_thread_stopping: bool,
     thread_keyboards: Vec<crate::input_thread::Dev>,
     thread_pointers: Vec<crate::input_thread::Dev>,
     thread_senders: Option<(smithay::reexports::calloop::channel::Sender<Vec<crate::input_thread::Item>>, smithay::reexports::calloop::channel::Sender<crate::contacts::Request>)>,
@@ -263,6 +265,11 @@ impl UdevData {
     /// touch filter for the current settings and any plugins installed
     /// system-wide.
     fn start_libinput(&mut self) {
+        // A context assigned before activation can lose every device to
+        // denied opens; resume alone won't enumerate them again.
+        if !self.session.is_active() || self.input_thread_stopping {
+            return;
+        }
         let threaded = self.thread_senders.is_some() && crate::input_thread::wanted(self.input_settings.as_ref());
         // From the thread back to the loop: once the thread has closed
         // every device (`Request::Stopped`), as logind gives each once.
@@ -270,6 +277,7 @@ impl UdevData {
             self.thread_keyboards.clear();
             self.thread_pointers.clear();
             if thread.send(crate::input_thread::Command::Quit) {
+                self.input_thread_stopping = true;
                 info!("libinput back to the loop, once the input thread has let go of the devices");
                 return;
             }
@@ -1425,6 +1433,7 @@ pub fn run_udev() {
         pads_opened,
         pad_watches: HashMap::new(),
         input_thread: None,
+        input_thread_stopping: false,
         thread_keyboards: Vec::new(),
         thread_pointers: Vec::new(),
         thread_senders,
@@ -1459,6 +1468,7 @@ pub fn run_udev() {
             // The thread has let go of the devices: libinput on the loop
             // now (unless it went to a thread again meanwhile).
             smithay::reexports::calloop::channel::Event::Msg(crate::contacts::Request::Stopped) => {
+                state.backend_data.input_thread_stopping = false;
                 if state.backend_data.input_thread.is_none() && state.backend_data.libinput.is_none() {
                     state.backend_data.start_libinput();
                 }
@@ -1514,6 +1524,9 @@ pub fn run_udev() {
                 }
                 if let Some(thread) = &data.backend_data.input_thread {
                     thread.send(crate::input_thread::Command::Resume);
+                }
+                if data.backend_data.libinput.is_none() && data.backend_data.input_thread.is_none() {
+                    data.backend_data.start_libinput();
                 }
                 for (node, backend) in data.backend_data.backends.iter_mut().map(|(handle, backend)| (*handle, backend)) {
                     // if we do not care about flicking (caused by modesetting) we could just
