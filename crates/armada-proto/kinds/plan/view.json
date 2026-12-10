@@ -10,8 +10,8 @@
     { "unless": { "approved": [true] }, "type": "column", "children": [
       { "type": "field", "id": "changes", "placeholder": "What should change?", "words": "app" },
       { "type": "row", "align": "end", "children": [
-        { "type": "button", "label": "Ask for Changes", "action": "changes", "words": "app" },
-        { "type": "button", "label": "Approve", "action": "approve", "words": "app" }
+        { "type": "button", "label": "Ask for Changes", "action": "changes", "pressed": "You asked for changes", "words": "app" },
+        { "type": "button", "label": "Approve", "action": "approve", "pressed": "Approved by you", "words": "app" }
       ] }
     ] },
     { "if": "note", "type": "text", "text": "{{note}}", "small": true, "dim": true }

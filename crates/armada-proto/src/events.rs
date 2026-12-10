@@ -374,6 +374,16 @@ pub enum InboxKind {
     /// (`JobRecord::asking`): the daemon's own words, how to answer it or cancel it. Once a
     /// quiet spell. (A build before it keeps one as a kind it doesn't know, as above.)
     JobAsking,
+    /// Presses on the agent's pins it was given and has neither answered nor acted on by
+    /// its turn's end (`PinPress::reminded`): the daemon's own words, each pin and button,
+    /// and how to answer. Once a press. (A build before it keeps one as a kind it doesn't
+    /// know, as above.)
+    PressUnanswered,
+    /// A child agent's kept messages have waited past the daemon's delivery-try threshold on
+    /// a screen the reader doesn't know: the daemon's own words to its lead, with who, what
+    /// is kept, the redacted last lines of its screen, and how to inspect or dismiss it.
+    /// (A build before it keeps one as a kind it doesn't know, as above.)
+    AgentScreenStalled,
     /// A kind this build doesn't know, from a newer daemon.
     #[serde(other)]
     Unknown,
@@ -893,8 +903,13 @@ pub struct PinAttention {
     pub ask_id: String,
 }
 
-/// One press of a pin's button, and what became of it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One press of a pin's button, and what became of it: kept by the host, so every app of
+/// every person shows the same at the control pressed, after a restart too. Its states, in
+/// order: on its way (no receipt yet), sent and waiting for its agent to take it (its
+/// receipt), taken (given its agent, [`Self::taken`]), worked on ([`Self::working`]), and
+/// answered ([`Self::answer`]) or acted on (the pin set again after it); or not sent
+/// ([`Self::failed`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinPress {
     pub id: String,
     /// The button's action, as its view names it.
@@ -903,6 +918,16 @@ pub struct PinPress {
     /// every app until the pin is set again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<String>,
+    /// That grid's place among the pin's grids (0 the first), where the app said it: two
+    /// grids of one pin with the same row keys are told apart. None from an older app, and
+    /// then the row of that key in every grid of the pin is the pressed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<u32>,
+    /// A `tick` block's press: the value the person gave it, which every app shows on the
+    /// tick from the press till its agent acts on it. None from an older app, and for a
+    /// button.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticked: Option<bool>,
     /// The person who pressed it, as the daemon knows them.
     pub by: String,
     pub at: i64,
@@ -914,9 +939,31 @@ pub struct PinPress {
     /// Why it wasn't sent, where it wasn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// Its owner's answer on the pin (`oa pin answer`), where it gave one.
+    /// Its owner's answer on the pin (`oa pin answer`), where it gave one: the press's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<PinAnswered>,
+    /// When its agent was given it (ms since the epoch), by whichever road (a tool's end,
+    /// a turn's end, typed at its prompt): the daemon's own fact (`message_given`), which
+    /// needs nothing of the agent. None while it is kept, and from a daemon older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<i64>,
+    /// What its owner said it is doing for it, and how far (`oa pin answer --working`),
+    /// until its answer: the newest said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working: Option<PinWorking>,
+    /// When its agent was reminded of it, once: its first turn's end after it was given it,
+    /// with no answer, no word of work and the pin not set since. Its person's app then
+    /// says it hasn't been answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded: Option<i64>,
+    /// When its item was first seen acted on, a press on an item's (a grid's row, a tick:
+    /// [`Self::of_an_item`]): at the first set of the pin (by any road), or at the press
+    /// itself, after which the tick is at the value given, or the row is without the button
+    /// pressed, or either is gone ([`crate::pin_view::item_acted`]). Kept, so the press stays
+    /// ended as its item changes again (a checklist reset for the next release, a question
+    /// asked again). None from a daemon older, and for a press on the pin's own controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<i64>,
     /// How many files a person attached to the pin's `attach` blocks went with it (a count,
     /// never their names: those are its owner's, in its message). 0 from a daemon older.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -945,6 +992,46 @@ pub struct PinAnswered {
     pub text: String,
     pub by: String,
     pub at: i64,
+}
+
+/// What an agent says it is doing for a press, before its answer (`oa pin answer
+/// --working`): its words (one line, [`pin_words`]), and how far where it says (`done` of
+/// `of`, 1 ≤ `of`, `done` ≤ `of`), shown at the control pressed with a bar; without, a
+/// turning ring.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinWorking {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<u32>,
+    pub by: String,
+    pub at: i64,
+}
+
+/// The most steps a press's progress counts ([`PinWorking::of`]).
+pub const PIN_WORKING_MOST: u32 = 1_000_000;
+
+impl PinPress {
+    /// Whether it wasn't given its agent: refused as it was kept, or its receipt failed.
+    pub fn not_sent(&self) -> bool {
+        self.failed.is_some() || matches!(self.receipt.as_ref().map(|r| &r.status), Some(DeliveryStatus::Failed { .. }))
+    }
+
+    /// Whether it is a press on one item among many: a grid's row, a tick. Its pin set
+    /// again needn't be about it (the agent answered another row), so only its answer, or
+    /// its own item acted on ([`Self::acted`]), ends it.
+    pub fn of_an_item(&self) -> bool {
+        self.row.is_some() || self.ticked.is_some()
+    }
+
+    /// Whether it has ended, with nothing more owed by its agent: answered, not sent, its
+    /// item acted on, or, a press on the pin's own controls, its pin set again after it
+    /// (`changed`: the later of the pin's `updated_at` and `data_updated_at`), unless its
+    /// agent said after that set that it is working on it.
+    pub fn ended(&self, changed: i64) -> bool {
+        self.answer.is_some() || self.not_sent() || self.acted.is_some() || (!self.of_an_item() && changed > self.at && self.working.as_ref().is_none_or(|w| w.at < changed))
+    }
 }
 
 /// The error code of a press the daemon kept on its pin, failed: not given its agent

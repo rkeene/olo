@@ -29,13 +29,212 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use sha2::Digest as _;
 
-/// The repository whose releases hold Olo.
-pub const REPO: &str = "benmyles/olo";
+pub use olo_protocol::updates::{OFFICIAL_REPO, RepoError, is_official_repo, parse_repo};
 
-/// GitHub's API for the repository (`OLO_RELEASES`: another, a test's
-/// own server).
-fn api() -> String {
-    std::env::var("OLO_RELEASES").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()).unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}"))
+/// The repository whose releases hold Olo.
+pub const REPO: &str = OFFICIAL_REPO;
+
+/// Longest untrusted release title kept (in Unicode scalar values).
+pub const TITLE_MAX_CHARS: usize = 120;
+
+/// Longest untrusted release summary kept (in Unicode scalar values).
+pub const SUMMARY_MAX_CHARS: usize = 500;
+
+/// Why a fork repository couldn't be used for Olo releases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeError {
+    InvalidRepo(String),
+    Unreachable(String),
+    NoReleases,
+    NoneForArch(&'static str),
+}
+
+/// Whether `url` is an HTTPS GitHub download address (`github.com` or
+/// `*.githubusercontent.com`).
+pub fn is_github_download_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some((host, path)) = rest.split_once('/') else { return false };
+    if path.is_empty() || host.is_empty() || host.contains(['@', ':']) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    if host == "github.com" || host == "githubusercontent.com" {
+        return true;
+    }
+    host.strip_suffix(".githubusercontent.com")
+        .is_some_and(|sub| !sub.is_empty() && !sub.starts_with('.') && !sub.ends_with('.') && sub.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'))
+}
+
+/// Scheme and authority (`http://127.0.0.1:12345`) of a URL.
+fn url_origin(url: &str) -> Option<&str> {
+    let at = url.find("://")?;
+    let rest = &url[at + 3..];
+    let end = rest.find('/').unwrap_or(rest.len());
+    Some(&url[..at + 3 + end])
+}
+
+/// Whether `url` is allowed for an asset returned by `api`: GitHub's own
+/// download hosts for real GitHub, or the same origin for a test server.
+fn allowed_asset_url(api: &str, url: &str) -> bool {
+    if api.starts_with("https://api.github.com/") {
+        is_github_download_url(url)
+    } else {
+        is_github_download_url(url) || (url_origin(api).is_some() && url_origin(api) == url_origin(url))
+    }
+}
+
+/// Every Unicode format character (General Category `Cf`) plus the entire
+/// Tags block (`U+E0000..=U+E007F`), so zero-width characters, joiners,
+/// soft hyphens, bidi controls, BOMs and tags cannot hide text from people
+/// while still appearing in the accessibility widget tree.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE007F
+    )
+}
+
+/// Plain text safe to show from an untrusted release (official or fork):
+/// every Unicode format (`Cf`) and control (`Cc`) character stripped,
+/// `U+2028` / `U+2029` and whitespace collapsed to single spaces, and cut
+/// cleanly at `max_chars` with an ellipsis when longer.
+pub fn sanitize_text(text: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(text.len().min(max_chars.saturating_mul(4)));
+    let mut prev_space = true;
+    for c in text.chars() {
+        if matches!(c, '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}') {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if c.is_control() || is_format_char(c) {
+            continue;
+        }
+        if c.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        out.push(c);
+        prev_space = false;
+    }
+    let trimmed = out.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let limit = max_chars - 1;
+    let byte_end = trimmed.char_indices().nth(limit).map_or(trimmed.len(), |(i, _)| i);
+    let head = &trimmed[..byte_end];
+    // Avoid cutting inside a word when a space sits in the second half.
+    let cut = match head.rfind(' ') {
+        Some(pos) if pos >= head.len() / 2 => &head[..pos],
+        _ => head,
+    };
+    let cut = cut.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'));
+    format!("{cut}…")
+}
+
+fn is_heading_line(trimmed: &str) -> bool {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes).is_none_or(|&b| b == b' ' || b == b'\t')
+}
+
+fn is_setext_underline(trimmed: &str) -> bool {
+    trimmed.len() >= 3 && (trimmed.bytes().all(|b| b == b'=') || trimmed.bytes().all(|b| b == b'-'))
+}
+
+fn is_thematic_break(trimmed: &str) -> bool {
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() >= 3 && (compact.bytes().all(|b| b == b'-') || compact.bytes().all(|b| b == b'*') || compact.bytes().all(|b| b == b'_'))
+}
+
+fn is_code_fence(trimmed: &str) -> bool {
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
+fn is_list_item(trimmed: &str) -> bool {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && trimmed[digits..].starts_with(". ") || digits > 0 && trimmed[digits..].starts_with(") ")
+}
+
+/// The prose before the first heading (or list, rule, or code block) in a
+/// release notes body, sanitized without truncation.
+pub fn extract_preamble(body: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let mut parts = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_heading_line(trimmed) || is_thematic_break(trimmed) || is_code_fence(trimmed) || is_list_item(trimmed) {
+            break;
+        }
+        if lines.get(i + 1).is_some_and(|next| is_setext_underline(next.trim())) {
+            break;
+        }
+        parts.push(trimmed);
+    }
+    sanitize_text(&parts.join(" "), usize::MAX)
+}
+
+/// Read the concise plain-text summary from a GitHub release body (the
+/// prose before the first heading), sanitized and length-capped; `None`
+/// when the body has no summary (such as releases made before this).
+pub fn summary_of(body: &str) -> Option<String> {
+    let preamble = extract_preamble(body);
+    if preamble.is_empty() {
+        return None;
+    }
+    let capped = sanitize_text(&preamble, SUMMARY_MAX_CHARS);
+    (!capped.is_empty()).then_some(capped)
+}
+
+/// GitHub's API for `repo` (None: the official repository).
+/// `OLO_RELEASES` overrides the base for tests: with `{repo}`, it is
+/// substituted with the canonical `owner/name`; otherwise official asks
+/// `OLO_RELEASES` directly and a fork asks `OLO_RELEASES/repos/owner/name`.
+pub fn api_for(repo: Option<&str>) -> Result<String, String> {
+    let canonical = match repo {
+        Some(r) => parse_repo(r).map_err(|e| e.message().to_owned())?,
+        None => REPO.to_owned(),
+    };
+    if let Some(base) = std::env::var("OLO_RELEASES").ok().filter(|v| !v.is_empty()) {
+        if base.contains("{repo}") {
+            return Ok(base.replace("{repo}", &canonical).trim_end_matches('/').to_owned());
+        }
+        let base = base.trim_end_matches('/');
+        return Ok(if repo.is_some() { format!("{base}/repos/{canonical}") } else { base.to_owned() });
+    }
+    Ok(format!("https://api.github.com/repos/{canonical}"))
 }
 
 /// Where an archive comes from.
@@ -87,6 +286,11 @@ pub struct Release {
     /// Its tag ("v2026.11.17") and title ("Olo 2026.11.17").
     pub tag: String,
     pub title: String,
+    /// Concise plain-text summary from the release notes before the first
+    /// heading, if present.
+    pub summary: Option<String>,
+    /// The canonical GitHub repository (`owner/name`) this release came from.
+    pub repo: String,
     /// When it was published, and when the commit it was made from was
     /// (seconds since the epoch; the commit's where GitHub says).
     pub published: u64,
@@ -126,32 +330,62 @@ fn api_json(url: &str, what: &str) -> Result<serde_json::Value, String> {
 /// The newest release of Olo, with its checksum file, for this
 /// architecture.
 pub fn latest() -> Result<Release, String> {
-    latest_from(&api())
+    latest_repo(None)
+}
+
+/// The newest release from `repo` (None: the official repository).
+pub fn latest_repo(repo: Option<&str>) -> Result<Release, String> {
+    let canonical = match repo {
+        Some(r) => parse_repo(r).map_err(|e| e.message().to_owned())?,
+        None => REPO.to_owned(),
+    };
+    let api = api_for(repo)?;
+    latest_from_repo(&api, &canonical)
 }
 
 /// [`latest`], asking the API at `api`.
 pub fn latest_from(api: &str) -> Result<Release, String> {
+    latest_from_repo(api, REPO)
+}
+
+/// [`latest`], asking the API at `api` for `repo`.
+pub fn latest_from_repo(api: &str, repo: &str) -> Result<Release, String> {
     let v = api_json(&format!("{api}/releases/latest"), "release of Olo yet")?;
-    release_of(api, &v)
+    release_of(api, &v, repo)
 }
 
 /// The release of Olo tagged `tag` ("v2026.11.17"), with its checksum
 /// file: one to install that isn't the newest (About Olo's other
 /// releases).
 pub fn by_tag(tag: &str) -> Result<Release, String> {
-    by_tag_from(&api(), tag)
+    by_tag_repo(None, tag)
+}
+
+/// The release tagged `tag` from `repo` (None: the official repository).
+pub fn by_tag_repo(repo: Option<&str>, tag: &str) -> Result<Release, String> {
+    let canonical = match repo {
+        Some(r) => parse_repo(r).map_err(|e| e.message().to_owned())?,
+        None => REPO.to_owned(),
+    };
+    let api = api_for(repo)?;
+    by_tag_from_repo(&api, tag, &canonical)
 }
 
 /// [`by_tag`], asking the API at `api`.
 pub fn by_tag_from(api: &str, tag: &str) -> Result<Release, String> {
+    by_tag_from_repo(api, tag, REPO)
+}
+
+/// [`by_tag`], asking the API at `api` for `repo`.
+pub fn by_tag_from_repo(api: &str, tag: &str, repo: &str) -> Result<Release, String> {
     if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
         return Err(format!("“{tag}” isn't a release's tag"));
     }
     let v = api_json(&format!("{api}/releases/tags/{tag}"), "such release")?;
-    release_of(api, &v)
+    release_of(api, &v, repo)
 }
 
-/// A release as a list of them says it: no more than its names and when
+/// A release as a list of them says it: its names, summary and when
 /// it was published (what installing it needs is asked for then).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Listed {
@@ -165,48 +399,117 @@ pub struct Listed {
     /// where they changed).
     #[serde(default)]
     pub size: u64,
+    /// Concise plain-text summary from the release notes, if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// Olo's releases, the newest first (GitHub's last 30; drafts and
 /// pre-releases left out, and those with nothing for this architecture).
 pub fn list() -> Result<Vec<Listed>, String> {
-    list_from(&api())
+    list_repo(None)
+}
+
+/// Releases from `repo` (None: the official repository), newest first.
+pub fn list_repo(repo: Option<&str>) -> Result<Vec<Listed>, String> {
+    let api = api_for(repo)?;
+    list_from(&api)
+}
+
+/// Check a fork repository before enabling it: parses `repo`, asks GitHub
+/// for its releases, and distinguishes unreachable repositories, empty
+/// repositories, and repositories with no release for this architecture.
+/// Returns the canonical `owner/name` and its releases on success.
+pub fn probe_repo(repo: &str) -> Result<(String, Vec<Listed>), ProbeError> {
+    let canonical = parse_repo(repo).map_err(|e| ProbeError::InvalidRepo(e.message().to_owned()))?;
+    let api = api_for(Some(&canonical)).map_err(ProbeError::InvalidRepo)?;
+    let releases = probe_from(&api)?;
+    Ok((canonical, releases))
+}
+
+/// [`probe_repo`], asking the API at `api`.
+pub fn probe_from(api: &str) -> Result<Vec<Listed>, ProbeError> {
+    let v = api_json(&format!("{api}/releases?per_page=30"), "releases").map_err(ProbeError::Unreachable)?;
+    let published: Vec<&serde_json::Value> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .collect();
+    if published.is_empty() {
+        return Err(ProbeError::NoReleases);
+    }
+    let out = collect_listed(api, &published);
+    if out.is_empty() {
+        return Err(ProbeError::NoneForArch(arch()));
+    }
+    Ok(out)
+}
+
+fn collect_listed(api: &str, published: &[&serde_json::Value]) -> Vec<Listed> {
+    let ending = format!("-{}.tar.zst", arch());
+    let mut out: Vec<Listed> = published
+        .iter()
+        .filter_map(|r| {
+            let assets = r["assets"].as_array()?;
+            let asset = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.starts_with("olo-") && n.ends_with(&ending) && !n.contains("wallpapers")))?;
+            let archive = asset["name"].as_str()?;
+            // A usable release must carry a checksum and allowed download URLs.
+            let sums = assets.iter().find(|a| a["name"].as_str() == Some(&format!("{archive}.sha512")) || a["name"].as_str() == Some(&format!("{archive}.sha256")));
+            if let Some(url) = asset["browser_download_url"].as_str().filter(|u| !u.is_empty())
+                && !allowed_asset_url(api, url)
+            {
+                return None;
+            }
+            if let Some(sums) = sums
+                && let Some(url) = sums["browser_download_url"].as_str().filter(|u| !u.is_empty())
+                && !allowed_asset_url(api, url)
+            {
+                return None;
+            }
+            let tag = r["tag_name"].as_str()?;
+            let raw_title = r["name"].as_str().filter(|t| !t.is_empty()).unwrap_or(tag);
+            let title = sanitize_text(raw_title, TITLE_MAX_CHARS);
+            if title.is_empty() {
+                return None;
+            }
+            Some(Listed {
+                size: asset["size"].as_u64().unwrap_or(0),
+                tag: tag.to_owned(),
+                title,
+                version: version_in(archive).to_owned(),
+                published: r["published_at"].as_str().and_then(parse_time).unwrap_or_default(),
+                summary: r["body"].as_str().and_then(summary_of),
+            })
+        })
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse(r.published));
+    out
 }
 
 /// [`list`], asking the API at `api`.
 pub fn list_from(api: &str) -> Result<Vec<Listed>, String> {
     let v = api_json(&format!("{api}/releases?per_page=30"), "releases of Olo yet")?;
-    let ending = format!("-{}.tar.zst", arch());
-    let mut out: Vec<Listed> = v
+    let published: Vec<&serde_json::Value> = v
         .as_array()
         .into_iter()
         .flatten()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
-        .filter_map(|r| {
-            let asset = r["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(|n| n.starts_with("olo-") && n.ends_with(&ending) && !n.contains("wallpapers")))?;
-            let archive = asset["name"].as_str()?;
-            Some(Listed {
-                size: asset["size"].as_u64().unwrap_or(0),
-                tag: r["tag_name"].as_str()?.to_owned(),
-                title: r["name"].as_str().filter(|t| !t.is_empty()).or(r["tag_name"].as_str())?.to_owned(),
-                version: version_in(archive).to_owned(),
-                published: r["published_at"].as_str().and_then(parse_time).unwrap_or_default(),
-            })
-        })
         .collect();
-    out.sort_by_key(|r| std::cmp::Reverse(r.published));
-    Ok(out)
+    Ok(collect_listed(api, &published))
 }
 
 /// A release from GitHub's description of it (`v`), its checksum file
 /// and its commit's time asked for from the API at `api`.
-fn release_of(api: &str, v: &serde_json::Value) -> Result<Release, String> {
+fn release_of(api: &str, v: &serde_json::Value, repo: &str) -> Result<Release, String> {
     let assets = v["assets"].as_array().cloned().unwrap_or_default();
     let ending = format!("-{}.tar.zst", arch());
+    let raw_label = v["name"].as_str().filter(|t| !t.is_empty()).or(v["tag_name"].as_str()).unwrap_or("This release of Olo");
+    let label = sanitize_text(raw_label, TITLE_MAX_CHARS);
     let archive = assets
         .iter()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.starts_with("olo-") && n.ends_with(&ending)))
-        .ok_or_else(|| format!("{} has nothing for {}", v["name"].as_str().or(v["tag_name"].as_str()).unwrap_or("This release of Olo"), arch()))?;
+        .find(|a| a["name"].as_str().is_some_and(|n| n.starts_with("olo-") && n.ends_with(&ending) && !n.contains("wallpapers")))
+        .ok_or_else(|| format!("{label} has nothing for {}", arch()))?;
     let name = archive["name"].as_str().unwrap_or_default().to_owned();
     // Prefer CNSA 2.0 SHA-512 checksums when published beside the release;
     // seamlessly fall back to SHA-256 for older releases.
@@ -214,10 +517,15 @@ fn release_of(api: &str, v: &serde_json::Value) -> Result<Release, String> {
         .iter()
         .find(|a| a["name"].as_str() == Some(&format!("{name}.sha512")))
         .or_else(|| assets.iter().find(|a| a["name"].as_str() == Some(&format!("{name}.sha256"))))
-        .ok_or_else(|| format!("{} has no checksum for its archive", v["name"].as_str().or(v["tag_name"].as_str()).unwrap_or("This release of Olo")))?;
+        .ok_or_else(|| format!("{label} has no checksum for its archive"))?;
+    let archive_url = archive["browser_download_url"].as_str().unwrap_or_default().to_owned();
+    let sums_url = sums["browser_download_url"].as_str().unwrap_or_default().to_owned();
+    if !allowed_asset_url(api, &archive_url) || !allowed_asset_url(api, &sums_url) {
+        return Err("the release's download address isn't on GitHub".into());
+    }
     let source = Source {
-        archive: Origin::Url(archive["browser_download_url"].as_str().unwrap_or_default().to_owned()),
-        sums: Origin::Url(sums["browser_download_url"].as_str().unwrap_or_default().to_owned()),
+        archive: Origin::Url(archive_url),
+        sums: Origin::Url(sums_url),
         name: name.clone(),
     };
     let sums = read_sums(&source.sums)?;
@@ -225,10 +533,14 @@ fn release_of(api: &str, v: &serde_json::Value) -> Result<Release, String> {
     // name would be its newest commit, not the release's).
     let commit = v["target_commitish"].as_str().filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()));
     let committed = commit.and_then(|c| api_json(&format!("{api}/commits/{c}"), "such commit").ok()).and_then(|c| c["commit"]["committer"]["date"].as_str().and_then(parse_time));
+    let tag = v["tag_name"].as_str().unwrap_or_default().to_owned();
+    let title = sanitize_text(v["name"].as_str().filter(|t| !t.is_empty()).unwrap_or(&tag), TITLE_MAX_CHARS);
     Ok(Release {
         version: version_in(&name).to_owned(),
-        tag: v["tag_name"].as_str().unwrap_or_default().to_owned(),
-        title: v["name"].as_str().filter(|t| !t.is_empty()).or(v["tag_name"].as_str()).unwrap_or_default().to_owned(),
+        tag,
+        title,
+        summary: v["body"].as_str().and_then(summary_of),
+        repo: repo.to_owned(),
         published: v["published_at"].as_str().and_then(parse_time).unwrap_or_default(),
         committed,
         sizes: assets.iter().filter_map(|a| Some((a["name"].as_str()?.to_owned(), a["size"].as_u64().unwrap_or(0)))).collect(),
@@ -573,6 +885,11 @@ pub struct Installed {
     /// When that release's commit was made (an upgrade records it:
     /// `share/olo/release.json`).
     pub committed: Option<u64>,
+    /// When that release was published (`share/olo/release.json`).
+    pub published: Option<u64>,
+    /// Which GitHub repository that release came from (`share/olo/release.json`),
+    /// None for older installs or builds from source.
+    pub repo: Option<String>,
     /// When its programs were last put there (the newest of them), in
     /// seconds since the epoch: what a build tree's install leaves to go
     /// by.
@@ -596,7 +913,14 @@ pub fn installed_in(prefix: &Path) -> Installed {
         .filter_map(|e| e.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()))
         .max();
     let sums = std::fs::read_to_string(share.join("release.sha256")).map(|t| sums_of(&t).into_iter().map(|(h, _)| h).collect()).unwrap_or_default();
-    Installed { version, committed: record["committed"].as_u64(), at, sums }
+    Installed {
+        version,
+        committed: record["committed"].as_u64(),
+        published: record["published"].as_u64(),
+        repo: record["repo"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        at,
+        sums,
+    }
 }
 
 /// Whether `release` is newer than what's `installed`: not the version
@@ -705,7 +1029,7 @@ pub fn place_prefix(olo: &Path, prefix: &Path, retire: &[String], release: Optio
     std::fs::write(share.join("version"), version_of(olo) + "\n").map_err(|e| err(&share, e))?;
     if let Some(r) = release {
         std::fs::write(share.join("release.sha256"), &r.sums).map_err(|e| err(&share, e))?;
-        let record = serde_json::json!({ "version": r.version, "tag": r.tag, "committed": r.committed, "published": r.published });
+        let record = serde_json::json!({ "version": r.version, "tag": r.tag, "committed": r.committed, "published": r.published, "repo": r.repo });
         std::fs::write(share.join("release.json"), record.to_string()).map_err(|e| err(&share, e))?;
     }
     for (name, ours) in [("op", "olo-op"), ("pbcopy", "olo-pbcopy"), ("pbpaste", "olo-pbpaste")] {
@@ -739,22 +1063,32 @@ pub struct Install {
 /// "unpacking", "installing": done, of how much), as often as it moves.
 /// The programs that changed, and the version now there.
 pub fn install(prefix: &Path, ask: &Install, cancel: &AtomicBool, tell: &mut dyn FnMut(&'static str, u64, u64)) -> Result<(Vec<String>, String), String> {
-    install_with(prefix, ask, &cache_dir(), cancel, tell)
+    install_with_repo(prefix, None, ask, &cache_dir(), cancel, tell)
+}
+
+/// [`install`], from `repo` (None: the official repository).
+pub fn install_repo(prefix: &Path, repo: Option<&str>, ask: &Install, cancel: &AtomicBool, tell: &mut dyn FnMut(&'static str, u64, u64)) -> Result<(Vec<String>, String), String> {
+    install_with_repo(prefix, repo, ask, &cache_dir(), cancel, tell)
 }
 
 /// [`install`], with its downloads and what it unpacks in `cache`.
 pub fn install_with(prefix: &Path, ask: &Install, cache: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(&'static str, u64, u64)) -> Result<(Vec<String>, String), String> {
+    install_with_repo(prefix, None, ask, cache, cancel, tell)
+}
+
+/// [`install_with`], from `repo` (None: the official repository).
+pub fn install_with_repo(prefix: &Path, repo: Option<&str>, ask: &Install, cache: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(&'static str, u64, u64)) -> Result<(Vec<String>, String), String> {
     let mut installed = installed_in(prefix);
     // The newest release (its checksum file and commit known: recorded
     // as it's installed), or the archive given.
     let (source, release) = match (&ask.from, &ask.tag) {
         (Some(given), _) => (find(Some(given))?, None),
         (None, Some(tag)) => {
-            let r = by_tag(tag)?;
+            let r = by_tag_repo(repo, tag)?;
             (r.source.clone(), Some(r))
         }
         (None, None) => {
-            let r = latest()?;
+            let r = latest_repo(repo)?;
             (r.source.clone(), Some(r))
         }
     };
@@ -1328,5 +1662,208 @@ mod tests {
         assert_eq!(code, Some(0), "{said}");
         assert!(said.contains("no test or program in it is named failing"), "{said}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn release_summary_reading_and_sanitization() {
+        // None / whitespace / headings only / bullet list only / setext heading.
+        assert_eq!(summary_of(""), None);
+        assert_eq!(summary_of("   \n\n  "), None);
+        assert_eq!(summary_of("## What's new\n- Faster rendering\n\n## What's fixed\n- Deskbar\n"), None);
+        assert_eq!(summary_of("- Bullet without heading\n- Another\n"), None);
+        assert_eq!(summary_of("What's new\n----------\n- Item\n"), None);
+
+        // One sentence and three sentences before the first heading.
+        let one = "Software Update shows concise release notes before you install.\n\n## What's new\n- Notes\n";
+        assert_eq!(summary_of(one).as_deref(), Some("Software Update shows concise release notes before you install."));
+        let three = "Olo v2026.12.10 improves rendering at 1.5× scale in about.rs and e.g. Deskbar.\n\
+            Clicking the tray icon opens Software Update without starting an install.\n\
+            You can now follow github.com forks directly!\n\n\
+            ## What's new\n- Details\n";
+        assert_eq!(
+            summary_of(three).as_deref(),
+            Some("Olo v2026.12.10 improves rendering at 1.5× scale in about.rs and e.g. Deskbar. Clicking the tray icon opens Software Update without starting an install. You can now follow github.com forks directly!")
+        );
+
+        // Every hidden format (Cf), control (Cc), tag, and Unicode line/paragraph separator kind.
+        assert_eq!(sanitize_text("a\u{200B}b\u{200C}c\u{200D}d", 100), "abcd", "zero-width space and joiners");
+        assert_eq!(sanitize_text("a\u{2060}b\u{2061}c\u{2062}d\u{2063}e\u{2064}f", 100), "abcdef", "word joiner and invisible operators");
+        assert_eq!(sanitize_text("soft\u{00AD}hyphen", 100), "softhyphen", "soft hyphen");
+        assert_eq!(sanitize_text("tag\u{E0001}\u{E0041}\u{E007F}end", 100), "tagend", "Unicode tag characters");
+        assert_eq!(sanitize_text("bi\u{061C}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}di", 100), "bidi", "bidi controls and BOM");
+        assert_eq!(sanitize_text("cc\x00\x07\x1B\x7F\u{0085}\u{009B}end", 100), "ccend", "C0 and C1 controls");
+        assert_eq!(sanitize_text("line\u{2028}sep\u{2029}para", 100), "line sep para", "U+2028 and U+2029 become spaces");
+        assert_eq!(summary_of("\u{200B}\u{E0041}\u{00AD}\u{202E}\n## Heading\n"), None, "hidden-only preamble becomes None");
+
+        // Long text cut cleanly with an ellipsis.
+        let long_body = format!("{} end.", "word ".repeat(150));
+        let cut = summary_of(&long_body).unwrap();
+        assert!(cut.chars().count() <= SUMMARY_MAX_CHARS, "got {} chars", cut.chars().count());
+        assert!(cut.ends_with('…'), "expected ellipsis: {cut}");
+    }
+
+    #[test]
+    fn release_notes_check_validates_summary_and_rejects_bad_notes() {
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let checker = repo.join("tools/release-notes-check");
+        let dir = std::env::temp_dir().join(format!("olo-notes-check-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _gone = Gone(dir.clone());
+
+        let run = |name: &str, contents: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, contents).unwrap();
+            std::process::Command::new("/usr/bin/python3").arg("-I").arg(&checker).arg(&file).output().unwrap()
+        };
+
+        for (name, body) in [
+            ("one.md", "Software Update now shows release notes before you install.\n\n## What's new\n- Notes\n"),
+            (
+                "three.md",
+                "Olo v2026.12.10 fixes 1.5× scaling in about.rs and e.g. Deskbar. Clicking the tray icon opens Software Update. Users can follow github.com forks!\n\n## What's new\n- Notes\n",
+            ),
+        ] {
+            let out = run(name, body);
+            assert!(out.status.success(), "{name} should pass, got stderr: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        for (name, body, needle) in [
+            ("empty.md", "", "1-3 sentence summary"),
+            ("headings-atx.md", "## What's new\n- Thing\n\n## Files\n- olo-VERSION-x86_64.tar.zst\n", "1-3 sentence summary"),
+            ("headings-setext.md", "What's new\n----------\n- Thing\n", "1-3 sentence summary"),
+            ("four.md", "First sentence. Second sentence. Third sentence. Fourth sentence.\n\n## What's new\n- Thing\n", "4 sentences"),
+            ("hidden-zwsp.md", "Clean\u{200B} summary.\n\n## What's new\n- Thing\n", "hidden format or control character U+200B"),
+            ("hidden-tag.md", "Clean summary.\u{E0041}\n\n## What's new\n- Thing\n", "hidden format or control character U+E0041"),
+            ("hidden-bidi.md", "Clean \u{202E}summary.\n\n## What's new\n- Thing\n", "hidden format or control character U+202E"),
+            ("hidden-soft-hyphen.md", "Clean\u{00AD} summary.\n\n## What's new\n- Thing\n", "hidden format or control character U+00AD"),
+            ("hidden-cc.md", "Clean\x07 summary.\n\n## What's new\n- Thing\n", "hidden format or control character U+0007"),
+        ] {
+            let out = run(name, body);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{name} should have been refused");
+            assert!(stderr.contains(needle), "{name}: expected {needle:?} in stderr, got: {stderr}");
+        }
+    }
+
+    #[test]
+    fn fork_repo_parsing_probing_sanitization_and_host_checks() {
+        assert_eq!(parse_repo("https://github.com/dana/olo.git").as_deref(), Ok("dana/olo"));
+        assert!(parse_repo("https://gitlab.com/dana/olo").is_err());
+
+        assert!(is_github_download_url("https://github.com/dana/olo/releases/download/v1/olo.tar.zst"));
+        assert!(is_github_download_url("https://objects.githubusercontent.com/bucket/olo.tar.zst"));
+        assert!(!is_github_download_url("http://github.com/dana/olo/releases/download/v1/olo.tar.zst"));
+        assert!(!is_github_download_url("https://evil.example/olo.tar.zst"));
+        assert!(!is_github_download_url("https://github.com.evil.example/olo.tar.zst"));
+
+        // Local server testing probe_from, summary reading, untrusted text, and non-GitHub URL rejection.
+        let main_name = format!("olo-2026.12.10-12345678-{}.tar.zst", arch());
+        let other_arch = if arch() == "x86_64" { "aarch64" } else { "x86_64" };
+        let other_name = format!("olo-2026.12.10-12345678-{other_arch}.tar.zst");
+        let sums_name = format!("{main_name}.sha256");
+        let hash = "a".repeat(64);
+        let sums_body = format!("{hash}  {main_name}\n");
+        let at = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+        let at_in = at.clone();
+        let (mn, on, sn, sb) = (main_name.clone(), other_name.clone(), sums_name.clone(), sums_body.clone());
+        let base = serve(move |path| {
+            let root = at_in.get().cloned().unwrap_or_default();
+            match path {
+                "/repos/dana/olo/releases?per_page=30" => {
+                    let v = serde_json::json!([
+                        {
+                            "tag_name": "v2026.12.10",
+                            "name": "Olo\x07 \u{202E}2026.12.10 (dana)",
+                            "body": "Adds\u{202E} fork\x00 support.\n\n## What's new\n- More",
+                            "published_at": "2026-12-10T10:00:00Z",
+                            "draft": false,
+                            "prerelease": false,
+                            "assets": [
+                                { "name": mn, "size": 1000, "browser_download_url": format!("{root}/dl/{mn}") },
+                                { "name": sn, "size": 100, "browser_download_url": format!("{root}/dl/{sn}") }
+                            ]
+                        },
+                        {
+                            "tag_name": "v2026.12.01",
+                            "name": "Olo 2026.12.01",
+                            "body": "## What's new\n- Older release with no summary",
+                            "published_at": "2026-12-01T10:00:00Z",
+                            "draft": false,
+                            "prerelease": false,
+                            "assets": [
+                                { "name": mn, "size": 900, "browser_download_url": format!("{root}/dl/{mn}") },
+                                { "name": sn, "size": 100, "browser_download_url": format!("{root}/dl/{sn}") }
+                            ]
+                        }
+                    ]);
+                    Some(("application/json".into(), v.to_string().into_bytes()))
+                }
+                "/repos/dana/olo/releases/latest" => {
+                    let v = serde_json::json!({
+                        "tag_name": "v2026.12.10",
+                        "name": "Olo\x07 \u{202E}2026.12.10 (dana)",
+                        "body": "Adds\u{202E} fork\x00 support.\n\n## What's new\n- More",
+                        "published_at": "2026-12-10T10:00:00Z",
+                        "assets": [
+                            { "name": mn, "size": 1000, "browser_download_url": format!("{root}/dl/{mn}") },
+                            { "name": sn, "size": 100, "browser_download_url": format!("{root}/dl/{sn}") }
+                        ]
+                    });
+                    Some(("application/json".into(), v.to_string().into_bytes()))
+                }
+                "/repos/dana/empty/releases?per_page=30" => Some(("application/json".into(), b"[]".to_vec())),
+                "/repos/dana/wrong-arch/releases?per_page=30" => {
+                    let v = serde_json::json!([{
+                        "tag_name": "v1",
+                        "name": "Olo 1",
+                        "published_at": "2026-12-10T10:00:00Z",
+                        "draft": false,
+                        "prerelease": false,
+                        "assets": [{ "name": on, "size": 1000, "browser_download_url": format!("{root}/dl/{on}") }]
+                    }]);
+                    Some(("application/json".into(), v.to_string().into_bytes()))
+                }
+                "/repos/dana/evil-host/releases/latest" => {
+                    let v = serde_json::json!({
+                        "tag_name": "v1",
+                        "name": "Olo Evil",
+                        "published_at": "2026-12-10T10:00:00Z",
+                        "assets": [
+                            { "name": mn, "size": 1000, "browser_download_url": "https://evil.example/olo.tar.zst" },
+                            { "name": sn, "size": 100, "browser_download_url": "https://evil.example/olo.tar.zst.sha256" }
+                        ]
+                    });
+                    Some(("application/json".into(), v.to_string().into_bytes()))
+                }
+                p if p == format!("/dl/{sn}") => Some(("text/plain".into(), sb.as_bytes().to_vec())),
+                _ => None,
+            }
+        });
+        at.set(base.clone()).unwrap();
+
+        let listed = probe_from(&format!("{base}/repos/dana/olo")).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].title, "Olo 2026.12.10 (dana)");
+        assert_eq!(listed[0].summary.as_deref(), Some("Adds fork support."));
+        assert_eq!(listed[1].summary, None);
+
+        let rel = latest_from_repo(&format!("{base}/repos/dana/olo"), "dana/olo").unwrap();
+        assert_eq!(rel.repo, "dana/olo");
+        assert_eq!(rel.title, "Olo 2026.12.10 (dana)");
+        assert_eq!(rel.summary.as_deref(), Some("Adds fork support."));
+
+        assert!(matches!(probe_from(&format!("{base}/repos/dana/missing")), Err(ProbeError::Unreachable(_))));
+        assert_eq!(probe_from(&format!("{base}/repos/dana/empty")), Err(ProbeError::NoReleases));
+        assert_eq!(probe_from(&format!("{base}/repos/dana/wrong-arch")), Err(ProbeError::NoneForArch(arch())));
+
+        let evil_err = latest_from_repo(&format!("{base}/repos/dana/evil-host"), "dana/evil-host").unwrap_err();
+        assert!(evil_err.contains("isn't on GitHub"), "unexpected error: {evil_err}");
     }
 }

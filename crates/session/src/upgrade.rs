@@ -79,6 +79,12 @@ pub struct ReleaseOffer {
     pub made: u64,
     /// What installing it downloads.
     pub download_bytes: u64,
+    /// Concise plain-text summary from the release notes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Fork repository (`owner/name`) when monitoring a fork; None for official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// How far a release's install has got.
@@ -146,6 +152,18 @@ pub struct Heard {
     /// Newer than what's installed.
     #[serde(default)]
     pub newer: bool,
+    /// Concise plain-text summary from the release notes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// When what it holds was made (its commit's time, or published time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<u64>,
+    /// What installing it downloads, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_bytes: Option<u64>,
+    /// Fork repository (`owner/name`) asked, or None for official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     /// Why GitHub couldn't be asked, where it couldn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -189,8 +207,9 @@ const RELEASES_AGAIN: Duration = Duration::from_secs(1800);
 struct Releases {
     /// When to ask GitHub next.
     next: Instant,
-    /// `olo-release latest`'s answer, on its way.
-    asking: Option<mpsc::Receiver<serde_json::Value>>,
+    /// `olo-release latest`'s answer, on its way, with the fork it asked
+    /// (`None` for the official repository).
+    asking: Option<(Option<String>, mpsc::Receiver<serde_json::Value>)>,
     offer: Option<ReleaseOffer>,
     /// `olo-release install`'s words, as they come, and the last.
     installing: Option<(mpsc::Receiver<serde_json::Value>, Installing)>,
@@ -214,6 +233,8 @@ pub struct Watcher {
     releases: Option<Releases>,
     /// Where what GitHub last said goes (`heard_path`).
     heard: PathBuf,
+    /// Where update settings (fork repository choice) are kept.
+    settings: PathBuf,
 }
 
 impl Watcher {
@@ -243,7 +264,23 @@ impl Watcher {
             settle_heard(&heard_path(display), to);
         }
         let releases = releases.then(|| Releases { next: Instant::now() + RELEASES_FIRST, asking: None, offer: None, installing: None, failed: None, installed: None });
-        Some(Watcher { from, to: to.to_owned(), state: state_path(display), pending: Vec::new(), build_made: None, last: None, wanted: false, releases, heard: heard_path(display) })
+        Some(Watcher {
+            from,
+            to: to.to_owned(),
+            state: state_path(display),
+            pending: Vec::new(),
+            build_made: None,
+            last: None,
+            wanted: false,
+            releases,
+            heard: heard_path(display),
+            settings: olo_protocol::updates::UpdateSettings::path(),
+        })
+    }
+
+    /// The configured fork repository (`owner/name`), or `None` for official.
+    fn configured_fork(&self) -> Option<String> {
+        olo_protocol::updates::UpdateSettings::load_from(&self.settings).active_fork()
     }
 
     /// Look again (now and then), and tell Deskbar if what's on offer
@@ -276,51 +313,71 @@ impl Watcher {
     /// two channels otherwise: nothing waits).
     fn check_releases(&mut self) -> bool {
         let to = self.to.clone();
+        let wanted_fork = self.configured_fork();
         let Some(r) = self.releases.as_mut() else { return false };
         let mut changed = false;
-        if let Some(rx) = &r.asking {
+        if let Some((asked_fork, rx)) = r.asking.take() {
             match rx.try_recv() {
                 Ok(v) => {
-                    r.asking = None;
-                    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                    let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-                    let heard = Heard {
-                        at,
-                        title: text("title"),
-                        tag: text("tag"),
-                        version: text("version"),
-                        newer: v["newer"].as_bool().unwrap_or(false),
-                        error: v["error"].as_str().map(str::to_owned),
-                        asking: false,
-                    };
-                    write_heard(&self.heard, &heard);
-                    if let Some(e) = v["error"].as_str() {
-                        crate::log(format!("couldn't ask GitHub for Olo's releases: {e}"));
-                        r.next = Instant::now() + RELEASES_AGAIN;
+                    if asked_fork != wanted_fork {
+                        // Settings switched repository while this check was in flight;
+                        // discard stale result and check the active repository at once.
+                        r.next = Instant::now();
                     } else {
-                        let offer = v["newer"].as_bool().unwrap_or(false).then(|| ReleaseOffer {
-                            version: v["version"].as_str().unwrap_or_default().to_owned(),
-                            title: v["title"].as_str().unwrap_or_default().to_owned(),
-                            made: v["made"].as_u64().unwrap_or(0),
-                            download_bytes: v["download_bytes"].as_u64().unwrap_or(0),
-                        });
-                        if offer != r.offer {
-                            match &offer {
-                                Some(o) => crate::log(format!("a newer release of Olo is available: {} ({})", o.title, o.version)),
-                                None => crate::log("no release of Olo newer than this one"),
+                        let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                        let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+                        let summary = v["summary"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                        let made = v["made"].as_u64();
+                        let download_bytes = v["download_bytes"].as_u64();
+                        let heard = Heard {
+                            at,
+                            title: text("title"),
+                            tag: text("tag"),
+                            version: text("version"),
+                            newer: v["newer"].as_bool().unwrap_or(false),
+                            summary: summary.clone(),
+                            made,
+                            download_bytes,
+                            repo: asked_fork.clone(),
+                            error: v["error"].as_str().map(str::to_owned),
+                            asking: false,
+                        };
+                        write_heard(&self.heard, &heard);
+                        if let Some(e) = v["error"].as_str() {
+                            crate::log(format!("couldn't ask GitHub for Olo's releases: {e}"));
+                            r.next = Instant::now() + RELEASES_AGAIN;
+                        } else {
+                            let offer = v["newer"].as_bool().unwrap_or(false).then(|| ReleaseOffer {
+                                version: v["version"].as_str().unwrap_or_default().to_owned(),
+                                title: v["title"].as_str().unwrap_or_default().to_owned(),
+                                made: made.unwrap_or(0),
+                                download_bytes: download_bytes.unwrap_or(0),
+                                summary,
+                                repo: asked_fork,
+                            });
+                            if offer != r.offer {
+                                match &offer {
+                                    Some(o) => crate::log(format!("a newer release of Olo is available: {} ({})", o.title, o.version)),
+                                    None => crate::log("no release of Olo newer than this one"),
+                                }
+                                r.offer = offer;
+                                changed = true;
                             }
-                            r.offer = offer;
-                            changed = true;
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    r.asking = None;
-                    r.next = Instant::now() + RELEASES_AGAIN;
-                    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                    write_heard(&self.heard, &Heard { at, error: Some("olo-release stopped before it had answered".into()), ..Heard::default() });
+                    if asked_fork != wanted_fork {
+                        r.next = Instant::now();
+                    } else {
+                        r.next = Instant::now() + RELEASES_AGAIN;
+                        let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                        write_heard(&self.heard, &Heard { at, repo: asked_fork, error: Some("olo-release stopped before it had answered".into()), ..Heard::default() });
+                    }
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty) => {
+                    r.asking = Some((asked_fork, rx));
+                }
             }
         }
         if let Some((rx, now)) = r.installing.as_mut() {
@@ -366,10 +423,19 @@ impl Watcher {
         }
         if r.asking.is_none() && r.installing.is_none() && Instant::now() >= r.next {
             r.next = Instant::now() + RELEASES_EVERY;
-            r.asking = run_release(&to, &["latest"]);
+            let mut args = vec!["latest"];
+            if let Some(fork) = wanted_fork.as_deref() {
+                args.extend(["--repo", fork]);
+            }
+            let rx = run_release(&to, &args);
+            let asking_now = rx.is_some();
+            r.asking = rx.map(|rx| (wanted_fork.clone(), rx));
             // (Said, so About Olo shows it's asking.)
             let mut was: Heard = std::fs::read(&self.heard).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            was.asking = r.asking.is_some();
+            if was.repo != wanted_fork {
+                was = Heard { repo: wanted_fork, ..Heard::default() };
+            }
+            was.asking = asking_now;
             write_heard(&self.heard, &was);
         }
         changed
@@ -418,14 +484,27 @@ impl Watcher {
         let release = match choice {
             Some(Choice::Release) => true,
             Some(Choice::Build) => false,
-            // About Olo's Check Now: GitHub asked at the next look.
+            // About Olo's Check Now (or after switching fork on/off): GitHub asked at the next look.
             Some(Choice::Check) => {
+                let fork = self.configured_fork();
+                let mut cleared = false;
                 match self.releases.as_mut() {
                     Some(r) => {
                         crate::log("asked to look for a newer release now");
+                        if r.offer.as_ref().is_some_and(|o| o.repo != fork) {
+                            r.offer = None;
+                            r.failed = None;
+                            cleared = true;
+                        }
+                        if r.asking.as_ref().is_some_and(|(asked, _)| asked != &fork) {
+                            r.asking = None;
+                        }
                         r.next = Instant::now();
                     }
                     None => crate::log("not looking at releases here"),
+                }
+                if cleared {
+                    self.publish();
                 }
                 return Vec::new();
             }
@@ -450,6 +529,7 @@ impl Watcher {
     /// an older one too.
     fn install_release_tagged(&mut self, tag: &str) {
         let to = self.to.clone();
+        let fork = self.configured_fork();
         let Some(r) = self.releases.as_mut() else {
             crate::log("not looking at releases here");
             return;
@@ -459,6 +539,9 @@ impl Watcher {
             return;
         }
         let mut args = vec!["install", "--tag", tag];
+        if let Some(fork) = fork.as_deref() {
+            args.extend(["--repo", fork]);
+        }
         for name in RETIRED {
             args.extend(["--retire", name]);
         }
@@ -489,6 +572,9 @@ impl Watcher {
             return;
         };
         let mut args = vec!["install"];
+        if let Some(fork) = offer.repo.as_deref() {
+            args.extend(["--repo", fork]);
+        }
         for name in RETIRED {
             args.extend(["--retire", name]);
         }
@@ -1349,6 +1435,7 @@ mod tests {
             wanted: false,
             releases: None,
             heard: PathBuf::from("/nonexistent/heard.json"),
+            settings: PathBuf::from("/nonexistent/updates.json"),
         };
         std::thread::sleep(std::time::Duration::from_millis(100));
         // Not replaced yet: nothing old.
@@ -1409,6 +1496,7 @@ mod tests {
             wanted: false,
             releases: None,
             heard: PathBuf::from("/nonexistent/heard.json"),
+            settings: PathBuf::from("/nonexistent/updates.json"),
         };
         assert_eq!(w.install(None), ["olo-deskbar"]);
         assert!(to.join("olo-deskbar").exists() && !to.join(RETIRED[0]).exists());
@@ -1434,6 +1522,7 @@ mod tests {
             wanted: false,
             releases: None,
             heard: PathBuf::from("/nonexistent/heard.json"),
+            settings: PathBuf::from("/nonexistent/updates.json"),
         };
         // Cargo holds its lock while it builds.
         let lock = std::fs::File::create(from.join(".cargo-lock")).unwrap();
@@ -1693,5 +1782,190 @@ mod tests {
         settle_heard(&heard, &bin);
         assert!(!heard.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The session's release watcher chooses official vs fork from `updates.json`,
+    /// propagates summaries and repo metadata into Deskbar's and About Olo's files,
+    /// passes `--repo` on install and tag install, clears stale offers on switch,
+    /// and ignores invalid non-GitHub fork settings. Talks only to a local HTTP
+    /// server (never GitHub).
+    #[test]
+    fn session_watcher_follows_fork_setting_and_switches_back() {
+        use std::io::{Read as _, Write as _};
+
+        struct Gone(Vec<PathBuf>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_dir_all(p);
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let req_in = requested.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&req).lines().next().unwrap_or_default().to_owned();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                req_in.lock().unwrap().push(path.clone());
+                let body = match path.as_str() {
+                    "/repos/benmyles/olo/releases/latest" => serde_json::json!({
+                        "version": "2026.12.09-aaaa1111",
+                        "tag": "v2026.12.09",
+                        "title": "Olo 2026.12.09",
+                        "summary": "Official release summary.",
+                        "repo": "benmyles/olo",
+                        "made": 1_796_800_000u64,
+                        "newer": true,
+                        "download_bytes": 500_000_000u64,
+                    })
+                    .to_string(),
+                    "/repos/dana/olo/releases/latest" => serde_json::json!({
+                        "version": "2026.12.10-bbbb2222",
+                        "tag": "v2026.12.10",
+                        "title": "Olo 2026.12.10 (dana)",
+                        "summary": "Dana fork adds custom notes and fixes.",
+                        "repo": "dana/olo",
+                        "made": 1_796_900_000u64,
+                        "newer": true,
+                        "download_bytes": 510_000_000u64,
+                    })
+                    .to_string(),
+                    _ => {
+                        let head = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(head.as_bytes());
+                        continue;
+                    }
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("olo-session-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.join("share/olo")).unwrap();
+        let display = format!("test-fork-watch-{}", std::process::id());
+        let state = state_path(&display);
+        let heard = heard_path(&display);
+        let settings = dir.join("updates.json");
+        let install_log = dir.join("install-args.log");
+        let _gone = Gone(vec![dir.clone(), state.clone(), heard.clone()]);
+
+        // Stand-in `olo-release` that fetches from the local test server using --repo
+        // and records install invocations.
+        let stand_in = bin.join("olo-release");
+        let py = [
+            "#!/usr/bin/python3",
+            "import sys, urllib.request",
+            "args = sys.argv[1:]",
+            "cmd = args[0]",
+            "repo = 'benmyles/olo'",
+            "if '--repo' in args:",
+            "    repo = args[args.index('--repo') + 1]",
+            "if cmd == 'latest':",
+            &format!("    url = f'http://{addr}/repos/{{repo}}/releases/latest'"),
+            "    with urllib.request.urlopen(url) as r:",
+            "        sys.stdout.write(r.read().decode() + '\\n')",
+            "elif cmd == 'install':",
+            &format!("    with open({:?}, 'a') as f:", install_log.to_str().unwrap()),
+            "        f.write(' '.join(args) + '\\n')",
+            "    print('{\"doing\":\"downloading\",\"fraction\":0.5}', flush=True)",
+            "    print('{\"installed\":[\"olo-deskbar\"],\"version\":\"2026.12.10-bbbb2222\"}', flush=True)",
+            "",
+        ]
+        .join("\n");
+        std::fs::write(&stand_in, py).unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut w = Watcher::new(&bin, &display, true).expect("watcher for installed prefix");
+        w.settings = settings.clone();
+        let read_json = |p: &Path| -> serde_json::Value { std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+        let wait_until = |w: &mut Watcher, what: &str, mut cond: Box<dyn FnMut(&mut Watcher) -> bool>| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !cond(w) {
+                assert!(Instant::now() < until, "timed out waiting for {what}");
+                w.check();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        // 1. Default (official repository): offers official release and its summary.
+        w.install(Some(Choice::Check));
+        wait_until(&mut w, "official offer", Box::new({
+            let state = state.clone();
+            move |_| read_json(&state)["release"]["version"] == "2026.12.09-aaaa1111"
+        }));
+        let st_off = read_json(&state);
+        assert_eq!(st_off["release"]["summary"], "Official release summary.");
+        assert!(st_off["release"]["repo"].is_null());
+        let h_off = read_json(&heard);
+        assert_eq!(h_off["summary"], "Official release summary.");
+        assert!(h_off["repo"].is_null());
+
+        // 2. Switch to fork `dana/olo`: stale official offer cleared, fork fetched and offered.
+        olo_protocol::updates::UpdateSettings { use_fork: true, fork: "dana/olo".into() }.save_to(&settings).unwrap();
+        w.install(Some(Choice::Check));
+        assert!(read_json(&state)["release"].is_null(), "stale official offer must clear immediately on switch");
+        wait_until(&mut w, "fork offer", Box::new({
+            let state = state.clone();
+            move |_| read_json(&state)["release"]["version"] == "2026.12.10-bbbb2222"
+        }));
+        let st_fork = read_json(&state);
+        assert_eq!(st_fork["release"]["repo"], "dana/olo");
+        assert_eq!(st_fork["release"]["summary"], "Dana fork adds custom notes and fixes.");
+        let h_fork = read_json(&heard);
+        assert_eq!(h_fork["repo"], "dana/olo");
+        assert_eq!(h_fork["summary"], "Dana fork adds custom notes and fixes.");
+
+        // 3. Installing offered release passes `--repo dana/olo` to `olo-release install`.
+        assert!(w.install(Some(Choice::Release)).is_empty());
+        wait_until(&mut w, "fork install completion", Box::new(|w| w.release_installed().is_some()));
+
+        // 4. Installing a chosen tag while fork is on also passes `--repo dana/olo`.
+        assert!(w.install(Some(Choice::Tag("v2026.12.01".into()))).is_empty());
+        wait_until(&mut w, "fork tag install completion", Box::new(|w| w.release_installed().is_some()));
+
+        let logged = std::fs::read_to_string(&install_log).unwrap();
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "expected 2 installs, got: {logged}");
+        assert!(lines[0].contains("--repo dana/olo"), "offered install missed --repo: {}", lines[0]);
+        assert!(lines[1].contains("--tag v2026.12.01") && lines[1].contains("--repo dana/olo"), "tag install missed --repo: {}", lines[1]);
+
+        // 5. Switch back to official: fork offer gone, official fetched again.
+        olo_protocol::updates::UpdateSettings { use_fork: false, fork: "dana/olo".into() }.save_to(&settings).unwrap();
+        w.install(Some(Choice::Check));
+        wait_until(&mut w, "official offer after switching back", Box::new({
+            let state = state.clone();
+            move |_| read_json(&state)["release"]["version"] == "2026.12.09-aaaa1111"
+        }));
+        assert!(read_json(&state)["release"]["repo"].is_null());
+
+        // 6. Tampered non-GitHub fork setting falls back to official, never querying a bad repo.
+        olo_protocol::updates::UpdateSettings { use_fork: true, fork: "https://evil.example/dana/olo".into() }.save_to(&settings).unwrap();
+        let before_count = requested.lock().unwrap().len();
+        w.install(Some(Choice::Check));
+        wait_until(&mut w, "official fallback for tampered fork", Box::new({
+            let requested = requested.clone();
+            move |_| requested.lock().unwrap().len() > before_count
+        }));
+        let last_path = requested.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(last_path, "/repos/benmyles/olo/releases/latest");
     }
 }

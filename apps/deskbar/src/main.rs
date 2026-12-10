@@ -262,11 +262,6 @@ impl Msg {
 enum Effect {
     /// Restart or Shut Down: its alert.
     ConfirmPower(Power),
-    /// What olo-session has on offer: its alert, its buttons (Later
-    /// first), and what each but Later chooses (`Some("build")`,
-    /// `Some("release")`; None: the session's own choice, the one there
-    /// is) or nothing (an alert that only says: OK).
-    Upgrade { message: String, buttons: Vec<String>, choices: Vec<Option<Option<&'static str>>> },
     /// An application chosen from the menu whose program is on an agent
     /// screen (`on_a_screen`): its windows there, `ids`.
     OnScreen { what: Box<Chosen>, app: String, screen: String, label: String, ids: Vec<u64> },
@@ -1699,75 +1694,6 @@ impl Deskbar {
         }
     }
 
-    /// Offer what olo-session found: a newer build, a newer release, or
-    /// both (then which: the newer the default); or say how one under way
-    /// is going.
-    fn ask_upgrade(&mut self) {
-        let say = |message: String| tell(Msg::Effect(Effect::Upgrade { message, buttons: vec!["OK".into()], choices: vec![None] }));
-        let offer = self.status.upgrade_offer.clone();
-        // A release being installed: how far.
-        if let Some((version, doing, fraction)) = &offer.installing {
-            let title = offer.release.as_ref().map_or_else(|| format!("Olo {version}"), |r| r.title.clone());
-            return say(olo_kit::tr!("{} is being installed ({}, {}%). Olo switches to it when it's done: your windows stay open.", title, doing, format!("{:.0}", fraction * 100.0)));
-        }
-        // Already asked for, while a build runs: it says so.
-        if self.status.upgrade_waiting {
-            return say(olo_kit::words::tr("A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.").to_owned());
-        }
-        let build = !self.status.upgrade.is_empty();
-        let release = offer.release.clone();
-        let h24 = self.clock.twenty_four_hour;
-        let now = olo_kit::when::now();
-        let at = |t: u64| olo_kit::when::day_at(t as i64, now, h24);
-        match (build, release) {
-            (false, None) => {}
-            (true, None) => {
-                // A new app_server means a reload, which programs it can't
-                // keep (ones that came before olo-wlproxy, or without it)
-                // don't survive.
-                let closing = self.closing_on_reload(true);
-                tell(Msg::Effect(Effect::Upgrade { message: upgrade_message(&self.status.upgrade, &closing), buttons: vec!["Later".into(), "Upgrade".into()], choices: vec![None, Some(None)] }));
-            }
-            (false, Some(r)) => {
-                let failed = offer.failed.as_ref().map(|e| format!(" {}", olo_kit::tr!("(The last try didn't go through: {}.)", e))).unwrap_or_default();
-                let message = olo_kit::tr!(
-                    "{} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}",
-                    r.title,
-                    at(r.made),
-                    olo_kit::files::format_size(r.download_bytes),
-                    failed
-                );
-                tell(Msg::Effect(Effect::Upgrade { message, buttons: vec!["Later".into(), "Upgrade".into()], choices: vec![None, Some(Some("release"))] }));
-            }
-            (true, Some(r)) => {
-                let built = offer.build_made.map(|t| format!(", made {}", at(t))).unwrap_or_default();
-                let message = olo_kit::tr!(
-                    "Two upgrades are ready: a new build of Olo ({}{}), and {} from GitHub, made {} ({} to download). Which do you want? Your windows stay open either way.",
-                    listing(&upgrade_names(&self.status.upgrade)),
-                    built,
-                    r.title,
-                    at(r.made),
-                    olo_kit::files::format_size(r.download_bytes)
-                );
-                // The newer of the two is the default (the last button).
-                let build_first = offer.build_made.is_some_and(|b| b < r.made);
-                let (b, rel) = ((olo_kit::words::tr("The New Build").to_owned(), Some(Some("build"))), (r.title.clone(), Some(Some("release"))));
-                let (first, second) = if build_first { (b, rel) } else { (rel, b) };
-                tell(Msg::Effect(Effect::Upgrade { message, buttons: vec!["Later".into(), first.0, second.0], choices: vec![None, first.1, second.1] }));
-            }
-        }
-    }
-
-    /// The apps a reload of app_server (an upgrade that has a new one)
-    /// would close: the programs it can't keep (ones from before
-    /// olo-wlproxy, or without it).
-    fn closing_on_reload(&mut self, reloads: bool) -> Vec<String> {
-        if !reloads || !self.status.upgrade.iter().any(|p| p == "olo-app-server") {
-            return Vec::new();
-        }
-        self.teams(None, None).into_iter().filter(|t| t.windows.iter().any(|w| !w.kept && our_app(&w.app_id).is_none())).map(|t| t.name).collect()
-    }
-
     /// New word from the notification service: the apps a notification
     /// arrived for since the last shake their dots (not while Do Not
     /// Disturb keeps things quiet).
@@ -2750,40 +2676,40 @@ fn notifications_menu(quiet: bool) -> Menu {
         .item("Notification Preferences…", "pref:notifications")
 }
 
-/// The programs' names as the person knows them ("Terminal", "the window
-/// server").
-fn upgrade_names(programs: &[String]) -> Vec<String> {
-    programs
-        .iter()
-        .map(|bin| match OUR_APPS.iter().find(|(b, _, _)| b == bin) {
-            Some((_, name, _)) => name.to_string(),
-            None => match bin.as_str() {
-                "olo-deskbar" => "Deskbar".into(),
-                "olo-app-server" => olo_kit::words::tr("the window server").into(),
-                "olo-session" => olo_kit::words::tr("the session").into(),
-                "olo-preferences" => "Preferences".into(),
-                other => other.to_string(),
-            },
-        })
-        .collect()
+/// What clicking Deskbar's upgrade tray icon opens: About Olo (with
+/// Software Update in view), never installing directly from the tray.
+const UPGRADE_OPEN_CMD: &str = "olo-preferences about";
+
+/// Opens About Olo with Software Update in view and starts no install.
+fn open_upgrade(launch: impl FnOnce(&str)) {
+    launch(UPGRADE_OPEN_CMD);
 }
 
-/// "Terminal, Deskbar and 3 others", for the upgrade alert.
-fn upgrade_message(programs: &[String], closing: &[String]) -> String {
-    let list = listing(&upgrade_names(programs));
-    if closing.is_empty() {
-        return olo_kit::tr!("A new build of Olo is ready ({}). Install it now? Your windows stay open.", list);
-    }
-    olo_kit::tr!("A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.", list, listing(closing))
-}
-
-/// "A", "A and B", "A, B and C", "A, B, C and 2 others".
-fn listing(names: &[String]) -> String {
-    match names.len() {
-        0 => "nothing".to_string(),
-        1 => names[0].clone(),
-        2..=4 => format!("{} and {}", names[..names.len() - 1].join(", "), names[names.len() - 1]),
-        n => olo_kit::tr!("{} and {} others", names[..3].join(", "), n - 3),
+/// The upgrade tray icon's tooltip: says what is ready (or how far an
+/// install is) and that clicking opens Software Update.
+fn upgrade_tip(st: &status::Status) -> String {
+    let n = st.upgrade.len();
+    let offer = &st.upgrade_offer;
+    let release = offer.release.as_ref().map(|r| match &r.repo {
+        Some(repo) => olo_kit::tr!("{} from {}", r.title, repo),
+        None => r.title.clone(),
+    });
+    match (&offer.installing, st.upgrade_waiting, n, &release) {
+        (Some((v, doing, f)), ..) => {
+            let title = offer.release.as_ref().map_or_else(|| format!("Olo {v}"), |r| r.title.clone());
+            let doing = match doing.as_str() {
+                "unpacking" => olo_kit::words::tr("unpacking"),
+                "installing" => olo_kit::words::tr("putting it in place"),
+                _ => olo_kit::words::tr("downloading"),
+            };
+            olo_kit::tr!("Installing {} ({}, {}%). Click to open Software Update.", title, doing, (f * 100.0).round() as u32)
+        }
+        (None, true, ..) => olo_kit::words::tr("A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.").to_owned(),
+        (None, false, 0, Some(r)) => olo_kit::tr!("{} is ready. Click to open Software Update.", r),
+        (None, false, n, Some(r)) => {
+            olo_kit::tr!("A new build of Olo ({}) and {} are ready. Click to open Software Update.", olo_kit::words::count(n as u64, "1 program", "{n} programs"), r)
+        }
+        (None, false, n, None) => olo_kit::tr!("A new build of Olo is ready ({}). Click to open Software Update.", olo_kit::words::count(n as u64, "1 program", "{n} programs")),
     }
 }
 
@@ -2818,7 +2744,6 @@ fn open_bar(model: Model, output: Option<String>) -> WindowHandle<BarView> {
             shelf,
             layer,
             confirm: None,
-            upgrade_ask: None,
         }
     })
 }
@@ -2888,8 +2813,6 @@ struct BarView {
     /// The Restart / Shut Down confirmation, while it is open (the main
     /// display's bar opens them).
     confirm: Option<LocalWindow<Alert>>,
-    /// The "upgrade and reload?" alert, while it is open.
-    upgrade_ask: Option<LocalWindow<Alert>>,
 }
 
 /// What a bar is told.
@@ -3097,30 +3020,6 @@ impl BarView {
                                 tracing::warn!("{}: {e}", action.label());
                             }
                         });
-                    }
-                });
-            }
-            Effect::Upgrade { message, buttons, choices } => {
-                if let Some(w) = self.upgrade_ask.take() {
-                    w.close(cx);
-                }
-                let labels: Vec<&str> = buttons.iter().map(String::as_str).collect();
-                self.upgrade_ask = olo_kit::widgets::open_alert(cx, "Upgrade Olo", "system", &message, &labels, move |choice, _| {
-                    if let Some(Some(which)) = choice.and_then(|i| choices.get(i).copied()) {
-                        // Which one (a build or a release), where both
-                        // were on offer: said before the signal.
-                        if let Some(which) = which {
-                            let path = olo_xdg::state_runtime_dir().join(format!("upgrade-choice-{}", olo_xdg::display_name()));
-                            if let Err(e) = std::fs::write(&path, which) {
-                                tracing::warn!("couldn't say which upgrade: {e}");
-                            }
-                        }
-                        // olo-session installs it and reloads in place.
-                        match std::env::var("OLO_SESSION_PID").ok().and_then(|p| p.parse::<i32>().ok()) {
-                            // SAFETY: sending a signal.
-                            Some(pid) if unsafe { libc::kill(pid, libc::SIGUSR2) } == 0 => {}
-                            _ => tracing::warn!("no session to upgrade"),
-                        }
                     }
                 });
             }
@@ -3735,22 +3634,12 @@ impl Deskbar {
             }));
         }
         if status::upgrade_shown(&st) {
-            let n = st.upgrade.len();
-            let offer = &st.upgrade_offer;
-            let release = offer.release.as_ref().map(|r| r.title.clone());
-            let tip_text = match (&offer.installing, st.upgrade_waiting, n, &release) {
-                (Some((v, doing, f)), ..) => format!("Installing {}: {doing}, {:.0}%.", release.clone().unwrap_or_else(|| format!("Olo {v}")), f * 100.0),
-                (None, true, ..) => olo_kit::words::tr("A build of Olo is running: Olo upgrades as soon as it has finished.").to_owned(),
-                (None, false, 0, Some(r)) => olo_kit::tr!("{} is ready. Click to upgrade.", r),
-                (None, false, n, Some(r)) => olo_kit::tr!("A new build of Olo ({}) and {} are ready. Click to choose.", olo_kit::words::count(n as u64, "1 program", "{n} programs"), r),
-                (None, false, n, None) => olo_kit::tr!("A new build of Olo is ready ({}). Click to upgrade.", olo_kit::words::count(n as u64, "1 program", "{n} programs")),
-            };
-            let done = offer.installing.as_ref().map(|(_, _, f)| *f);
+            let tip_text = upgrade_tip(&st);
+            let done = st.upgrade_offer.installing.as_ref().map(|(_, _, f)| *f);
             let (_, h) = tray_item(&mut d, "upgrade", tip_text, Box::new(move |g, r| status::draw_upgrade(g, r, &theme::palette(), done)));
-            let m = model.clone();
             d.hits.push(h.on_any_button(move |e, _cx| {
                 if matches!(button(e), MouseButton::Left | MouseButton::Right) {
-                    m.update(|d| d.ask_upgrade());
+                    open_upgrade(spawn);
                 }
             }));
         }
@@ -5543,11 +5432,38 @@ mod tests {
     }
 
     #[test]
-    fn listings_read_well() {
-        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(listing(&n(&["A"])), "A");
-        assert_eq!(listing(&n(&["A", "B", "C"])), "A, B and C");
-        assert_eq!(listing(&n(&["A", "B", "C", "D", "E", "F"])), "A, B, C and 3 others");
+    fn upgrade_tray_click_opens_about_olo_without_installing() {
+        let mut launched = Vec::new();
+        open_upgrade(|cmd| launched.push(cmd.to_owned()));
+        assert_eq!(launched, ["olo-preferences about"]);
+
+        // Tip accurately describes each state and says clicking opens Software Update.
+        let mut st = status::Status::default();
+        st.upgrade_offer.release = Some(status::ReleaseOffer {
+            version: "2026.12.10-12345678".into(),
+            title: "Olo 2026.12.10".into(),
+            made: 1_796_900_000,
+            download_bytes: 590_000_000,
+            summary: Some("Release summary.".into()),
+            repo: None,
+        });
+        assert_eq!(upgrade_tip(&st), "Olo 2026.12.10 is ready. Click to open Software Update.");
+
+        st.upgrade_offer.release.as_mut().unwrap().repo = Some("dana/olo".into());
+        assert_eq!(upgrade_tip(&st), "Olo 2026.12.10 from dana/olo is ready. Click to open Software Update.");
+
+        st.upgrade = vec!["olo-deskbar".into(), "olo-terminal".into()];
+        assert_eq!(upgrade_tip(&st), "A new build of Olo (2 programs) and Olo 2026.12.10 from dana/olo are ready. Click to open Software Update.");
+
+        st.upgrade_offer.release = None;
+        assert_eq!(upgrade_tip(&st), "A new build of Olo is ready (2 programs). Click to open Software Update.");
+
+        st.upgrade_waiting = true;
+        assert_eq!(upgrade_tip(&st), "A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.");
+
+        st.upgrade_waiting = false;
+        st.upgrade_offer.installing = Some(("v2026.12.10".into(), "downloading".into(), 0.42));
+        assert_eq!(upgrade_tip(&st), "Installing Olo v2026.12.10 (downloading, 42%). Click to open Software Update.");
     }
 
     #[test]

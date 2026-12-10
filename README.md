@@ -59,7 +59,7 @@ With no login screen installed at all, Olo’s own is chosen for you.
 
 You don’t need Olo Desktop to run **Olo Agent Armada**. Download the standalone Linux Wayland AppImage, with bundled fonts, icons, `libghostty-vt`, and native `op` CLI integration (Olo Passwords or 1Password):
 
-- [**Download for Linux Wayland (x86_64 AppImage)**](https://github.com/benmyles/olo/releases/latest/download/Olo-Agent-Armada-x86_64.AppImage) (`Olo-Agent-Armada-x86_64.AppImage`)
+- [**Download for Linux Wayland (x86_64 AppImage)**](https://github.com/benmyles/olo/releases/latest/download/Olo-Agent-Armada-x86_64.AppImage) (`Olo-Agent-Armada-x86_64.AppImage`). Needs x86_64 Linux, Wayland, and glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40).
 - [**Download Host Daemon & `oa` CLI (Linux x86_64)**](https://github.com/benmyles/olo/releases/latest/download/olo-armadad-linux-x86_64) ([`oa-linux-x86_64`](https://github.com/benmyles/olo/releases/latest/download/oa-linux-x86_64)), and for arm64 hosts: [`olo-armadad-linux-aarch64`](https://github.com/benmyles/olo/releases/latest/download/olo-armadad-linux-aarch64), [`oa-linux-aarch64`](https://github.com/benmyles/olo/releases/latest/download/oa-linux-aarch64). Each is a single static binary for x86_64 or arm64 Linux.
 
 ### Beta Software and Going Back

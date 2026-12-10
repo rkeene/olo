@@ -154,6 +154,8 @@ pub struct UdevData {
     /// thread, the keyboards and pointing devices it last said it has, and
     /// the way its events and asks come to the loop (for its start).
     input_thread: Option<crate::input_thread::Handle>,
+    /// The old thread is still closing devices before a replacement starts.
+    input_thread_stopping: bool,
     thread_keyboards: Vec<crate::input_thread::Dev>,
     thread_pointers: Vec<crate::input_thread::Dev>,
     thread_senders: Option<(smithay::reexports::calloop::channel::Sender<Vec<crate::input_thread::Item>>, smithay::reexports::calloop::channel::Sender<crate::contacts::Request>)>,
@@ -263,6 +265,11 @@ impl UdevData {
     /// touch filter for the current settings and any plugins installed
     /// system-wide.
     fn start_libinput(&mut self) {
+        // A context assigned before activation can lose every device to
+        // denied opens; resume alone won't enumerate them again.
+        if !self.session.is_active() || self.input_thread_stopping {
+            return;
+        }
         let threaded = self.thread_senders.is_some() && crate::input_thread::wanted(self.input_settings.as_ref());
         // From the thread back to the loop: once the thread has closed
         // every device (`Request::Stopped`), as logind gives each once.
@@ -270,6 +277,7 @@ impl UdevData {
             self.thread_keyboards.clear();
             self.thread_pointers.clear();
             if thread.send(crate::input_thread::Command::Quit) {
+                self.input_thread_stopping = true;
                 info!("libinput back to the loop, once the input thread has let go of the devices");
                 return;
             }
@@ -1352,6 +1360,80 @@ fn choose_primary_gpu(seat: &str) -> Option<DrmNode> {
     all.iter().find_map(|p| render(p)).or_else(|| all.iter().find_map(|p| DrmNode::from_path(p).ok()))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SeatActivationError {
+    TimedOut,
+    Loop(String),
+}
+
+enum SeatStartError<E> {
+    Activation(SeatActivationError),
+    Init(E),
+}
+
+/// LightDM starts the compositor before activating its login session.
+/// Wait on `notifier` alone until `is_active()` becomes true so neither
+/// Wayland clients nor IPC are dispatched before DRM, outputs, `wl_shm`
+/// formats, `zwp_linux_dmabuf_v1`, and `syncobj` exist.
+/// Returns `notifier` unregistered and ready for the main event loop.
+fn wait_for_seat_activation<S>(notifier: S, mut is_active: impl FnMut() -> bool, timeout: Duration) -> Result<S, SeatActivationError>
+where
+    S: smithay::reexports::calloop::EventSource<Event = SessionEvent, Metadata = (), Ret = ()> + 'static,
+    S::Error: std::fmt::Display,
+{
+    if is_active() {
+        return Ok(notifier);
+    }
+    let mut wait_loop: EventLoop<'static, ()> = EventLoop::try_new().map_err(|e| SeatActivationError::Loop(e.to_string()))?;
+    let dispatcher = smithay::reexports::calloop::Dispatcher::new(notifier, |_, &mut (), ()| {});
+    let token = wait_loop.handle().register_dispatcher(dispatcher.clone()).map_err(|e| SeatActivationError::Loop(e.to_string()))?;
+    let activate_by = Instant::now() + timeout;
+    let mut result = Ok(());
+    while !is_active() {
+        let remaining = activate_by.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            result = Err(SeatActivationError::TimedOut);
+            break;
+        }
+        if let Err(err) = wait_loop.dispatch(Some(remaining), &mut ()) {
+            result = Err(SeatActivationError::Loop(err.to_string()));
+            break;
+        }
+    }
+    wait_loop.handle().remove(token);
+    drop(wait_loop);
+    let notifier = dispatcher.into_source_inner();
+    result.map(|()| notifier)
+}
+
+/// Run the udev start-up sequence in order: wait for seat activation on
+/// `notifier` alone, initialize compositor state, move `notifier` onto
+/// the main event loop, and finish DRM/dmabuf initialization before the
+/// main loop dispatches any client requests.
+fn start_after_seat_activation<S, State, Init, OnSession, InitDrm, E>(
+    event_loop: &mut EventLoop<'static, State>,
+    notifier: S,
+    is_active: impl FnMut() -> bool,
+    timeout: Duration,
+    init_state: Init,
+    on_session: OnSession,
+    init_drm: InitDrm,
+) -> Result<State, SeatStartError<E>>
+where
+    S: smithay::reexports::calloop::EventSource<Event = SessionEvent, Metadata = (), Ret = ()> + 'static,
+    S::Error: std::fmt::Display,
+    State: 'static,
+    Init: FnOnce(&mut EventLoop<'static, State>) -> Result<State, E>,
+    OnSession: FnMut(SessionEvent, &mut (), &mut State) + 'static,
+    InitDrm: FnOnce(&mut State) -> Result<(), E>,
+{
+    let notifier = wait_for_seat_activation(notifier, is_active, timeout).map_err(SeatStartError::Activation)?;
+    let mut state = init_state(event_loop).map_err(SeatStartError::Init)?;
+    event_loop.handle().insert_source(notifier, on_session).map_err(|e| SeatStartError::Activation(SeatActivationError::Loop(e.to_string())))?;
+    init_drm(&mut state).map_err(SeatStartError::Init)?;
+    Ok(state)
+}
+
 pub fn run_udev() {
     // Where each frame's time goes inside Smithay's compositor, for the
     // timings and the record of dropped frames (frames.rs).
@@ -1371,120 +1453,119 @@ pub fn run_udev() {
         }
     };
 
-    /*
-     * Initialize the compositor
-     */
-    let Some(primary_gpu) = choose_primary_gpu(&test_seat().unwrap_or_else(|| session.seat())) else {
-        error!("No GPU!");
-        return;
-    };
-    info!("Using {} as primary gpu.", primary_gpu);
+    let session_active = session.clone();
+    let drm_display_handle = display_handle.clone();
+    let mut state = match start_after_seat_activation(
+        &mut event_loop,
+        notifier,
+        move || session_active.is_active(),
+        Duration::from_secs(10),
+        |event_loop| {
+            /*
+             * Initialize the compositor
+             */
+            let Some(primary_gpu) = choose_primary_gpu(&test_seat().unwrap_or_else(|| session.seat())) else {
+                error!("No GPU!");
+                return Err(());
+            };
+            info!("Using {} as primary gpu.", primary_gpu);
 
-    let gpus = GpuManager::new(GbmGlesBackend::with_factory(|display| {
-        let context = EGLContext::new_with_priority(display, ContextPriority::High)?;
-        let mut capabilities = unsafe { GlesRenderer::supported_capabilities(&context)? };
-        if std::env::var("ANVIL_GLES_DISABLE_INSTANCING").is_ok() {
-            capabilities.retain(|capability| *capability != Capability::Instancing);
-        }
-        Ok(unsafe { GlesRenderer::with_capabilities(context, capabilities)? })
-    }))
-    .unwrap();
+            let gpus = GpuManager::new(GbmGlesBackend::with_factory(|display| {
+                let context = EGLContext::new_with_priority(display, ContextPriority::High)?;
+                let mut capabilities = unsafe { GlesRenderer::supported_capabilities(&context)? };
+                if std::env::var("ANVIL_GLES_DISABLE_INSTANCING").is_ok() {
+                    capabilities.retain(|capability| *capability != Capability::Instancing);
+                }
+                Ok(unsafe { GlesRenderer::with_capabilities(context, capabilities)? })
+            }))
+            .unwrap();
 
-    let (pads_opened, pads) = smithay::reexports::calloop::channel::channel::<crate::contacts::Pad>();
-    // libinput on a thread of its own (`input_thread`): its events, and
-    // its asks for devices opened (the session is the loop's).
-    // (Always: the switch can be turned on at any time. Two event sources
-    // that cost nothing while there's nothing on them.)
-    let ((events, events_in), (requests, requests_in)) =
-        (smithay::reexports::calloop::channel::channel::<Vec<crate::input_thread::Item>>(), smithay::reexports::calloop::channel::channel::<crate::contacts::Request>());
-    let (thread_senders, thread_receivers) = (Some((events, requests)), Some((events_in, requests_in)));
-    let data = UdevData {
-        dh: display_handle.clone(),
-        dmabuf_state: None,
-        dmabuf_checks: None,
-        syncobj_state: None,
-        session,
-        primary_gpu,
-        gpus,
-        backends: HashMap::new(),
-        pointer_element: PointerElement::default(),
-        #[cfg(feature = "debug")]
-        fps_texture: None,
-        debug_flags: DebugFlags::empty(),
-        keyboards: Vec::new(),
-        pointers: Vec::new(),
-        input_settings: None,
-        white_point: [1.0; 3],
-        displays_off: false,
-        outputs_off: Default::default(),
-        loop_handle: event_loop.handle(),
-        libinput: None,
-        touch_filter: None,
-        touch: Default::default(),
-        filter_restart: 0,
-        pads_opened,
-        pad_watches: HashMap::new(),
-        input_thread: None,
-        thread_keyboards: Vec::new(),
-        thread_pointers: Vec::new(),
-        thread_senders,
-        dormant: HashMap::new(),
-    };
-    let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+            let (pads_opened, pads) = smithay::reexports::calloop::channel::channel::<crate::contacts::Pad>();
+            // libinput on a thread of its own (`input_thread`): its events, and
+            // its asks for devices opened (the session is the loop's).
+            // (Always: the switch can be turned on at any time. Two event sources
+            // that cost nothing while there's nothing on them.)
+            let ((events, events_in), (requests, requests_in)) =
+                (smithay::reexports::calloop::channel::channel::<Vec<crate::input_thread::Item>>(), smithay::reexports::calloop::channel::channel::<crate::contacts::Request>());
+            let (thread_senders, thread_receivers) = (Some((events, requests)), Some((events_in, requests_in)));
+            let data = UdevData {
+                dh: display_handle.clone(),
+                dmabuf_state: None,
+                dmabuf_checks: None,
+                syncobj_state: None,
+                session,
+                primary_gpu,
+                gpus,
+                backends: HashMap::new(),
+                pointer_element: PointerElement::default(),
+                #[cfg(feature = "debug")]
+                fps_texture: None,
+                debug_flags: DebugFlags::empty(),
+                keyboards: Vec::new(),
+                pointers: Vec::new(),
+                input_settings: None,
+                white_point: [1.0; 3],
+                displays_off: false,
+                outputs_off: Default::default(),
+                loop_handle: event_loop.handle(),
+                libinput: None,
+                touch_filter: None,
+                touch: Default::default(),
+                filter_restart: 0,
+                pads_opened,
+                pad_watches: HashMap::new(),
+                input_thread: None,
+                input_thread_stopping: false,
+                thread_keyboards: Vec::new(),
+                thread_pointers: Vec::new(),
+                thread_senders,
+                dormant: HashMap::new(),
+            };
+            let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
-    // The pads libinput opens, each watched for its contacts while anyone
-    // asks (`contacts`).
-    if let Err(e) = event_loop.handle().insert_source(pads, |event, _, state| {
-        if let smithay::reexports::calloop::channel::Event::Msg(pad) = event {
-            watch_pad(state, pad);
-        }
-    }) {
-        warn!(%e, "touchpads' contacts can't be watched");
-    }
+            // The pads libinput opens, each watched for its contacts while anyone
+            // asks (`contacts`).
+            if let Err(e) = event_loop.handle().insert_source(pads, |event, _, state| {
+                if let smithay::reexports::calloop::channel::Event::Msg(pad) = event {
+                    watch_pad(state, pad);
+                }
+            }) {
+                warn!(%e, "touchpads' contacts can't be watched");
+            }
 
-    /*
-     * Initialize the udev backend
-     */
-    let udev_backend = match UdevBackend::new(&state.seat_name) {
-        Ok(ret) => ret,
-        Err(err) => {
-            error!(error = ?err, "Failed to initialize udev backend");
-            return;
-        }
-    };
-
-    if let Some((events, requests)) = thread_receivers {
-        let handle = event_loop.handle();
-        let asked = handle.insert_source(requests, |event, _, state| match event {
-            // The thread has let go of the devices: libinput on the loop
-            // now (unless it went to a thread again meanwhile).
-            smithay::reexports::calloop::channel::Event::Msg(crate::contacts::Request::Stopped) => {
-                if state.backend_data.input_thread.is_none() && state.backend_data.libinput.is_none() {
-                    state.backend_data.start_libinput();
+            if let Some((events, requests)) = thread_receivers {
+                let handle = event_loop.handle();
+                let asked = handle.insert_source(requests, |event, _, state| match event {
+                    // The thread has let go of the devices: libinput on the loop
+                    // now (unless it went to a thread again meanwhile).
+                    smithay::reexports::calloop::channel::Event::Msg(crate::contacts::Request::Stopped) => {
+                        state.backend_data.input_thread_stopping = false;
+                        if state.backend_data.input_thread.is_none() && state.backend_data.libinput.is_none() {
+                            state.backend_data.start_libinput();
+                        }
+                    }
+                    smithay::reexports::calloop::channel::Event::Msg(request) => request.answer(&mut state.backend_data.session),
+                    smithay::reexports::calloop::channel::Event::Closed => {}
+                });
+                let read = handle.insert_source(events, |event, _, state| {
+                    if let smithay::reexports::calloop::channel::Event::Msg(items) = event {
+                        on_thread_input(state, items);
+                    }
+                });
+                if asked.is_err() || read.is_err() {
+                    error!("the input thread can't be heard: libinput on the loop");
+                    state.backend_data.thread_senders = None;
                 }
             }
-            smithay::reexports::calloop::channel::Event::Msg(request) => request.answer(&mut state.backend_data.session),
-            smithay::reexports::calloop::channel::Event::Closed => {}
-        });
-        let read = handle.insert_source(events, |event, _, state| {
-            if let smithay::reexports::calloop::channel::Event::Msg(items) = event {
-                on_thread_input(state, items);
-            }
-        });
-        if asked.is_err() || read.is_err() {
-            error!("the input thread can't be heard: libinput on the loop");
-            state.backend_data.thread_senders = None;
-        }
-    }
 
-    /*
-     * Initialize libinput backend
-     */
-    state.backend_data.start_libinput();
+            /*
+             * Initialize libinput backend
+             */
+            state.backend_data.start_libinput();
 
-    event_loop
-        .handle()
-        .insert_source(notifier, move |event, &mut (), data| match event {
+            Ok(state)
+        },
+        move |event, &mut (), data| match event {
             SessionEvent::PauseSession => {
                 if let Some((libinput, _)) = data.backend_data.libinput.as_mut() {
                     libinput.suspend();
@@ -1515,6 +1596,9 @@ pub fn run_udev() {
                 if let Some(thread) = &data.backend_data.input_thread {
                     thread.send(crate::input_thread::Command::Resume);
                 }
+                if data.backend_data.libinput.is_none() && data.backend_data.input_thread.is_none() {
+                    data.backend_data.start_libinput();
+                }
                 for (node, backend) in data.backend_data.backends.iter_mut().map(|(handle, backend)| (*handle, backend)) {
                     // if we do not care about flicking (caused by modesetting) we could just
                     // pass true for disable connectors here. this would make sure our drm
@@ -1532,168 +1616,194 @@ pub fn run_udev() {
                 let gains = data.backend_data.white_point;
                 data.backend_data.set_white_point(gains);
             }
-        })
-        .unwrap();
+        },
+        move |state| {
+            /*
+             * Initialize the udev backend
+             */
+            let udev_backend = match UdevBackend::new(&state.seat_name) {
+                Ok(ret) => ret,
+                Err(err) => {
+                    error!(error = ?err, "Failed to initialize udev backend");
+                    return Err(());
+                }
+            };
+            let primary_gpu = state.backend_data.primary_gpu;
 
-    // We try to initialize the primary node before others to make sure
-    // any display only node can fall back to the primary node for rendering
-    let primary_node = primary_gpu.node_with_type(NodeType::Primary).and_then(|node| node.ok());
-    let primary_device = udev_backend.device_list().find(|(device_id, _)| primary_node.map(|primary_node| *device_id == primary_node.dev_id()).unwrap_or(false) || *device_id == primary_gpu.dev_id());
+            // We try to initialize the primary node before others to make sure
+            // any display only node can fall back to the primary node for rendering
+            let primary_node = primary_gpu.node_with_type(NodeType::Primary).and_then(|node| node.ok());
+            let primary_device = udev_backend.device_list().find(|(device_id, _)| primary_node.map(|primary_node| *device_id == primary_node.dev_id()).unwrap_or(false) || *device_id == primary_gpu.dev_id());
 
-    if let Some((device_id, path)) = primary_device {
-        // A GPU without displays (Apple silicon's asahi) has no modesetting:
-        // nothing to add, and the display devices render on it through
-        // their own EGL (Mesa's kmsro), whose render node is this one.
-        match DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| state.device_added(node, path)) {
-            Ok(()) => {}
-            Err(err) => warn!("Primary GPU {device_id} has no displays of its own: {err}"),
-        }
-    }
-
-    let primary_device_id = primary_device.map(|(device_id, _)| device_id);
-    for (device_id, path) in udev_backend.device_list() {
-        if Some(device_id) == primary_device_id {
-            continue;
-        }
-        if left_asleep(path)
-            && let Ok(node) = DrmNode::from_dev_id(device_id)
-        {
-            info!("{} left asleep: nothing is plugged into it", path.display());
-            state.backend_data.dormant.insert(node, path.to_owned());
-            continue;
-        }
-
-        if let Err(err) = DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| state.device_added(node, path)) {
-            error!("Skipping device {device_id}: {err}");
-        }
-    }
-    let shm_formats = match state.backend_data.gpus.single_renderer(&primary_gpu) {
-        Ok(r) => r.shm_formats(),
-        Err(err) => {
-            error!("Nothing can render on {primary_gpu}: {err}");
-            return;
-        }
-    };
-    state.shm_state.update_formats(shm_formats);
-
-    #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
-    let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
-
-    #[cfg(feature = "debug")]
-    {
-        #[allow(deprecated)]
-        let fps_image = image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png).decode().unwrap();
-        let fps_texture = renderer.import_memory(&fps_image.to_rgba8(), Fourcc::Abgr8888, (fps_image.width() as i32, fps_image.height() as i32).into(), false).expect("Unable to upload FPS texture");
-
-        for backend in state.backend_data.backends.values_mut() {
-            for surface in backend.surfaces.values_mut() {
-                surface.fps_element = Some(FpsElement::new(fps_texture.clone()));
-            }
-        }
-        state.backend_data.fps_texture = Some(fps_texture);
-    }
-
-    #[cfg(feature = "egl")]
-    {
-        info!(?primary_gpu, "Trying to initialize EGL Hardware Acceleration",);
-        match renderer.bind_wl_display(&display_handle) {
-            Ok(_) => info!("EGL hardware-acceleration enabled"),
-            Err(err) => info!(?err, "Failed to initialize EGL hardware-acceleration"),
-        }
-    }
-
-    // Screen captures draw into dmabufs of what the primary GPU renders.
-    state.captures.dma = crate::capture::dma_constraints(primary_gpu, AsRef::<GlesRenderer>::as_ref(&renderer).egl_context().dmabuf_render_formats());
-
-    // init dmabuf support with format list from our primary gpu
-    let dmabuf_formats = renderer.dmabuf_formats();
-    let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats).build().unwrap();
-    let mut dmabuf_state = DmabufState::new();
-    let global = dmabuf_state.create_global_with_default_feedback::<AnvilState<UdevData>>(&display_handle, &default_feedback);
-    state.backend_data.dmabuf_state = Some((dmabuf_state, global));
-    let egl_display = AsRef::<GlesRenderer>::as_ref(&renderer).egl_context().display().clone();
-    let (checked, answers) = smithay::reexports::calloop::channel::channel();
-    let node = primary_gpu.dev_path_with_type(smithay::backend::drm::NodeType::Render).or_else(|| primary_gpu.dev_path());
-    state.backend_data.dmabuf_checks = Some(crate::dmabuf_check::Checks::new(egl_display, node, checked));
-    let _ = state.handle.insert_source(answers, |event, _, state: &mut AnvilState<UdevData>| {
-        use crate::dmabuf_check::Answer;
-        match event {
-            smithay::reexports::calloop::channel::Event::Msg(Answer::Checked { id, ok }) => {
-                if let Some((dmabuf, notifier, gate)) = state.backend_data.dmabuf_checks.as_mut().and_then(|c| c.finish(id)) {
-                    state.dmabuf_checked(dmabuf, notifier, ok, Some(gate));
+            if let Some((device_id, path)) = primary_device {
+                // A GPU without displays (Apple silicon's asahi) has no modesetting:
+                // nothing to add, and the display devices render on it through
+                // their own EGL (Mesa's kmsro), whose render node is this one.
+                match DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| state.device_added(node, path)) {
+                    Ok(()) => {}
+                    Err(err) => warn!("Primary GPU {device_id} has no displays of its own: {err}"),
                 }
             }
-            smithay::reexports::calloop::channel::Event::Msg(Answer::Bind) => {
-                let data = &mut state.backend_data;
-                if let Some(checks) = &data.dmabuf_checks {
-                    let (gpus, primary) = (&mut data.gpus, data.primary_gpu);
-                    checks.bind_renderer(|| {
-                        if let Ok(mut renderer) = gpus.single_renderer(&primary) {
-                            let _ = smithay::backend::renderer::Renderer::cleanup_texture_cache(&mut renderer);
-                            let _ = AsMut::<GlesRenderer>::as_mut(&mut renderer).with_context(|gl| unsafe { gl.Finish() });
-                        }
-                    });
+
+            let primary_device_id = primary_device.map(|(device_id, _)| device_id);
+            for (device_id, path) in udev_backend.device_list() {
+                if Some(device_id) == primary_device_id {
+                    continue;
                 }
-            }
-            smithay::reexports::calloop::channel::Event::Closed => {}
-        }
-    });
+                if left_asleep(path)
+                    && let Ok(node) = DrmNode::from_dev_id(device_id)
+                {
+                    info!("{} left asleep: nothing is plugged into it", path.display());
+                    state.backend_data.dormant.insert(node, path.to_owned());
+                    continue;
+                }
 
-    let gpus = &mut state.backend_data.gpus;
-    state.backend_data.backends.iter_mut().for_each(|(node, backend_data)| {
-        // Update the per drm surface dmabuf feedback
-        backend_data.surfaces.values_mut().for_each(|surface_data| {
-            surface_data.dmabuf_feedback = surface_data
-                .dmabuf_feedback
-                .take()
-                .or_else(|| surface_data.drm_output.with_compositor(|compositor| get_surface_dmabuf_feedback(primary_gpu, surface_data.render_node, *node, gpus, compositor.surface())));
-        });
-    });
-
-    // Expose syncobj protocol if supported by primary GPU
-    if let Some(primary_node) = state.backend_data.primary_gpu.node_with_type(NodeType::Primary).and_then(|x| x.ok())
-        && let Some(backend) = state.backend_data.backends.get(&primary_node)
-    {
-        let import_device = backend.drm_output_manager.device().device_fd().clone();
-        if supports_syncobj_eventfd(&import_device) {
-            let syncobj_state = DrmSyncobjState::new::<AnvilState<UdevData>>(&display_handle, import_device);
-            state.backend_data.syncobj_state = Some(syncobj_state);
-        }
-    }
-
-    event_loop
-        .handle()
-        .insert_source(udev_backend, move |event, _, data| match event {
-            UdevEvent::Added { device_id, path } => {
-                if let Err(err) = DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| data.device_added(node, &path)) {
+                if let Err(err) = DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| state.device_added(node, path)) {
                     error!("Skipping device {device_id}: {err}");
                 }
             }
-            UdevEvent::Changed { device_id } => {
-                if let Ok(node) = DrmNode::from_dev_id(device_id) {
-                    // A GPU left asleep with a display plugged in now:
-                    // opened, and the display lit.
-                    if let Some(path) = data.backend_data.dormant.get(&node).cloned() {
-                        if !left_asleep(&path) {
-                            data.backend_data.dormant.remove(&node);
-                            info!("{}: a display plugged in, opening it", path.display());
-                            if let Err(err) = data.device_added(node, &path) {
-                                error!("Skipping device {device_id}: {err}");
-                            }
-                        }
-                        return;
+            let shm_formats = match state.backend_data.gpus.single_renderer(&primary_gpu) {
+                Ok(r) => r.shm_formats(),
+                Err(err) => {
+                    error!("Nothing can render on {primary_gpu}: {err}");
+                    return Err(());
+                }
+            };
+            state.shm_state.update_formats(shm_formats);
+
+            #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
+            let mut renderer = state.backend_data.gpus.single_renderer(&primary_gpu).unwrap();
+
+            #[cfg(feature = "debug")]
+            {
+                #[allow(deprecated)]
+                let fps_image = image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png).decode().unwrap();
+                let fps_texture = renderer.import_memory(&fps_image.to_rgba8(), Fourcc::Abgr8888, (fps_image.width() as i32, fps_image.height() as i32).into(), false).expect("Unable to upload FPS texture");
+
+                for backend in state.backend_data.backends.values_mut() {
+                    for surface in backend.surfaces.values_mut() {
+                        surface.fps_element = Some(FpsElement::new(fps_texture.clone()));
                     }
-                    data.device_changed(node)
+                }
+                state.backend_data.fps_texture = Some(fps_texture);
+            }
+
+            #[cfg(feature = "egl")]
+            {
+                info!(?primary_gpu, "Trying to initialize EGL Hardware Acceleration",);
+                match renderer.bind_wl_display(&drm_display_handle) {
+                    Ok(_) => info!("EGL hardware-acceleration enabled"),
+                    Err(err) => info!(?err, "Failed to initialize EGL hardware-acceleration"),
                 }
             }
-            UdevEvent::Removed { device_id } => {
-                if let Ok(node) = DrmNode::from_dev_id(device_id) {
-                    data.backend_data.dormant.remove(&node);
-                    data.device_removed(node)
+
+            // Screen captures draw into dmabufs of what the primary GPU renders.
+            state.captures.dma = crate::capture::dma_constraints(primary_gpu, AsRef::<GlesRenderer>::as_ref(&renderer).egl_context().dmabuf_render_formats());
+
+            // init dmabuf support with format list from our primary gpu
+            let dmabuf_formats = renderer.dmabuf_formats();
+            let default_feedback = DmabufFeedbackBuilder::new(primary_gpu.dev_id(), dmabuf_formats).build().unwrap();
+            let mut dmabuf_state = DmabufState::new();
+            let global = dmabuf_state.create_global_with_default_feedback::<AnvilState<UdevData>>(&drm_display_handle, &default_feedback);
+            state.backend_data.dmabuf_state = Some((dmabuf_state, global));
+            let egl_display = AsRef::<GlesRenderer>::as_ref(&renderer).egl_context().display().clone();
+            let (checked, answers) = smithay::reexports::calloop::channel::channel();
+            let node = primary_gpu.dev_path_with_type(smithay::backend::drm::NodeType::Render).or_else(|| primary_gpu.dev_path());
+            state.backend_data.dmabuf_checks = Some(crate::dmabuf_check::Checks::new(egl_display, node, checked));
+            let _ = state.handle.insert_source(answers, |event, _, state: &mut AnvilState<UdevData>| {
+                use crate::dmabuf_check::Answer;
+                match event {
+                    smithay::reexports::calloop::channel::Event::Msg(Answer::Checked { id, ok }) => {
+                        if let Some((dmabuf, notifier, gate)) = state.backend_data.dmabuf_checks.as_mut().and_then(|c| c.finish(id)) {
+                            state.dmabuf_checked(dmabuf, notifier, ok, Some(gate));
+                        }
+                    }
+                    smithay::reexports::calloop::channel::Event::Msg(Answer::Bind) => {
+                        let data = &mut state.backend_data;
+                        if let Some(checks) = &data.dmabuf_checks {
+                            let (gpus, primary) = (&mut data.gpus, data.primary_gpu);
+                            checks.bind_renderer(|| {
+                                if let Ok(mut renderer) = gpus.single_renderer(&primary) {
+                                    let _ = smithay::backend::renderer::Renderer::cleanup_texture_cache(&mut renderer);
+                                    let _ = AsMut::<GlesRenderer>::as_mut(&mut renderer).with_context(|gl| unsafe { gl.Finish() });
+                                }
+                            });
+                        }
+                    }
+                    smithay::reexports::calloop::channel::Event::Closed => {}
+                }
+            });
+
+            let gpus = &mut state.backend_data.gpus;
+            state.backend_data.backends.iter_mut().for_each(|(node, backend_data)| {
+                // Update the per drm surface dmabuf feedback
+                backend_data.surfaces.values_mut().for_each(|surface_data| {
+                    surface_data.dmabuf_feedback = surface_data
+                        .dmabuf_feedback
+                        .take()
+                        .or_else(|| surface_data.drm_output.with_compositor(|compositor| get_surface_dmabuf_feedback(primary_gpu, surface_data.render_node, *node, gpus, compositor.surface())));
+                });
+            });
+
+            // Expose syncobj protocol if supported by primary GPU
+            if let Some(primary_node) = state.backend_data.primary_gpu.node_with_type(NodeType::Primary).and_then(|x| x.ok())
+                && let Some(backend) = state.backend_data.backends.get(&primary_node)
+            {
+                let import_device = backend.drm_output_manager.device().device_fd().clone();
+                if supports_syncobj_eventfd(&import_device) {
+                    let syncobj_state = DrmSyncobjState::new::<AnvilState<UdevData>>(&drm_display_handle, import_device);
+                    state.backend_data.syncobj_state = Some(syncobj_state);
                 }
             }
-        })
-        .unwrap();
+
+            state
+                .handle
+                .insert_source(udev_backend, move |event, _, data| match event {
+                    UdevEvent::Added { device_id, path } => {
+                        if let Err(err) = DrmNode::from_dev_id(device_id).map_err(DeviceAddError::DrmNode).and_then(|node| data.device_added(node, &path)) {
+                            error!("Skipping device {device_id}: {err}");
+                        }
+                    }
+                    UdevEvent::Changed { device_id } => {
+                        if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                            // A GPU left asleep with a display plugged in now:
+                            // opened, and the display lit.
+                            if let Some(path) = data.backend_data.dormant.get(&node).cloned() {
+                                if !left_asleep(&path) {
+                                    data.backend_data.dormant.remove(&node);
+                                    info!("{}: a display plugged in, opening it", path.display());
+                                    if let Err(err) = data.device_added(node, &path) {
+                                        error!("Skipping device {device_id}: {err}");
+                                    }
+                                }
+                                return;
+                            }
+                            data.device_changed(node)
+                        }
+                    }
+                    UdevEvent::Removed { device_id } => {
+                        if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                            data.backend_data.dormant.remove(&node);
+                            data.device_removed(node)
+                        }
+                    }
+                })
+                .unwrap();
+
+            Ok(())
+        },
+    ) {
+        Ok(state) => state,
+        Err(SeatStartError::Activation(SeatActivationError::TimedOut)) => {
+            error!("the login session wasn't activated within 10 seconds; not opening DRM devices");
+            return;
+        }
+        Err(SeatStartError::Activation(SeatActivationError::Loop(err))) => {
+            error!("couldn't wait for login session activation: {err}");
+            return;
+        }
+        Err(SeatStartError::Init(())) => return,
+    };
 
     /*
      * And run our loop
@@ -3519,6 +3629,320 @@ mod tests {
         assert_eq!(super::mouse_dpi("400 *800 1600@1000"), Some(800));
         assert_eq!(super::mouse_dpi("1600"), Some(1600));
         assert_eq!(super::mouse_dpi(""), None);
+    }
+
+    /// Mirrors `LibSeatSessionNotifier`'s two-stage `EventSource`: a
+    /// level-triggered fd whose read pushes into a `calloop::channel::Channel`,
+    /// which updates the shared `active` flag and calls the session callback.
+    struct FakeSeatNotifier {
+        read_fd: std::os::fd::OwnedFd,
+        tx: smithay::reexports::calloop::channel::Sender<super::SessionEvent>,
+        rx: smithay::reexports::calloop::channel::Channel<super::SessionEvent>,
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        token: Option<smithay::reexports::calloop::Token>,
+    }
+
+    impl FakeSeatNotifier {
+        fn inactive() -> (Self, std::os::unix::net::UnixStream, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+            let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            writer.set_nonblocking(true).unwrap();
+            let (tx, rx) = smithay::reexports::calloop::channel::channel();
+            let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let notifier = Self {
+                read_fd: std::os::fd::OwnedFd::from(reader),
+                tx,
+                rx,
+                active: active.clone(),
+                token: None,
+            };
+            (notifier, writer, active)
+        }
+    }
+
+    impl smithay::reexports::calloop::EventSource for FakeSeatNotifier {
+        type Event = super::SessionEvent;
+        type Metadata = ();
+        type Ret = ();
+        type Error = std::io::Error;
+
+        fn process_events<F>(&mut self, readiness: smithay::reexports::calloop::Readiness, token: smithay::reexports::calloop::Token, mut callback: F) -> std::io::Result<smithay::reexports::calloop::PostAction>
+        where
+            F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+        {
+            use std::os::fd::AsFd as _;
+            if Some(token) == self.token {
+                let mut byte = [0u8; 1];
+                match smithay::reexports::rustix::io::read(self.read_fd.as_fd(), &mut byte) {
+                    Ok(1) => match byte[0] {
+                        b'A' => {
+                            let _ = self.tx.send(super::SessionEvent::ActivateSession);
+                        }
+                        b'P' => {
+                            let _ = self.tx.send(super::SessionEvent::PauseSession);
+                        }
+                        other => panic!("unexpected fake seat byte: {other}"),
+                    },
+                    Ok(_) => {}
+                    Err(e) if e == smithay::reexports::rustix::io::Errno::AGAIN => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let active = &self.active;
+            self.rx
+                .process_events(readiness, token, |event, _| {
+                    if let smithay::reexports::calloop::channel::Event::Msg(ev) = event {
+                        match ev {
+                            super::SessionEvent::ActivateSession => {
+                                active.store(true, std::sync::atomic::Ordering::SeqCst);
+                                callback(super::SessionEvent::ActivateSession, &mut ());
+                            }
+                            super::SessionEvent::PauseSession => {
+                                active.store(false, std::sync::atomic::Ordering::SeqCst);
+                                callback(super::SessionEvent::PauseSession, &mut ());
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| std::io::Error::other(e.to_string()))
+        }
+
+        fn register(&mut self, poll: &mut smithay::reexports::calloop::Poll, factory: &mut smithay::reexports::calloop::TokenFactory) -> smithay::reexports::calloop::Result<()> {
+            use std::os::fd::AsFd as _;
+            self.rx.register(poll, factory)?;
+            let token = factory.token();
+            self.token = Some(token);
+            unsafe {
+                poll.register(self.read_fd.as_fd(), smithay::reexports::calloop::Interest::READ, smithay::reexports::calloop::Mode::Level, token)
+            }
+        }
+
+        fn reregister(&mut self, poll: &mut smithay::reexports::calloop::Poll, factory: &mut smithay::reexports::calloop::TokenFactory) -> smithay::reexports::calloop::Result<()> {
+            use std::os::fd::AsFd as _;
+            self.rx.reregister(poll, factory)?;
+            let token = factory.token();
+            self.token = Some(token);
+            poll.reregister(self.read_fd.as_fd(), smithay::reexports::calloop::Interest::READ, smithay::reexports::calloop::Mode::Level, token)
+        }
+
+        fn unregister(&mut self, poll: &mut smithay::reexports::calloop::Poll) -> smithay::reexports::calloop::Result<()> {
+            use std::os::fd::AsFd as _;
+            self.rx.unregister(poll)?;
+            self.token = None;
+            poll.unregister(self.read_fd.as_fd())
+        }
+    }
+
+    struct DmabufTestServer {
+        display_handle: super::DisplayHandle,
+        dmabuf_state: Option<(super::DmabufState, super::DmabufGlobal)>,
+    }
+
+    impl smithay::wayland::buffer::BufferHandler for DmabufTestServer {
+        fn buffer_destroyed(&mut self, _buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer) {}
+    }
+
+    impl super::DmabufHandler for DmabufTestServer {
+        fn dmabuf_state(&mut self) -> &mut super::DmabufState {
+            &mut self.dmabuf_state.as_mut().unwrap().0
+        }
+        fn dmabuf_imported(&mut self, _global: &super::DmabufGlobal, _dmabuf: super::Dmabuf, notifier: super::ImportNotifier) {
+            notifier.failed();
+        }
+    }
+
+    smithay::delegate_dispatch2!(DmabufTestServer);
+
+    struct DmabufTestClient {
+        dmabuf_global: Option<(u32, u32)>,
+        dmabuf_seen_before_sync: bool,
+        sync_done: bool,
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, ()> for DmabufTestClient {
+        fn event(
+            state: &mut Self,
+            _proxy: &wayland_client::protocol::wl_registry::WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global { name, interface, version } = event
+                && interface == "zwp_linux_dmabuf_v1"
+            {
+                state.dmabuf_global = Some((name, version));
+                if !state.sync_done {
+                    state.dmabuf_seen_before_sync = true;
+                }
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for DmabufTestClient {
+        fn event(
+            state: &mut Self,
+            _proxy: &wayland_client::protocol::wl_callback::WlCallback,
+            event: wayland_client::protocol::wl_callback::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+            if matches!(event, wayland_client::protocol::wl_callback::Event::Done { .. }) {
+                state.sync_done = true;
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for DmabufTestClient {
+        fn event(
+            _state: &mut Self,
+            _proxy: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+            _event: wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::Event,
+            _: &(),
+            _: &wayland_client::Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    /// A Wayland client connecting while the compositor waits for seat
+    /// activation must see `zwp_linux_dmabuf_v1` during its initial
+    /// registry roundtrip (just as Olo's kit binds it once in `Globals::new`).
+    /// Waiting on the main event loop after registering the Wayland socket
+    /// dispatches `get_registry` + `sync` before DRM creates the global,
+    /// causing the client's initial roundtrip to finish without dmabuf.
+    #[test]
+    fn client_connecting_during_seat_wait_binds_linux_dmabuf() {
+        use std::{io::Write as _, os::unix::net::{UnixListener, UnixStream}};
+        use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+
+        let sock_path = std::env::temp_dir().join(format!("olo-udev-seat-dmabuf-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        // Client connects before activation and queues get_registry + sync.
+        let client_stream = UnixStream::connect(&sock_path).unwrap();
+        let conn = wayland_client::Connection::from_socket(client_stream).unwrap();
+        let mut queue = conn.new_event_queue::<DmabufTestClient>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let _sync = conn.display().sync(&qh, ());
+        conn.flush().unwrap();
+
+        let (notifier, mut seat_writer, active) = FakeSeatNotifier::inactive();
+        // Pause then Activate so the activation wait must run multiple dispatches.
+        seat_writer.write_all(b"PA").unwrap();
+
+        let mut event_loop: super::EventLoop<'static, DmabufTestServer> = super::EventLoop::try_new().unwrap();
+        let active_check = active.clone();
+        let mut server = match super::start_after_seat_activation(
+            &mut event_loop,
+            notifier,
+            move || active_check.load(std::sync::atomic::Ordering::SeqCst),
+            super::Duration::from_secs(10),
+            |event_loop| -> Result<DmabufTestServer, ()> {
+                let display: super::Display<DmabufTestServer> = super::Display::new().unwrap();
+                let display_handle = display.handle();
+                event_loop
+                    .handle()
+                    .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, state: &mut DmabufTestServer| {
+                        loop {
+                            match listener.accept() {
+                                Ok((stream, _)) => {
+                                    state.display_handle.insert_client(stream, std::sync::Arc::new(crate::state::ClientState::default())).unwrap();
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        Ok(PostAction::Continue)
+                    })
+                    .unwrap();
+                event_loop
+                    .handle()
+                    .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state: &mut DmabufTestServer| {
+                        unsafe {
+                            display.get_mut().dispatch_clients(state).unwrap();
+                        }
+                        Ok(PostAction::Continue)
+                    })
+                    .unwrap();
+                Ok(DmabufTestServer { display_handle, dmabuf_state: None })
+            },
+            |_, &mut (), _| {},
+            |state| {
+                let feedback = super::DmabufFeedbackBuilder::new(0, vec![]).build().unwrap();
+                let mut dmabuf_state = super::DmabufState::new();
+                let global = dmabuf_state.create_global_with_default_feedback::<DmabufTestServer>(&state.display_handle, &feedback);
+                state.dmabuf_state = Some((dmabuf_state, global));
+                Ok(())
+            },
+        ) {
+            Ok(server) => server,
+            Err(_) => panic!("seat activation startup failed"),
+        };
+
+        // Main loop runs once startup finished: accept client, dispatch registry + sync, flush.
+        for _ in 0..4 {
+            event_loop.dispatch(Some(super::Duration::ZERO), &mut server).unwrap();
+            server.display_handle.flush_clients().unwrap();
+        }
+
+        let mut client_state = DmabufTestClient { dmabuf_global: None, dmabuf_seen_before_sync: false, sync_done: false };
+        for _ in 0..8 {
+            if let Some(guard) = queue.prepare_read() {
+                let _ = guard.read();
+            }
+            queue.dispatch_pending(&mut client_state).unwrap();
+            if client_state.sync_done {
+                break;
+            }
+        }
+        let _ = std::fs::remove_file(&sock_path);
+
+        assert!(client_state.sync_done, "initial wl_display.sync must complete");
+        assert!(client_state.dmabuf_seen_before_sync, "zwp_linux_dmabuf_v1 must be advertised before the initial sync completes");
+        let (name, version) = client_state.dmabuf_global.expect("zwp_linux_dmabuf_v1 global missing");
+        assert!(version >= 3, "expected zwp_linux_dmabuf_v1 >= v3, got v{version}");
+        let bound = registry.bind::<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(name, 3, &qh, ());
+        assert_eq!(wayland_client::Proxy::version(&bound), 3);
+        conn.flush().unwrap();
+        for _ in 0..2 {
+            event_loop.dispatch(Some(super::Duration::ZERO), &mut server).unwrap();
+            server.display_handle.flush_clients().unwrap();
+        }
+        assert!(conn.protocol_error().is_none(), "binding zwp_linux_dmabuf_v1 produced a protocol error");
+    }
+
+    /// An inactive seat that never activates before its deadline gives up
+    /// without initializing compositor state or opening DRM devices.
+    #[test]
+    fn an_inactive_seat_gives_up_at_its_deadline() {
+        let (notifier, _writer, active) = FakeSeatNotifier::inactive();
+        let mut event_loop: super::EventLoop<'static, ()> = super::EventLoop::try_new().unwrap();
+        let mut init_called = false;
+        let mut drm_called = false;
+        let active_check = active.clone();
+        let result = super::start_after_seat_activation(
+            &mut event_loop,
+            notifier,
+            move || active_check.load(std::sync::atomic::Ordering::SeqCst),
+            super::Duration::ZERO,
+            |_| -> Result<(), ()> {
+                init_called = true;
+                Ok(())
+            },
+            |_, &mut (), _| {},
+            |_| {
+                drm_called = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(super::SeatStartError::Activation(super::SeatActivationError::TimedOut))));
+        assert!(!init_called, "compositor state must not initialize after seat activation times out");
+        assert!(!drm_called, "DRM devices must not open after seat activation times out");
     }
 
     /// This computer's GPUs: which app_server leaves asleep

@@ -432,8 +432,14 @@ Manter a bateria sempre cheia acelera o desgaste. Use esta opção se o computad
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 Cada seção da lista é uma coluna do quadro para uma etapa do trabalho. A última reúne as tarefas concluídas. Arraste as tarefas entre as colunas.
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Há uma compilação do Olo em andamento. O Olo atualiza assim que ela terminar. Clique para abrir Atualização de software.
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Compilando o Olo. A atualização começa assim que a compilação terminar.
+
+A build of Olo is still running.
+Uma compilação do Olo ainda está em andamento.
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 O Olo ainda está sendo compilado. A atualização começa assim que a compilação terminar. Suas janelas continuarão abertas.
@@ -531,6 +537,12 @@ Um nome sem “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 Uma nova compilação do Olo ({}) e {} estão disponíveis. Clique para escolher.
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+Uma nova compilação do Olo ({}) e {} estão disponíveis. Clique para abrir Atualização de software.
+
+A new build of Olo is ready ({}). Click to open Software Update.
+Uma nova compilação do Olo está disponível ({}). Clique para abrir Atualização de software.
+
 A new build of Olo is ready ({}). Click to upgrade.
 Uma nova compilação do Olo está disponível ({}). Clique para atualizar.
 
@@ -540,6 +552,9 @@ Uma nova compilação do Olo está disponível ({}). Instalar agora? Suas janela
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 Uma nova compilação do Olo está disponível ({}). A instalação reinicia o servidor de janelas. As janelas do Olo continuarão abertas, mas {} será fechado.
 
+A new build of Olo is ready.
+Uma nova compilação do Olo está disponível.
+
 A new name for the session “{}”:
 Novo nome para a sessão “{}”:
 
@@ -548,6 +563,9 @@ Novo nome para a aba “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 Um Token Pool mais novo veio com este Olo. Atualizar passa o trabalho para ele; nada do que ele está respondendo é cortado.
+
+A newer release
+Uma versão mais recente
 
 A newer version was installed after {} started. Restart it to use the new one.
 Uma versão mais nova foi instalada depois que {} foi iniciado. Reinicie-o para usá-la.
@@ -1655,6 +1673,9 @@ Aprovar pedidos sem perguntar por um tempo
 
 Approved
 Aprovado
+
+Approved by you
+Aprovado por você
 
 Approving without asking: {} left (until {})
 Aprovação automática: restam {} (até {})
@@ -2957,6 +2978,9 @@ Verificando os pacotes…
 Checking your password…
 Verificando sua senha…
 
+Checking {}…
+Verificando {}…
+
 Checking…
 Verificando…
 
@@ -3866,6 +3890,9 @@ Não foi possível buscar uma versão mais recente: {}
 Couldn't paste: {}
 Não foi possível colar: {}
 
+Couldn't reach {} on GitHub.
+Não foi possível acessar {} no GitHub.
+
 Couldn't reload: {}
 Não foi possível reiniciar: {}
 
@@ -3874,6 +3901,9 @@ Não foi possível salvar a alteração: {}
 
 Couldn't save the setting: {}
 Não foi possível salvar a configuração: {}
+
+Couldn't save update settings: {}
+Não foi possível salvar as configurações de atualização: {}
 
 Couldn't save what was dropped: {}
 Não foi possível salvar o item solto: {}
@@ -4958,6 +4988,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 Enquanto arrasta uma janela pela aba, solte-a em um lugar, ou pressione a letra dele, para colocá-la ali. Solte-a no lugar de outra janela para trocar as duas. Escape deixa tudo como estava.
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+Arraste uma janela pela aba e pressione uma letra do guia para posicioná-la ou trocá-la com outra janela. Escape a coloca de volta.
+
 Drag with:
 Arrastar com:
 
@@ -5159,6 +5192,12 @@ Cada indicador é atualizado na Deskbar. Clique nele para abrir o app correspond
 Each window takes half of the room left, round in a spiral.
 Cada janela ocupa metade do espaço restante, girando em espiral.
 
+Earlier Message
+Mensagem anterior
+
+Earlier message
+Mensagem anterior
+
 Edge
 Borda
 
@@ -5338,6 +5377,9 @@ Digite um endereço SSH como user@host ou user@host:2222.
 
 Enter an op://VAULT/ITEM/private key reference.
 Digite uma referência op://VAULT/ITEM/private key.
+
+Enter owner/name or a github.com/owner/name address.
+Digite dono/nome ou um endereço github.com/dono/nome.
 
 Enter secret…
 Digite o segredo…
@@ -6357,6 +6399,9 @@ Obter informações
 Get items from Passwords
 Obter itens do Passwords
 
+Get releases from a fork
+Obter versões de um fork
+
 Getting ready
 Preparando
 
@@ -6455,6 +6500,9 @@ Ir
 
 Go Back
 Voltar
+
+Go back to {}?
+Voltar para {}?
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 Voltar para {}?\n\nSubstitui {}. O Olo vai baixá-la (cerca de {} MB), instalar e reiniciar no mesmo estado. Suas configurações serão mantidas; os recursos adicionados depois disso ficarão fora até você atualizar de novo.
@@ -7153,6 +7201,15 @@ Polegadas de mercúrio
 Include passwords and sign-ins, sealed with a password
 Incluir senhas e logins, protegidos por uma senha
 
+Includes {}. Built {}. Your windows stay open.
+Inclui {}. Compilado {}. Suas janelas continuarão abertas.
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+Inclui {}. A instalação reinicia o servidor de janelas. As janelas do Olo continuarão abertas, mas {} será fechado.
+
+Includes {}. Your windows stay open.
+Inclui {}. Suas janelas continuarão abertas.
+
 Incoming call
 Chamada recebida
 
@@ -7258,6 +7315,9 @@ Instale o programa no host primeiro.
 Install what Agent Screens draw with
 Instalar o que as telas de agente usam para desenhar
 
+Install {}?
+Instalar {}?
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 Instalar {}?\n\nO Olo baixa a versão (cerca de {} MB), instala e reinicia no mesmo estado.
 
@@ -7281,6 +7341,9 @@ Instalado, mas o serviço dele não está rodando.
 
 Installing
 Instalando
+
+Installing {} ({}, {}%). Click to open Software Update.
+Instalando {} ({}, {}%). Clique para abrir Atualização de software.
 
 Installing {}: {} ({}%)…
 Instalando {}: {} ({}%)…
@@ -7428,6 +7491,9 @@ O treino exige pelo menos três toques com a palma e três com os dedos. Tente d
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 Toca a 25% do volume máximo, exceto no mudo.
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+Substitui {}. O Olo vai baixá-la (cerca de {} MB), instalar e reiniciar no mesmo estado. Suas configurações serão mantidas; os recursos adicionados depois disso ficarão fora até você atualizar de novo.
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 Ele executa o servidor Rex deste computador. Abra-o para permitir que seus outros dispositivos acessem estas sessões.
@@ -7881,6 +7947,12 @@ Fazer {} continuar quando parar com trabalho pendente
 Keeping it in Passwords…
 Guardando no Passwords…
 
+Keeping official releases.
+Mantendo as versões oficiais.
+
+Keeping releases from {}.
+Mantendo as versões de {}.
+
 Keeping the key in Passwords (unlock it if it asks)…
 Guardando a chave no Passwords (desbloqueie-o se solicitado)…
 
@@ -8102,6 +8174,12 @@ Recentemente
 
 Latency
 Latência
+
+Later Message
+Mensagem seguinte
+
+Later message
+Mensagem seguinte
 
 Later: until more is waiting
 Adiar até haver mais itens pendentes
@@ -8588,6 +8666,9 @@ Procurando dispositivos de rede…
 
 Looking for phones nearby…
 Procurando celulares por perto…
+
+Looking for releases in {}…
+Buscando versões em {}…
 
 Looking for security keys…
 Procurando chaves de segurança…
@@ -10005,6 +10086,12 @@ Nenhum mouse conectado. Estes ajustes valem para os que você conectar.
 No new notifications
 Nenhuma notificação nova
 
+No newer official release (installed from {}).
+Nenhuma versão oficial mais recente (instalada de {}).
+
+No newer release in {}.
+Nenhuma versão mais recente em {}.
+
 No notes.
 Sem notas.
 
@@ -10917,6 +11004,9 @@ O Olo não tem auxiliar de digitação para {}.
 Olo installs its skills for agents at each agent’s start, or now.
 O Olo instala suas habilidades para agentes a cada início de um agente, ou agora.
 
+Olo installs whatever that repository publishes.
+O Olo instala tudo o que esse repositório publicar.
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 O Olo é colocado na pasta pessoal da conta no host, e em nenhum outro lugar. Cerca de 600 MB são baixados: alguns minutos.
 
@@ -10947,6 +11037,15 @@ O Olo busca uma versão mais recente a cada hora.
 Olo looks for a newer release two minutes after it starts, then every hour.
 O Olo busca uma versão mais recente dois minutos após iniciar e depois a cada hora.
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+O Olo neste host ({}) guarda as telas de todos os agentes na pasta da conta. Baixa a versão mais recente do Olo (verificada pela soma de verificação, sem papéis de parede nem Chrome) em ~/.local/share/olo/desktop como {}. Nada é substituído enquanto houver uma tela em execução.
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+O Olo neste host guarda as telas de todos os agentes na pasta da conta.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+O Olo neste host guarda as telas de todos os agentes na pasta da conta. Baixa a versão mais recente do Olo (verificada pela soma de verificação, sem papéis de parede nem Chrome) em ~/.local/share/olo/desktop como {}. Nada é substituído enquanto houver uma tela em execução.
+
 Olo runs on this computer: there is nothing to install on it.
 O Olo roda neste computador: não há nada para instalar nele.
 
@@ -10955,6 +11054,12 @@ O Olo dizendo seu nome
 
 Olo updates its skills for agents at each agent’s start, or now.
 O Olo atualiza suas habilidades para agentes a cada início de um agente, ou agora.
+
+Olo upgrades once the build finishes. Your windows stay open.
+O Olo atualiza assim que a compilação terminar. Suas janelas continuarão abertas.
+
+Olo will download it (about {} MB), install it and reload in place.
+O Olo vai baixá-la (cerca de {} MB), instalar e reiniciar no mesmo estado.
 
 Olo {} is on the host
 Olo {} está no host
@@ -11195,6 +11300,9 @@ Use um endereço https://. Em uma conexão desprotegida, o conteúdo pode ser al
 
 Only files and pictures can be attached, not text or links.
 Só é possível anexar arquivos e imagens, não texto nem links.
+
+Only github.com repositories are supported.
+Apenas repositórios github.com são aceitos.
 
 Only on battery power
 Somente na bateria
@@ -12735,6 +12843,9 @@ Rejeitar
 Release:
 Versão:
 
+Releases from {}.
+Versões de {}.
+
 Reload
 Recarregar
 
@@ -12746,6 +12857,9 @@ Recarregar configuração do servidor
 
 Reload Without the Cache
 Recarregar sem o cache
+
+Reloading…
+Recarregando…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 Recarrega o olo-armadad.service: o daemon se reexecuta e mantém todos os agentes e terminais rodando. (Um daemon de antes das atualizações no lugar é reiniciado em vez disso; os agentes dele podem ser retomados.)
@@ -13071,6 +13185,9 @@ Repositórios
 
 Repository
 Repositório
+
+Repository:
+Repositório:
 
 Req/hr
 Req./h
@@ -15176,6 +15293,9 @@ Parar e remover o olo-armadad.service do sistema
 Stop and remove user olo-armadad.service for {}
 Parar e remover o olo-armadad.service de usuário de {}
 
+Stop asked
+Parada solicitada
+
 Stop charging at {}% (and start again below {}%)
 Parar de carregar em {}% (retomar abaixo de {}%)
 
@@ -15744,6 +15864,9 @@ Esse host não tem uma sessão pela qual encaminhar. Primeiro conecte-se a ele e
 
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 O servidor Rex desse host não pode ser gerenciado daqui: ele não é acessado por SSH como uma conta.
+
+That is the official Olo repository.
+Esse é o repositório oficial do Olo.
 
 That isn't a telephone number or an address.
 Informe um número de telefone ou um endereço válido.
@@ -16925,6 +17048,10 @@ Esta compilação do kernel ainda não foi verificada: o módulo do Olo fica de 
 This keyboard has no backlight.
 Este teclado não tem iluminação.
 
+This message had {n} files attached; only its words are filled in.
+one: Esta mensagem tinha {n} arquivo anexado; apenas o texto foi preenchido.
+other: Esta mensagem tinha {n} arquivos anexados; apenas o texto foi preenchido.
+
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 Esta página é de um login que não é mais aguardado. Feche-a e comece de novo no Token Pool.
 
@@ -17807,6 +17934,9 @@ Próximas
 Update
 Atualizar
 
+Update Agent Screens
+Atualizar Telas de agente
+
 Update Interval
 Intervalo de atualização
 
@@ -17909,6 +18039,9 @@ Atualizar
 Upgrade & Reload
 Atualizar e recarregar
 
+Upgrade Build
+Atualizar compilação
+
 Upgrade Fedora
 Atualizar Fedora
 
@@ -17938,6 +18071,12 @@ Envio parado: nada dele ficou no host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 Enviado para a pasta de {} (outro agente está sendo mostrado agora, então nada foi digitado): {}
+
+Uploading Olo’s screen helper failed.
+Falha ao enviar o auxiliar de telas do Olo.
+
+Uploading Olo’s screen helper…
+Enviando o auxiliar de telas do Olo…
 
 Uploading binary over SSH failed.
 O envio do binário por SSH falhou.
@@ -17986,6 +18125,9 @@ Usar padrão
 
 Use F1, F2, etc. as standard function keys
 Usar F1, F2 etc. como teclas de função padrão
+
+Use Fork
+Usar fork
 
 Use Google Drive Instead…
 Usar Google Drive em vez da pasta…
@@ -18977,11 +19119,17 @@ Ontem {}
 You
 Você
 
+You asked for changes
+Você pediu alterações
+
 You can keep using {} meanwhile.
 Enquanto isso, você pode continuar usando {}.
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 Você pode continuar usando {} enquanto seus arquivos são copiados. Depois ele para de vez, após uma última cópia do que mudou; os arquivos dele são mantidos.
+
+You chose {}
+Você escolheu {}
 
 You don't have permission to see inside this folder.
 Você não tem permissão para ver o conteúdo desta pasta.
@@ -20038,6 +20186,9 @@ olo-agent-armada tem sudo sem senha aqui, de uma configuração anterior: sem sa
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 O olo-armadad e o comando “oa” já estão instalados, ativos e saudáveis neste host. Nenhuma alteração é necessária — salve a conexão para começar a usá-lo agora.
 
+olo-armadad didn’t answer
+olo-armadad não respondeu
+
 olo-armadad gets them when it next starts.
 O olo-armadad os recebe na próxima inicialização.
 
@@ -20165,6 +20316,9 @@ fora do arquivo
 overdue, {}
 em atraso, {}
 
+owner/name
+dono/nome
+
 part of the screen
 parte da tela
 
@@ -20194,6 +20348,9 @@ processo {}
 
 pull request #{} {}{}
 pull request #{} {}{}
+
+putting it in place
+colocando no lugar
 
 quitting in {} s at most
 encerrando em até {} s
@@ -21605,6 +21762,9 @@ esforço {}
 {} freed
 {} liberados
 
+{} from {}
+{} de {}
+
 {} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
 {} vão para a Lixeira da conta no host, cada uma com seu histórico, seu perfil do Chrome e o que guardou.
 
@@ -21626,8 +21786,20 @@ há {} h
 {} has changed · open Armada again
 {} mudou · abra o Armada de novo
 
+{} has had this since {} and hasn’t answered.
+{} está com isto desde as {} e não respondeu.
+
+{} has had this since {}.
+{} está com isto desde as {}.
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {} ainda não tem um Token Pool próprio. Instalar coloca um lá; as contas dele são dele.
+
+{} has no releases for {}.
+{} não tem versões para {}.
+
+{} has no releases.
+{} não tem versões.
 
 {} has this in its inbox: it’s given to it at its prompt.
 {} tem isto na caixa de entrada: será entregue a ele no prompt.
@@ -21775,6 +21947,9 @@ Instalando {} ({}, {}%). O Olo passa a usá-lo ao terminar. Suas janelas continu
 
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {} está disponível, criado em {} (download de {}). Instalar? O Olo baixa em segundo plano e atualiza ao terminar. Suas janelas continuarão abertas.{}
+
+{} is ready. Click to open Software Update.
+{} está disponível. Clique para abrir Atualização de software.
 
 {} is ready. Click to upgrade.
 {} está disponível. Clique para atualizar.
@@ -22115,6 +22290,9 @@ há {} minutos
 {} pressed in the last minute
 {} pressionadas no último minuto
 
+{} pressed {}
+{} pressionou {}
+
 {} profile · not in force: {}
 Perfil {} · sem efeito: {}
 
@@ -22228,6 +22406,12 @@ Ficou na lixeira: {}.
 
 {} to deal with, {}
 {} para resolver, {}
+
+{} to download · {}
+{} para baixar · {}
+
+{} to download.
+{} para baixar.
 
 {} to nice {}
 {} para nice {}
@@ -23055,3 +23239,6 @@ other: … e mais {n} linhas
 
 ✓ {}: told {}
 ✓ {}: {} foi avisado
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+O Google Chrome não está instalado pelo NixOS.\n\nAdicione pkgs.google-chrome aos pacotes do NixOS ou Home Manager, permita pacotes não livres se necessário e reconstrua a configuração. Olo não baixará outro navegador no NixOS.

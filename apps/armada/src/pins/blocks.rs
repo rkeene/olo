@@ -486,6 +486,9 @@ impl PinsPane {
         }
         let col = div().flex().flex_col().gap(px(m::STACK)).w_full().child(head);
         if folded {
+            // (Its grids counted though not drawn: a grid's place is the same folded or open,
+            // as its host counts it.)
+            self.grids += olo_armada_proto::pin_view::grids_in(block, data, depth);
             return col.into_element();
         }
         let inner = width - inset;
@@ -665,27 +668,37 @@ impl PinsPane {
     /// the line at most), its value beside it; where the line is too narrow for both, each
     /// key over its value. Each pair a row to agents.
     /// A `tick` block: an item the person ticks, a press of its own (its `action`, with its
-    /// own value alone: `{ID: true|false}`), its detail flush under its words. From its press
-    /// until the pin is set again it shows the person's tick and is off (its agent sets the
-    /// item, or sets it back and says why); a press not given its agent lets it go, the tick
-    /// as its data says. Drawn for its agent, it is as its data says.
-    pub(super) fn pin_tick<H: PinHost>(&mut self, cx: &mut Cx<H>, pin: &PinInfo, block: &Value) -> Element {
+    /// own value alone: `{ID: true|false}`), its detail flush under its words, what became
+    /// of its press under that. From its press it shows the person's tick and is off, in
+    /// every app (its host keeps the value given), till its agent acts on it: sets the item
+    /// as ticked, or answers and sets the pin after (set back, saying why). Ended so, it is
+    /// ended for good (`PinPress::acted`): reset later, the tick is as its data says. A press
+    /// not given its agent lets it go, the tick as its data says. A press its host keeps
+    /// without the value (an older app's) holds it till the pin is set again. Drawn for its
+    /// agent, it is as its data says.
+    pub(super) fn pin_tick<H: PinHost>(&mut self, cx: &mut Cx<H>, pin: &PinInfo, block: &Value, width: f32) -> Element {
         let data = self.binding(pin);
         let id = block.get("id").and_then(Value::as_str).unwrap_or("tick").to_owned();
-        let action = block.get("action").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("tick:{id}"));
+        let action = olo_armada_proto::pin_view::tick_action(block);
         let label = clean(&prop_text(block, data, "label"), MOST_ITEM);
         let detail = clean(&prop_text(block, data, "detail"), MOST_ITEM);
-        let stamps = (pin.updated_at, pin.data_updated_at);
-        let mark = self.ticked.get(&(pin.name.clone(), id.clone())).filter(|t| t.stamps == stamps && self.decided.is_none());
-        let on = mark.map_or_else(|| prop(block, data, "value").as_bool().unwrap_or(false), |t| t.on);
-        let enabled = self.conn.is_some() && mark.is_none() && !self.sending.contains_key(&pin.name);
+        let as_data = prop(block, data, "value").as_bool().unwrap_or(false);
+        let at = self.press_on(pin, &action, None);
+        let given = at.as_ref().and_then(|at| at.press.ticked);
+        let stands = at.as_ref().is_some_and(|at| self.stands(pin, at, given == Some(as_data)));
+        let on = if stands { given.unwrap_or(!as_data) } else { as_data };
+        let enabled = self.conn.is_some() && !stands && self.sending_on(&pin.name).is_none();
         let (name, control) = (pin.name.clone(), format!("pin {} tick {id}", pin.name));
         let tick = CheckBox::new(label, on)
             .wrap()
             .id(control)
             .enabled(enabled)
             .on_toggle(cx.msg_with(move |on: &bool| H::pin_msg(PinsMsg::Tick { pin: name.clone(), id: id.clone(), action: action.clone(), on: *on })));
-        if detail.is_empty() { tick.into_element() } else { tick.description(detail) }
+        let tick = if detail.is_empty() { tick.into_element() } else { tick.description(detail) };
+        match at.and_then(|at| self.press_said(pin, &at, stands, width)) {
+            Some(line) => div().flex().flex_col().gap(px(m::TIGHT)).w_full().child(tick).child(line).into_element(),
+            None => tick,
+        }
     }
 
     pub(super) fn pin_facts(&mut self, pin: &PinInfo, block: &Value, width: f32, at: usize) -> Element {
@@ -826,7 +839,7 @@ mod tests {
                                 receipt: Some(olo_armada_proto::SendReceipt::new(&owner, olo_armada_proto::DeliveryStatus::StoredInInbox, "m1")),
                                 failed: None,
                                 answer: fixture.get("answer").and_then(Value::as_str).map(|text| olo_armada_proto::PinAnswered { text: text.into(), by: owner.clone(), at: now_ms - 60_000 }),
-                                files: 0,
+                                ..Default::default()
                             })
                             .into_iter()
                             .collect();

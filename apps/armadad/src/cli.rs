@@ -304,8 +304,10 @@ AGENT PINS (small windows of an agent's own making, pinned in the app; the skill
                                                  once in 10 min, you 3 times in any 10 min, with 3
                                                  asking pins at most; it ends when they press it or
                                                  say Got It, or you say off
-  oa pin answer TREE NAME TEXT [--press ID]      Answer a press on your pin, shown under its buttons
-                                                 (the latest press, or ID's: oa pin list says them)
+  oa pin answer TREE NAME TEXT [--press ID]      Answer a press on your pin, shown at the button pressed
+                                                 (the latest press, or ID's: oa pin list says them); it ends the press
+  oa pin answer TREE NAME --working TEXT [--progress N/M] [--press ID]
+                                                 Say what you are doing for a press, and how far, till your answer
   oa pin press TREE NAME ACTION [--fields JSON] [--attach [BLOCK=]PATH]…
                                                  Press a pin's button, as the person does in the app:
                                                  a person's alone (an agent is refused). --attach:
@@ -546,10 +548,10 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             let put = if as_agent { Vec::new() } else { names.clone() };
             ((Request::Send { selector, text, envelope, pin, place, about, files: names }), put)
         }
-        Request::PinAction { tree_id, name, action, values, attached: Some(asked) } => match crate::pin_cmd::put_for_press(&sock, caller.user.as_ref(), &tree_id, &name, asked) {
+        Request::PinAction { tree_id, name, action, values, attached: Some(asked), grid, ticked } => match crate::pin_cmd::put_for_press(&sock, caller.user.as_ref(), &tree_id, &name, asked) {
             Ok(put) => {
                 let names = put.files.values().flatten().cloned().collect();
-                (Request::PinAction { tree_id, name, action, values, attached: Some(put) }, names)
+                (Request::PinAction { tree_id, name, action, values, attached: Some(put), grid, ticked }, names)
             }
             Err(e) => {
                 eprintln!("error: {e}");
@@ -1924,13 +1926,40 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     // (Local paths by block, "" where none is named: put in the owner's folder
                     // and named by what the host answers, before it is sent.)
                     attached: crate::pin_cmd::press_attached(args)?,
+                    grid: None,
+                    ticked: None,
                 }),
-                Some("answer") => Ok(Request::PinAnswer {
-                    tree_id: tree_id()?,
-                    name: name()?,
-                    text: a(4).ok_or("missing TEXT (your answer, shown on the pin under its buttons)")?.to_owned(),
-                    press: flag_val(args, "--press"),
-                }),
+                Some("answer") => {
+                    // (Your answer, which ends the press; or, with --working, what you are
+                    // doing for it and how far, shown at the button till your answer.)
+                    let working = flag_val(args, "--working");
+                    if args.iter().any(|x| x == "--working") && working.as_deref().is_none_or(|w| w.trim().is_empty()) {
+                        return Err("--working wants what you are doing for the press, in a line".into());
+                    }
+                    let progress = flag_val(args, "--progress");
+                    if args.iter().any(|x| x == "--progress") && progress.is_none() {
+                        return Err("--progress wants how far, as N/M (2/5: 2 done of 5)".into());
+                    }
+                    if progress.is_some() && working.is_none() {
+                        return Err("--progress goes with --working: an answer ends the press".into());
+                    }
+                    let (done, of) = match progress.as_deref() {
+                        None => (None, None),
+                        Some(p) => match p.split_once('/').map(|(d, o)| (d.trim().parse::<u32>(), o.trim().parse::<u32>())) {
+                            Some((Ok(done), Ok(of))) if (1..=olo_armada_proto::PIN_WORKING_MOST).contains(&of) && done <= of => (Some(done), Some(of)),
+                            _ => return Err(format!("--progress {p}: say how far as N/M, N done of M steps (as 2/5), M from 1 to {}", olo_armada_proto::PIN_WORKING_MOST)),
+                        },
+                    };
+                    // (Its words in TEXT's place, but where a flag of its own stands there: an
+                    // answer may begin with "--", as "--no-verify was the cause".)
+                    let (text, working) = match (a(4).filter(|t| !matches!(*t, "--working" | "--progress" | "--press")), working) {
+                        (Some(_), Some(_)) => return Err("your answer, or --working with what you are doing: not both (an answer ends the press)".into()),
+                        (None, None) => return Err("missing TEXT (your answer, shown on the pin at the button pressed), or --working TEXT (what you are doing for it)".into()),
+                        (Some(text), None) => (text.to_owned(), false),
+                        (None, Some(doing)) => (doing, true),
+                    };
+                    Ok(Request::PinAnswer { tree_id: tree_id()?, name: name()?, text, press: flag_val(args, "--press"), working, done, of })
+                }
                 Some("attention") => Ok(Request::PinAttention {
                     tree_id: tree_id()?,
                     name: name()?,
@@ -1939,7 +1968,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                         why => Some(why.to_owned()),
                     },
                 }),
-                _ => Err("usage: oa pin list TREE | set TREE NAME [--title T] [--view JSON|FILE|-] [--data JSON|FILE|-] [--owner H] [--wide on|off] [--picture KEY=PATH]… [--attention WHY|off] [--no-look] | data TREE NAME JSON|FILE|- [--merge] [--attention WHY|off] [--no-look] | look TREE NAME [--out FILE] | collapse|expand|unfold TREE NAME…|--all | attention TREE NAME WHY|off | answer TREE NAME TEXT [--press ID] | press TREE NAME ACTION [--fields JSON] | rm TREE NAME | source TREE NAME [--every S [--cwd DIR] [--merge] [--always] -- COMMAND… | --pause | --resume | --run | --off]".into()),
+                _ => Err("usage: oa pin list TREE | set TREE NAME [--title T] [--view JSON|FILE|-] [--data JSON|FILE|-] [--owner H] [--wide on|off] [--picture KEY=PATH]… [--attention WHY|off] [--no-look] | data TREE NAME JSON|FILE|- [--merge] [--attention WHY|off] [--no-look] | look TREE NAME [--out FILE] | collapse|expand|unfold TREE NAME…|--all | attention TREE NAME WHY|off | answer TREE NAME TEXT|--working TEXT [--progress N/M] [--press ID] | press TREE NAME ACTION [--fields JSON] | rm TREE NAME | source TREE NAME [--every S [--cwd DIR] [--merge] [--always] -- COMMAND… | --pause | --resume | --run | --off]".into()),
             }
         }
         Some("board") => match a(1) {
@@ -3020,6 +3049,22 @@ mod tests {
         parse_request(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
     }
 
+    /// `oa pin answer` takes an answer whose words begin with "--" as the answer, and
+    /// `--working` (before the press's flags or after) as words of work, never as an
+    /// answer, which would end the press. (Faults: "missing TEXT" for an agent's answer
+    /// "--no-verify was the cause"; the words of work sent as the answer.)
+    #[test]
+    fn oa_pin_answer_tells_an_answer_from_words_of_work() {
+        let answer = |words: &[&str]| match parse(words) {
+            Ok(Request::PinAnswer { text, working, done, of, press, .. }) => (text, working, done, of, press),
+            other => panic!("{words:?}: {other:?}"),
+        };
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--no-verify was the cause"]), ("--no-verify was the cause".into(), false, None, None, None));
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--working", "Building", "--progress", "2/5"]), ("Building".into(), true, Some(2), Some(5), None));
+        assert_eq!(answer(&["pin", "answer", "site", "release", "--press", "p-1", "--working", "Building"]), ("Building".into(), true, None, None, Some("p-1".into())));
+        assert!(parse(&["pin", "answer", "site", "release", "Shipped", "--working", "Building"]).is_err(), "an answer and words of work at once");
+    }
+
     /// `oa agent add` keeps each `--tag` given: the second was dropped without a word.
     #[test]
     fn oa_agent_add_keeps_each_tag() {
@@ -3201,7 +3246,7 @@ mod tests {
         let press = RpcEnvelope {
             id: 1,
             caller: CallerContext::default(),
-            request: Request::PinAction { tree_id: "site".into(), name: "bug".into(), action: "send".into(), values: serde_json::Value::Null, attached: Some(attached) },
+            request: Request::PinAction { tree_id: "site".into(), name: "bug".into(), action: "send".into(), values: serde_json::Value::Null, attached: Some(attached), grid: None, ticked: None },
         };
         let asked = serve(vec![Some(r#"{"id":1,"ok":false,"error":"no","error_code":"pin_owner_changed"}"#), Some(r#"{"id":2,"ok":true}"#)]);
         assert!(!send_with_files(&sock, &press, vec!["shot.png".into()]).unwrap().ok);

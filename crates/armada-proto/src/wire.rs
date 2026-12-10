@@ -209,6 +209,11 @@ pub struct DaemonStatus {
     /// alone: the app's hint names no selection for one.)
     #[serde(default)]
     pub sent_about: bool,
+    /// Its `MessageHistory` returns what the calling person sent from a message bar.
+    /// (False from a daemon older: the app asks no `MessageHistory` and keeps what this
+    /// session sends in memory.)
+    #[serde(default)]
+    pub message_history: bool,
     /// How many waits it holds now (`oa wait`); none from a daemon before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_held: Option<u32>,
@@ -277,6 +282,10 @@ pub struct PinKindInfo {
     pub shape: serde_json::Value,
     /// Data that sets as it stands.
     pub example: serde_json::Value,
+    /// What its presses are and how to answer each, in a few lines: none for a kind that
+    /// isn't pressed, and from a daemon older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed: Option<String>,
 }
 
 /// The variable an agent's run, its jobs and terminals are given the account's own podman
@@ -423,9 +432,17 @@ pub struct OldSshFolder {
     pub private_keys: Vec<String>,
 }
 
-/// [`DaemonStatus::pins`] of this build: [`PINS_ASK`]. A level says a host has what every
-/// level under it brings too; each is checked by its own name, never by this.
-pub const PINS_LEVEL: u32 = PINS_ASK;
+/// [`DaemonStatus::pins`] of this build: [`PINS_FEEDBACK`]. A level says a host has what
+/// every level under it brings too; each is checked by its own name, never by this.
+pub const PINS_LEVEL: u32 = PINS_FEEDBACK;
+
+/// The pins' level that keeps when a press was given its agent (`PinPress::taken`), what
+/// its agent says it is doing for it (`PinAnswer`'s `working`, `PinPress::working`), its
+/// one reminder (`PinPress::reminded`), a grid's place (`PinAction`'s `grid`), a tick's
+/// value (`PinAction`'s `ticked`) and when a row's or a tick's item was acted on
+/// (`PinPress::acted`). An older host would take a word of work for the press's
+/// answer: `oa pin answer --working` asks first and refuses in words.
+pub const PINS_FEEDBACK: u32 = 5;
 
 /// The pins' level that brings folds (`PinFold` of whole pins), a pin's picture for its
 /// agent (`PinLook`, `look` on `PinSet` and `PinData`) and what its caps cut, said.
@@ -1010,6 +1027,19 @@ pub enum Request {
         handle: String,
         item_id: String,
     },
+    /// Past messages sent by the calling person from one message bar (`place`), oldest
+    /// first, up to `limit` (clamped to [`crate::MESSAGE_HISTORY_MAX`]). For
+    /// [`crate::MessageBarPlace::Agent`], `handle` names the agent; for `Status` and `Pins`,
+    /// it covers messages sent by this person from that bar in `tree_id`. A person's request
+    /// alone: an agent's is refused, and another person's messages are never returned.
+    MessageHistory {
+        tree_id: String,
+        place: crate::MessageBarPlace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// An agent's own settings that take effect without a restart: Keep It Going's words
     /// (`Some("")`: the default), and for its next start its model (`Some("")`: the
     /// harness's default) and the Token Pool. Never restarts a running agent: its view
@@ -1506,18 +1536,36 @@ pub enum Request {
         values: serde_json::Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attached: Option<crate::PinAttached>,
+        /// The place among the pin's grids of the grid whose row was pressed (its `row` in
+        /// `values`), kept on the press ([`crate::PinPress::grid`]); an older host reads no
+        /// such field, and keeps the row alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grid: Option<u32>,
+        /// A `tick` block's press: the value the person gave it, kept on the press
+        /// ([`crate::PinPress::ticked`]); an older host reads no such field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticked: Option<bool>,
     },
     /// A pin's owner (or its tree's lead) answers a press on it, shown under its buttons in
     /// every app (`oa pin answer`): the press `press` names, else the latest. Its words are
     /// made one line and capped ([`crate::pin_words`]), under the agent's own name. An
     /// agent's alone: a person's word to an agent is a message. (A daemon from before
-    /// refuses it as a request it doesn't know.)
+    /// refuses it as a request it doesn't know.) With `working`, the words say what it is
+    /// doing for the press and how far (`done` of `of`), shown at the control pressed till
+    /// its answer ([`crate::PinPress::working`]): sent only to a host of
+    /// [`PINS_FEEDBACK`], as one older would take them for the answer.
     PinAnswer {
         tree_id: String,
         name: String,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         press: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<u32>,
     },
     /// A pin's ask for the person (`--attention`). From its owner or its tree's lead: `why`
     /// asks (at most one new ask a pin each [`crate::PIN_ASK_EVERY_MS`], and
@@ -1933,6 +1981,8 @@ pub enum ResponseData {
     Inbox(Vec<InboxItem>),
     /// One entry, as [`Request::InboxGet`] asked.
     InboxEntry(InboxItem),
+    /// Past messages sent by the calling person from a message bar ([`Request::MessageHistory`]).
+    MessageHistory(Vec<crate::SentMessage>),
     /// A reminder as kept now, and the receipt of its giving where it was given.
     Reminder {
         item: InboxItem,

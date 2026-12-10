@@ -141,7 +141,9 @@ A WireGuard file (from the server, or wg-quick's) is kept with its keys; its DNS
 A backup reads one file at a time, and leaves what it read out of memory: it never takes much of either.
 A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
 A build of Olo is running: Olo upgrades as soon as it has finished.
+A build of Olo is still running.
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 A classic token with the repo scope, or a fine-grained one that can read pull requests and checks. Olo keeps it in your login keyring.
 A code that is surely an agent’s tab’s is put in there, and you’re told; one that isn’t sure is asked about.
@@ -174,12 +176,16 @@ A move needs Olo’s helper on both hosts, built for their machines.
 A name can't have a slash, start with a dot or a dash, or end in .lock.
 A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+A new build of Olo is ready ({}). Click to open Software Update.
 A new build of Olo is ready ({}). Click to upgrade.
 A new build of Olo is ready ({}). Install it now? Your windows stay open.
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
+A new build of Olo is ready.
 A new name for the session “{}”:
 A new name for the tab “{}”:
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
+A newer release
 A newer version was installed after {} started. Restart it to use the new one.
 A notch scrolls as far in Chrome and other programs as in Olo’s apps.
 A palm, ignored ({} so far)
@@ -547,6 +553,7 @@ Approval: {}
 Approve
 Approve requests without asking, for a while
 Approved
+Approved by you
 Approving without asking: {} left (until {})
 Apps Allowed…
 Apps That Always Float
@@ -978,6 +985,7 @@ Checking the backup
 Checking the connection…
 Checking the packages…
 Checking your password…
+Checking {}…
 Checking…
 Checks that the daemon socket responds to “oa status --json” and is ready to accept connections.
 Choose
@@ -1278,9 +1286,11 @@ Couldn't create a folder: {}
 Couldn't create a link: {}
 Couldn't look for a newer release: {}
 Couldn't paste: {}
+Couldn't reach {} on GitHub.
 Couldn't reload: {}
 Couldn't save the change: {}
 Couldn't save the setting: {}
+Couldn't save update settings: {}
 Couldn't save what was dropped: {}
 Couldn't save: {}
 Couldn't search for devices.
@@ -1639,6 +1649,7 @@ Downloads the release binary and SHA-256 file into a temporary directory, verifi
 Downloads ▸ Rex ▸ {}
 Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
 Drag with:
 Dragging a Window
 Drain Project
@@ -1706,6 +1717,8 @@ Each repository gets a folder in there: olo’s worktree fix-tabs goes in {}/olo
 Each setting tried shows here.
 Each shows in the Deskbar as it changes. A click on one there opens its app: Activity Monitor, Token Pool or the app it’s from.
 Each window takes half of the room left, round in a spiral.
+Earlier Message
+Earlier message
 Edge
 Edge to edge
 Edit
@@ -1766,6 +1779,7 @@ Enter a username, a password, or both.
 Enter an SSH address for a user with sudo access (e.g. admin@build-server).
 Enter an SSH address such as user@host or user@host:2222.
 Enter an op://VAULT/ITEM/private key reference.
+Enter owner/name or a github.com/owner/name address.
 Enter secret…
 Enter sudo password
 Enter the password for “{}” to unlock it.
@@ -2103,6 +2117,7 @@ Gestures
 Get Full Access…
 Get Info
 Get items from Passwords
+Get releases from a fork
 Getting ready
 Getting the sensor ready…
 Git Worktrees
@@ -2136,6 +2151,7 @@ Glide
 Glow new windows for
 Go
 Go Back
+Go back to {}?
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 Go back to {}?\n\nIt replaces {}: Olo downloads it (about {} MB), installs it and restarts in place. Your settings stay as they are; what came after it goes until you upgrade again.
 Go to
@@ -2367,6 +2383,9 @@ Inbox
 Inches
 Inches of Mercury
 Include passwords and sign-ins, sealed with a password
+Includes {}. Built {}. Your windows stay open.
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+Includes {}. Your windows stay open.
 Incoming call
 Incomplete expression
 Indent Less
@@ -2402,6 +2421,7 @@ Install olo-armadad and the “oa” command
 Install the Helper…
 Install the program on the host first.
 Install what Agent Screens draw with
+Install {}?
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 Install {}?\n\nOlo will download it (about {} MB), install it and reload in place.
 Installed
@@ -2410,6 +2430,7 @@ Installed in your home folder there, as you; git alone needs root.
 Installed in your home folder there, as you; nothing runs as root.
 Installed, but its service isn’t running.
 Installing
+Installing {} ({}, {}%). Click to open Software Update.
 Installing {}: {} ({}%)…
 Installing {}…
 Installing…
@@ -2459,6 +2480,7 @@ It leaves:
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 It needs at least three palms and three fingers among the touches it learns from. Train again and do each exercise as its film shows.
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 It runs with no terminal: nothing reads what is typed.
 It sits across the whole tab now.
@@ -2609,6 +2631,8 @@ Keep when Olo Rex Client restarts
 Keep windows' graphics memory out of swap
 Keep {} going when it stops with work left
 Keeping it in Passwords…
+Keeping official releases.
+Keeping releases from {}.
 Keeping the key in Passwords (unlock it if it asks)…
 Keeping what’s done…
 Keeps a build’s files in memory and running programs out of swap.
@@ -2683,6 +2707,8 @@ Last used
 Last: {}, {} new or changed, {} new, took {}.
 Lately
 Latency
+Later Message
+Later message
 Later: until more is waiting
 Launch Lead Agent
 Launch Lead Agent…
@@ -2845,6 +2871,7 @@ Looking for apps…
 Looking for its calendars…
 Looking for network devices…
 Looking for phones nearby…
+Looking for releases in {}…
 Looking for security keys…
 Looking for sound devices…
 Looking for the fingerprint sensor…
@@ -3317,6 +3344,8 @@ No matching entries
 No messages with {} yet. What you write below goes as a text message from your phone.
 No mouse is connected. These settings are for any you connect.
 No new notifications
+No newer official release (installed from {}).
+No newer release in {}.
 No notes.
 No one on Telegram is called {}.
 No open files.
@@ -3621,6 +3650,7 @@ Olo has no Token Pool for {}.
 Olo has no releases yet.
 Olo has no typing helper for {}.
 Olo installs its skills for agents at each agent’s start, or now.
+Olo installs whatever that repository publishes.
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo is put under the account’s home on the host, and nowhere else.
 Olo is up to date (looked {}).
@@ -3631,9 +3661,14 @@ Olo left “{}” and {} more as they are: remove Olo’s part if you don’t wa
 Olo left “{}” as it is: remove Olo’s part if you don’t want it.
 Olo looks for a newer release every hour.
 Olo looks for a newer release two minutes after it starts, then every hour.
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo on this host keeps every agent’s screens in the account’s folder.
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo runs on this computer: there is nothing to install on it.
 Olo saying its name
 Olo updates its skills for agents at each agent’s start, or now.
+Olo upgrades once the build finishes. Your windows stay open.
+Olo will download it (about {} MB), install it and reload in place.
 Olo {} is on the host
 Olo {} is there. {}
 Olo's Choice
@@ -3714,6 +3749,7 @@ Only Zip and 7-Zip archives can have a password.
 Only an agent’s own screens are filled from the Vault: this one is the account’s.
 Only an https:// address: one that can be listened in on could be changed on its way.
 Only files and pictures can be attached, not text or links.
+Only github.com repositories are supported.
 Only on battery power
 Only the active window shows, zoomed, with its dialogs over it.
 Only the latest of the same notification
@@ -4226,10 +4262,12 @@ Regenerate
 Reinstall Selected…
 Reject
 Release:
+Releases from {}.
 Reload
 Reload Olo
 Reload Server Configuration
 Reload Without the Cache
+Reloading…
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 Remind:
 Reminder
@@ -4338,6 +4376,7 @@ Reply to {}
 Reports
 Repositories
 Repository
+Repository:
 Req/hr
 Requesting {} sign-in URL from host {}…
 Requesting {} sign-in URL from this host…
@@ -5037,6 +5076,7 @@ Stop Updating…
 Stop Upload
 Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
+Stop asked
 Stop charging at {}% (and start again below {}%)
 Stop saving: what was saved is kept, the file being saved isn’t.
 Stop syncing with {}? Its items are removed from this computer, along with changes made here and not yet sent. Nothing in 1Password changes.
@@ -5226,6 +5266,7 @@ That file has been removed from the host.
 That file isn’t a key Passwords can import: {}
 That host has no session to forward through. Connect to it and open a session first.
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
+That is the official Olo repository.
 That isn't a telephone number or an address.
 That isn't a value.
 That isn't one of the repository's worktrees.
@@ -5614,6 +5655,7 @@ This kernel doesn’t offer the kyber I/O scheduler on this computer’s NVMe dr
 This kernel has one way of preempting only: it wasn’t built to be told another.
 This kernel’s build hasn’t been checked yet: Olo’s module stays out until an Olo update checks it.
 This keyboard has no backlight.
+This message had {n} files attached; only its words are filled in.
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 This page shows a one-time code for {}. Add it to which login?
 This picture can’t be shown: {}.
@@ -5908,6 +5950,7 @@ Up for
 Up to date
 Upcoming
 Update
+Update Agent Screens
 Update Interval
 Update Now
 Update Olo on the host to attach files to a pin.
@@ -5942,6 +5985,7 @@ Update…
 Updating…
 Upgrade
 Upgrade & Reload
+Upgrade Build
 Upgrade Fedora
 Upgrade Olo
 Upgrade to Fedora {}
@@ -5952,6 +5996,8 @@ Upload at most:
 Upload stopped, but {} already in {}’s folder couldn’t be taken away: Agent ▸ Remove Pasted Files… removes them.
 Upload stopped: nothing of it is left on the host.
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
+Uploading Olo’s screen helper failed.
+Uploading Olo’s screen helper…
 Uploading binary over SSH failed.
 Uploading is backing up; downloading is restoring, and tidying. A limit holds at once, for a backup under way too.
 Uploading {} of {}: {}…
@@ -5968,6 +6014,7 @@ Use Battery Saver automatically
 Use Credit
 Use Default
 Use F1, F2, etc. as standard function keys
+Use Fork
 Use Google Drive Instead…
 Use Mine
 Use Music Quality
@@ -6298,8 +6345,10 @@ Yes is a person’s to choose: an agent can’t set it.
 Yesterday
 Yesterday {}
 You
+You asked for changes
 You can keep using {} meanwhile.
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
+You chose {}
 You don't have permission to see inside this folder.
 You don’t have permission to read it in 1Password.
 You signed in as {}, not as {}.
@@ -6648,6 +6697,7 @@ olo-agent-armada and home directory removed
 olo-agent-armada existed before setup (left untouched)
 olo-agent-armada has passwordless sudo here, from an earlier Set Up: with no sandbox, every agent on this host can be root.
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
+olo-armadad didn’t answer
 olo-armadad gets them when it next starts.
 olo-armadad running
 olo-armadad v{} active
@@ -6689,6 +6739,7 @@ op’s New “{}”
 organizer
 out of the archive
 overdue, {}
+owner/name
 part of the screen
 passphrase
 password
@@ -6699,6 +6750,7 @@ plugged in, held at the {}% limit
 plugged in, not charging
 process {}
 pull request #{} {}{}
+putting it in place
 quitting in {} s at most
 read-only
 recommended for this touchpad
@@ -7127,6 +7179,7 @@ your own picture
 {} free of {}
 {} free on {}
 {} freed
+{} from {}
 {} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
 {} graphics:
 {} h
@@ -7134,7 +7187,11 @@ your own picture
 {} h {} min
 {} has changed since Armada read it. Open Armada again to read it.
 {} has changed · open Armada again
+{} has had this since {} and hasn’t answered.
+{} has had this since {}.
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
+{} has no releases for {}.
+{} has no releases.
 {} has this in its inbox: it’s given to it at its prompt.
 {} hasn’t answered for over a minute
 {} hasn’t answered for over {} minutes
@@ -7184,6 +7241,7 @@ your own picture
 {} is out of quota, and the Token Pool has no other account of its kind to serve with: add one ({}).
 {} is protected by a password.
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
+{} is ready. Click to open Software Update.
 {} is ready. Click to upgrade.
 {} is removed, but not all of it.
 {} is renamed {}
@@ -7297,6 +7355,7 @@ your own picture
 {} people are typing…
 {} per second
 {} pressed in the last minute
+{} pressed {}
 {} profile · not in force: {}
 {} read back
 {} repeats. Change only this one, or every one of them?
@@ -7335,6 +7394,8 @@ your own picture
 {} to chats (archived, read, muted or pinned) still to send. Whatever isn’t sent now is kept and sent when Telegram next opens.
 {} to copy
 {} to deal with, {}
+{} to download · {}
+{} to download.
 {} to nice {}
 {} to read
 {} to send
@@ -7609,3 +7670,4 @@ your own picture
 ↑↓ choose an app.
 ⌘ Command (the Super key)
 ✓ {}: told {}
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.

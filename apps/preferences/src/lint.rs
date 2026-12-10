@@ -515,6 +515,32 @@ fn ui_lint_try_voice() {
     assert_clean("Try Voice Processing", &found);
 }
 
+/// About Olo's Software Update in every state: up to date, release with 3 long
+/// sentences, release with no summary, installing, local build with closing
+/// apps, both ready, fork on and reachable, fork wrong name, fork empty, and
+/// long `owner/name`.
+#[ignore = "live: rendering, headless windows"]
+#[test]
+fn ui_lint_about_states() {
+    let mut lint = Lint::new();
+    fresh();
+    let mut found = Vec::new();
+    let (w, h) = Panel::About.design();
+    let options = WindowOptions::new(Panel::About.title(), w, h).fits_content();
+    for &kind in crate::about::lint_states() {
+        for f in lint.window(&options, move |cx| {
+            let mut view = PanelView::new(Panel::About, Settings::default(), cx);
+            if let crate::panel::State::About(st) = &mut view.state {
+                crate::about::for_lint(st, cx, kind);
+            }
+            view
+        }) {
+            found.push(olo_kit::lint::Found { text: format!("About Olo ({kind}): {}", f.text), ..f });
+        }
+    }
+    assert_clean("About Olo Software Update states", &found);
+}
+
 /// A name from the test data or this computer: a display's ("D0 Built-in
 /// Display"), as the Display panel's buttons for them are named.
 fn this_machines(name: &str) -> bool {

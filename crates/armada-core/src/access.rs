@@ -650,6 +650,7 @@ impl ArmadaEngine {
             | Request::SessionImport { .. }
             | Request::SessionUse { .. }
             | Request::SessionList { .. }
+            | Request::MessageHistory { .. }
             | Request::ProfileGet { .. }
             | Request::ProfileSave { .. }
             | Request::PresenceUpdate { .. }
@@ -725,6 +726,29 @@ impl ArmadaEngine {
         e.payload = serde_json::to_value(&seen).unwrap_or_default();
     }
 
+    /// An unknown-screen stall event as agent `me` sees it: the screen's last lines (which
+    /// may show an account header or prompt context) and the held message's words are for the
+    /// stalled agent's lead (or a person) alone, never for siblings or other subagents.
+    fn unknown_screen_event_as_seen(&self, me: &StoredAgent, e: &mut olo_armada_proto::ArmadaEvent) {
+        if e.kind != olo_armada_proto::EventKind::DaemonNotice || e.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) != Some(true) {
+            return;
+        }
+        let tree = &me.manifest.tree_id;
+        let mine = me.manifest.handle.as_str();
+        let may_read_tail = self.tree_owner(tree).as_deref() == Some(mine) || e.handle.as_deref().is_some_and(|h| self.is_below(tree, h, mine));
+        if !may_read_tail {
+            let count = e.payload.get("messages_kept").and_then(|v| v.as_u64()).unwrap_or(1);
+            if let Some(map) = e.payload.as_object_mut() {
+                map.remove("screen_tail");
+                map.remove("first_words");
+            }
+            if let Some(handle) = e.handle.as_deref() {
+                let kept_said = if count == 1 { "1 message".to_owned() } else { format!("{count} messages") };
+                e.summary = format!("{handle}: {kept_said} kept behind an unknown screen");
+            }
+        }
+    }
+
     /// What an agent is answered, narrowed to what it may see: its own tree alone, and no
     /// other agent's environment.
     pub(crate) fn narrow(&self, who: &Who, data: &mut ResponseData) {
@@ -777,6 +801,7 @@ impl ArmadaEngine {
             ResponseData::Events { events, .. } => {
                 for event in events {
                     self.job_event_as_seen(who, event);
+                    self.unknown_screen_event_as_seen(me, event);
                     if let Some(map) = event.payload.as_object_mut() {
                         map.remove("by_known");
                     }

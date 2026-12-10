@@ -34,6 +34,7 @@ pub const WAITED_KINDS: &[(EventKind, WaitFor)] = &[
     (EventKind::ApprovalNeeded, WaitFor::Asking),
     (EventKind::QuestionNeeded, WaitFor::Asking),
     (EventKind::AutoModeRefused, WaitFor::Asking),
+    (EventKind::DaemonNotice, WaitFor::Asking),
     (EventKind::AgentExited, WaitFor::Exit),
     (EventKind::ResumeMismatch, WaitFor::Exit),
     (EventKind::StateChanged, WaitFor::Exit),
@@ -77,6 +78,9 @@ impl WaitFor {
     pub fn of(kind: EventKind, payload: &serde_json::Value) -> Option<WaitFor> {
         let (_, what) = WAITED_KINDS.iter().find(|(k, _)| *k == kind)?;
         if kind == EventKind::StateChanged && !payload.get("kind").and_then(|k| k.as_str()).is_some_and(|k| STUCK.contains(&k)) {
+            return None;
+        }
+        if kind == EventKind::DaemonNotice && payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) != Some(true) {
             return None;
         }
         Some(*what)

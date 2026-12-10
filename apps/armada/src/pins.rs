@@ -57,6 +57,8 @@ pub(crate) mod pin_files;
 pub(crate) use pin_files::FilesMsg;
 // (The blocks of sections, steps, callouts, times and facts: a file of their own.)
 mod blocks;
+// (What became of a press, said at the control pressed.)
+mod press;
 // (A pin's attach blocks: what a person attaches, held for the pin and its owner.)
 #[path = "pin_attach.rs"]
 pub(crate) mod pin_attach;
@@ -80,14 +82,17 @@ pub struct PinsPane {
     scroll: ScrollHandle,
     /// The pins' pictures, fetched and made.
     pub(crate) pictures: PinPictures,
-    /// Rows of grids pressed, by pin, the grid's place among the pin's grids and the row's
-    /// key, until the pin is set again: this app's own, gone at its restart and unseen by
-    /// another.
-    pressed: HashMap<(String, usize, String), Pressed>,
-    /// `tick` blocks pressed, by pin and the tick's id: the person's value, shown and the
-    /// tick off from its press until the pin is set again (its stamps then); let go where
-    /// the press wasn't given its agent. This app's own, as a grid row's press is.
-    ticked: HashMap<(String, String), Ticked>,
+    /// This app's presses its host doesn't show yet, by a serial of their own: on their way,
+    /// refused, or sent to a host that keeps none (`press::Local`). What a press became
+    /// once its host shows it is its host's, the same in every app.
+    locals: std::collections::BTreeMap<u64, press::Local>,
+    serial: u64,
+    /// The presses said at a control of the pin being drawn, by id ("" this app's own):
+    /// the line at the pin's foot says its latest only where no control did.
+    said_at: HashSet<String>,
+    /// A row block's buttons are being drawn: what became of their press is said under the
+    /// row, not under each.
+    in_row_block: bool,
     /// The grids of the pin being drawn so far: each grid's place.
     grids: usize,
     /// The connections this app has taken so far: a failure met on another is tried again.
@@ -128,10 +133,10 @@ pub struct PinsPane {
     /// the folds made in this window, by pin and section id, gone with it.
     pub(crate) sections_kept: bool,
     sections_here: HashMap<(String, String), bool>,
-    /// A press on its way (not a grid row's), by pin: the id of the button pressed. Every
-    /// button of that pin is off meanwhile, the one pressed saying "Sending…": a second
-    /// click sends nothing.
-    sending: HashMap<String, String>,
+    /// Whether the host keeps that a press's item was acted on (`PinPress::acted`,
+    /// `PINS_FEEDBACK`): then a grid row's or a tick's press ends by that alone, never by
+    /// what its item shows now.
+    pub(crate) acts_kept: bool,
     /// The pins the person hadn't seen as they are when the tab came into view, marked by
     /// their titles (pinned: `true`; else changed) until it is left (`ArmadaApp::pins_looked`).
     pub(crate) marks: HashMap<String, bool>,
@@ -278,35 +283,49 @@ pub(crate) trait PinHost: View<Message: Clone + Send> + 'static {
     fn pin_msg(msg: PinsMsg) -> Self::Message;
 }
 
+/// A button block's label (its action where it has none) and its action (its label where
+/// it has none), as its view and `data` say.
+fn button_words(block: &Value, data: Option<&Value>) -> (String, String) {
+    let label = clean(&prop_text(block, data, "label"), MOST_LABEL);
+    let action = olo_armada_proto::pin_view::button_action(block, data);
+    (if label.is_empty() { action.clone() } else { label }, action)
+}
+
+/// The receipt a press's answer carries, where its host gave one.
+fn receipt_of(reply: olo_armada_proto::RpcReply) -> Option<olo_armada_proto::SendReceipt> {
+    match reply.data {
+        Some(ResponseData::Receipts(receipts)) => receipts.into_iter().next(),
+        _ => None,
+    }
+}
+
+/// `request` (a press) asked of the daemon on `conn`: sent, its receipt; refused, its code
+/// and words; or the connection's trouble, told the window (none).
+fn send_press(conn: &crate::transport::ArmadaConn, request: Request, messenger: &olo_kit::Messenger<Msg>, from: std::sync::Weak<crate::transport::ArmadaConn>) -> Result<Option<olo_armada_proto::SendReceipt>, Option<(String, String)>> {
+    match conn.call_reply(request) {
+        Ok(reply) if reply.ok => Ok(receipt_of(reply)),
+        Ok(reply) => Err(Some((reply.error_code.unwrap_or_default(), reply.error.unwrap_or_else(|| olo_kit::words::tr("daemon error").into())))),
+        Err(trouble) => {
+            messenger.send(Msg::CallTrouble(from, trouble));
+            Err(None)
+        }
+    }
+}
+
 impl PinHost for ArmadaApp {
     fn pin_msg(msg: PinsMsg) -> Msg {
         Msg::Pins(msg)
     }
 }
 
-/// A `tick` block pressed: the value the person gave it, and the pin's stamps then (set
-/// again, the tick is as its data says).
-pub(crate) struct Ticked {
-    on: bool,
-    stamps: (i64, i64),
-}
-
-/// A grid row's button pressed: its label, who is told, and the pin's stamps then (set
-/// again, it is another pin's rows); `told` once the daemon has said it was.
-pub(crate) struct Pressed {
-    label: String,
-    owner: String,
-    stamps: (i64, i64),
-    told: bool,
-}
-
-/// The grid row being drawn: its grid's place, its key; whether its buttons are off
-/// (pressed, or its press on its way); and how many of its buttons are drawn so far (each
-/// its own id).
+/// The grid row being drawn: its grid's place, its key; whether its buttons are off (its
+/// press stands) and the action pressed; and how many of its buttons are drawn so far
+/// (each its own id).
 pub(crate) struct RowDrawn {
     grid: usize,
     key: String,
     held: bool,
+    pressed: Option<press::At>,
     buttons: usize,
     /// Its grid folded: each cell under its column's title.
     folded: bool,
@@ -344,12 +363,11 @@ pub enum PinsMsg {
     Check(String, String, bool),
     Choose(String, String, usize),
     /// A pin's button: the pin, the action it says, the grid row it is in (its grid's
-    /// place in the pin, its key), its label and its id.
+    /// place in the pin, its key), and its id.
     Press {
         pin: String,
         action: String,
         row: Option<(usize, String)>,
-        label: String,
         button: String,
     },
     /// A `tick` block ticked or unticked: the pin, the tick's id and action, and the value
@@ -360,13 +378,12 @@ pub enum PinsMsg {
         action: String,
         on: bool,
     },
-    /// The daemon's answer to a press not in a grid's row (a tick's, its id): sent, or
-    /// refused in its words (none: the connection's trouble, said on the status line). What
-    /// became of it is the pin's own line, from the press the daemon keeps.
+    /// The daemon's answer to press `serial` (`press::Local`): sent, with its receipt where
+    /// it gave one; or refused in its words, its code first (none: the connection's
+    /// trouble, said on the status line too). What became of it is said at its control.
     Sent {
-        pin: String,
-        sent: Result<(), Option<(String, String)>>,
-        tick: Option<String>,
+        serial: u64,
+        sent: Result<Option<olo_armada_proto::SendReceipt>, Option<(String, String)>>,
         /// The attach blocks whose files went with it.
         files: Vec<crate::attachments::PinSlot>,
     },
@@ -395,14 +412,6 @@ pub enum PinsMsg {
     Typed,
     /// A pin's files saved, opened or shown (`pin_files`).
     Files(FilesMsg),
-    /// The daemon's answer to a grid row's press (pin, row, who is told): told, or refused
-    /// in its words (none: the connection's trouble, said on the status line).
-    Answered {
-        pin: String,
-        row: (usize, String),
-        owner: String,
-        told: Result<(), Option<String>>,
-    },
     /// A picture's bytes came, checked (by its SHA-256), or why not.
     Fetched(String, Result<Arc<Vec<u8>>, Failure>),
     /// A picture made at a device size, or why it couldn't be.
@@ -476,8 +485,8 @@ fn shown_line(line: &str) -> String {
 /// The widest a chart is drawn in a wide pin, in points.
 const WIDE_CHART: f32 = 960.0;
 /// The most a grid shows: rows, then "and N more"; columns.
-const GRID_ROWS: usize = 50;
-const GRID_COLUMNS: usize = 8;
+const GRID_ROWS: usize = olo_armada_proto::pin_view::GRID_ROWS;
+const GRID_COLUMNS: usize = olo_armada_proto::pin_view::GRID_COLUMNS;
 
 /// Whether a grid's cell is its row's buttons: a button, or buttons alone.
 fn is_buttons(cell: &Value) -> bool {
@@ -534,7 +543,7 @@ impl ArmadaApp {
                 self.pins_pane.choices.insert((pin, id), chosen);
                 cx.invalidate();
             }
-            PinsMsg::Press { pin, action, row, label, button } => {
+            PinsMsg::Press { pin, action, row, button } => {
                 let Some(tree_id) = self.active_tree.clone() else { return };
                 // What the pin's controls hold, by their ids.
                 let mut values = serde_json::Map::new();
@@ -559,25 +568,27 @@ impl ArmadaApp {
                         }
                     }
                 }
-                let owner = self.pins.iter().find(|p| p.name == pin).map(|p| p.owner.clone()).unwrap_or_default();
+                let Some(info) = self.pins.iter().find(|p| p.name == pin).cloned() else { return };
+                let owner = info.owner.clone();
+                let Some(conn) = self.conn.clone() else {
+                    self.say(olo_kit::tr!("Not connected to olo-armadad.").to_owned(), true, cx);
+                    cx.invalidate();
+                    return;
+                };
+                let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
                 let Some((grid, row)) = row else {
                     // (One press at a time a pin: pressed again, or another of its buttons,
                     // while one is on its way, nothing more is sent.)
-                    if self.pins_pane.sending.contains_key(&pin) {
+                    if self.pins_pane.sending_on(&pin).is_some() {
                         return;
                     }
-                    let Some(conn) = self.conn.clone() else {
-                        self.say(olo_kit::tr!("Not connected to olo-armadad.").to_owned(), true, cx);
-                        cx.invalidate();
-                        return;
-                    };
                     // (What is attached to its blocks goes with it, checked again against the
                     // pin as it is shown now: what was held for another owner goes to nobody.)
                     let Ok(files) = self.press_files(&pin, cx) else { return };
-                    self.pins_pane.sending.insert(pin.clone(), button);
-                    let (messenger, from, told) = (cx.messenger(), Arc::downgrade(&conn), cx.messenger());
+                    let serial = self.pins_pane.local_press(&info, &action, None, button, None);
+                    let told = cx.messenger();
                     let slots: Vec<crate::attachments::PinSlot> = files.iter().map(|(slot, _)| slot.clone()).collect();
-                    let request = Request::PinAction { tree_id: tree_id.clone(), name: pin.clone(), action, values: Value::Object(values), attached: None };
+                    let request = Request::PinAction { tree_id: tree_id.clone(), name: pin.clone(), action, values: Value::Object(values), attached: None, grid: None, ticked: None };
                     cx.work(
                         move || {
                             let mut request = request;
@@ -591,7 +602,7 @@ impl ArmadaApp {
                                 attached.clone_from(&put);
                             }
                             match conn.call_reply(request) {
-                                Ok(reply) if reply.ok => Ok(()),
+                                Ok(reply) if reply.ok => Ok(receipt_of(reply)),
                                 Ok(reply) => {
                                     // (Refused: its files, put for it alone, taken away again.)
                                     pin_attach::take_press_files(&conn, &tree_id, put);
@@ -603,134 +614,77 @@ impl ArmadaApp {
                                 }
                             }
                         },
-                        move |sent| Msg::Pins(PinsMsg::Sent { pin, sent, tick: None, files: slots }),
+                        move |sent| Msg::Pins(PinsMsg::Sent { serial, sent, files: slots }),
                     );
                     cx.invalidate();
                     return;
                 };
-                // (Pressed again before it was drawn off, two clicks in one frame: asked once.)
-                let stamps = self.pins.iter().find(|p| p.name == pin).map(|p| (p.updated_at, p.data_updated_at)).unwrap_or_default();
-                let key = (pin.clone(), grid, row.clone());
-                if self.pins_pane.pressed.get(&key).is_some_and(|p| p.stamps == stamps) {
+                // (Pressed again before it was drawn off, two clicks in one frame: asked once.
+                // A row's press stands from now, its buttons off; refused, or never answered,
+                // the row stands as it was, said at its foot, and can be pressed again.)
+                if self.pins_pane.row_press(&info, grid, &row).is_some_and(|at| self.pins_pane.stands(&info, &at, false)) {
                     return;
                 }
-                // (A row's: its buttons off while the daemon is asked, marked pressed only
-                // once it says its agent was told. Refused, or never answered, it stands as
-                // it was, and the person can press again.)
-                let Some(conn) = self.conn.clone() else {
-                    self.say(olo_kit::tr!("Not connected to olo-armadad.").to_owned(), true, cx);
-                    cx.invalidate();
-                    return;
-                };
                 values.insert("row".into(), Value::String(row.clone()));
-                self.pins_pane.pressed.insert(key, Pressed { label, owner: owner.clone(), stamps, told: false });
-                let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
+                let serial = self.pins_pane.local_press(&info, &action, Some((grid, row)), button, None);
                 // (A row's press carries no files: they go with the pin's own buttons.)
-                let request = Request::PinAction { tree_id, name: pin.clone(), action, values: Value::Object(values), attached: None };
-                cx.work(
-                    move || match conn.call_reply(request) {
-                        Ok(reply) if reply.ok => Ok(()),
-                        Ok(reply) => Err(Some(reply.error.unwrap_or_else(|| olo_kit::words::tr("daemon error").into()))),
-                        Err(trouble) => {
-                            messenger.send(Msg::CallTrouble(from, trouble));
-                            Err(None)
-                        }
-                    },
-                    move |told| Msg::Pins(PinsMsg::Answered { pin, row: (grid, row), owner, told }),
-                );
+                let request = Request::PinAction { tree_id, name: pin, action, values: Value::Object(values), attached: None, grid: u32::try_from(grid).ok(), ticked: None };
+                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent, files: Vec::new() }));
                 cx.invalidate();
             }
             PinsMsg::Tick { pin, id, action, on } => {
                 let Some(tree_id) = self.active_tree.clone() else { return };
                 // (One press at a time a pin, as its buttons' are.)
-                if self.pins_pane.sending.contains_key(&pin) {
+                if self.pins_pane.sending_on(&pin).is_some() {
                     return;
                 }
+                let Some(info) = self.pins.iter().find(|p| p.name == pin).cloned() else { return };
                 let Some(conn) = self.conn.clone() else {
                     self.say(olo_kit::tr!("Not connected to olo-armadad.").to_owned(), true, cx);
                     cx.invalidate();
                     return;
                 };
-                // (Its mark from the press until the pin is set again; the pin's marks of
-                // before it was set again go.)
-                let stamps = self.pins.iter().find(|p| p.name == pin).map(|p| (p.updated_at, p.data_updated_at)).unwrap_or_default();
-                self.pins_pane.ticked.retain(|(of, _), t| *of != pin || t.stamps == stamps);
-                self.pins_pane.ticked.insert((pin.clone(), id.clone()), Ticked { on, stamps });
-                self.pins_pane.sending.insert(pin.clone(), format!("pin {pin} tick {id}"));
+                // (The person's tick from the press till its agent acts on it: its host keeps
+                // it, for every app.)
+                let serial = self.pins_pane.local_press(&info, &action, None, format!("pin {pin} tick {id}"), Some(on));
                 // (Its own value alone: a tick sends none of the pin's fields, as no form's
                 // submit.)
-                let values = serde_json::json!({ id.clone(): on });
+                let values = serde_json::json!({ id: on });
                 let (messenger, from) = (cx.messenger(), Arc::downgrade(&conn));
                 // (Nor any file attached to the pin: those go with its own buttons.)
-                let request = Request::PinAction { tree_id, name: pin.clone(), action, values, attached: None };
-                cx.work(
-                    move || match conn.call_reply(request) {
-                        Ok(reply) if reply.ok => Ok(()),
-                        Ok(reply) => Err(Some((reply.error_code.unwrap_or_default(), reply.error.unwrap_or_else(|| "daemon error".into())))),
-                        Err(trouble) => {
-                            messenger.send(Msg::CallTrouble(from, trouble));
-                            Err(None)
-                        }
-                    },
-                    move |sent| Msg::Pins(PinsMsg::Sent { pin, sent, tick: Some(id), files: Vec::new() }),
-                );
+                let request = Request::PinAction { tree_id, name: pin, action, values, attached: None, grid: None, ticked: Some(on) };
+                cx.work(move || send_press(&conn, request, &messenger, from), move |sent| Msg::Pins(PinsMsg::Sent { serial, sent, files: Vec::new() }));
                 cx.invalidate();
             }
-            PinsMsg::Sent { pin, sent, tick, files } => {
-                self.pins_pane.sending.remove(&pin);
-                // (A tick's press not given its agent, refused or lost: its mark goes, the
-                // tick as its data says; what became of it is said under the pin.)
-                if let (Some(id), Err(_)) = (&tick, &sent) {
-                    self.pins_pane.ticked.remove(&(pin.clone(), id.clone()));
-                }
+            PinsMsg::Sent { serial, sent, files } => {
+                let Some(own) = self.pins_pane.locals.get(&serial) else { return };
+                let (pin, of_pin) = (own.pin.clone(), own.row.is_none() && own.press.ticked.is_none());
                 // (What went with it gone from its blocks; not sent, back on them, and why
-                // said there.)
-                let said_there = self.press_files_ended(&files, &sent, cx);
-                match sent {
-                    // (A tick's press sends no field: none is emptied.)
-                    Ok(()) if tick.is_some() => {}
-                    // (Its fields' words went: emptied, but where the view says to keep them.
-                    // Check boxes and choices stay as they are.)
-                    Ok(()) => {
-                        let mut kept = HashSet::new();
-                        if let Some(info) = self.pins.iter().find(|p| p.name == pin) {
-                            collect_kept(&info.view, &mut kept, 0);
-                        }
-                        for ((of, id), field) in &self.pins_pane.fields {
-                            if *of == pin && !kept.contains(id) {
-                                field.update(cx, |f, cx| f.set_text("", cx));
-                            }
+                // said there: not at its button too.)
+                let went = sent.as_ref().map(|_| ()).map_err(Clone::clone);
+                if self.press_files_ended(&files, &went, cx) {
+                    self.pins_pane.locals.remove(&serial);
+                } else {
+                    self.pins_pane.local_answered(serial, &sent, &self.pins);
+                }
+                // (Its fields' words went: emptied, but where the view says to keep them. Check
+                // boxes and choices stay as they are; a row's press and a tick's send no field.)
+                if sent.is_ok() && of_pin {
+                    let mut kept = HashSet::new();
+                    if let Some(info) = self.pins.iter().find(|p| p.name == pin) {
+                        collect_kept(&info.view, &mut kept, 0);
+                    }
+                    for ((of, id), field) in &self.pins_pane.fields {
+                        if *of == pin && !kept.contains(id) {
+                            field.update(cx, |f, cx| f.set_text("", cx));
                         }
                     }
-                    // (Refused: said where the person looks. One kept on the pin as not given
-                    // its agent is said there, once.)
-                    Err(Some((code, why))) if code != olo_armada_proto::PIN_PRESS_NOT_SENT && !said_there => self.say(why, true, cx),
-                    Err(_) => {}
                 }
                 cx.invalidate();
             }
             PinsMsg::GotIt(pin) => {
                 let Some(tree_id) = self.active_tree.clone() else { return };
                 self.run_daemon_action(Request::PinAttention { tree_id, name: pin, why: None }, String::new(), cx);
-            }
-            PinsMsg::Answered { pin, row: (grid, row), owner, told } => {
-                let key = (pin, grid, row);
-                match told {
-                    // (Said though the pin was set again meanwhile, its row gone with it.)
-                    Ok(()) => {
-                        if let Some(pressed) = self.pins_pane.pressed.get_mut(&key) {
-                            pressed.told = true;
-                        }
-                        self.say(olo_kit::tr!("Told {}.", owner), false, cx);
-                    }
-                    Err(why) => {
-                        self.pins_pane.pressed.remove(&key);
-                        if let Some(why) = why {
-                            self.say(why, true, cx);
-                        }
-                    }
-                }
-                cx.invalidate();
             }
             PinsMsg::Fold(names, fold) => {
                 let Some(tree_id) = self.active_tree.clone() else { return };
@@ -860,7 +814,7 @@ impl ArmadaApp {
                 self.pins_pane.checks.retain(|(of, _), _| *of != pin);
                 self.pins_pane.choices.retain(|(of, _), _| *of != pin);
                 self.pins_pane.tables.retain(|(of, _), _| *of != pin);
-                self.pins_pane.pressed.retain(|(of, _, _), _| *of != pin);
+                self.pins_pane.locals.retain(|_, l| l.pin != pin);
                 self.pins_pane.commands.retain(|(of, _), _| *of != pin);
                 self.pins_pane.times.retain(|(of, _, _), _| *of != pin);
                 self.pins_pane.sections_here.retain(|(of, _), _| *of != pin);
@@ -1017,7 +971,7 @@ impl ArmadaApp {
         let named: Vec<(&str, &str)> = self.pins.iter().flat_map(|p| p.pictures.iter().map(|pic| (pic.sha256.as_str(), pic.item_id.as_str()))).collect();
         self.pins_pane.pictures.keep(&named, self.pins_pane.link);
         let pins = &self.pins;
-        self.pins_pane.pressed.retain(|(of, _, _), pressed| pins.iter().any(|p| p.name == *of && (p.updated_at, p.data_updated_at) == pressed.stamps));
+        self.pins_pane.locals_settled(pins);
         self.pins_pane.commands.retain(|(of, _), _| pins.iter().any(|p| p.name == *of));
         self.pins_pane.times.retain(|(of, _, _), _| pins.iter().any(|p| p.name == *of));
         // (The sorts of this project's pin tables whose pins are gone, gone with them: a new
@@ -1132,6 +1086,7 @@ impl ArmadaApp {
         // section's fold, where it keeps those too; else in this window.)
         let folds = self.status.as_ref().is_some_and(|s| s.pins >= olo_armada_proto::PINS_FOLD);
         self.pins_pane.sections_kept = self.status.as_ref().is_some_and(|s| s.pins >= olo_armada_proto::PINS_SECTION_FOLDS);
+        self.pins_pane.acts_kept = self.status.as_ref().is_some_and(|s| s.pins >= olo_armada_proto::PINS_FEEDBACK);
         for pin in &pins {
             self.pins_pane.attach_why = self.attach_why(pin);
             let boxed = self.pins_pane.pin_box(cx, pin, if pin.is_wide() { wide_w } else { box_w }, folds, pin.is_folded());
@@ -1203,6 +1158,7 @@ impl PinsPane {
         }
         let mut count = 0usize;
         self.grids = 0;
+        self.said_at.clear();
         self.files_begin();
         let body = self.pin_block(cx, pin, &pin.view, width, &mut count, 0);
         boxed = boxed.child(body);
@@ -1229,15 +1185,19 @@ impl PinsPane {
         crate::beos_alert_card("pin-ask", "warning", crate::WARNING_AMBER, title, vec![why], olo_kit::widgets::button_row().child(got_it).into_element())
     }
 
-    /// What became of the pin's latest press, under its blocks: its owner's answer; that
-    /// the owner set the pin again since; the receipt's words, with the time; or why it
-    /// wasn't given the agent, in the error's ink. None while one is on its way (its button
-    /// says so) or where none was made.
+    /// What became of the pin's latest press, under its blocks, where no control said it
+    /// (its control gone as its agent acted on it, or a press from `oa pin press`): its
+    /// owner's answer; that the owner set the pin again since; the receipt's words, with
+    /// the time; or why it wasn't given the agent, in the error's ink. None while one of
+    /// this app's is on its way or was said at its control, or where none was made.
     fn press_line(&self, pin: &PinInfo) -> Option<Element> {
-        if self.sending.contains_key(&pin.name) {
+        if self.sending_on(&pin.name).is_some() || self.said_at.contains("") {
             return None;
         }
         let press = pin.presses.last()?;
+        if self.said_at.contains(&press.id) {
+            return None;
+        }
         let h24 = olo_kit::when::twenty_four_hour();
         let at = |ms: i64| olo_kit::when::time(ms / 1000, h24);
         // (What its host gives to show, cleaned here as the ask's why is: an older host, or
@@ -1388,80 +1348,23 @@ impl PinsPane {
                     }
                     return col.into_element();
                 }
-                // A row: its children share it (a button, as wide as its words, and to the
-                // right where the row says `"align": "end"`).
-                let gap = m::SPACING;
-                let is_button = |c: &Value| c.get("type").and_then(Value::as_str) == Some("button");
-                let buttons = children.iter().filter(|c| is_button(c)).count();
-                let others = children.len() - buttons;
-                // (What its buttons take, as wide as their words.)
-                let buttons_w: f32 = children
-                    .iter()
-                    .filter(|c| is_button(c))
-                    .map(|c| (f32::from(style::text_width(SharedString::from(prop_text(&blocks::app_block(c), data, "label")), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))) + 30.0).max(72.0))
-                    .sum::<f32>()
-                    + gap * (buttons.max(1) - 1) as f32;
-                // (Words beside words are set at their tops: at their feet, a short one
-                // beside a long one stood at the long one's last line. Beside a control,
-                // at their feet, where its label ends and it begins.)
-                let control = |c: &Value| matches!(c.get("type").and_then(Value::as_str), Some("button" | "field" | "checkbox" | "select" | "tick"));
-                let controls = children.iter().any(control);
-                let aligned = |row: olo_kit::Element| match block.get("align").and_then(Value::as_str) {
-                    Some("end") => row.justify_end().items_center(),
-                    Some("center") => row.justify_center().items_center(),
-                    _ if controls => row.items_end(),
-                    _ => row.items_start(),
-                };
-                // (A pin too narrow for its fields beside its buttons has the buttons
-                // under them: a check box ran under the button after it in a third of
-                // the screen's width. Buttons too many for one line go on to the next.
-                // Fields and words too many for ROW_SHARE each fold into lines of as many
-                // as have it, each the same share: eight stats at 60 points each ran 250
-                // points out of a box of 262.)
-                let beside =
-                    others == 0 || if buttons == 0 { width - gap * (others as f32 - 1.0) >= others as f32 * ROW_SHARE } else { width - buttons_w - gap * others as f32 >= others as f32 * ROW_SHARE };
-                if !beside {
-                    let per_line = (((width + gap) / (ROW_SHARE + gap)).floor() as usize).clamp(1, others);
-                    let each = (width - gap * (per_line as f32 - 1.0)) / per_line as f32;
-                    if per_line < others {
-                        self.decide(format!("row {at}: its {others} blocks in lines of {per_line}, {each:.0} points each (all beside each other, each would have less than {ROW_SHARE:.0})"));
-                    }
-                    let mut lines = div().flex().flex_col().gap(px(m::STACK)).w_full();
-                    let mut line = aligned(div().flex().flex_row().gap(px(gap)).w_full());
-                    let mut in_line = 0;
-                    let mut pressed = aligned(div().flex().flex_row().flex_wrap().gap(px(gap)).w_full());
-                    for child in &children {
-                        if is_button(child) {
-                            pressed = pressed.child(div().flex_shrink_0().child(self.pin_block(cx, pin, child, width, count, depth + 1)));
-                            continue;
-                        }
-                        if in_line == per_line {
-                            lines = lines.child(line);
-                            line = aligned(div().flex().flex_row().gap(px(gap)).w_full());
-                            in_line = 0;
-                        }
-                        line = line.child(div().w(px(each)).flex_shrink_0().min_w_0().child(self.pin_block(cx, pin, child, each, count, depth + 1)));
-                        in_line += 1;
-                    }
-                    lines = lines.child(line);
-                    if buttons > 0 {
-                        lines = lines.child(pressed);
-                    }
-                    return lines.into_element();
+                // (Buttons among a row's pressed: what became of the press said under the row,
+                // once; where they have `pressed` words and the press stands, those words in
+                // place of them.)
+                let press = if self.row.is_none() && !self.in_row_block { self.row_block_press(pin, &children) } else { None };
+                if let Some((at, stands, Some(words))) = press.as_ref()
+                    && *stands
+                    && children.iter().all(|c| c.get("type").and_then(Value::as_str) == Some("button"))
+                {
+                    return self.pressed_in_place(pin, words.clone(), at, true, width);
                 }
-                let sharing = others.max(1) as f32;
-                let each = ((width - gap * (children.len() as f32 - 1.0) - buttons_w) / sharing).max(60.0);
-                let mut row = aligned(div().flex().flex_row().gap(px(gap)).w_full());
-                if others == 0 {
-                    row = row.flex_wrap();
+                let outer = std::mem::replace(&mut self.in_row_block, press.is_some());
+                let row = self.pin_row(cx, pin, block, &children, width, count, depth, at);
+                self.in_row_block = outer;
+                match press.and_then(|(at, stands, _)| self.press_said(pin, &at, stands, width)) {
+                    Some(line) => div().flex().flex_col().gap(px(m::TIGHT)).w_full().child(row).child(line).into_element(),
+                    None => row,
                 }
-                for child in &children {
-                    // (A button has the room its words take, kept for it above: held to
-                    // the others' share, its words were cut beside room to spare.)
-                    let drawn = self.pin_block(cx, pin, child, if is_button(child) { width } else { each }, count, depth + 1);
-                    row = row.child(if is_button(child) { div().flex_shrink_0().child(drawn) } else { div().flex_1().min_w_0().child(drawn) });
-                }
-                row.into_element()
             }
             "heading" => StringView::new(clean(&prop_text(block, data, "text"), MOST_LABEL)).bold(true).wrap(true).into_element(),
             "text" => {
@@ -1836,28 +1739,57 @@ impl PinsPane {
                 col.child(menu).into_element()
             }
             "button" => {
-                let label = clean(&prop_text(block, data, "label"), MOST_LABEL);
-                let action = block.get("action").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| label.clone());
-                let label = if label.is_empty() { action.clone() } else { label };
-                // (In a grid's row: it says the row, and is off from its press. Each of a
-                // pin's buttons has an id of its own: by its label, every row's Approve was
-                // one control to the keyboard, and two pins' Saves are today.)
-                let (row, held, id) = match self.row.as_mut() {
+                let (label, action) = button_words(block, data);
+                // (In a grid's row: it says the row, and is off while the row's press stands.
+                // Each of a pin's buttons has an id of its own: by its label, every row's
+                // Approve was one control to the keyboard, and two pins' Saves are today.)
+                let (row, held, row_press, id) = match self.row.as_mut() {
                     Some(row) => {
                         row.buttons += 1;
-                        (Some((row.grid, row.key.clone())), row.held, format!("pin {} grid {} row {} button {}", pin.name, row.grid, row.key, row.buttons))
+                        (Some((row.grid, row.key.clone())), row.held, row.pressed.clone(), format!("pin {} grid {} row {} button {}", pin.name, row.grid, row.key, row.buttons))
                     }
-                    None => (None, false, format!("pin {} block {}", pin.name, *count)),
+                    None => (None, false, None, format!("pin {} block {}", pin.name, *count)),
                 };
+                // (A row's press standing, with `pressed` words: said in place of the button
+                // pressed, the row's others with such words giving way; what became of it is
+                // said in the row's last cell.)
+                if held
+                    && block.get("pressed").is_some()
+                    && let Some(at) = row_press
+                {
+                    return match self.pressed_words(pin, block, &label, &at.press).filter(|_| at.press.action == action) {
+                        Some(words) => StringView::new(words).wrap(true).into_element(),
+                        None => div().into_element(),
+                    };
+                }
                 // (Never the default in a grid's row: Return anywhere in the window would
                 // answer one row's question for the person.)
                 let default = prop_flag(block, "default") && row.is_none() && !self.defaults_held;
-                // (A press on its way: every button of the pin off, the one pressed saying so.)
-                let sending = self.sending.get(&pin.name);
-                let shown = if sending == Some(&id) { olo_kit::tr!("Sending…").to_owned() } else { label.clone() };
-                let enabled = self.conn.is_some() && !held && sending.is_none();
-                let press = PinsMsg::Press { pin: pin.name.clone(), action, row, label, button: id.clone() };
-                Button::new(shown).id(id).default(default).enabled(enabled).max_width(width).on_click(cx.msg(H::pin_msg(press))).into_element()
+                // (A press of the pin's own controls on its way: all of them off.)
+                let sending = self.sending_on(&pin.name).is_some();
+                // (Its own press, one of the pin's own controls: with `pressed` words, those in
+                // its place while it stands; else on again once it is sent (a second Refresh
+                // is the person's to ask), what became of it said under it, where no row
+                // block says it under the row.)
+                let at = if row.is_none() { self.press_on(pin, &action, None) } else { None };
+                let stands = at.as_ref().is_some_and(|at| self.stands(pin, at, false));
+                if !self.in_row_block
+                    && stands
+                    && let Some(at) = at.as_ref()
+                    && let Some(words) = self.pressed_words(pin, block, &label, &at.press)
+                {
+                    return self.pressed_in_place(pin, words, at, true, width);
+                }
+                let enabled = self.conn.is_some() && !held && !sending;
+                let press = PinsMsg::Press { pin: pin.name.clone(), action, row: row.clone(), button: id.clone() };
+                let button = Button::new(label).id(id).default(default).enabled(enabled).max_width(width).on_click(cx.msg(H::pin_msg(press))).into_element();
+                if self.in_row_block || row.is_some() {
+                    return button;
+                }
+                match at.and_then(|at| self.press_said(pin, &at, stands, width)) {
+                    Some(line) => div().flex().flex_col().gap(px(m::TIGHT)).w_full().child(button).child(line).into_element(),
+                    None => button,
+                }
             }
             "grid" => self.pin_grid(cx, pin, block, width, count, depth),
             "picture" => {
@@ -1872,7 +1804,7 @@ impl PinsPane {
             "callout" => self.pin_callout(pin, block),
             "time" => self.pin_time(cx, pin, block, width, at),
             "facts" => self.pin_facts(pin, block, width, at),
-            "tick" => self.pin_tick(cx, pin, block),
+            "tick" => self.pin_tick(cx, pin, block, width),
             "attach" => self.pin_attach_block(cx, pin, block, width, at),
             "" => note(olo_kit::words::tr("(A block with no \"type\".)").into()),
             other => note(olo_kit::tr!("(This app doesn’t know the block “{}”.)", other)),
@@ -1883,6 +1815,11 @@ impl PinsPane {
     /// each cell words or blocks, every row as tall as its tallest cell; folded under each
     /// other where its columns don't fit (`WrapTable`).
     fn pin_grid<H: PinHost>(&mut self, cx: &mut Cx<H>, pin: &PinInfo, block: &Value, width: f32, count: &mut usize, depth: usize) -> Element {
+        // (Its place among the pin's grids: two with the same row keys are told apart. Every
+        // grid counted, an empty one too, as its host counts them (`pin_view::item_acted`),
+        // so a grid's place doesn't move as another's rows come and go.)
+        let grid = self.grids;
+        self.grids += 1;
         let data = self.binding(pin);
         let columns: Vec<WrapColumn> = block
             .get("columns")
@@ -1925,10 +1862,6 @@ impl PinsPane {
         let mut table = WrapTable::new(if named.is_empty() { pin.title.clone() } else { named }, columns, width);
         let widths: Vec<f32> = (0..across).map(|c| table.cell_width(c)).collect();
         let folds = table.folds();
-        let stamps = (pin.updated_at, pin.data_updated_at);
-        // (Its place among the pin's grids: two with the same row keys are told apart.)
-        let grid = self.grids;
-        self.grids += 1;
         // (A grid in a cell of another's row puts that row back as it ends.)
         let (outer_row, outer_literal) = (self.row.take(), self.literal);
         self.literal = from_data;
@@ -1938,9 +1871,14 @@ impl PinsPane {
                 Value::Array(cells) => (at.to_string(), cells.clone()),
                 other => (at.to_string(), vec![other.clone()]),
             };
-            // (Its buttons off from the press; ticked once the daemon says its agent was told.)
-            let pressed = self.pressed.get(&(pin.name.clone(), grid, key.clone())).filter(|p| p.stamps == stamps).map(|p| (p.label.clone(), p.owner.clone(), p.told));
-            self.row = Some(RowDrawn { grid, key: key.clone(), held: pressed.is_some(), buttons: 0, folded: folds });
+            // (Its buttons off while its press stands: till its answer and a set of the pin
+            // after it, or till the button pressed is gone from it, its agent having acted.
+            // What became of it is said in its last cell.)
+            let pressed = self.row_press(pin, grid, &key);
+            let acted = pressed.as_ref().is_some_and(|at| at.local.is_none() && !cells.iter().any(|c| olo_armada_proto::pin_view::has_button(c, cells_data, &at.press.action)));
+            let stands = pressed.as_ref().is_some_and(|at| self.stands(pin, at, acted));
+            self.row = Some(RowDrawn { grid, key: key.clone(), held: stands, pressed: pressed.clone(), buttons: 0, folded: folds });
+            let mut row_said = pressed.and_then(|at| self.press_said(pin, &at, stands, widths[across - 1]));
             // (In a row with buttons, words stand on their labels' line, not 3.5 points above
             // it: cells are set at their tops, and a button is taller than a line. Each cell's
             // words are dropped by whole device pixels, `Button::words_drop`, in their own size
@@ -1951,7 +1889,7 @@ impl PinsPane {
                 let given = cells.get(c).unwrap_or(&Value::Null);
                 // (Folded, a cell with nothing in it is left out, title and all: not the
                 // last, where a press is said.)
-                if folds && blocks::blank_cell(cells_data, given) && !(c + 1 == across && pressed.as_ref().is_some_and(|p| p.2)) {
+                if folds && blocks::blank_cell(cells_data, given) && !(c + 1 == across && row_said.is_some()) {
                     drawn.push(None);
                     continue;
                 }
@@ -1964,10 +1902,9 @@ impl PinsPane {
                 }
                 // (Said where its buttons were pressed: the row's last cell.)
                 if c + 1 == across
-                    && let Some((label, owner, true)) = &pressed
+                    && let Some(line) = row_said.take()
                 {
-                    let told = olo_kit::tr!("✓ {}: told {}", label, owner);
-                    cell = div().flex().flex_col().gap(px(4.0)).w_full().child(cell).child(StringView::new(told).small(true).dim(true).wrap(true)).into_element();
+                    cell = div().flex().flex_col().gap(px(4.0)).w_full().child(cell).child(line).into_element();
                 }
                 drawn.push(Some(cell));
             }
@@ -1997,7 +1934,7 @@ impl PinsPane {
             Value::Array(blocks) => {
                 let buttons = blocks.iter().all(|b| b.get("type").and_then(Value::as_str) == Some("button"));
                 let mut held = if buttons { div().flex().flex_row().flex_wrap().gap(px(m::TIGHT)) } else { div().flex().flex_col().gap(px(m::TIGHT)) }.w_full();
-                for block in blocks.iter().take(8) {
+                for block in blocks.iter().take(olo_armada_proto::pin_view::CELL_BLOCKS) {
                     held = held.child(self.pin_block(cx, pin, block, width, count, depth));
                 }
                 held.into_element()
@@ -2010,6 +1947,107 @@ impl PinsPane {
             }
             other => StringView::new(said(&bound_value(self.binding(pin), other))).wrap(true).into_element(),
         }
+    }
+
+    /// A `row` block's `children`, `width` across: they share it (a button, as wide as
+    /// its words, and to the right where the row says `"align": "end"`).
+    #[allow(clippy::too_many_arguments)]
+    fn pin_row<H: PinHost>(&mut self, cx: &mut Cx<H>, pin: &PinInfo, block: &Value, children: &[Value], width: f32, count: &mut usize, depth: usize, at: usize) -> Element {
+        let data = self.binding(pin);
+        let gap = m::SPACING;
+        let is_button = |c: &Value| c.get("type").and_then(Value::as_str) == Some("button");
+        let buttons = children.iter().filter(|c| is_button(c)).count();
+        let others = children.len() - buttons;
+        // (What its buttons take, as wide as their words.)
+        let buttons_w: f32 = children
+            .iter()
+            .filter(|c| is_button(c))
+            .map(|c| (f32::from(style::text_width(SharedString::from(prop_text(&blocks::app_block(c), data, "label")), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))) + 30.0).max(72.0))
+            .sum::<f32>()
+            + gap * (buttons.max(1) - 1) as f32;
+        // (Words beside words are set at their tops: at their feet, a short one
+        // beside a long one stood at the long one's last line. Beside a control,
+        // at their feet, where its label ends and it begins.)
+        let control = |c: &Value| matches!(c.get("type").and_then(Value::as_str), Some("button" | "field" | "checkbox" | "select" | "tick"));
+        let controls = children.iter().any(control);
+        let aligned = |row: olo_kit::Element| match block.get("align").and_then(Value::as_str) {
+            Some("end") => row.justify_end().items_center(),
+            Some("center") => row.justify_center().items_center(),
+            _ if controls => row.items_end(),
+            _ => row.items_start(),
+        };
+        // (A pin too narrow for its fields beside its buttons has the buttons
+        // under them: a check box ran under the button after it in a third of
+        // the screen's width. Buttons too many for one line go on to the next.
+        // Fields and words too many for ROW_SHARE each fold into lines of as many
+        // as have it, each the same share: eight stats at 60 points each ran 250
+        // points out of a box of 262.)
+        let beside =
+            others == 0 || if buttons == 0 { width - gap * (others as f32 - 1.0) >= others as f32 * ROW_SHARE } else { width - buttons_w - gap * others as f32 >= others as f32 * ROW_SHARE };
+        if !beside {
+            let per_line = (((width + gap) / (ROW_SHARE + gap)).floor() as usize).clamp(1, others);
+            let each = (width - gap * (per_line as f32 - 1.0)) / per_line as f32;
+            if per_line < others {
+                self.decide(format!("row {at}: its {others} blocks in lines of {per_line}, {each:.0} points each (all beside each other, each would have less than {ROW_SHARE:.0})"));
+            }
+            let mut lines = div().flex().flex_col().gap(px(m::STACK)).w_full();
+            let mut line = aligned(div().flex().flex_row().gap(px(gap)).w_full());
+            let mut in_line = 0;
+            let mut pressed = aligned(div().flex().flex_row().flex_wrap().gap(px(gap)).w_full());
+            for child in children {
+                if is_button(child) {
+                    pressed = pressed.child(div().flex_shrink_0().child(self.pin_block(cx, pin, child, width, count, depth + 1)));
+                    continue;
+                }
+                if in_line == per_line {
+                    lines = lines.child(line);
+                    line = aligned(div().flex().flex_row().gap(px(gap)).w_full());
+                    in_line = 0;
+                }
+                line = line.child(div().w(px(each)).flex_shrink_0().min_w_0().child(self.pin_block(cx, pin, child, each, count, depth + 1)));
+                in_line += 1;
+            }
+            lines = lines.child(line);
+            if buttons > 0 {
+                lines = lines.child(pressed);
+            }
+            return lines.into_element();
+        }
+        let sharing = others.max(1) as f32;
+        let each = ((width - gap * (children.len() as f32 - 1.0) - buttons_w) / sharing).max(60.0);
+        let mut row = aligned(div().flex().flex_row().gap(px(gap)).w_full());
+        if others == 0 {
+            row = row.flex_wrap();
+        }
+        for child in children {
+            // (A button has the room its words take, kept for it above: held to
+            // the others' share, its words were cut beside room to spare.)
+            let drawn = self.pin_block(cx, pin, child, if is_button(child) { width } else { each }, count, depth + 1);
+            row = row.child(if is_button(child) { div().flex_shrink_0().child(drawn) } else { div().flex_1().min_w_0().child(drawn) });
+        }
+        row.into_element()
+    }
+
+    /// Of a row block's buttons (`children`), the one whose press is said under the row:
+    /// this app's own, else the latest its host keeps; whether it stands, and its control's
+    /// `pressed` words where it has them.
+    fn row_block_press(&self, pin: &PinInfo, children: &[Value]) -> Option<(press::At, bool, Option<String>)> {
+        let data = self.binding(pin);
+        children
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("button"))
+            .filter_map(|c| {
+                let c = blocks::app_block(c);
+                let (label, action) = button_words(&c, data);
+                let at = self.press_on(pin, &action, None)?;
+                let words = self.pressed_words(pin, &c, &label, &at.press);
+                Some((at, words))
+            })
+            .max_by_key(|(at, _)| (at.local.is_some(), pin.presses.iter().position(|p| p.id == at.press.id)))
+            .map(|(at, words)| {
+                let stands = self.stands(pin, &at, false);
+                (at, stands, words)
+            })
     }
 
     /// The data a view's strings are read against, where what is drawn is the view's; none
@@ -2659,7 +2697,7 @@ mod tests {
             receipt: None,
             failed,
             answer: answer.map(|text| olo_armada_proto::PinAnswered { text, by: "b-api".into(), at: 2_060_000 }),
-            files: 0,
+            ..Default::default()
         };
         let stats: Vec<Value> = ["Done", "Doing", "Blocked", "Waiting on review", "Landed today", "Failed", "Left", "Velocity"]
             .iter()
@@ -3039,13 +3077,16 @@ mod tests {
         }
     }
 
-    /// A button in a grid's row says the row to the pin's agent, and once the daemon says
-    /// it was told the row says it was pressed, its buttons off (another row's on), until
-    /// the agent sets the pin again. One the daemon refuses leaves the row as it was, to be
-    /// pressed again, and the refusal is said. A row's words that came out of the data are
-    /// as they are ("{{v1}}" in a decision isn't read against the data). Two grids of one
-    /// pin with the same rows are told apart, and a row pressed twice before it is drawn
-    /// off asks once.
+    /// A button in a grid's row says the row (and its grid's place) to the pin's agent; from
+    /// the press its row's buttons are off (another row's on) and its last cell says what
+    /// became of it, here from a host that keeps no presses (one older than `PINS_ASK`):
+    /// sent, till the agent sets the pin again. One the daemon refuses leaves the row as it
+    /// was, to be pressed again, the refusal said in its last cell. A row's words that came
+    /// out of the data are as they are ("{{v1}}" in a decision isn't read against the
+    /// data). Two grids of one pin with the same rows are told apart, and a row pressed
+    /// twice before it is drawn off asks once. A grid's place is as its host counts it, a
+    /// grid in a folded section and one with no rows counted too. (Fault: the host, reading
+    /// whether a row was acted on, looked at another grid than the one pressed.)
     #[test]
     fn a_press_in_a_grids_row_says_the_row_and_holds_it_until_the_pin_is_set_again() {
         let _lint = olo_kit::lint::Lint::new();
@@ -3066,31 +3107,35 @@ mod tests {
         let at = point(px(approve.x + approve.width / 2.0), px(approve.y + approve.height / 2.0));
         let next_action = || loop {
             match asked.recv_timeout(WAIT).expect("the host is told of the press") {
-                Request::PinAction { name, action, values, .. } => break (name, action, values),
+                Request::PinAction { name, action, values, grid, .. } => {
+                    assert!(grid.is_some(), "a row's press without its grid's place");
+                    break (name, action, values);
+                }
                 _ => continue,
             }
         };
-        let told = "✓ Approve: told b-x";
+        let told = |n: &UiNode| n.name.as_deref().is_some_and(|n| n.starts_with("Sent to b-x at "));
         // (Refused: the row as it was, and the refusal said.)
         ask(&window, move |_, cx| cx.headless_click(at));
         assert_eq!(next_action().2, serde_json::json!({ "row": "h1" }));
         let nodes = until_nodes(&window, "the refusal said", |nodes| nodes.iter().any(|n| n.name.as_deref().is_some_and(|name| name.contains(REFUSED))));
         let first = row_of(&nodes, "Run the release");
-        assert!(button_in(&nodes, &first, "Approve").enabled && !nodes.iter().any(|n| n.name.as_deref() == Some(told)), "a refused press marked its row");
+        assert!(button_in(&nodes, &first, "Approve").enabled && !nodes.iter().any(told), "a refused press marked its row");
+        assert!(nodes.iter().filter(|n| n.name.as_deref().is_some_and(|name| name.contains(REFUSED))).all(|n| n.role == "Error" && inside(n, &first)), "the refusal said elsewhere than its row");
         // (Told: marked.)
         ask(&window, move |_, cx| cx.headless_click(at));
         assert_eq!(next_action(), ("decisions".to_owned(), "approve".to_owned(), serde_json::json!({ "row": "h1" })));
-        let nodes = until_nodes(&window, "the row says it was pressed", |nodes| nodes.iter().any(|n| n.name.as_deref() == Some(told)));
+        let nodes = until_nodes(&window, "the row says it was pressed", |nodes| nodes.iter().any(told));
         let (first, second) = (row_of(&nodes, "Run the release"), row_of(&nodes, "Keep the old"));
         assert!(!button_in(&nodes, &first, "Approve").enabled && !button_in(&nodes, &first, "Decline").enabled, "the pressed row's buttons are off");
         assert!(button_in(&nodes, &second, "Approve").enabled, "another row's are on");
-        assert!(nodes.iter().filter(|n| n.name.as_deref() == Some(told)).all(|n| inside(n, &first)), "said in its row");
+        assert!(nodes.iter().filter(|n| told(n)).all(|n| inside(n, &first)), "said in its row");
         // (The agent answers by setting the pin again: as it is then, the row stands again.)
         ask(&window, |app, cx| {
             app.pins_came(vec![decisions(2)], cx);
             cx.invalidate();
         });
-        let nodes = until_nodes(&window, "the row stands again", |nodes| !nodes.iter().any(|n| n.name.as_deref() == Some(told)));
+        let nodes = until_nodes(&window, "the row stands again", |nodes| !nodes.iter().any(told));
         assert!(button_in(&nodes, &row_of(&nodes, "Run the release"), "Approve").enabled);
 
         // (Two grids with the same rows: the second's h1 pressed twice in one turn, before
@@ -3103,23 +3148,46 @@ mod tests {
             cx.invalidate();
         });
         until_nodes(&window, "the two grids drawn", |nodes| nodes.iter().filter(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with("Run the release"))).count() == 2);
-        let press = Msg::Pins(PinsMsg::Press { pin: "decisions".into(), action: "approve".into(), row: Some((1, "h1".into())), label: "Approve".into(), button: String::new() });
+        let press = Msg::Pins(PinsMsg::Press { pin: "decisions".into(), action: "approve".into(), row: Some((1, "h1".into())), button: String::new() });
         ask(&window, move |app, cx| {
             app.message(press.clone(), cx);
             app.message(press, cx);
         });
         assert_eq!(next_action().2, serde_json::json!({ "row": "h1" }));
-        let nodes = until_nodes(&window, "the second grid's row says it was pressed", |nodes| nodes.iter().any(|n| n.name.as_deref() == Some(told)));
+        let nodes = until_nodes(&window, "the second grid's row says it was pressed", |nodes| nodes.iter().any(told));
         let mut rows: Vec<UiNode> = nodes.iter().filter(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with("Run the release"))).cloned().collect();
         rows.sort_by(|a, b| a.y.total_cmp(&b.y));
         assert!(button_in(&nodes, &rows[0], "Approve").enabled && !button_in(&nodes, &rows[1], "Approve").enabled, "the other grid's row was held");
-        assert!(nodes.iter().filter(|n| n.name.as_deref() == Some(told)).all(|n| inside(n, &rows[1])), "said in the other grid's row");
+        assert!(nodes.iter().filter(|n| told(n)).all(|n| inside(n, &rows[1])), "said in the other grid's row");
         let late = std::time::Instant::now() + Duration::from_millis(500);
         while let Some(left) = late.checked_duration_since(std::time::Instant::now()) {
             if let Ok(Request::PinAction { .. }) = asked.recv_timeout(left) {
                 panic!("a row pressed twice asked twice");
             }
         }
+
+        // (After a folded section's grid and a grid with no rows: its place is 2.)
+        let mut third = decisions(4);
+        let grid = third.view.clone();
+        let older = serde_json::json!({ "type": "section", "id": "older", "title": "Older", "collapsed": true, "children": [grid.clone()] });
+        let empty = serde_json::json!({ "type": "grid", "columns": [{ "title": "Item" }], "rows": [] });
+        third.view = serde_json::json!({ "type": "column", "children": [older, empty, grid] });
+        ask(&window, move |app, cx| {
+            app.pins_came(vec![third], cx);
+            cx.invalidate();
+        });
+        let nodes = until_nodes(&window, "the third grid drawn alone", |nodes| {
+            nodes.iter().filter(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with("Run the release"))).count() == 1 && !nodes.iter().any(told)
+        });
+        let approve = button_in(&nodes, &row_of(&nodes, "Run the release"), "Approve");
+        let at = point(px(approve.x + approve.width / 2.0), px(approve.y + approve.height / 2.0));
+        ask(&window, move |_, cx| cx.headless_click(at));
+        let grid = loop {
+            if let Request::PinAction { grid, .. } = asked.recv_timeout(WAIT).expect("the host is told of the press") {
+                break grid;
+            }
+        };
+        assert_eq!(grid, Some(2), "a grid's place not as its host counts it");
         window.close();
     }
 
@@ -3313,14 +3381,15 @@ mod tests {
         window.close();
     }
 
-    /// A pin's press, as the person meets it (ARMADA-HOST-3 B1, point 6): at once every
-    /// button of the pin is off and the one pressed says "Sending…", and pressed again it
-    /// sends nothing more; sent, its field's words are emptied (one the view keeps stays, and
-    /// a check box as it was); then the pin says what became of it, from the press its host
-    /// keeps: the receipt's words and time (in words of its agent's harness where the app
-    /// lists it, else words that name none), its agent's answer, the pin set again since,
-    /// or why it wasn't given, in the error's ink (said there once: not on the status line
-    /// too), its words still in the field; what its host gives cleaned and bounded here.
+    /// A pin's press, as the person meets it (ARMADA-HOST-3 B1, point 6; request 109): at
+    /// once every button of the pin is off and "Sending…" is said under them, and pressed
+    /// again it sends nothing more; sent, its field's words are emptied (one the view keeps
+    /// stays, and a check box as it was), and it is said sent; then what became of it is
+    /// said under its buttons, from the press its host keeps: the receipt's words and time
+    /// (in words of its agent's harness where the app lists it, else words that name none),
+    /// its agent's answer, the pin set again since, or why it wasn't given, in the error's
+    /// ink (said there once: not on the status line too), its words still in the field;
+    /// what its host gives cleaned and bounded here.
     /// (Faults: a press sent twice by a double click, a person left guessing what became of
     /// it, words lost when it failed, a harness named that its agent isn't, a host's bell or
     /// endless line drawn as it came.)
@@ -3402,18 +3471,22 @@ mod tests {
         let nodes = until_nodes(&window, "the pin's buttons", |nodes| !named(nodes, "Button", "Send Note").is_empty());
         let send = named(&nodes, "Button", "Send Note")[0].clone();
         let at = point(px(send.x + send.width / 2.0), px(send.y + send.height / 2.0));
-        // (Pressed twice: sent once, every button off, the pressed one saying so.)
+        // (Pressed twice: sent once, every button off, "Sending…" under them.)
         ask(&window, move |_, cx| {
             cx.headless_click(at);
             cx.headless_click(at);
         });
-        let nodes = until_nodes(&window, "Sending…", |nodes| !named(nodes, "Button", "Sending…").is_empty());
-        assert!(!named(&nodes, "Button", "Sending…")[0].enabled && !named(&nodes, "Button", "Ask for an Update")[0].enabled, "a button of the pin on while one is sent");
+        let nodes = until_nodes(&window, "Sending…", |nodes| nodes.iter().any(|n| n.name.as_deref() == Some("Sending…")));
+        assert!(!named(&nodes, "Button", "Send Note")[0].enabled && !named(&nodes, "Button", "Ask for an Update")[0].enabled, "a button of the pin on while one is sent");
+        let sending = nodes.iter().find(|n| n.name.as_deref() == Some("Sending…")).unwrap();
+        assert!(sending.y > named(&nodes, "Button", "Send Note")[0].y, "“Sending…” said elsewhere than under its button");
         let sent = presses(&asked);
         assert_eq!(sent, vec![("note".to_owned(), serde_json::json!({ "note": "ship it", "topic": "Release", "urgent": true }))], "a double click sent twice");
-        // (Sent: the note emptied, the topic kept, the check box as it was.)
+        // (Sent: the note emptied, the topic kept, the check box as it was; said under its
+        // button till its host shows the press.)
         answer.send(None).unwrap();
         let nodes = until_nodes(&window, "the buttons on again", |nodes| named(nodes, "Button", "Send Note").first().is_some_and(|b| b.enabled));
+        assert!(nodes.iter().any(|n| n.name.as_deref().is_some_and(|n| n.starts_with("Sent to b-x at "))), "a press sent said nothing till its host showed it");
         assert!(named(&nodes, "CheckBox", "Urgent")[0].checked == Some(true));
         assert_eq!(typed(&window), vec![("note".to_owned(), String::new()), ("topic".to_owned(), "Release".to_owned())]);
 
@@ -3429,7 +3502,7 @@ mod tests {
             receipt: status.map(|s| olo_armada_proto::SendReceipt::new("b-x", s, "m1")),
             failed: failed.map(str::to_owned),
             answer: answer.map(|(text, at)| olo_armada_proto::PinAnswered { text: text.into(), by: "b-x".into(), at }),
-            files: 0,
+            ..Default::default()
         };
         let shows = |window: &WindowHandle<ArmadaApp>, pin: PinInfo, said: String| {
             ask(window, move |app, cx| {
@@ -3475,8 +3548,8 @@ mod tests {
         );
         shows(&window, standup(vec![press(Some(olo_armada_proto::DeliveryStatus::Delivered), None, None)], 2_120_000), format!("b-x updated this pin at {}.", at_said(2_120_000)));
 
-        // (Not given its agent: its words stay, said on the pin once and not on the status
-        // line too.)
+        // (Not given its agent: its words stay, said at its buttons once and not on the
+        // status line too.)
         type_in(&window, "again", "Release");
         let nodes = until_nodes(&window, "the buttons", |nodes| named(nodes, "Button", "Send Note").first().is_some_and(|b| b.enabled));
         let send = named(&nodes, "Button", "Send Note")[0].clone();
@@ -3489,10 +3562,206 @@ mod tests {
         assert_eq!(ask(&window, |app, _| app.toast.clone()), None, "said on the status line as well as on the pin");
         let failed = shows(
             &window,
-            standup(vec![press(None, Some("b-x is no longer\u{7} in the project"), None)], 1_000),
+            standup(vec![olo_armada_proto::PinPress { id: "p2".into(), ..press(None, Some("b-x is no longer\u{7} in the project"), None) }], 1_000),
             format!("Not sent to b-x at {}: b-x is no longer in the project", at_said(2_000_000)),
         );
         assert_eq!(failed.role, "Error");
+        window.close();
+    }
+
+    /// What became of a press is said at the control pressed, from the press its host keeps,
+    /// as every app shows it (request 109). A decision's choice, in turn: sent and waiting
+    /// for its agent (the receipt's words), taken ("has had this since"), worked on (its
+    /// agent's words and a bar of how far), reminded and unanswered, answered, and acted on
+    /// (its answer set, or set back); or not sent, in the error's ink, its buttons on again.
+    /// While it stands its `pressed` words are in place of its buttons; the line at the
+    /// pin's foot doesn't say it again. A plan's Approve, a job's Stop, a checklist's tick,
+    /// a decision table's row and a plain button each say theirs at the control; another
+    /// person's press names them; a second app shows the same. A tick's or a row's press its
+    /// host kept as acted on ends for good: the item reset after (the checklist for the next
+    /// release, the question asked again), the tick is as its data says with no line under
+    /// it and the row's buttons are back, in a second app too. (Faults: Ben's "press a
+    /// button and no idea if anything happened"; a press said only at the foot, out of
+    /// view; a state one app keeps and another doesn't show; "you" of someone else's
+    /// press; a reset item held on the person's old press again.)
+    #[test]
+    fn a_press_is_said_at_its_control_in_each_state_its_host_keeps() {
+        use olo_armada_proto::{DeliveryStatus, PinAnswered, PinPress, PinWorking, SendReceipt};
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = host_dir("pin-press-at");
+        let sock = dir.join("d.sock");
+        let _host = pins_host(&sock, Vec::new(), 0);
+        let conn = conn_to(&sock);
+        // (A host of today's, which keeps what became of a press.)
+        let current = || olo_armada_proto::DaemonStatus { pins: olo_armada_proto::PINS_FEEDBACK, ..crate::projects::test_host::status(true) };
+        let window = olo_kit::open_window(WindowOptions::new("Olo Agent Armada", 1200.0, 900.0), move |cx| {
+            let mut app = on_pins(Vec::new(), Some(conn), cx);
+            app.status = Some(current());
+            app
+        });
+        let me = ask(&window, |app, _| app.config.user.handle.clone());
+        let h24 = olo_kit::when::twenty_four_hour();
+        let time = |ms: i64| olo_kit::when::time(ms / 1000, h24);
+        const SET: i64 = 1_000;
+        const PRESSED: i64 = 2_000_000;
+        let kind_pin = |kind: &str, title: &str, data: Value, presses: Vec<PinPress>, stamp: i64| {
+            let of = olo_armada_proto::pin_kinds::kind(kind).unwrap();
+            let mut made = pin(kind, title, false, of.expand(&data).unwrap(), data, stamp);
+            made.kind = Some(kind.into());
+            made.presses = presses;
+            made
+        };
+        let press = |action: &str, by: &str| PinPress { id: "p1".into(), action: action.into(), by: by.into(), at: PRESSED, receipt: Some(SendReceipt::new("b-x", DeliveryStatus::Delivered, "m1")), ..Default::default() };
+        // (The pins shown, and the window's nodes once `said` is among them, said once.)
+        let shown = |pins: Vec<PinInfo>, said: &str| {
+            ask(&window, move |app, cx| {
+                app.pins_came(pins, cx);
+                cx.invalidate();
+            });
+            let nodes = until_nodes(&window, said, |nodes| nodes.iter().any(|n| n.name.as_deref() == Some(said)));
+            assert_eq!(nodes.iter().filter(|n| n.name.as_deref() == Some(said)).count(), 1, "“{said}” said twice (at its control and at the pin's foot?)");
+            nodes
+        };
+        let node = |nodes: &[UiNode], said: &str| nodes.iter().find(|n| n.name.as_deref() == Some(said)).cloned().unwrap();
+        let buttons = |nodes: &[UiNode], label: &str| named(nodes, "Button", label).into_iter().cloned().collect::<Vec<_>>();
+
+        // A decision's choice, in each state. (Its data, the example's: one question.)
+        let decision = olo_armada_proto::pin_kinds::kind("decision").unwrap().example();
+        let choose = "choose:suite-machine:0";
+        let card = |p: PinPress| kind_pin("decision", "Suite", decision.clone(), vec![p], SET);
+        let in_place = |nodes: &[UiNode], said: &str| {
+            let (chose, line, group) = (node(nodes, "You chose Approve"), node(nodes, said), named(nodes, "Group", "Suite")[0].clone());
+            assert!(buttons(nodes, "Approve").is_empty() && buttons(nodes, "Decline").is_empty(), "{said}: its buttons shown beside “You chose Approve”");
+            assert!(inside(&line, &group) && line.y > chose.y, "{said}: not under “You chose Approve” in its pin");
+        };
+        let waiting = PinPress { receipt: Some(SendReceipt::new("b-x", DeliveryStatus::QueuedForStep, "m1")), ..press(choose, &me) };
+        let said = format!("b-x is busy: it gets this once it’s free. · {}", time(PRESSED));
+        in_place(&shown(vec![card(waiting)], &said), &said);
+        let taken = PinPress { taken: Some(PRESSED + 60_000), ..press(choose, &me) };
+        let said = format!("b-x has had this since {}.", time(PRESSED + 60_000));
+        in_place(&shown(vec![card(taken.clone())], &said), &said);
+        let working = PinPress { working: Some(PinWorking { text: "Moving the suite".into(), done: Some(2), of: Some(5), by: "b-x".into(), at: PRESSED + 120_000 }), ..taken.clone() };
+        let nodes = shown(vec![card(working)], "b-x: Moving the suite");
+        in_place(&nodes, "b-x: Moving the suite");
+        assert!(nodes.iter().any(|n| n.role == "ProgressBar" && n.value.as_deref() == Some("2 of 5")), "how far, with no bar");
+        let reminded = PinPress { reminded: Some(PRESSED + 90_000), ..taken.clone() };
+        let said = format!("b-x has had this since {} and hasn’t answered.", time(PRESSED + 60_000));
+        in_place(&shown(vec![card(reminded)], &said), &said);
+        let answered = PinPress { answer: Some(PinAnswered { text: "Going with a machine of its own".into(), by: "b-x".into(), at: PRESSED + 180_000 }), ..taken.clone() };
+        let said = format!("b-x: Going with a machine of its own · {}", time(PRESSED + 180_000));
+        in_place(&shown(vec![card(answered.clone())], &said), &said);
+        // (Acted on: its answer set, said in its place; the agent's words the pin's record.)
+        let mut decided = decision.clone();
+        decided["questions"][0]["answer"] = "Approve".into();
+        let nodes = shown(vec![kind_pin("decision", "Suite", decided, vec![answered], PRESSED + 240_000)], &said);
+        assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Decided: Approve")) && buttons(&nodes, "Approve").is_empty(), "the answer set isn't said in the buttons' place");
+        // (Set back, with no answer: its buttons again, on, the pin's record under them.)
+        let said = format!("b-x updated this pin at {}.", time(PRESSED + 240_000));
+        let nodes = shown(vec![kind_pin("decision", "Suite", decision.clone(), vec![taken.clone()], PRESSED + 240_000)], &said);
+        assert!(buttons(&nodes, "Approve").first().is_some_and(|b| b.enabled) && node(&nodes, &said).y > buttons(&nodes, "Approve")[0].y, "set back: its buttons not on again, or the record not under them");
+        // (Not sent: why, in the error's ink, under its buttons, on again.)
+        let failed = PinPress { receipt: None, failed: Some("b-x is stopped".into()), ..press(choose, &me) };
+        let said = format!("Not sent to b-x at {}: b-x is stopped", time(PRESSED));
+        let nodes = shown(vec![card(failed)], &said);
+        assert!(node(&nodes, &said).role == "Error" && buttons(&nodes, "Approve").first().is_some_and(|b| b.enabled) && buttons(&nodes, "Decline").first().is_some_and(|b| b.enabled), "a press not sent held its buttons, or was said in another ink");
+        // (Another person's press names them.)
+        let theirs = PinPress { taken: Some(PRESSED + 60_000), ..press(choose, "kim") };
+        let nodes = shown(vec![card(theirs)], "kim pressed Approve");
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some("You chose Approve")), "“you” of kim's press");
+
+        // A plan's Approve, a job's Stop: their words in place of their buttons.
+        let plan = olo_armada_proto::pin_kinds::kind("plan").unwrap().example();
+        let said = format!("b-x has had this since {}.", time(PRESSED + 60_000));
+        let nodes = shown(vec![kind_pin("plan", "Plan", plan, vec![PinPress { taken: Some(PRESSED + 60_000), ..press("approve", &me) }], SET)], &said);
+        assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Approved by you")) && buttons(&nodes, "Approve").is_empty() && buttons(&nodes, "Ask for Changes").is_empty(), "a plan approved shows its buttons");
+        let job = olo_armada_proto::pin_kinds::kind("job").unwrap().example();
+        let nodes = shown(vec![kind_pin("job", "Deploy", job, vec![PinPress { taken: Some(PRESSED + 60_000), ..press("stop:7f3a2c", &me) }], SET)], &said);
+        assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Stop asked")) && buttons(&nodes, "Stop").is_empty(), "a job's Stop asked shows Stop");
+
+        // A checklist's tick: the person's tick, off, from its host's press; said under it.
+        let checklist = olo_armada_proto::pin_kinds::kind("checklist").unwrap().example();
+        let tick = PinPress { ticked: Some(true), taken: Some(PRESSED + 60_000), ..press("tick:staging", &me) };
+        let nodes = shown(vec![kind_pin("checklist", "Release", checklist.clone(), vec![tick.clone()], SET)], &said);
+        let ticked = named(&nodes, "CheckBox", "Try a checkout on staging with a test card")[0].clone();
+        assert!(ticked.checked == Some(true) && !ticked.enabled && node(&nodes, &said).y > ticked.y, "a tick pressed isn't the person's, held, with its press under it");
+        // (Another tick of the list set meanwhile: this one still held.)
+        let mut other = checklist.clone();
+        other["items"][2]["done"] = true.into();
+        let nodes = shown(vec![kind_pin("checklist", "Release", other, vec![tick.clone()], PRESSED + 240_000)], &said);
+        assert!(named(&nodes, "CheckBox", "Try a checkout on staging with a test card")[0].checked == Some(true), "another item set let this tick go");
+        // (Its item set to it, by a set alone: let go, the pin's record under it. Then reset
+        // for the next release: as its data says, on, and nothing under it, between it and
+        // the next tick; the pin's record at its foot, under the last.)
+        let staging = |nodes: &[UiNode]| named(nodes, "CheckBox", "Try a checkout on staging with a test card").first().map(|n| (*n).clone());
+        let acted_tick = PinPress { acted: Some(PRESSED + 120_000), ..tick };
+        let mut checked = checklist.clone();
+        checked["items"][1]["done"] = true.into();
+        assert_eq!(checked["items"][1]["id"], "staging", "the example's items moved");
+        let set_said = format!("b-x updated this pin at {}.", time(PRESSED + 120_000));
+        let nodes = shown(vec![kind_pin("checklist", "Release", checked, vec![acted_tick.clone()], PRESSED + 120_000)], &set_said);
+        assert!(staging(&nodes).is_some_and(|t| t.checked == Some(true) && t.enabled), "a tick acted on by a set is still held");
+        let reset = kind_pin("checklist", "Release", checklist.clone(), vec![acted_tick], PRESSED + 240_000);
+        let record = format!("b-x updated this pin at {}.", time(PRESSED + 240_000));
+        let lines = [format!("b-x has had this since {}.", time(PRESSED + 60_000)), record.clone(), set_said];
+        let let_go = move |nodes: &[UiNode]| {
+            let (Some(tick), Some(next), Some(foot)) = (staging(nodes), named(nodes, "CheckBox", "Know the rollback command").first().map(|n| (*n).clone()), nodes.iter().find(|n| n.name.as_deref() == Some(record.as_str()))) else { return false };
+            let under = nodes.iter().any(|n| n.y > tick.y && n.y < next.y && n.name.as_ref().is_some_and(|name| lines.contains(name)));
+            tick.checked == Some(false) && tick.enabled && !under && foot.y > next.y
+        };
+        ask(&window, {
+            let reset = reset.clone();
+            move |app, cx| {
+                app.pins_came(vec![reset], cx);
+                cx.invalidate();
+            }
+        });
+        until_nodes(&window, "the reset tick as its data says, nothing under it", let_go);
+
+        // A decision table's row: its words in place of its buttons, in its row alone.
+        let mut two = decision.clone();
+        two["questions"] = serde_json::json!([decision["questions"][0].clone(), { "id": "old-pins", "question": "Keep the old pins' table?", "choices": ["Keep", "Drop"] }]);
+        let row = PinPress { row: Some("suite-machine".into()), grid: Some(0), taken: Some(PRESSED + 60_000), ..press(choose, &me) };
+        let nodes = shown(vec![kind_pin("decision", "Decisions", two.clone(), vec![row.clone()], SET)], &said);
+        // (A row whose first cell is blocks is named by its key.)
+        let first = nodes.iter().find(|n| n.role == "Row" && n.name.as_deref() == Some("suite-machine")).unwrap().clone();
+        assert!(inside(&node(&nodes, "You chose Approve"), &first) && inside(&node(&nodes, &said), &first), "said outside its row");
+        assert!(buttons(&nodes, "Keep").first().is_some_and(|b| b.enabled), "another row held");
+        // (Acted on, its row decided, then asked again: its buttons back, on.)
+        let asked_again = kind_pin("decision", "Decisions", two, vec![PinPress { acted: Some(PRESSED + 120_000), ..row }], PRESSED + 240_000);
+        let chooses = |nodes: &[UiNode]| {
+            let first = nodes.iter().find(|n| n.role == "Row" && n.name.as_deref() == Some("suite-machine"));
+            first.is_some_and(|first| nodes.iter().any(|n| n.role == "Button" && n.name.as_deref() == Some("Approve") && n.enabled && inside(n, first))) && !nodes.iter().any(|n| n.name.as_deref() == Some("You chose Approve"))
+        };
+        ask(&window, {
+            let asked_again = asked_again.clone();
+            move |app, cx| {
+                app.pins_came(vec![asked_again], cx);
+                cx.invalidate();
+            }
+        });
+        until_nodes(&window, "the row asked again, its buttons on", chooses);
+
+        // A plain button: on, its press said under it.
+        let view = serde_json::json!({ "type": "row", "align": "end", "children": [{ "type": "button", "label": "Refresh", "action": "refresh" }] });
+        let refreshed = PinPress { answer: Some(PinAnswered { text: "Refreshing now".into(), by: "b-x".into(), at: PRESSED + 30_000 }), ..press("refresh", &me) };
+        let standup = PinInfo { presses: vec![refreshed], ..pin("standup", "Standup", false, view, serde_json::json!({}), SET) };
+        let said = format!("b-x: Refreshing now · {}", time(PRESSED + 30_000));
+        let nodes = shown(vec![standup.clone()], &said);
+        assert!(buttons(&nodes, "Refresh")[0].enabled && node(&nodes, &said).y > buttons(&nodes, "Refresh")[0].y, "a plain button held after its answer, or its answer not under it");
+
+        // Another app shows the same, from its host's press alone: the line, the reset tick,
+        // the row asked again. (With no connection its controls are off: what it holds is
+        // read.)
+        let other = olo_kit::open_window(WindowOptions::new("Olo Agent Armada", 1200.0, 900.0), move |cx| {
+            let mut app = on_pins(vec![standup, reset, asked_again], None, cx);
+            app.status = Some(current());
+            app
+        });
+        until_nodes(&other, "the other app's line", |nodes| nodes.iter().any(|n| n.name.as_deref() == Some(said.as_str())));
+        let nodes = until_nodes(&other, "the other app's tick and row", |nodes| !named(nodes, "CheckBox", "Try a checkout on staging with a test card").is_empty() && !named(nodes, "Button", "Keep").is_empty());
+        let tick = named(&nodes, "CheckBox", "Try a checkout on staging with a test card")[0].clone();
+        assert!(tick.checked == Some(false) && !named(&nodes, "Button", "Approve").is_empty() && !nodes.iter().any(|n| n.name.as_deref() == Some("You chose Approve")), "another app held the reset tick, or the row asked again, on the old press");
+        other.close();
         window.close();
     }
 
@@ -3665,7 +3934,9 @@ mod tests {
     /// of the pin's fields or check boxes, though one is typed in, whose words stay). Refused,
     /// it is as its data says again, and can be ticked again; sent, it shows the person's
     /// tick, off, until the pin is set again, and then is as its data says: set as ticked, or
-    /// set back (its agent's no). Drawn meanwhile for the pin's agent (the view `pin_draw`
+    /// set back (its agent's no). (Here from a host that keeps no presses, by this app's own
+    /// record; one that keeps them holds it until its item is set:
+    /// `a_press_is_said_at_its_control_in_each_state_its_host_keeps`.) Drawn meanwhile for the pin's agent (the view `pin_draw`
     /// draws its picture with, as it makes it), it is as its data says. (Faults: a tick
     /// sending the pin's fields, or emptying them; a tick held off for good after a press
     /// that never went; the agent shown a tick its pin doesn't have.)
@@ -3780,7 +4051,7 @@ mod tests {
         until_nodes(&window, "the field focused", |nodes| named(nodes, "TextInput", "changes").first().is_some_and(|f| f.focused));
         ask(&window, |_, cx| cx.headless_key("enter")).recv_timeout(WAIT).expect("the display thread takes the key");
         // (Nothing on its way once the key is taken: a press is marked as it is handled.)
-        assert!(ask(&window, |app, _| app.pins_pane.sending.is_empty()), "Return pressed a plan's button");
+        assert!(ask(&window, |app, _| app.pins_pane.locals.is_empty()), "Return pressed a plan's button");
         let changes = named(&nodes, "Button", "Ask for Changes")[0];
         let at = point(px(changes.x + changes.width / 2.0), px(changes.y + changes.height / 2.0));
         ask(&window, move |_, cx| cx.headless_click(at));

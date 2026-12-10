@@ -496,6 +496,8 @@ impl ArmadaEngine {
                         }
                         pin.data = data;
                         pin.data_updated_at = now_ms();
+                        let set_at = pin.data_updated_at;
+                        super::pin_press::items_acted(&mut pin, set_at);
                         k.changed_ms = now;
                     }
                     pushed = changed || was_failing;

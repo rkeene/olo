@@ -171,6 +171,7 @@ pub fn print_happening(tree: &str, h: &Happening) {
     match h.what {
         Some(WaitFor::Turn) => println!("{} ended its turn{when}{corrected}, #{}:", h.handle, h.seq),
         Some(WaitFor::Asking) if h.refused.is_some() => println!("{} was refused a call by auto mode's check{when}, #{}:", h.handle, h.seq),
+        Some(WaitFor::Asking) if h.kind == Some(olo_armada_proto::EventKind::DaemonNotice) => println!("{}{when}, #{}:", h.summary, h.seq),
         Some(WaitFor::Asking) => println!("{} asks{when}{}, #{}:", h.handle, if h.still_standing == Some(false) { " (answered since)" } else { "" }, h.seq),
         Some(WaitFor::Exit) => match (h.code, &h.became) {
             (Some(code), _) => println!("{} ended (exit code {code}){when}, #{}:", h.handle, h.seq),

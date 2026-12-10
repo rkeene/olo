@@ -39,6 +39,7 @@ pub mod sharing;
 pub mod shortcuts;
 pub mod sound;
 pub mod touchpad;
+pub mod updates;
 pub mod voice;
 pub use notifications::{AppNotifications, CardSize, HistoryView, NoteApp, NoteLook, NoteStyle, NotificationSettings, NotificationState};
 pub use sharing::SharingState;
@@ -264,9 +265,10 @@ pub enum Request {
         #[serde(default)]
         show: Option<bool>,
     },
-    /// The places a window being dragged by its tab can be let go into
-    /// (app_server's `shell::snap`): each pad's letter, what it is and
-    /// where; none while no window is dragged.
+    /// The drag guide showing while a window is moved by its tab
+    /// (app_server's `shell::snap`): the guide panel's rectangle, each
+    /// key's letter, what place it is and where it sits on the guide;
+    /// `window: None` while no window is moved.
     Snap,
     /// The group of shortcuts a first chord begins (app_server's
     /// `chord`): the one waiting for its second chord now, or, with
@@ -1514,7 +1516,7 @@ pub struct WindowInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main_pinned: bool,
     /// In auto-tiling mode, the screen slot this window is locked into
-    /// (`Request::LockSlot`, or dragged onto an auto-tiling hotspot).
+    /// (`Request::LockSlot`, or chosen via a drag-guide key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked_slot: Option<Tile>,
     /// The display it is on (its connector), or was on while hidden or
@@ -3604,33 +3606,52 @@ pub struct ChordOption {
     pub checked: bool,
 }
 
-/// [`Request::Snap`]'s answer: the window being dragged and its places.
+/// [`Request::Snap`]'s answer: the window being dragged and the guide
+/// shown in the bottom right of its display.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SnapInfo {
-    /// The window dragged (None: none is, and there are no pads).
+    /// The window dragged (None: none is, and no guide is shown).
     pub window: Option<u64>,
-    /// The display the pads are on.
+    /// The display the guide is on.
     pub output: Option<String>,
+    /// Where the guide panel sits on the display, global logical pixels
+    /// (None while no move is active).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<Frame>,
+    /// Every key listed on the guide: the nine screen places and any
+    /// lines below the picture (Unlock and swap windows).
     pub pads: Vec<SnapPad>,
+    /// Total guide pictures rasterized since app_server started (0 until a
+    /// move shows the guide; stays unchanged during pointer motion on one
+    /// display and while idle).
+    #[serde(default)]
+    pub pictures_made: u64,
+    /// Total guide render elements placed into frames since app_server
+    /// started (stays unchanged while no window is being moved).
+    #[serde(default)]
+    pub elements_placed: u64,
 }
 
-/// One place a dragged window can be let go into.
+/// One key entry listed on the drag guide.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapPad {
     /// The key that puts the window there.
     pub letter: String,
     /// What it is: a part of the display (`TopLeft`, `Left`, `Top`…),
-    /// `Whole`, or `Window N` (that window's place: the two swap).
+    /// `Whole`, `Unlock`, or `Window N` (that window's place: the two swap).
     pub place: String,
-    /// Where the pad is, global logical pixels.
+    /// Where this entry sits on the guide panel, global logical pixels
+    /// (the key cap's rectangle on the screen picture, or the line's
+    /// rectangle below it; inside [`SnapInfo::guide`]).
     pub x: i32,
     pub y: i32,
     pub width: i32,
     pub height: i32,
-    /// The pointer is in it: the window is shown there.
+    /// Always `false`: pointer motion never selects a place (kept for wire
+    /// compatibility with older tools).
     pub inside: bool,
-    /// True in auto-tiling mode when dropping into this pad locks the
-    /// window into that slot while remaining windows auto-tile around it.
+    /// True in auto-tiling mode when pressing this key locks the window
+    /// into that slot while remaining windows auto-tile around it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lock: bool,
 }

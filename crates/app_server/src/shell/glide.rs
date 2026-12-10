@@ -1,7 +1,7 @@
 //! A window put somewhere by Olo at the person's word glides there (Ben,
 //! 2026-11-18: "windows should smoothly animate when they move not
-//! jarringly just redraw somewhere else"): a place taken while it's
-//! dragged, a drop into one, the window it swaps with (`snap`); a tiling
+//! jarringly just redraw somewhere else"): a place chosen by a letter
+//! during a drag, the window it swaps with, Escape (`snap`); a tiling
 //! shortcut, Zoom (the key and the tab's box), Restore, Centre
 //! (`glided`). Not what arranges many at once (auto-tiling, Tile All:
 //! those show every window's new size in one frame, `rounds`), nor a

@@ -8,12 +8,15 @@
 #   tools/publish-release.sh NOTES.md [--dry-run] [--from-nothing] [--new-image]
 #   tools/publish-release.sh --choose-only
 #
-# NOTES.md: the release's notes, as the last release's are written
-# ("What's new", "What's fixed", "Files"); VERSION in it is put in as the
-# release's own (olo-VERSION-x86_64.tar.zst). --dry-run makes and checks
-# everything and publishes nothing. --from-nothing empties the kept build
-# caches first (below), --new-image makes the machine's prepared image
-# again: neither is needed for a release, each only says where a doubt is.
+# NOTES.md: the release's notes, beginning with a concise 1-3 sentence
+# summary before the first heading (shown in About Olo's Software Update),
+# followed by "What's new", "What's fixed", "Files"; VERSION in it is put
+# in as the release's own (olo-VERSION-x86_64.tar.zst). Notes without a
+# 1-3 sentence summary are refused before anything is built. --dry-run
+# makes and checks everything and publishes nothing. --from-nothing
+# empties the kept build caches first (below), --new-image makes the
+# machine's prepared image again: neither is needed for a release, each
+# only says where a doubt is.
 #
 # Run it in the background: building, packing and uploading 2.3 GB take a
 # while, and nothing in it needs anyone. Everything it does is written to
@@ -160,6 +163,13 @@ else
             *) echo "publish-release: $arg? $USAGE" >&2; exit 2 ;;
         esac
     done
+    # Check the release notes before doing any container, VM, or build work:
+    # they must start with a 1-3 sentence summary before the first heading.
+    if [ ! -f "$NOTES" ]; then
+        echo "publish-release: no notes at $NOTES" >&2
+        exit 1
+    fi
+    /usr/bin/python3 -I "$(dirname "$0")/release-notes-check" "$NOTES"
 fi
 # The limits the release's machine is given (request 84): Olo's own, as
 # olo-crash sets them everywhere (crates/crash/src/lib.rs), which a shell

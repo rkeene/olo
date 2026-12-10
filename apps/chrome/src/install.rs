@@ -54,8 +54,21 @@ pub fn root() -> PathBuf {
     data_home().join("olo/chrome")
 }
 
+/// NixOS owns the browser and its updates; an unpacked RPM cannot run there.
+pub fn managed() -> bool {
+    Path::new("/etc/NIXOS").exists()
+}
+
+pub const NIXOS_MISSING: &str = "Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.";
+
 /// Chrome's own launcher script, if Chrome is installed.
 pub fn installed() -> Option<PathBuf> {
+    if managed() {
+        return ["google-chrome-stable", "google-chrome"].into_iter().find_map(|name| {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        });
+    }
     let p = root().join("current/google-chrome");
     fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(p)
 }
@@ -220,6 +233,9 @@ pub fn install(cancel: &AtomicBool, tell: &dyn Fn(Progress)) {
 }
 
 fn run(cancel: &AtomicBool, tell: &dyn Fn(Progress)) -> Result<Option<PathBuf>, String> {
+    if managed() {
+        return installed().map(Some).ok_or_else(|| NIXOS_MISSING.into());
+    }
     tell(Progress::Looking);
     let package = latest()?;
     put_in(package, cancel, tell)
@@ -230,11 +246,26 @@ pub fn current_version() -> Option<String> {
     fs::read_link(root().join("current")).ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+pub fn packaged_version(chrome: &Path) -> Result<String, String> {
+    let output = std::process::Command::new(chrome).arg("--version").output().map_err(|e| format!("Couldn't read the packaged Chrome version: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("The packaged Chrome couldn't report its version: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(str::to_owned)
+        .ok_or_else(|| "The packaged Chrome didn't report a version.".into())
+}
+
 /// How often to look for a newer Chrome.
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether it's time to look for a newer Chrome (not looked for a day).
 pub fn update_due() -> bool {
+    if managed() {
+        return false;
+    }
     let stamp = root().join(".checked");
     fs::metadata(&stamp).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age >= CHECK_EVERY)
 }
@@ -243,6 +274,9 @@ pub fn update_due() -> bool {
 /// keeps running; the next start is the new one). Quiet: what happened
 /// goes to the log. One at a time.
 pub fn update_quietly() {
+    if managed() {
+        return;
+    }
     let root = root();
     let _ = fs::write(root.join(".checked"), b"");
     let lock = root.join(".updating");

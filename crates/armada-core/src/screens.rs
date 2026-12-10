@@ -37,6 +37,41 @@ const LISTED_FOR: Duration = Duration::from_millis(800);
 /// before would type the words "--stdin".
 const TYPES_FROM_INPUT: &[u8] = b"type NAME --stdin";
 
+/// What `olo-screen` carries since commit `5fcf3ed2f` (2026-12-08) when it reads per-agent
+/// screen state from `OLO_SCREENS_STATE` (`olo_xdg::screens_state_dir`): looked for before
+/// putting it on an agent's PATH or listing/driving an agent's screens, since an older build
+/// ignores the variable and reads and writes the account's `~/.local/state/olo/screens`.
+const ISOLATES_AGENT_SCREENS: &[u8] = b"OLO_SCREENS_STATE";
+
+/// What the host's installed `olo-screen` binary supports, read in one pass over the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ToolCaps {
+    types_from_input: bool,
+    isolates_agent_screens: bool,
+}
+
+/// Inspect `program` (`desktop/bin/olo-screen`) once for the markers we depend on.
+fn inspect_program(program: &Path) -> ToolCaps {
+    let Ok(bytes) = std::fs::read(program) else { return ToolCaps::default() };
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    ToolCaps { types_from_input: has(TYPES_FROM_INPUT), isolates_agent_screens: has(ISOLATES_AGENT_SCREENS) }
+}
+
+/// Short human-readable build name from `prefix/share/olo/version` (e.g. `2026.12.07-084b6a61`
+/// becomes `2026.12.07`; a version without a commit suffix stays as written).
+fn installed_build_name(prefix: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(prefix.join("share/olo/version")).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let shown = match trimmed.rsplit_once('-') {
+        Some((head, tail)) if !head.is_empty() && tail.len() >= 7 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => head,
+        _ => trimmed,
+    };
+    Some(shown.to_owned())
+}
+
 pub struct ScreenManager {
     db: Arc<Db>,
     /// Where Olo is on this host, for its screens.
@@ -44,8 +79,8 @@ pub struct ScreenManager {
     /// The runtime folder the host's screens are kept in ([`runtime_dir`]).
     runtime: PathBuf,
     listed: Mutex<Option<(Instant, Vec<RemoteScreenInfo>)>>,
-    /// Whether the program there types from its input, by the file it was asked of.
-    types_from_input: Mutex<Option<((u64, std::time::SystemTime), bool)>>,
+    /// What the installed `olo-screen` supports, cached by `(len, modified)`.
+    tool_caps: Mutex<Option<((u64, std::time::SystemTime), ToolCaps)>>,
 }
 
 /// The runtime folder of the account the daemon runs as, for the account's screens: the
@@ -207,27 +242,57 @@ fn desktop_prefix(home: &Path) -> PathBuf {
     std::env::var_os("OLO_HOST_DESKTOP").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local/share/olo/desktop"))
 }
 
-/// Whether Agent Screens are set up on this host for the account of home `home`
-/// ([`ScreenManager::bin_dir`]'s test, with no manager).
+/// Whether Agent Screens are set up on this host for the account of home `home` and new
+/// enough to keep each agent's screens in its own folder ([`ScreenManager::bin_dir`]'s test,
+/// with no manager).
 pub fn set_up(home: &Path) -> bool {
-    desktop_prefix(home).join("bin/olo-screen").is_file()
+    let program = desktop_prefix(home).join("bin/olo-screen");
+    program.is_file() && inspect_program(&program).isolates_agent_screens
 }
 
 impl ScreenManager {
     /// The host's screens, kept in runtime folder `runtime` (the account's: [`runtime_dir`]).
     pub fn new(db: Arc<Db>, home_dir: &Path, runtime: PathBuf) -> Self {
         let prefix = desktop_prefix(home_dir);
-        Self { db, prefix, runtime, listed: Mutex::new(None), types_from_input: Mutex::new(None) }
+        Self { db, prefix, runtime, listed: Mutex::new(None), tool_caps: Mutex::new(None) }
     }
 
     fn program(&self) -> PathBuf {
         self.prefix.join("bin/olo-screen")
     }
 
+    /// Plain-words refusal when an installed `olo-screen` predates per-agent screen
+    /// isolation, or `None` when it is absent or current.
+    pub fn stale_installed(&self) -> Option<String> {
+        (self.program().is_file() && !self.isolates_agent_screens()).then(|| self.stale_agent_screens_refusal())
+    }
+
+    /// Check that Agent Screens are installed and new enough to keep each agent's screens
+    /// in its own folder, returning the plain-words refusal otherwise.
+    pub fn require_agent_screens(&self) -> Result<(), String> {
+        if !self.program().is_file() {
+            return Err("Agent Screens aren’t set up on this host yet: open Olo Agent Armada’s Agent Screens tab and choose Set Up Agent Screens.".into());
+        }
+        if !self.isolates_agent_screens() {
+            return Err(self.stale_agent_screens_refusal());
+        }
+        Ok(())
+    }
+
+    /// Plain-words refusal when the installed Olo on this host predates per-agent screen
+    /// isolation and would read and write the account's folder instead.
+    pub fn stale_agent_screens_refusal(&self) -> String {
+        match installed_build_name(&self.prefix) {
+            Some(ver) => format!("Olo on this host ({ver}) keeps every agent's screens in the account's folder: update it in Agent Screens (Set Up Again)"),
+            None => "Olo on this host keeps every agent's screens in the account's folder: update it in Agent Screens (Set Up Again)".into(),
+        }
+    }
+
     /// Olo's programs on this host, for an agent's PATH (`olo-screen`, and what it runs
-    /// on a screen: `olo-chrome`); none until Agent Screens are set up here.
+    /// on a screen: `olo-chrome`); none until Agent Screens are set up here with a build
+    /// that keeps each agent's screens in its own folder.
     pub fn bin_dir(&self) -> Option<PathBuf> {
-        self.program().is_file().then(|| self.prefix.join("bin"))
+        (self.program().is_file() && self.isolates_agent_screens()).then(|| self.prefix.join("bin"))
     }
 
     /// The runtime folder the host's screens are kept in, for what the daemon runs (an
@@ -247,7 +312,12 @@ impl ScreenManager {
         let path = std::env::join_paths(std::iter::once(self.prefix.join("bin")).chain(std::env::split_paths(&path))).unwrap_or(path);
         // (Nothing of the daemon's goes with it, a screen it starts living on: `fds::command`.)
         let mut tool = olo_armada_proto::fds::command(program);
-        tool.args(args).env("PATH", path).env("XDG_RUNTIME_DIR", &self.runtime).stdin(Stdio::null());
+        tool.args(args)
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .env_remove("OLO_SCREENS_STATE")
+            .env_remove("OLO_SCREENS_STATE_FOR")
+            .stdin(Stdio::null());
         Ok(tool)
     }
 
@@ -301,16 +371,16 @@ impl ScreenManager {
     }
 
     /// `olo-screen` with `args`, run in an agent's run by its supervisor, its screens
-    /// kept in the agent's runtime folder `run`; given `stdin` on its input.
-    fn run_for(&self, sup: &Supervisor, run: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    /// kept in the agent's runtime folder `run` and state environment `screens_env`; given
+    /// `stdin` on its input.
+    fn run_for(&self, sup: &Supervisor, run: &Path, screens_env: &[(String, String)], args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        self.require_agent_screens()?;
         let program = self.program();
-        if !program.is_file() {
-            return Err("Agent Screens aren’t set up on this host yet: open Olo Agent Armada’s Agent Screens tab and choose Set Up Agent Screens.".into());
-        }
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args.iter().map(|a| (*a).to_owned()));
         let path = format!("{}:/usr/local/bin:/usr/bin:/bin", self.prefix.join("bin").display());
-        let env = vec![("XDG_RUNTIME_DIR".to_owned(), run.to_string_lossy().into_owned()), ("PATH".to_owned(), path)];
+        let mut env = vec![("XDG_RUNTIME_DIR".to_owned(), run.to_string_lossy().into_owned()), ("PATH".to_owned(), path)];
+        env.extend(screens_env.iter().cloned());
         let said = sup.run(&argv, &env, stdin, Duration::from_secs(60))?;
         if said.code == 0 {
             return Ok(said.stdout);
@@ -322,7 +392,7 @@ impl ScreenManager {
     /// What runs Olo's helper for hosts (`olo-rex-link-ID-ARCH`, as the app put it under
     /// the account) in an agent's run, its screens kept in the runtime folder `run`:
     /// `screen ARGS`, as the agent's own are there.
-    pub fn helper_for(&self, run: &Path, home: &Path, helper: &str, args: &[String]) -> Result<RunInRun, String> {
+    pub fn helper_for(&self, run: &Path, home: &Path, screens_env: &[(String, String)], helper: &str, args: &[String]) -> Result<RunInRun, String> {
         if helper.is_empty() || helper.contains("..") || !helper.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
             return Err("that isn't Olo's helper".into());
         }
@@ -336,14 +406,21 @@ impl ScreenManager {
         let mut argv = vec![program.to_string_lossy().into_owned(), "screen".to_owned()];
         argv.extend(args.iter().cloned());
         let path = format!("{}:/usr/local/bin:/usr/bin:/bin", self.prefix.join("bin").display());
-        Ok((argv, vec![("XDG_RUNTIME_DIR".to_owned(), run.to_string_lossy().into_owned()), ("PATH".to_owned(), path)]))
+        let mut env = vec![("XDG_RUNTIME_DIR".to_owned(), run.to_string_lossy().into_owned()), ("PATH".to_owned(), path)];
+        env.extend(screens_env.iter().cloned());
+        Ok((argv, env))
     }
 
     /// The screens of the agent `handle` whose run's supervisor is `sup` and runtime
     /// folder `run`, each named `NAME@RUN` (its name, and the run's folder).
-    pub fn list_for(&self, sup: &Supervisor, run: &Path, screens_state: &Path, handle: &str) -> Vec<RemoteScreenInfo> {
+    /// Returns empty when the installed `olo-screen` predates per-agent screen isolation,
+    /// so the account's screens are never listed as any agent's.
+    pub fn list_for(&self, sup: &Supervisor, run: &Path, screens_state: &Path, screens_env: &[(String, String)], handle: &str) -> Vec<RemoteScreenInfo> {
+        if !self.isolates_agent_screens() {
+            return Vec::new();
+        }
         let Some(run_name) = run.file_name().map(|n| n.to_string_lossy().into_owned()) else { return Vec::new() };
-        let Ok(out) = self.run_for(sup, run, &["list"], None) else { return Vec::new() };
+        let Ok(out) = self.run_for(sup, run, screens_env, &["list"], None) else { return Vec::new() };
         let said: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap_or_default();
         said.iter()
             .filter_map(|s| {
@@ -359,34 +436,38 @@ impl ScreenManager {
 
     /// A screen started for an agent, in its run, and a program run on it if one was
     /// asked for. Its name as the agent knows it.
-    pub fn create_for(&self, sup: &Supervisor, run: &Path, name: &str, width: u32, height: u32, initial_command: Option<Vec<String>>) -> Result<String, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_for(&self, sup: &Supervisor, run: &Path, screens_env: &[(String, String)], name: &str, width: u32, height: u32, initial_command: Option<Vec<String>>) -> Result<String, String> {
         let name = screen_name(name);
         if name.is_empty() {
             return Err("a screen needs a name (letters, digits, - and _)".into());
         }
         let size = format!("{}x{}", width.clamp(640, 3840), height.clamp(400, 2160));
-        self.run_for(sup, run, &["start", &name, "--size", &size], None)?;
+        self.run_for(sup, run, screens_env, &["start", &name, "--size", &size], None)?;
         if let Some(command) = initial_command.filter(|c| !c.is_empty()) {
             let mut args = vec!["run", name.as_str()];
             args.extend(command.iter().map(String::as_str));
-            self.run_for(sup, run, &args, None)?;
+            self.run_for(sup, run, screens_env, &args, None)?;
         }
         Ok(name)
     }
 
-    pub fn stop_for(&self, sup: &Supervisor, run: &Path, name: &str) -> Result<(), String> {
-        self.run_for(sup, run, &["stop", name], None).map(|_| ())
+    pub fn stop_for(&self, sup: &Supervisor, run: &Path, screens_env: &[(String, String)], name: &str) -> Result<(), String> {
+        self.run_for(sup, run, screens_env, &["stop", name], None).map(|_| ())
     }
 
     /// [`paste_secret`](Self::paste_secret), on an agent's screen, in its run.
-    pub fn paste_secret_for(&self, sup: &Supervisor, run: &Path, name: &str, secret_value: &str) -> Result<(), String> {
+    pub fn paste_secret_for(&self, sup: &Supervisor, run: &Path, screens_env: &[(String, String)], name: &str, secret_value: &str) -> Result<(), String> {
         if secret_value.is_empty() {
             return Err("empty secret".into());
+        }
+        if !self.isolates_agent_screens() {
+            return Err(self.stale_agent_screens_refusal());
         }
         if !self.types_from_input() {
             return Err("not supported: the Olo on this host is from before passwords could be typed into a screen. Set up Agent Screens again from Olo Agent Armada’s Agent Screens tab.".into());
         }
-        self.run_for(sup, run, &["type", name, "--stdin"], Some(secret_value)).map(|_| ())
+        self.run_for(sup, run, screens_env, &["type", name, "--stdin"], Some(secret_value)).map(|_| ())
     }
 
     pub fn get(&self, screen_id: &str) -> Option<RemoteScreenInfo> {
@@ -433,20 +514,31 @@ impl ScreenManager {
         Ok(info)
     }
 
-    /// Whether the host's `olo-screen` takes what it types from its input.
-    fn types_from_input(&self) -> bool {
+    /// Capabilities of the host's installed `olo-screen`, cached by `(len, modified)`.
+    fn tool_caps(&self) -> ToolCaps {
         let program = self.program();
-        let Ok(meta) = std::fs::metadata(&program) else { return false };
+        let Ok(meta) = std::fs::metadata(&program) else { return ToolCaps::default() };
         let key = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
-        let mut known = self.types_from_input.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((of, yes)) = &*known
+        let mut known = self.tool_caps.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, caps)) = &*known
             && *of == key
         {
-            return *yes;
+            return *caps;
         }
-        let yes = std::fs::read(&program).is_ok_and(|bytes| bytes.windows(TYPES_FROM_INPUT.len()).any(|w| w == TYPES_FROM_INPUT));
-        *known = Some((key, yes));
-        yes
+        let caps = inspect_program(&program);
+        *known = Some((key, caps));
+        caps
+    }
+
+    /// Whether the host's `olo-screen` takes what it types from its input.
+    fn types_from_input(&self) -> bool {
+        self.tool_caps().types_from_input
+    }
+
+    /// Whether the host's `olo-screen` honours `OLO_SCREENS_STATE` to keep each agent's
+    /// screens in its own folder.
+    pub fn isolates_agent_screens(&self) -> bool {
+        self.tool_caps().isolates_agent_screens
     }
 
     /// Type a secret into what has the keyboard on a screen, as a person's keys. It goes
@@ -531,8 +623,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&kept).unwrap();
         let script = format!(
             r#"#!/bin/sh
-# (olo-screen type NAME --stdin: the words the daemon looks for.)
-kept='{kept}'
+# (olo-screen type NAME --stdin and OLO_SCREENS_STATE: the words the daemon looks for.)
+kept="${{OLO_SCREENS_STATE:-{kept}}}"
+mkdir -p "$kept"
 case "$1" in
   list)
     printf '['; sep=''

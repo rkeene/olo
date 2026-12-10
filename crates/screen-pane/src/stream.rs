@@ -644,6 +644,9 @@ pub struct HostCapabilities {
     /// `"control-lock"`: the host's agents honour a person's Take Control (an older
     /// helper's ignore it, so it isn't offered).
     pub control_lock: bool,
+    /// `"screens-state"`: the host's `olo-screen` honours `OLO_SCREENS_STATE` so each
+    /// agent keeps its screens in its own folder instead of the account's.
+    pub screens_state: bool,
 }
 
 #[derive(Deserialize)]
@@ -681,6 +684,7 @@ impl HostCapabilities {
             clear_expected: has(&["clear-expected", "clear_expected"]),
             delete_expected: has(&["delete-expected", "delete_expected"]),
             control_lock: has(&["control-lock", "control_lock"]),
+            screens_state: has(&["screens-state", "screens_state"]),
         })
     }
 
@@ -713,6 +717,7 @@ impl HostCapabilities {
             clear_expected: caps.clear_expected,
             delete_expected: caps.delete_expected,
             control_lock: caps.can_control,
+            screens_state: false,
         }
     }
 

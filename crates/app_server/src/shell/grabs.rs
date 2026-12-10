@@ -67,15 +67,19 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
                 return;
             }
             self.started = true;
+            // Once a press turns into a drag, it is not a click: grabbing the
+            // tab again soon after placing the window must not double-click
+            // (roll up) it.
+            self.window.decoration().last_press = None;
             // (Taken by its tab, it goes where the pointer takes it: no
             // longer where it was asked to be when it next draws.)
             data.unfollow(&self.window);
             self.back_to = data.space.element_location(&self.window);
             let from = data.space.element_geometry(&self.window).unwrap_or_default();
-            // The places it can be let go into come up (`snap`): out of a
-            // tile or a zoom, it glides to its own size again, its tab
-            // still under the pointer. One that doesn't snap, zoomed,
-            // unzooms as it's taken away, under the pointer.
+            // The drag guide comes up (`snap`): out of a tile or a zoom,
+            // it glides to its own size again, its tab still under the
+            // pointer. One without the guide, zoomed, unzooms as it's
+            // taken away, under the pointer.
             match data.snap_begin(&self.window, from, self.start_data.location, event.location) {
                 Some(at) => self.initial_window_location = at,
                 None => {
@@ -91,15 +95,9 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
         if new_location.to_i32_round() != self.initial_window_location && !data.auto_moving(&self.window) {
             data.forget_tile(&self.window);
         }
-        // In a place's pad it's shown in that place, and stays there
-        // while the pointer does.
-        if data.snap_motion(&self.window, event.location, new_location.to_i32_round()) {
-            self.window.meta().ghost.set(false);
-            if self.over.take().is_some() {
-                crate::window_drop::tell(&self.window, None, false);
-            }
-            return;
-        }
+        // Move the guide to another display if the pointer crossed onto
+        // one; pointer position never places or resizes the window.
+        data.snap_motion(&self.window, event.location);
 
         // (Still on its way back under the pointer, out of a place: there
         // it's headed, at the size it's getting back to.)
@@ -207,9 +205,12 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for PointerMoveS
             data.auto_dropped(&self.window, self.start_data.location);
             return;
         }
-        // Let go in a place's pad: it's there (`snap`).
+        // Placed by a drag-guide key: it's there (`snap`).
         if data.snap_end(&self.window, super::snap::End::Dropped) {
             self.window.meta().ghost.set(false);
+            if self.over.take().is_some() {
+                crate::window_drop::tell(&self.window, None, false);
+            }
             return;
         }
         if let Some((onto, at)) = self.over.take() {
@@ -269,6 +270,10 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
                 return;
             }
             self.started = true;
+            // Once a press turns into a drag, it is not a click: grabbing the
+            // tab again soon after placing the window must not double-click
+            // (roll up) it.
+            self.window.decoration().last_press = None;
             data.unfollow(&self.window);
             // (Its places come up, as when it's moved by the pointer:
             // `snap`.)
@@ -287,9 +292,7 @@ impl<BackendData: Backend> TouchGrab<AnvilState<BackendData>> for TouchMoveSurfa
         if new_location.to_i32_round() != self.initial_window_location && !data.auto_moving(&self.window) {
             data.forget_tile(&self.window);
         }
-        if data.snap_motion(&self.window, event.location, new_location.to_i32_round()) {
-            return;
-        }
+        data.snap_motion(&self.window, event.location);
         if data.gliding(&self.window) {
             data.glide_under(&self.window, new_location.to_i32_round());
         } else {

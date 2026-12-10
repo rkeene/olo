@@ -590,7 +590,7 @@ mod tests {
 
         // (Pressed, then answered by its agent: the first tell's item answered, by sam; the
         // second's, of the question still open, open.)
-        let press = Request::PinAction { tree_id: "site".into(), name: "db".into(), action: "choose:db:0".into(), values: json!({}), attached: None };
+        let press = Request::PinAction { tree_id: "site".into(), name: "db".into(), action: "choose:db:0".into(), values: json!({}), attached: None, grid: None, ticked: None };
         assert!(ask(&eng, &sam, press).ok);
         let answered = json!({ "questions": [question("db", Some("yes")), question("host", None)] });
         assert!(ask(&eng, &b1, Request::PinData { tree_id: "site".into(), name: "db".into(), data: answered, merge: false, look: false }).ok);

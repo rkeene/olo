@@ -6662,67 +6662,111 @@ isn't offered over it), and what it would download (`download_bytes`:
 the archive, and each part whose SHA-256 isn't in the installed
 release's checksum file, `share/olo/release.sha256`: the wallpapers'
 1.6 GB once). A newer one goes in the same file as the build's
-(`Available::release`, `build_made`), and Deskbar's arrow offers it:
-alone, "Olo 2026.11.17 is ready, made today at 12:02 PM (541 MB to
-download). Install it?"; with a build, "Two upgrades are ready: …
-Which do you want?" with a button for each, the newer the default
-(the last), and the choice written to `upgrade-choice-<display>`
-before the signal (`chosen`; `olo-session upgrade build|release` the
-same). Chosen, `olo-release install --prefix ~/.local --retire …`
-downloads into the cache, checks, unpacks and puts it in place
-(`place_prefix`: only programs that differ from those there, each
-renamed over its old self; the keyring's PAM module in `lib/olo`; the
-data copied over; retired programs taken away; what was installed
-recorded), saying how far it has got a line at a time (Deskbar: the
-arrow's tray fills, its tip and question say "downloading, 42%"); what
-it put in place comes back to the session (`release_installed`), which
-switches to it as after a build's (`upgraded`: app_server reloaded if
-it's new, the rest nudged, the session re-executing if it is). The
-download is removed once in place. A release from before 2026.11.17's
-next has no `olo-release`: its session offers nothing until Setup
-installs one that has. Tested: `olo_release`'s
-`a_release_found_and_installed_as_an_upgrade` (a server of the test's
-own as GitHub), the session's `a_release_offered_then_installed` (a
-stand-in `olo-release`), and the real API read (`olo-release latest
---prefix` an empty folder).
+(`Available::release`, `build_made`), along with its sanitized 1 to 3
+sentence summary and repository when from a fork (`~/.config/olo/updates.json`,
+`olo_protocol::updates::UpdateSettings`). Deskbar's arrow shows what is
+ready (or how far an install is) in its tip and opens About Olo
+(`olo-preferences about`) with Software Update in view, starting no
+install from the tray icon itself; if About Olo is already open, it
+comes to the front. From Software Update (or `olo-session upgrade
+build|release|release:TAG`), the choice is written to
+`upgrade-choice-<display>` before `SIGUSR2` (`chosen`). Chosen,
+`olo-release install --prefix ~/.local --retire …` (with `--repo
+OWNER/NAME` when a fork is active) downloads into the cache, checks,
+unpacks and puts it in place (`place_prefix`: only programs that differ
+from those there, each renamed over its old self; the keyring's PAM
+module in `lib/olo`; the data copied over; retired programs taken away;
+what was installed and its repository recorded in `share/olo/release.json`),
+saying how far it has got a line at a time (Deskbar: the arrow's tray
+fills, its tip says "downloading, 42%"); what it put in place comes back
+to the session (`release_installed`), which switches to it as after a
+build's (`upgraded`: app_server reloaded if it's new, the rest nudged,
+the session re-executing if it is). The download is removed once in
+place. A release from before 2026.11.17's next has no `olo-release`:
+its session offers nothing until Setup installs one that has. Installer
+(`apps/installer`), Armada host setup (`apps/armada/src/host_setup.rs`),
+and `crates/rex-link` always use the official repository (`benmyles/olo`).
+Tested: `olo_release`'s `a_release_found_and_installed_as_an_upgrade`,
+`release_summary_reading_and_sanitization`,
+`release_notes_check_validates_summary_and_rejects_bad_notes`,
+`fork_repo_parsing_probing_sanitization_and_host_checks`,
+`olo_release_cli_follows_repo_flag_and_records_fork_install`,
+the session's `a_release_offered_then_installed` and
+`session_watcher_follows_fork_setting_and_switches_back`, and Deskbar's
+`upgrade_tray_click_opens_about_olo_without_installing`.
 
 **About Olo's Software Update** (Ben, 2026-11-24: "add something in
 about olo desktop like a button to check for new releases and also the
-ability to install an older release too when available"). The line
-under About's wordmark names the release installed (its title from
-the list below, else "Olo" and its version's date), or "Built from
-source". The Software Update box says what the session last heard from
-GitHub, which the session now writes for it (`upgrade::Heard`,
-`upgrade-releases-<display>.json`: when, the newest release's title,
-tag and version, whether it's newer, an error, whether it's asking:
-kept apart from Deskbar's file, which offers what it holds) and what it
-is installing (Deskbar's `upgrade-<display>.json`), both followed by
-inotify (`olo_kit::watch` on the state folder, its two files' changes
-taken). The status is two lines in every state (what, and its detail in the
-secondary colour: "Olo is up to date." / "Checked 3 minutes ago"), so
-nothing below moves as it changes; while a release installs, the kit's
-status bar in their place ("Installing Olo … (update 3)…",
-"Downloading, 42%"), and the release pop-up, Install… and Restart Olo
-dimmed. A button at the first line's end, the box's buttons one column
-88 points wide: Upgrade for a newer release (the choice "release", as
-Deskbar's; not the window's default button, so Return in About starts
-nothing), else Check Now ("check": the session asks at its next look,
-`Watcher::install`); none while it looks or installs. Under it,
-Release:, Olo's releases in a pop-up (`olo_release::list`, on a thread:
-GitHub's last 30, drafts and pre-releases and those with nothing for
-this architecture left out, the newest first, the installed one marked)
-and Install…, which asks first (going back, under a warning: "Your
-settings are kept; what Olo gained since then is gone until you
-upgrade again", its button Go Back, Cancel the default; Opus's review)
-and then chooses "release:TAG":
-the session runs `olo-release install --tag TAG` (`by_tag`) and reloads
-in place as for any release. A choice is written to
-`upgrade-choice-<display>` and the session signalled (SIGUSR2), as
-Deskbar does; `olo-session upgrade check` and `upgrade release:TAG`
-the same from a shell (`Choice::read`: a tag of letters, digits, ".",
-"_" and "-" only, since it's passed on). A build from source shows only
-why it has none of this. Pictured from a scratch install folder (a
-version file), the session's files written as each state leaves them.
+ability to install an older release too when available"; and Ben,
+2026-12-10: "we need to start including concise (1-3 sentence) release
+notes with each olo release, and they need to show up in the about olo
+software update section so you know what you're installing. also the
+desktray upgrade icon should not immediately install but should open
+about olo so you can see what's in there and then install from there if
+you want. and, we also have some olo users that like to maintain their
+own forks and do their own releases. add an option in that about olo
+software update panel to enable monitoring an olo github fork for
+releases instead of the main olo repo"). The line under About's
+wordmark names the release installed (its title from the list below,
+else "Olo" and its version's date), or "Built from source". The
+Software Update box shows:
+
+- Any ready or running local build from a build tree, naming the updated
+  programs, build time, and non-Olo apps that will close if `app_server`
+  reloads (queried off the UI thread via `Request::ListWindows`), with
+  an `Upgrade Build` button.
+- When a fork is active (`~/.config/olo/updates.json`), one line naming
+  whose releases are shown (`Releases from owner/name.`).
+- What the session last heard from GitHub (`upgrade::Heard`,
+  `upgrade-releases-<display>.json`: when, title, tag, version, summary,
+  repo, whether newer, error, asking) and any install in progress
+  (`upgrade-<display>.json`), both followed via inotify (`olo_kit::watch`).
+  The status is two lines in every state (what, and its detail in the
+  secondary colour: "Olo is up to date." / "Checked 3 minutes ago"),
+  with a newer release's 1 to 3 sentence summary wrapping between them
+  when present (omitted when a release has none), so rows below move no
+  more than the summary needs. A button sits at the end of the row, the
+  box's buttons one aligned column: `Upgrade & Reload` for a newer
+  release (the choice `"release"`, not the window's default button, so
+  Return in About starts nothing), and `Check Now` (`"check"`: the
+  session asks at its next look, `Watcher::install`). While a release
+  installs, the kit's status bar replaces those two rows (`Installing
+  Olo …`, `Downloading, 42%`), with no button while it installs, and the
+  release chooser, `Install…`, fork controls, and `Reload Olo` disable.
+- Under `Release:`, the active repository's last 30 releases
+  (`olo_release::list_repo`, on a worker thread: drafts, pre-releases,
+  and releases without this architecture's archive left out, newest
+  first, installed marked), the chosen release's summary underneath when
+  present and not already shown under the offer above, and `Install…`.
+  `Install…` asks first (including the summary; going back uses a
+  warning alert: "Your settings are kept; what Olo gained since then is
+  gone until you upgrade again", its button `Go Back`, `Cancel` the
+  default; Opus's review) and then chooses `"release:TAG"`: the session
+  runs `olo-release install --tag TAG` (`by_tag_repo`) and reloads in
+  place as for any release. Going to an older release compares by commit
+  or publish timestamp across repositories too, so switching between
+  official and fork still warns before installing an older release.
+  Choices are written to `upgrade-choice-<display>` before `SIGUSR2`
+  (`olo-session upgrade build|check|release|release:TAG` the same from a
+  shell; `Choice::read` allows only letters, digits, `.`, `_` and `-` in
+  a tag).
+- Under a divider, `Get releases from a fork` (off by default), the note
+  `Olo installs whatever that repository publishes.`, an indented
+  `Repository:` field (`owner/name` or a `github.com` URL; non-GitHub
+  hosts and malformed values are refused inline), and `Use Fork`.
+  Enabling or changing the fork probes GitHub on a worker thread first;
+  if the fork is unreachable, has no releases, or has none for this
+  architecture, Olo keeps the current repository and says why. Titles
+  and summaries from GitHub are sanitized as plain text (every Unicode
+  format `Cf` and control `Cc` character removed, `U+2028`/`U+2029`
+  turned into spaces, capped in length). Turning the checkbox off saves
+  the change first (leaving the check box and fork intact if saving
+  fails), then returns to `benmyles/olo` at once and asks the session to
+  check again.
+
+A build from source shows any ready local build and explains why it
+does not check GitHub releases. Pictured and linted across all Software
+Update states via `OLO_PREFS_DEMO_UPDATE` and `ui_lint_about_states`.
 
 **Agent Screens follow the person's upgrade.** A screen is a headless
 olo-session of the installed programs; it installs nothing (that's the
@@ -12353,126 +12397,117 @@ menus (`team_menu`, `heading_menu`) have Show All and Hide All, Move ▸
 or Move All ▸, Show on AirPlay ▸ and grouping, and Close All last.
 Items' keys stand in a straight column (`style::key_combo_column`).
 
-## Windows snap into place as they're dragged (app_server shell/snap.rs, shell/glide.rs)
+## Drag-time placement guide and gliding (app_server shell/snap.rs, shell/glide.rs)
 
-A window moved by its tab can be let go into a place (Ben, 2026-11-18:
-"if i drag to different areas of the screen it takes that tile location
-while dragging but isn't "saved" until i let go … show each hotspot as a
-semi-transparent overlay with a letter in each … or they can just press
-the letter"). How Windows 11, macOS Sequoia, GNOME, KDE, Rectangle,
-FancyZones and BeOS/Haiku's Stack and Tile do it, and why Olo's is as it
-is: [reports/window-snapping.md](reports/window-snapping.md).
+Ben originally asked for drag hotspots and letters (2026-11-18: "if i drag
+to different areas of the screen it takes that tile location while dragging
+but isn't "saved" until i let go … show each hotspot as a semi-transparent
+overlay with a letter in each … or they can just press the letter"), and
+replaced pointer snapping with a corner guide on 2026-12-10 ("please get
+rid of the auto-snap to hotspot stuff when dragging windows. and, instead
+of showing hotspot regions all over the screen, show a little box in the
+bottom right when dragging with a screen and each region on it with a
+letter. the idea being you drag and press a key to do that instead of
+hotspot snapping (and the thing in the bottom right is just like a guide to
+remind you what key to press)"). The original study and what changed:
+[reports/window-snapping.md](reports/window-snapping.md).
 
-**The places** (`snap::pads`, a pure function of the display, its tiling
-area and the other windows' frames, tested on its own): nine, a map of
-the screen on the nine keys at a keyboard's left, and one for each other
-window there.
+**No pointer hotspots.** While a window is moved by its tab (by pointer or
+finger), the pointer chooses no place: no pads sit on the screen and no
+corner, side, top edge, or other window's middle is hot. In Standard mode
+the window stays under the pointer at its own size for the whole move (one
+taken out of a tile or a zoom returns to its own size under the pointer as
+the move begins), and letting go leaves it where it was let go. In
+Auto-Tiling mode, dragging a tile and letting go with no key pressed runs
+`auto_dropped` (the same path as when Preferences ▸ Windows ▸ Dragging a
+Window is switched off): dropping on the middle of another tile swaps them,
+dropping on an unlocked tile's edge puts it beside that tile, and dropping
+elsewhere returns it to its tile.
+
+**The guide** (`snap::guide_layout`, a pure function of the display's tiling
+area, eligible other windows, auto-tiling state, locked slot, and scale,
+tested on its own): one small non-interactive panel in the bottom right
+corner of the tiling area (`tile_area`, clear of Deskbar on whichever side
+Deskbar sits, inset by `GUIDE_MARGIN = 12` pt). It comes up past a click's
+distance (`MOVE_AFTER` / `TOUCH_MOVE_AFTER`), moves to another display when
+the pointer crosses onto one, takes no pointer input (nothing under it
+loses a click), and disappears when the move ends.
+
+On the guide sits a sunken mini-screen (`180 × 112` pt, four subtle
+quadrant panes) with the nine places marked by keyboard-hint key caps
+(`hints::key_cap`) in reading order:
 
     Q  top left quarter      W  top half          E  top right quarter
     A  left half             S  the whole screen  D  right half
     Z  bottom left quarter   X  bottom half       C  bottom right quarter
 
-Each has a pad where a hand goes for it: the quarters' at the tiling
-area's corners, the halves' at the middle of each side, the whole
-screen's a bar along the very top between the corners ("very top of the
-screen anywhere should be full screen"), the top half's under it in the
-middle. A pad at the area's edge counts out to the display's edge
-(`Pad::hot`): the pointer stops there, past the windows' margin and
-whatever Deskbar takes. Another window's pad is at its middle, not the
-whole of it (a window dragged across a screen of windows passes over
-others all the way), lettered from the right hand's keys (J K L H U I O
-P …, the front window first); one whose middle would lie under a pad
-already there has none, nor has a window of the dragged one's own app
-(let go on one of those, it becomes its tab: `window_drop`). The letters
-are keys' places, as keyboard hints' are (`hints::letter`): the same
-keys on every layout.
+The corner caps (`Q E Z C`) sit inside their quadrants, the side caps
+(`W A D X`) straddle the split between two quadrants, and `S` sits over the
+center intersection. The letters are key positions (`hints::letter`), the
+same physical keys on every keyboard layout.
 
-**What's seen.** The pads come up as the move begins (past a click's
-distance, `PointerMoveSurfaceGrab::started`; a finger's move too) on the
-display the pointer is on, and go as it ends. With the pointer in a pad
-the window itself is in that place, not an outline of it, and the other
-pads step back (`OTHERS`); out of it again, it's under the pointer at
-its own size. On another window's pad the two are shown swapped: the
-other one where the dragged one was. Let go in a pad, it stays, as a
-tiling command would have put it (tiled there, or zoomed; its own frame
-kept for Restore; a swap gives each the other's frame, tile and zoom:
-`Arranged`). Let go anywhere else, it's where it was let go: a window
-taken out of a tile or a zoom is its own size from the moment it's
-taken, its tab still under the pointer, and that is its own frame now.
-Escape puts everything back as it was, the other window of a swap too.
-A letter pressed is the window let go in that pad (`snap_key`: the move
-ends; its letting up types nothing; with ⌃, ⌥ or ⌘ held it's a
-shortcut's key).
+Under the screen picture, below an etched horizontal rule, the guide lists
+up to `MAX_LINES` (6) extra keys (fewer if a very small display has less
+vertical room), one line each with its key cap and label: `U` (`Unlock`,
+with an open padlock glyph) first when dragging a locked auto-tiled window,
+followed by eligible other windows on that display in front-to-back order
+(`J K L H U I O P …`, skipping `U` when Unlock uses it; another window of
+the same app is omitted because dropping on it groups tabs via
+`window_drop`). Titles are ellipsized to fit the panel width.
 
-**Which windows.** Those that tile: not dialogs, alerts, windows of one
-size, full screen ones (`snaps`). Preferences ▸ Windows ▸ Dragging a
-Window turns it off (`TilingSettings::snap`).
+**Keys during a move** (`snap_key`): pressing any letter listed on the
+guide places, zooms, unlocks, or swaps the window immediately and ends the
+move (`pointer.unset_grab` / `touch.unset_grab`; the key release is
+swallowed; chords with ⌃, ⌥ or ⌘ pass through as shortcuts). Pressing
+Escape puts everything back as it was before the drag began (floating
+frame, tile, zoom, or auto-tiled slot). Pressing a letter is the only way
+to place a window into a slot during a drag.
+
+**Which windows.** Resizable windows that tile: not dialogs, alerts,
+fixed-size windows, PiP, or full-screen windows (`snaps`). Preferences ▸
+Windows ▸ Dragging a Window ("Show the places a window can go",
+`TilingSettings::snap`) switches both the guide and its keys on or off.
 
 **In Auto-Tiling mode (locked slots)** (`shell/autotile.rs`, `shell/snap.rs`,
 `shell/deco.rs`, `osd.rs`, `apps/palette/src/window_menu.rs`; Ben,
-2026-11-25): dragging any tiled window brings up the same nine perimeter
-hotspots (`Q W E A S D Z X C`) plus swap pads on other tiles, with each
-slot pad showing subtle slate rest panes around the accent-blue target
-slot and a centered white padlock inside it. Hovering a pad hides the
-other pads cleanly (no floating keycaps over previewed windows) and
-previews both the window's frame and its tab padlock live; letting go on
-a slot pad (or pressing its letter) locks that window into that explicit
-slot (`Tile::Left`, `Right`, `Top`, `Bottom`, `TopLeft`, `TopRight`,
-`BottomLeft`, `BottomRight`) while all remaining unlocked windows on
-that display and workspace automatically tile the residual region using
-the active tiling layout (Halves, Columns, Rows, Grid, Main and Stack,
-Spiral, or Scrolling — including multi-locked slots such as `TopLeft` +
-`TopRight` leaving `Bottom` for unlocked tiles). Dragging an already-locked
-window adds an `Unlock` (`U`) pad centered in its locked slot with a
-matched accent-outlined slot icon and open padlock (no knockout box),
-and shows a compact padlock inside the `S` strip (zooming keeps its lock
-state). Locked windows show a crisp pixel-snapped padlock glyph on their
-title tab (`deco.rs`, `7:9` portrait proportion, parity-aligned keyhole
-at `1×`–`2×`, `4 pt` after the rendered title, olive ink on focused tabs
-and quieter muted ink on unfocused tabs) and a brief `SlotLocked` OSD
-toast (`44 × 30 pt` mini-screen matching the drag pads, window-name
+2026-11-25): the guide shows a crisp pixel-snapped closed padlock (`7 × 9`
+pt, `deco::draw_lock_glyph`) with "Lock to Slot" directly above the
+accent-blue mini-screen. Pressing any of the eight tile letters (`Q W E A D
+Z X C`) locks the window into that slot (`Tile::Left`, `Right`, `Top`,
+`Bottom`, `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`) while
+remaining unlocked windows automatically tile the residual region using the
+active layout (Halves, Columns, Rows, Grid, Main and Stack, Spiral, or
+Scrolling, including multi-locked slots such as `TopLeft` + `TopRight`
+leaving `Bottom` for unlocked tiles). Pressing `S` zooms the window;
+pressing a swap letter (`J K L …`) swaps the two tiles and transfers any
+lock; dragging an already-locked window lists `U` (`Unlock`) first under
+the screen picture to return it to auto-tiling. Locked windows show a
+pixel-snapped padlock glyph on their title tab (`deco.rs`, `7:9` portrait
+proportion, parity-aligned keyhole at `1×` to `2×`, `4 pt` after the
+rendered title, olive ink on focused tabs and muted ink on unfocused tabs)
+and a brief `SlotLocked` OSD toast (`44 × 30 pt` mini-screen, window-name
 attribution, `62 pt` tall with symmetric `16 pt` padding). Right-clicking
-the tab puts `Lock to Slot ▸` and `Unlock from <Slot>` directly at the
-top level under `Tile ▸` (with `Pin ▸` using parallel `Always Open in …`
-wording). Over IPC (`crates/protocol`), `Request::LockSlot { id, tile }`
-sets or clears a lock, `WindowInfo::locked_slot` reports it, and
-`SnapPad::lock` marks slot-locking drag pads. Locks follow layout
-switches, survive window additions/closures, transfer on tile swaps, and
-persist across in-place `app_server` reloads (`Layout`).
+the tab puts `Lock to Slot ▸` and `Unlock from <Slot>` directly under
+`Tile ▸` (with `Pin ▸` using parallel `Always Open in …` wording). Over IPC
+(`crates/protocol`), `Request::LockSlot { id, tile }` sets or clears a
+lock, `WindowInfo::locked_slot` reports it, and `SnapPad::lock` marks
+slot-locking guide keys. Locks follow layout switches, survive window
+additions and closures, transfer on tile swaps, and persist across in-place
+`app_server` reloads (`Layout`).
 
-Measured (release, 3200 × 2000 at 2×, software headless, Kache + Weather
-+ StyledEdit with Left Half locked): settled idle 3 frames in 3 s
-(slowest 334 µs, `tick: auto-tiling` 3.1 µs avg / 23 µs max); active
-drag across 18 pad hovers: `look (whole)` 1.19 ms avg per frame
-(`tick: auto-tiling` 6.2 µs avg / 61 µs max).
-
-**A pad** (`pad_pixmap`) is a plate raised as Olo's panels are, with
-the highlight's edge and a point of shadow; on it a small picture of the
-display in a sunken well, the place filled with the highlight behind a
-line of the screen's white (another window's: a small window, raised,
-its yellow tab and close box on its top edge, and under it that window's
-title, so a pad over a covered window says whose it is), and the
-letter's key cap as keyboard hints draw theirs (`hints::key_cap`). Three
-looks (`Look`): at rest; with the dragged window in it, the selection's
-ground, an edge twice as wide and the cap pressed in; and stepped back,
-while the window is in another: its key cap alone, on a collar of plate,
-where it was. Everything on whole device pixels, a line `floor(scale)`
-of them. The plates are opaque (`PAD_ALPHA`): Ben asked for see-through
-hotspots, and so they were first, but a pad is a small plate over
-whatever is there, a window's words more often than not, and at 80%, 92%
-and 95% those words still read through it as the pad's own (Astra's and
-Opus's reviews, each time). What's see-through now is the screen: with
-the window in a place, every other pad is no more than its letter. The
-other window of a swap glows while it's shown swapped, as a new window
-can (`glow`, at its own place among the windows), and the glow fades
-once it's let go or put back. The pad a move begins in (a window at the
-top is taken by its tab inside the whole screen's bar) counts only once
-the pointer has left it and come back (`Snap::began_in`).
-
-The pictures are made when the pads change (`snap_show`, kept by scale
-and look), not in a frame: a frame places them (`snap::elements`, under
-what `showing` draws). The scale or the look changing while they're up
-makes them again (`snap_tick`).
+**Drawing and idle cost.** Every panel dimension (`204 pt` wide, `12 pt`
+padding, `180 × 112 pt` screen well, `20 pt` lock header, `12 pt` divider
+band, `20 pt` row pitch) stays on the 4-point grid so the bitmap lands on
+whole device pixels at `1×`, `1.25×`, `1.5×`, `1.75×`, and `2×` with zero
+resampling (`render::picture` / `render::Exact`). The panel uses an opaque
+raised BeOS plate (`panel_background` in light, lifted `tint(0.9)` in
+dark, 1 pt drop shadow, crisp bevel) so text behind it never bleeds through.
+The picture is rasterized once per `(scale, theme, guide)` in `snap_show`
+and cached (`DRAWN`): pointer motion on one display makes zero new
+pictures, and `snap::elements` checks an atomic `ACTIVE` flag so idle
+frames do zero locking and place zero elements (`SnapInfo::pictures_made`
+and `SnapInfo::elements_placed` report both counts). Scale or theme changes
+during a drag rebuild the guide in `snap_tick`.
 
 A key cap's letter (keyboard hints' and Twitcher's caps too) that hangs
 below the line, Q's tail and J's hook, is raised until a point of the
@@ -12480,16 +12515,18 @@ cap's face shows under it (`hints::cap_raise`: found by drawing it, as
 the face's metrics say only where capitals stand); every other capital
 is where its capitals' height centres it (tested at every scale).
 
-**For agents**: `{"type":"snap"}` answers the window being dragged, the
-display, and each pad's letter, place (`TopLeft`, `Left`, `Whole`,
-`Window 7`…), rectangle and whether the window is in it; dragging is
-the pointer's (`synthetic` button and moves), a letter a key. Without
-dragging: the tiling shortcuts (`run_shortcut`) and `place`.
+**For agents**: `{"type":"snap"}` answers `SnapInfo`: the dragged window,
+the display, `guide` (the guide panel's global logical rectangle),
+`pictures_made`, `elements_placed`, and `pads` (each key listed on the
+guide with its `letter`, `place`, `lock`, `inside: false`, and global
+logical `(x, y, width, height)` of its cap or row inside `guide`).
+Dragging uses `synthetic` pointer events and placing uses a key press;
+without dragging, use `run_shortcut` or `place`.
 
 **Gliding** (`glide.rs`; Ben: "windows should smoothly animate when they
 move not jarringly just redraw somewhere else"). A window put somewhere
-at the person's word glides there: a place taken while dragging, a drop,
-the other window of a swap, Escape; a tiling shortcut, Zoom (the key,
+at the person's word glides there: a place chosen by a letter during a
+drag, the other window of a swap, Escape; a tiling shortcut, Zoom (the key,
 the tab's box, `toggle_zoom`), Restore, Centre (`glided`, which makes
 `set_frame` a glide for what it wraps). Not what arranges many windows
 at once (auto-tiling, Tile All: those show every window's new size in
@@ -12503,10 +12540,10 @@ its buffers): nothing is stretched. Each step is where the glide has got
 to by the clock, closing on its target as a critically damped spring
 does (`RATE`: half way in 30 ms, there in 0.28 s), so a slow app takes
 fewer steps and arrives when a fast one does, and a target that moves
-(the pointer, as a window goes back under it) is followed without a
-jump. `glide_tick` is each frame's (`pre_repaint`), a test for an empty
-list when nothing glides; frames are asked for only while something
-does.
+(the pointer, as a window returns to its own size under it) is followed
+without a jump. `glide_tick` is each frame's (`pre_repaint`), a test for
+an empty list when nothing glides; frames are asked for only while
+something does.
 
 A gliding window that something else places is that thing's: a layout or
 a drag that asks it a size (`ask_to_follow`, when the asking isn't the
@@ -12517,26 +12554,10 @@ it (`set_frame`) is where it glides to instead. A zoom at the end of a
 glide (`glide_then_zoom`) leaves what the window unzooms to as it was
 (`zoom_there`: `zoom_window` would take the zoom's own frame for it).
 
-Measured (release, 2560 × 1600 at 2×, 120 Hz, Kache and Weather; the
-machine busy with other builds, two runs): at rest 0 ms of CPU and 20
-wakeups in 10 s, before and after; a window dragged in the open for 4 s,
-ten pads up, 230 to 290 ms of app_server's CPU against 240 before, a
-frame's work 0.30 to 0.37 ms (slowest 0.9) against 0.30 (1.05); into the
-left half and back out, eight times: in place 271 to 276 ms after the
-pointer enters the pad, the first step 5 to 10 ms after, Weather
-drawing 26 frames of its own on the way at 0.9 ms each (slowest 1.7),
-app_server's frame 0.25 to 0.28 ms (slowest 2.2) of the 8.3 it has,
-`pre_repaint` with the glide's step in it 25 µs; onto another window's
-pad and off, eight times, the other gliding and glowing: 0.56 to 0.61 ms
-a frame (slowest 3.0). (A stepped-back pad's picture is its collar, no
-bigger: as eleven pad-sized pictures, the frame that first showed a
-place was 5.7 ms, handing them to the GPU.)
-
-`tools/dev/snap-check` drags a window through every way a drag can end
-in a session of its own (a corner, out of a tile, Escape from each
-state, a letter, the whole screen, a swap and its preview, the
-shortcuts' glides and one given while the last still glides, the
-setting off) and reads the frames and tiles back.
+`crates/app_server/tests/drag_guide.rs` and `tools/dev/snap-check` test
+pointer moves through every former hotspot, every guide key (`Q W E A S D
+Z X C`, swap `J`, `U` Unlock, `Escape`) in floating and Auto-Tiling modes,
+the setting switched off, idle and motion counts, and shortcut glides.
 
 ## Keyboard hints (app_server hints.rs, Preferences ▸ Keyboard)
 
@@ -19398,8 +19419,12 @@ and says what's missing.
 [--from-nothing] [--new-image]`, a switch it doesn't know refused, run in
 the background: Ben, 2026-11-24, "add a script/tool or something to
 publish the release more reliably … make sure you always run it in the
-background"): from a clean HEAD that is on origin (a dry run takes one
-that isn't yet, and says so), it builds the
+background"): `NOTES.md` must begin with a concise 1 to 3 sentence summary before its
+first heading and contain no hidden format or control characters;
+`publish-release.sh` runs `/usr/bin/python3 -I tools/release-notes-check`
+before building anything and stops if the summary is missing, has more
+than three sentences, or contains hidden characters. From a clean HEAD that is on origin (a dry
+run takes one that isn't yet, and says so), it builds the
 workspace in release in a **Fedora 44 container**
 (`tools/release-image/Dockerfile`: the oldest Fedora a release is for,
 with Olo's build libraries, the pinned toolchain and its musl targets,
@@ -26465,6 +26490,22 @@ names as X11 and the web write them (`Page_Down`), points as `X,Y` and
 `--at`, scroll's `--dy` alone, `stop` of a screen already gone.
 
 ## Google Chrome (apps/chrome)
+
+On NixOS (`/etc/NIXOS`), Chrome comes from the Nix package instead of
+Olo's RPM downloader. `olo-chrome` finds `google-chrome-stable` or
+`google-chrome` on PATH and executes the package's wrapper unchanged,
+with Olo's Wayland arguments and profile defaults. A previous private
+RPM install is ignored. Add `pkgs.google-chrome` to NixOS or Home
+Manager packages (with unfree packages allowed) if no launcher is found;
+Olo shows those instructions instead of offering a download.
+`--olo-install` reports the existing package or a JSON error, and
+`--olo-update` does nothing: Nix owns updates. The automatic Passwords
+extension installer is disabled for this browser because it writes into
+the browser's installation directory, which is immutable in the Nix
+store. This change does not install or configure that extension through
+NixOS. The normal RPM installation behavior on other distributions is
+unchanged. The opt-in `apps/chrome/tests/nixos.rs` tests use a private
+HOME and a stand-in package wrapper, never the person's browser.
 
 `olo-chrome` is Google Chrome in Olo's applications (`OUR_APPS`).
 With Chrome installed it execs Chrome's own launcher
@@ -39165,7 +39206,16 @@ touching it:
   A release's files for it (`tools/release.sh`): the app as an AppImage
   (`Olo-Agent-Armada-x86_64.AppImage`), and the daemon and `oa` for
   hosts, static, for both machines (`olo-armadad-linux-{x86_64,aarch64}`,
-  `oa-linux-{x86_64,aarch64}`). There is no macOS client: the workflow
+  `oa-linux-{x86_64,aarch64}`). The standalone AppImage targets `x86_64`
+  Wayland desktops with `glibc` 2.39 or newer (Ubuntu 24.04, Debian 13,
+  Fedora 40): on `x86_64` GNU Linux only, `apps/armada/build.rs` passes
+  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes the six
+  glibc 2.43 `libm` symbols (`acosf`, `acoshf`, `asinf`, `atan2f`,
+  `coshf`, `sinhf`) to `NAME@GLIBC_2.2.5`. `tools/glibc-floor-check`
+  keeps the 2.39 floor in one place, runs inside
+  `tools/package-armada-appimage.sh` before packing (exiting 3 with each
+  offending symbol), and `tools/release.sh` stops the release on exit 3.
+  There is no macOS client: the workflow
   that should build one (`.github/workflows/agent-armada-release.yml`)
   has never passed (docs/TODO.md, AF-REAL).
 
@@ -40573,6 +40623,33 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   same in its line). Files with no words are a
   message too: Send is on for them, and the daemon says them by their
   names where words would be (the event, a quiet line: `files_named`).
+- **The message bar's history** (`message_row.rs`, request 115): a pair
+  of `ArrowButton`s (`Earlier message`, `Later message`) beside `Attach…`
+  steps through what this person sent from this bar (the Agent tab's to
+  the agent shown; Status's and Agent Pins' in this project), backed by
+  the daemon's `inbox` (`Request::MessageHistory`, `DaemonStatus::message_history`,
+  up to `MESSAGE_HISTORY_MAX` = 100 entries per bar, filtered by the
+  calling person's handle and `inbox.from_bar`, excluding pin presses
+  and empty file-only sends, collapsing consecutive duplicate texts,
+  refused to agents). History lasts as long as the daemon keeps a
+  project's messages (its retention, 30 days unless changed); messages
+  sent before this build are found by their place line (using the shared
+  `PLACE_*_TAB` constants in `olo-armada-proto`). On an older daemon
+  the app asks no `MessageHistory` and keeps what this session sends in
+  memory; nothing new is written to disk on the client. Stepping only
+  fills and focuses the field, restores the unsent draft past the newest
+  entry, keeps edits made to recalled entries until the bar is left or a
+  message is sent, and shows a small line above the bar when a recalled
+  message had files attached. A refresh reply that arrives while browsing
+  is kept aside without re-asking on draws and applied once browsing
+  ends. `Edit ▸ Earlier Message` and `Edit ▸ Later Message` carry the
+  shortcuts (`Alt+Up`/`Down` on Mac, `Ctrl+Alt+Up`/`Down` on Windows,
+  `Cmd+Up`/`Down` on BeOS); plain `Up` steps back when the field is
+  empty (only the message bar opts into `TextField::pass_empty_up_down`)
+  and moves the caret once the field has text. Where keeping the pair
+  would squeeze the field below `HISTORY_FIELD_MIN_W` (110 pt, at the
+  window's least width or narrow wide-language layouts), the pair gives
+  way while the shortcuts and `Edit` menu items stay active.
 
 **A person's message can carry files** (`Send { files }`), named bare
 (no `/`, not `.` or `..`, not empty, at most 20) in the agent's own
@@ -41012,6 +41089,42 @@ Seen on Codex 0.174 against `tools/dev/mock-openai` and on Antigravity
   merged: the run trusts its own folder alone, and nothing is saved.
   Where its manifest gives `--settings` of its own, none are added.
   Antigravity has no hooks for one run (`--settings` refuses `hooks`).
+- **Antigravity's feedback survey answered with Skip, and unknown screens
+  holding messages reported** (agy-survey, request 144): when a turn ends,
+  Antigravity sometimes replaces its ruled input box with its feedback
+  survey (`How's the CLI experience so far? Help us improve:` / `[1] Good
+  [2] Fine  [3] Bad  [0] Skip`). Because its input box is gone, `classify`
+  reads `Idle` and `at_prompt` is false, so kept messages sit behind
+  `KeptBecause::NoPrompt`. `olo_agent_screen::parse_survey(Agent::Antigravity,
+  screen)` matches only those exact lines when `agy_input_box` is absent and
+  only Antigravity's own footer chrome sits under them (an answer quoting
+  the survey above its live prompt, or in bulleted/markdown prose, returns
+  `None`). When Antigravity draws a background task box (`● [HH:MM:SS] …
+  running` / `done` / `failed` between rules directly above a `N task(s) ·
+  /tasks` footer) under its input box, `agy_input_box` stops at the rule
+  above the task box so an empty field is still read as empty (not as a
+  person's draft), real drafts containing dashes remain intact, and footer
+  hints are read below the task box. The watch loop (`ArmadaEngine::agy_survey_look`) sends `0`
+  (Skip, never sending feedback) once per showing after re-checking a fresh
+  full screen, records one `daemon_notice` with no Activity item, and falls
+  back to Esc once if `0` leaves the survey on screen for 3 subsequent
+  looks (`AGY_SURVEY_ESC_AFTER`). Dismissal re-arms only on positive
+  non-survey foreground evidence. Applies to Antigravity alone; Pi, Codex,
+  and Claude Code are untouched. For any harness read by the shared reader
+  (Antigravity, Codex, Claude Code), when kept messages wait for
+  `UNKNOWN_SCREEN_TRIES` (100) consecutive watch-loop delivery tries behind
+  an unrecognized screen (not working, not at prompt, no known box or
+  person dialog), `deliver::kept_on_unknown_screen` raises one
+  `daemon_notice` (`unknown_screen_hold: true`, waking `oa wait` as
+  `asking`, with a bounded redacted screen tail stripped for non-lead
+  subagents in `access::narrow`) and sends one daemon inbox message
+  (`InboxKind::AgentScreenStalled`, skipped for plain-command leads) to the
+  agent's lead with `oa read` and `oa key ... esc` commands; agents with no
+  lead get a person-facing Activity item (`no_lead: true`), shown as `Open`
+  while the stall stands and `AsItStood` once the agent moves (held
+  `msg_ids` delivered, prompt back, or a later delivery, state, or lifecycle
+  event). Re-arms only
+  after the agent moves (prompt seen, working, or a message delivered).
 - **A message by its id: `oa inbox TREE ME --id ID`**
   (`Request::InboxGet`, `ResponseData::InboxEntry`): who sent it, its
   words whole, when it was kept, when and by which road it was given,
@@ -45132,12 +45245,11 @@ in it is a fixture, a demo or a painted stand-in):
   (`PinInfo::wide`, its agent's `oa pin set --wide`; `wide_by_person`,
   the person's Full Width in its menu, `Request::PinPlace`, refused to
   agents, which wins and is kept). A `grid` is the kit's `WrapTable`:
-  a button in a row says the row's `key` (`values.row`); its row's
-  buttons are off while the daemon is asked, and once it says the
-  agent was told the row says "✓ Approve: told b-x" until the pin is
-  set again (`PinsPane::pressed`, by the pin's stamps: this app's own,
-  gone at its restart, unseen by a second app); a refusal leaves the
-  row as it was and is said. A row pressed again before it is drawn
+  a button in a row says the row's `key` (`values.row`) and its grid's
+  place (`PinAction::grid`); the row is held, its buttons off, while
+  its press stands (*A press's fate*, below), and what became of it is
+  said in its last cell; a refusal is said there in the error's ink,
+  the row's buttons on again. A row pressed again before it is drawn
   off (two clicks in one frame) is asked once. Every button of a pin
   has an id of its own (the pin, its grid's place among the pin's
   grids, the row's key and its place in it; or its place in the pin),
@@ -45483,11 +45595,10 @@ in it is a fixture, a demo or a painted stand-in):
   kind: it reads Rust). The `tick` block (`PinsPane::pin_tick`) is a
   check box that is a press of its own: `PinsMsg::Tick` sends its
   `action` with `{ID: on}` alone (never the pin's fields, which it
-  leaves as they are), one press at a time a pin as buttons; its mark
-  (`PinsPane::ticked`, keyed by pin and id, the pin's stamps then)
-  shows the person's tick, off, until the pin is set again, and goes
-  where `PinsMsg::Sent` (its `tick`) says the press wasn't given its
-  agent. A pin drawn for its agent (`PinDrawing`, a pane of its own) is
+  leaves as they are), and the value given (`PinAction::ticked`, kept
+  on the press), one press at a time a pin as buttons; it holds the
+  person's tick, off, while its press stands, and what became of the
+  press is said under it. A pin drawn for its agent (`PinDrawing`, a pane of its own) is
   as its data says. An app older than `tick` draws a note in its place.
   A gallery fixture may say what happened to its pin once set: a
   `"press"` (the person's own `oa pin press`, as dana), an `"answer"`
@@ -45509,21 +45620,63 @@ in it is a fixture, a demo or a painted stand-in):
   Activity's (`arrivals.rs`), each of a pin's taking the person to the
   Pins tab with that pin brought into view (`pin_reveal`: its holder,
   laid out anew, says where it is, `on_bounds_changed`). *A press's fate*
-  (`PinInfo::presses`, the last `PIN_PRESSES_KEPT`): the daemon keeps each
-  press of a pin's button (not a grid row's alone) with its receipt, or
-  why it wasn't given its agent (the answer's code then
-  `PIN_PRESS_NOT_SENT`, so the app pressed says it once, on the pin), for
-  every app: kept as it is given its agent and its fate put on it once
-  known, as an agent may answer the moment it reads it (kept only after,
-  a quick one's answer was refused). The agent answers with `oa pin
-  answer TREE NAME TEXT [--press ID]` (its own pin's, or the lead's: one
-  line, `pin_words`), and the message it was given says so. In the app, pressed, every button of the
-  pin is off and the one pressed says "Sending…" (a second click sends
-  nothing); sent, its fields' words are emptied but where the view says
-  `"keep": true`; a line under its blocks says the latest press's fate:
-  the agent's answer, "b-api updated this pin at 23:27.", the receipt's
-  words (`message_row::receipt_said`), or why it wasn't sent, in the
-  error's ink. *An ask* (`PinInfo::attention`; `oa pin set|data …
+  (`PinInfo::presses`, the last `PIN_PRESSES_KEPT`; request 109): the
+  daemon keeps each press, a grid row's (`row`, `grid`) and a tick's
+  (`ticked`) too, with its receipt, or why it wasn't given its agent (the
+  answer's code then `PIN_PRESS_NOT_SENT`, so the app pressed says it
+  once, on the pin), for every app: kept as it is given its agent and
+  its fate put on it once known, as an agent may answer the moment it
+  reads it (kept only after, a quick one's answer was refused). Then,
+  on the press, all kept by the host (`pin_press.rs`): `taken`, as its
+  agent is given it, by whichever road (`ArmadaEngine::given`); `working`
+  (`oa pin answer TREE NAME --working TEXT [--progress N/M]`, a host of
+  `PINS_FEEDBACK` alone: an older one would keep it as the answer, so
+  `oa` asks the status first and refuses in words), until the answer;
+  `answer` (`oa pin answer TREE NAME TEXT [--press ID]`, its own pin's
+  or the lead's: one line, `pin_words`; it ends the press, and work is
+  refused after it); and `reminded`: at the agent's turn's end (at
+  rest, `presses_unanswered`), each press it was given and left with no
+  answer, no work and its pin not set since is marked, and the agent
+  told once in the daemon's own words (`InboxKind::PressUnanswered`).
+  Which agents may owe one is kept in memory (`Owed`), so a turn's end
+  reads the project's pins only after a press was given; no clock
+  decides either, and the app says "b-api has had this since 10:04 and
+  hasn't answered." from `reminded` alone. The message the agent is
+  given names the steps in order (answer at once, or say what it is
+  doing where the work is long; how far; then the data). A press ends
+  (`PinPress::ended`) with its answer, not sent, or a set of the pin
+  after it and after its work; a grid row's or a tick's
+  (`PinPress::of_an_item`) not by a set of another item: by its own
+  item acted on (its pressed button gone from the row, or the row; the
+  tick's item at the value given, or the tick), or a set after its
+  answer. That its item was acted on is a fact kept on the press
+  (`acted`), marked once by the host at the set, or the press, where the
+  item first shows it (`pin_press::items_acted`, reading the view with
+  its data as the app draws it: `pin_view::item_acted`, the grids
+  numbered as the app numbers them, each counted, a folded section's
+  and an empty one's too), and as the daemon starts for presses an
+  older one kept (`take_up_acted`, before it takes apps), so the press
+  stays ended as the item changes again (a checklist reset, a question
+  asked again); an app reads it from a host of `PINS_FEEDBACK`, and
+  from an older one what the item shows now. In the app (`pins/press.rs`)
+  the press is said at the control pressed, in its row for a grid's:
+  "Sending…" with a turning ring (`press::Local`, this app's own record
+  until its host shows the press or the pin's stamps change, the only
+  state the app keeps); the receipt's words
+  (`message_row::receipt_said`), or why it wasn't sent in the error's
+  ink, the control on again; "b-api has had this since 10:04." with a
+  still ring once taken; the work, with a turning ring or a bar ("2 of
+  5"); the answer. A button with `pressed` gives way to its words while
+  the press stands ("You chose {}", the label at `{}`; a row of such
+  buttons whole; the app's words where the block is marked so, and in
+  every kind's view, the host's: a decision's choices are the agent's
+  words, so they aren't marked); a plain button comes on again once sent. Sent, the
+  fields' words are emptied but where the view says `"keep": true`. The
+  line under the pin's blocks says the latest press only where no
+  control said it (`said_at`): an item's acted on is said there, not at
+  its item, once the pin is set after that (the item may have been
+  reset since). An app older than `PINS_FEEDBACK` reads
+  none of the new keys and says the line under the blocks as before. *An ask* (`PinInfo::attention`; `oa pin set|data …
   --attention WHY|off`, `oa pin attention TREE NAME WHY|off`, sent as
   `Request::PinAttention` after the set): an agent's alone (its own pin's,
   or the lead's), an Activity Wants You item (`EventKind::PinAsked`, keyed
@@ -45762,7 +45915,33 @@ in it is a fixture, a demo or a painted stand-in):
   is the account's (the daemon's own, unset where it has none), a
   harness's sign-in and locks among it. A manifest that gives an agent
   an `XDG_STATE_HOME` of its own keeps its screens under that; a
-  person's terminal's are the account's. The daemon lists them with the agent's own `olo-screen list`,
+  person's terminal's are the account's. Each screen in the account's
+  folder is listed once in `all_screens`: a screen running in a
+  person's terminal's run is listed under that terminal as running
+  (replacing its stopped account entry), and every other screen in the
+  account's folder is listed once, stopped, as no one's ("Not in a
+  project"), never duplicated under a terminal or an agent. **The
+  daemon checks that the installed `olo-screen` honours
+  `OLO_SCREENS_STATE`** (`screens::ScreenManager::tool_caps`, a single
+  cached probe shared with `types_from_input`, keyed by file length and
+  mtime). If the installed desktop bundle predates `5fcf3ed2f`
+  (2026-12-08) and lacks `OLO_SCREENS_STATE`, the daemon fails closed
+  for per-agent screens: `bin_dir()` returns `None` so stale
+  `desktop/bin` stays off agents' `PATH`, `list_for` returns empty so
+  account screens are never duplicated under every agent, and
+  `run_for`/`create_for`/`stop_for`/`paste_secret_for` refuse with a
+  plain-words error naming the installed build. `olo-rex-link screen
+  --protocol` advertises `"screens-state"` only when `bin/olo-screen`
+  carries `OLO_SCREENS_STATE`, `ScreensTab` shows **Set Up Again** and
+  a footer warning when `"screens-state"` is absent, `host_setup` plans
+  **Update Agent Screens** (`olo-rex-link screen install --no-chrome`,
+  run as the target account, never replacing `olo-app-server` while any
+  account or Armada agent screen is running under `run/r/*/olo-screens`)
+  only when the bundle is installed and stale, and
+  `list_for`/`run_for`/`helper_for` explicitly pass the agent's
+  `OLO_SCREENS_STATE` environment so runs handed over from older
+  daemons isolate too. The daemon lists each agent's screens with
+  `olo-screen list`,
   watches each run's `olo-screens` folder (inotify, `IN_DONT_FOLLOW`) and
   pushes `ScreensUpdated`, which the app merges into the tab
   (`ScreensTab::screens_listed`). The app views one through
@@ -45782,14 +45961,14 @@ in it is a fixture, a demo or a painted stand-in):
   again before anything is refused for it** (Ben, 2026-12-07: a screen
   that couldn't be stopped on a host just set up). The helper answers
   `screen --protocol` with five things it can do before Set Up Agent
-  Screens, and eleven after (six are read off the `olo-screen` the
-  set-up puts). The tab keeps one answer for the host
-  (`HostProtocolCache`, `ScreensPane::caps`) that every screen shown
-  shares (`StreamScreenSource::with_host_cache`); builds no screen's
-  source before the helper is `Ready` (one built from the answer of a
-  helper still being put kept "can't stop" for good); and asks again
-  when a set-up ends however it ended, on reconnecting, when the
-  helper is put, and when the host's `installed` changes. A Stop,
+  Screens, and twelve after (seven are read off the `olo-screen` the
+  set-up puts, including `"screens-state"`). The tab keeps one answer
+  for the host (`HostProtocolCache`, `ScreensPane::caps`) that every
+  screen shown shares (`StreamScreenSource::with_host_cache`); builds no
+  screen's source before the helper is `Ready` (one built from the
+  answer of a helper still being put kept "can't stop" for good); and
+  asks again when a set-up ends however it ended, on reconnecting, when
+  the helper is put, and when the host's `installed` changes. A Stop,
   Delete, Clear History or an export of actions apart that the answer
   says the host can't do asks the host once more first
   (`StreamScreenSource::capabilities_for`: not if the answer came
@@ -45797,7 +45976,8 @@ in it is a fixture, a demo or a painted stand-in):
   (`ScreenSource::remedy`, `Remedy::SetUpAgentScreens`: "Set Up Agent
   Screens on “HOST” again to stop a screen from here."; Rex keeps
   "Update Olo …"). Take Control is off with that reason in its tip
-  while the host can't, and **Set Up Again** is in the foot then (not
+  while the host can't, and **Set Up Again** is in the foot when any of
+  `can_control`, `stop_expected` or `screens_state` is missing (not
   while a set-up runs, nor with no connection). The app follows each running agent's screens
   as it follows the account's (`screens_follow_agents`: one `screen
   follow` through the relay a run, stopped when the run is no longer

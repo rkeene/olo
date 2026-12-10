@@ -1,0 +1,936 @@
+//! End-to-end tests for the drag-time placement guide on `olo-app-server`:
+//!
+//! 1. Pointer drags never snap anywhere (corners, sides, top edge, bottom edge,
+//!    another window's middle, or over the guide panel itself); the window keeps
+//!    its size throughout the move and stays where it is let go.
+//! 2. In Standard (floating) mode, each of the nine screen letters (`Q W E A S D
+//!    Z X C`), a swap letter (`J`), and `Escape` work during a drag; switching
+//!    Preferences ▸ Windows ▸ Dragging a Window off disables both the guide and
+//!    its keys.
+//! 3. In Auto-Tiling mode, each of the eight slot letters locks the window into
+//!    that slot, `S` zooms, `U` unlocks a locked window, `J` swaps tiles
+//!    (transferring any lock), `Escape` cancels cleanly, and letting go with no
+//!    key pressed matches `tiling.snap = false` (`auto_dropped`).
+//! 4. Nothing runs unless a window is being moved, verified strictly by counts
+//!    (`pictures_made`, `elements_placed`) with zero clock assertions.
+
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::{fs::DirBuilderExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
+
+use olo_protocol::{Frame, ImageFormat, Reply, Request, SnapInfo, SyntheticEvent, Tile, WindowInfo};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+    protocol::{wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+};
+use wayland_protocols::xdg::{
+    decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
+    shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+};
+
+const BTN_LEFT: u32 = 0x110;
+const KEY_ESC: u32 = 1;
+const KEY_Q: u32 = 16;
+const KEY_W: u32 = 17;
+const KEY_E: u32 = 18;
+const KEY_U: u32 = 22;
+const KEY_A: u32 = 30;
+const KEY_S: u32 = 31;
+const KEY_D: u32 = 32;
+const KEY_J: u32 = 36;
+const KEY_Z: u32 = 44;
+const KEY_X: u32 = 45;
+const KEY_C: u32 = 46;
+
+struct ServerGuard {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct TestServer {
+    guard: ServerGuard,
+    wayland_socket: PathBuf,
+    ipc_socket: PathBuf,
+}
+
+fn mesa_egl_vendor_manifest() -> Option<PathBuf> {
+    for p in ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json"] {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+impl TestServer {
+    fn start(size: &str) -> Self {
+        static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::temp_dir();
+        let mut dir = None;
+        for _ in 0..32u32 {
+            // Keep socket paths comfortably under Linux SUN_LEN (108 bytes)
+            // even when $TMPDIR lives under a long home directory path.
+            let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("dg-{}-{n}", std::process::id()));
+            if std::fs::DirBuilder::new().mode(0o700).create(&candidate).is_ok() {
+                dir = Some(candidate);
+                break;
+            }
+        }
+        let dir = dir.expect("create private scratch dir under temp_dir");
+        let runtime = dir.join("r");
+        let home = dir.join("h");
+        std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let stderr_path = dir.join("stderr.log");
+        let stderr_file = OpenOptions::new().create_new(true).write(true).open(&stderr_path).unwrap();
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_olo-app-server"));
+        cmd.args(["--headless", size])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_STATE_HOME", home.join(".local/state"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("OLO_REALTIME", "0")
+            .env("OLO_HEADLESS_RENDERER", "software")
+            .env("LIBGL_ALWAYS_SOFTWARE", "1")
+            .env("GALLIUM_DRIVER", "llvmpipe")
+            .env("LP_NUM_THREADS", "2")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr_file));
+        if let Some(mesa) = mesa_egl_vendor_manifest() {
+            cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
+        }
+        let child = cmd.spawn().expect("spawn headless olo-app-server");
+        let mut guard = ServerGuard { child, dir };
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let (wayland_socket, ipc_socket) = loop {
+            if let Ok(Some(status)) = guard.child.try_wait() {
+                let log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+                panic!("headless olo-app-server exited early ({status}):\n{log}");
+            }
+            if let Ok(entries) = std::fs::read_dir(&runtime) {
+                let mut wl = None;
+                let mut ipc = None;
+                for e in entries.flatten() {
+                    let name = e.file_name();
+                    let s = name.to_string_lossy();
+                    if s.starts_with("wayland-") && !s.ends_with(".lock") {
+                        wl = Some(e.path());
+                    } else if s.starts_with("olo-wayland-") && s.ends_with(".sock") {
+                        ipc = Some(e.path());
+                    }
+                }
+                if let (Some(wl), Some(ipc)) = (wl, ipc)
+                    && matches!(Self::ipc_request(&ipc, &Request::Ping), Ok(Reply::Pong { .. }))
+                {
+                    break (wl, ipc);
+                }
+            }
+            if Instant::now() >= deadline {
+                let log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+                panic!("timed out waiting for headless olo-app-server sockets:\n{log}");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        };
+
+        let server = Self { guard, wayland_socket, ipc_socket };
+        server.ping();
+        server
+    }
+
+    fn ipc_request(path: &Path, req: &Request) -> std::io::Result<Reply> {
+        let mut stream = UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut line = serde_json::to_string(req).unwrap();
+        line.push('\n');
+        stream.write_all(line.as_bytes())?;
+        stream.flush()?;
+        let mut resp = String::new();
+        BufReader::new(stream).read_line(&mut resp)?;
+        serde_json::from_str(&resp).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad reply {resp:?}: {e}")))
+    }
+
+    fn request(&self, req: &Request) -> Reply {
+        Self::ipc_request(&self.ipc_socket, req).expect("IPC request")
+    }
+
+    fn ping(&self) {
+        match self.request(&Request::Ping) {
+            Reply::Pong { .. } => {}
+            other => panic!("expected Pong, got {other:?}"),
+        }
+    }
+
+    fn list_windows(&self) -> Vec<WindowInfo> {
+        match self.request(&Request::ListWindows) {
+            Reply::Windows { windows } => windows,
+            other => panic!("expected Windows, got {other:?}"),
+        }
+    }
+
+    fn arrangement(&self) -> (Frame, Vec<WindowInfo>) {
+        match self.request(&Request::Arrangement) {
+            Reply::Arrangement { area, windows, .. } => (area, windows),
+            other => panic!("expected Arrangement, got {other:?}"),
+        }
+    }
+
+    fn snap(&self) -> SnapInfo {
+        match self.request(&Request::Snap) {
+            Reply::Snap { snap } => snap,
+            other => panic!("expected Snap, got {other:?}"),
+        }
+    }
+
+    fn synth(&self, events: Vec<SyntheticEvent>) {
+        match self.request(&Request::Synthetic { events }) {
+            Reply::Ok => {}
+            other => panic!("expected Ok from Synthetic, got {other:?}"),
+        }
+    }
+
+    fn screenshot(&self, tag: &str) {
+        let path = self.guard.dir.join(format!("shot-{tag}.png"));
+        match self.request(&Request::Screenshot { path: path.to_string_lossy().into_owned(), format: ImageFormat::Png, output: None, window: None, border: true, pointer: false, as_shown: false }) {
+            Reply::Ok => {}
+            other => panic!("screenshot {tag} failed: {other:?}"),
+        }
+    }
+}
+
+struct ClientState {
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    wm: Option<xdg_wm_base::XdgWmBase>,
+    deco: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    pending_size: Option<(i32, i32)>,
+    commit_size: Option<(i32, i32)>,
+    configured: u64,
+    sync_done: u64,
+}
+
+impl ClientState {
+    fn new() -> Self {
+        Self { compositor: None, shm: None, wm: None, deco: None, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
+    fn event(app: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            match interface.as_str() {
+                "wl_compositor" => app.compositor = Some(registry.bind(name, version.min(4), qh, ())),
+                "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
+                "xdg_wm_base" => app.wm = Some(registry.bind(name, version.min(2), qh, ())),
+                "zxdg_decoration_manager_v1" => app.deco = Some(registry.bind(name, 1, qh, ())),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
+    fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
+    fn event(app: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            app.pending_size = Some((width, height));
+        }
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
+    fn event(app: &mut Self, s: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            s.ack_configure(serial);
+            app.configured += 1;
+            app.commit_size = Some(app.pending_size.take().unwrap_or((0, 0)));
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for ClientState {
+    fn event(app: &mut Self, _: &wayland_client::protocol::wl_callback::WlCallback, event: wayland_client::protocol::wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+            app.sync_done += 1;
+        }
+    }
+}
+
+delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(ClientState: ignore wl_shm::WlShm);
+delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
+delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+delegate_noop!(ClientState: ignore wl_output::WlOutput);
+delegate_noop!(ClientState: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+delegate_noop!(ClientState: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
+
+fn pump_until(conn: &Connection, queue: &mut EventQueue<ClientState>, app: &mut ClientState, deadline: Instant, desc: &str, mut done: impl FnMut(&ClientState) -> bool) {
+    loop {
+        queue.flush().expect("wayland flush");
+        queue.dispatch_pending(app).expect("wayland dispatch_pending");
+        if done(app) {
+            return;
+        }
+        let now = Instant::now();
+        assert!(now < deadline, "timed out waiting for Wayland state: {desc}");
+        let rem_ms = (deadline - now).as_millis().min(20) as i32;
+        if let Some(guard) = queue.prepare_read() {
+            let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let r = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
+            if r < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                panic!("poll failed waiting for {desc}: {err}");
+            }
+            if r > 0 {
+                guard.read().expect("wayland read");
+            }
+        }
+        queue.dispatch_pending(app).expect("wayland dispatch_pending");
+        let _ = conn;
+    }
+}
+
+fn sync_client(conn: &Connection, queue: &mut EventQueue<ClientState>, app: &mut ClientState, desc: &str) {
+    let before = app.sync_done;
+    let qh = queue.handle();
+    let _cb = conn.display().sync(&qh, ());
+    pump_until(conn, queue, app, Instant::now() + Duration::from_secs(3), desc, |a| a.sync_done > before);
+}
+
+struct DragWindow {
+    conn: Connection,
+    queue: EventQueue<ClientState>,
+    app: ClientState,
+    dir: PathBuf,
+    title: String,
+    default_size: (i32, i32),
+    current_size: (i32, i32),
+    seq: u32,
+    surface: wl_surface::WlSurface,
+    xdg_surface: xdg_surface::XdgSurface,
+    toplevel: xdg_toplevel::XdgToplevel,
+    _deco: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    _pool: wl_shm_pool::WlShmPool,
+    buffer: wl_buffer::WlBuffer,
+    _file: File,
+}
+
+impl DragWindow {
+    fn open(server: &TestServer, title: &str, app_id: &str, w: i32, h: i32) -> Self {
+        let stream = UnixStream::connect(&server.wayland_socket).expect("connect wayland");
+        let conn = Connection::from_socket(stream).expect("wayland connection");
+        let mut queue = conn.new_event_queue::<ClientState>();
+        let qh = queue.handle();
+        let mut app = ClientState::new();
+        let _reg = conn.display().get_registry(&qh, ());
+        sync_client(&conn, &mut queue, &mut app, "bind globals");
+        assert!(app.compositor.is_some() && app.shm.is_some() && app.wm.is_some());
+
+        let surface = app.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg_surface = app.wm.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg_surface.get_toplevel(&qh, ());
+        let deco = app.deco.as_ref().map(|dm| {
+            let d = dm.get_toplevel_decoration(&toplevel, &qh, ());
+            d.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            d
+        });
+        toplevel.set_title(title.to_string());
+        toplevel.set_app_id(app_id.to_string());
+        toplevel.set_min_size(120, 80);
+        surface.commit();
+
+        let before = app.configured;
+        pump_until(&conn, &mut queue, &mut app, Instant::now() + Duration::from_secs(5), &format!("initial configure {title}"), |a| a.configured > before);
+        app.commit_size = None;
+
+        let (file, pool, buffer) = Self::make_buffer(&server.guard.dir, title, 0, w, h, app.shm.as_ref().unwrap(), &qh);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        sync_client(&conn, &mut queue, &mut app, &format!("initial commit {title}"));
+
+        Self {
+            conn,
+            queue,
+            app,
+            dir: server.guard.dir.clone(),
+            title: title.to_string(),
+            default_size: (w, h),
+            current_size: (w, h),
+            seq: 1,
+            surface,
+            xdg_surface,
+            toplevel,
+            _deco: deco,
+            _pool: pool,
+            buffer,
+            _file: file,
+        }
+    }
+
+    fn make_buffer(dir: &Path, title: &str, seq: u32, w: i32, h: i32, shm: &wl_shm::WlShm, qh: &QueueHandle<ClientState>) -> (File, wl_shm_pool::WlShmPool, wl_buffer::WlBuffer) {
+        let stride = w * 4;
+        let len = (stride * h) as usize;
+        let path = dir.join(format!("shm-{title}-{seq}.bin"));
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        file.write_all(&vec![0xd8u8; len]).unwrap();
+        let pool = shm.create_pool(file.as_fd(), len as i32, qh, ());
+        let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, qh, ());
+        (file, pool, buffer)
+    }
+
+    /// Process any pending Wayland configure events and commit a matching-size buffer.
+    fn pump(&mut self) {
+        let _ = self.queue.flush();
+        let _ = self.queue.dispatch_pending(&mut self.app);
+        if let Some(guard) = self.queue.prepare_read() {
+            let mut pfd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let r = unsafe { libc::poll(&mut pfd, 1, 5) };
+            if r > 0 {
+                let _ = guard.read();
+            }
+        }
+        let _ = self.queue.dispatch_pending(&mut self.app);
+        if let Some((cw, ch)) = self.app.commit_size.take() {
+            let (w, h) = if cw > 0 && ch > 0 { (cw, ch) } else { self.default_size };
+            if (w, h) != self.current_size {
+                let qh = self.queue.handle();
+                let (file, pool, buffer) = Self::make_buffer(&self.dir, &self.title, self.seq, w, h, self.app.shm.as_ref().unwrap(), &qh);
+                self.seq += 1;
+                self._file = file;
+                self._pool = pool;
+                self.buffer = buffer;
+                self.current_size = (w, h);
+            }
+            self.surface.attach(Some(&self.buffer), 0, 0);
+            self.surface.commit();
+            let _ = self.queue.flush();
+        }
+        let _ = &self.conn;
+    }
+
+    fn destroy(self) {
+        self.toplevel.destroy();
+        self.xdg_surface.destroy();
+        self.surface.destroy();
+        let _ = self.conn.flush();
+    }
+}
+
+fn pump_all(wins: &mut [&mut DragWindow]) {
+    for w in wins.iter_mut() {
+        w.pump();
+    }
+}
+
+fn wait_until<T>(server: &TestServer, wins: &mut [&mut DragWindow], desc: &str, mut f: impl FnMut(&TestServer) -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        pump_all(wins);
+        if let Some(v) = f(server) {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for: {desc}");
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
+fn find_win(server: &TestServer, id: u64) -> WindowInfo {
+    server.list_windows().into_iter().find(|w| w.id == id).expect("window exists")
+}
+
+fn find_arranged(server: &TestServer, id: u64) -> WindowInfo {
+    server.arrangement().1.into_iter().find(|w| w.id == id).expect("arranged window exists")
+}
+
+fn wait_settled(server: &TestServer, wins: &mut [&mut DragWindow], id: u64) -> WindowInfo {
+    let mut last: Option<Frame> = None;
+    let mut same = 0u32;
+    wait_until(server, wins, &format!("window {id} settled"), |s| {
+        let w = s.list_windows().into_iter().find(|w| w.id == id)?;
+        if w.settling {
+            same = 0;
+            return None;
+        }
+        if w.frame == last && w.frame.is_some() {
+            same += 1;
+            if same >= 3 {
+                return Some(w);
+            }
+        } else {
+            last = w.frame;
+            same = 0;
+        }
+        None
+    })
+}
+
+fn start_drag(server: &TestServer, wins: &mut [&mut DragWindow], id: u64, expect_guide: bool) -> (f64, f64) {
+    let w = find_win(server, id);
+    let tf = w.tab_frame.expect("decorated window has tab_frame");
+    let px = tf.x as f64 + (tf.width as f64 / 2.0);
+    let py = tf.y as f64 + (tf.height as f64 / 2.0);
+    // `deco_button` installs `PointerMoveSurfaceGrab` via `insert_idle`, so the
+    // button press must be its own IPC round-trip before the drag moves arrive.
+    server.synth(vec![
+        SyntheticEvent::Move { x: px, y: py },
+        SyntheticEvent::Button { button: BTN_LEFT, pressed: true },
+    ]);
+    server.ping();
+    server.synth(vec![SyntheticEvent::Move { x: px + 6.0, y: py + 6.0 }]);
+    server.synth(vec![SyntheticEvent::Move { x: px + 12.0, y: py + 12.0 }]);
+    if expect_guide {
+        wait_until(server, wins, "drag guide visible", |s| {
+            let snap = s.snap();
+            (snap.window == Some(id)).then_some(())
+        });
+    } else {
+        pump_all(wins);
+        server.ping();
+    }
+    (px + 12.0, py + 12.0)
+}
+
+fn tap_key(server: &TestServer, key: u32) {
+    server.synth(vec![SyntheticEvent::Key { key, pressed: true }, SyntheticEvent::Key { key, pressed: false }]);
+}
+
+fn release_left(server: &TestServer) {
+    server.synth(vec![SyntheticEvent::Button { button: BTN_LEFT, pressed: false }]);
+}
+
+fn approx_part(got: Option<[f32; 4]>, want: (f32, f32, f32, f32)) -> bool {
+    let Some(g) = got else { return false };
+    (g[0] - want.0).abs() < 0.02 && (g[1] - want.1).abs() < 0.02 && (g[2] - want.2).abs() < 0.02 && (g[3] - want.3).abs() < 0.02
+}
+
+fn open_pair(server: &TestServer) -> (DragWindow, DragWindow, u64, u64, Frame) {
+    let mut a = DragWindow::open(server, "Alpha", "olo.test.alpha", 360, 240);
+    let mut b = DragWindow::open(server, "Beta", "olo.test.beta", 340, 220);
+    let (id_a, id_b) = wait_until(server, &mut [&mut a, &mut b], "both windows mapped", |s| {
+        let ws = s.list_windows();
+        let a = ws.iter().find(|w| w.title == "Alpha" && w.frame.is_some())?.id;
+        let b = ws.iter().find(|w| w.title == "Beta" && w.frame.is_some())?.id;
+        Some((a, b))
+    });
+    let (area, _) = server.arrangement();
+    // Place them apart, with Alpha in front.
+    let _ = server.request(&Request::Place { id: id_b, frame: Frame { x: area.x + 40, y: area.y + 40, width: 340, height: 220 } });
+    let _ = server.request(&Request::Place { id: id_a, frame: Frame { x: area.x + 440, y: area.y + 200, width: 360, height: 240 } });
+    let _ = server.request(&Request::Activate { id: id_a });
+    wait_settled(server, &mut [&mut a, &mut b], id_a);
+    wait_settled(server, &mut [&mut a, &mut b], id_b);
+    (a, b, id_a, id_b, area)
+}
+
+/// Moving the pointer through every place a hotspot pad used to live (all
+/// four corners, sides, top edge, top-half middle, bottom middle, another
+/// window's middle, and the guide panel itself) must never resize or place
+/// the window; letting go in a corner leaves it where it was let go.
+/// (Forced red check: on main before drag-guide, moving to the corner snaps
+/// the window into a quarter tile and sets `inside == true`.)
+#[test]
+fn pointer_drag_never_snaps_anywhere_and_stays_where_dropped() {
+    let server = TestServer::start("1280x800");
+    let (mut a, mut b, id_a, id_b, area) = open_pair(&server);
+    let start_a = find_win(&server, id_a).frame.unwrap();
+    let start_b = find_win(&server, id_b).frame.unwrap();
+    let b_mid = (start_b.x as f64 + start_b.width as f64 / 2.0, start_b.y as f64 + start_b.height as f64 / 2.0);
+
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+
+    // Move through every place a hotspot pad used to live FIRST so a forced
+    // red run against main fails directly on pointer snapping in a corner.
+    let mut hot_points: Vec<(&str, f64, f64)> = vec![
+        ("top-left corner", 0.0, 0.0),
+        ("top-right corner", (area.x + area.width + 6) as f64, 0.0),
+        ("bottom-left corner", 0.0, (area.y + area.height + 6) as f64),
+        ("bottom-right corner", (area.x + area.width + 6) as f64, (area.y + area.height + 6) as f64),
+        ("left middle", 0.0, (area.y + area.height / 2) as f64),
+        ("right middle", (area.x + area.width + 6) as f64, (area.y + area.height / 2) as f64),
+        ("very top edge", (area.x + area.width / 2) as f64, 1.0),
+        ("top-half center", (area.x + area.width / 2) as f64, (area.y + 52) as f64),
+        ("bottom middle", (area.x + area.width / 2) as f64, (area.y + area.height + 6) as f64),
+        ("other window middle", b_mid.0, b_mid.1),
+    ];
+    let snap = server.snap();
+    if let Some(guide) = snap.guide.as_ref() {
+        hot_points.push(("over the guide itself", guide.x as f64 + guide.width as f64 / 2.0, guide.y as f64 + guide.height as f64 / 2.0));
+    }
+
+    for (label, x, y) in hot_points {
+        server.synth(vec![SyntheticEvent::Move { x, y }]);
+        pump_all(&mut [&mut a, &mut b]);
+        server.screenshot("hot-check");
+        pump_all(&mut [&mut a, &mut b]);
+        let cur_snap = server.snap();
+        assert!(cur_snap.pads.iter().all(|p| !p.inside), "at {label} ({x},{y}), no pad may be inside: {:?}", cur_snap.pads);
+        let fa = find_win(&server, id_a).frame.unwrap();
+        let fb = find_win(&server, id_b).frame.unwrap();
+        assert_eq!((fa.width, fa.height), (start_a.width, start_a.height), "at {label} ({x},{y}), Alpha resized from {start_a:?} to {fa:?}");
+        assert_eq!(fb, start_b, "at {label} ({x},{y}), Beta moved unexpectedly");
+    }
+
+    // Verify the guide panel rect and entry letters while still dragging.
+    assert_eq!(snap.window, Some(id_a));
+    let guide = snap.guide.expect("guide panel rect reported over IPC");
+    assert!(
+        guide.x >= area.x && guide.y >= area.y && guide.x + guide.width <= area.x + area.width && guide.y + guide.height <= area.y + area.height,
+        "guide {guide:?} inside tiling area {area:?}"
+    );
+    let letters: String = snap.pads.iter().map(|p| p.letter.as_str()).collect();
+    assert_eq!(letters, "QWEASDZXCJ", "nine screen places + Beta swap");
+    assert!(snap.pads.iter().all(|p| !p.inside), "no pad ever reports inside=true");
+
+    // Drop right inside the top-right corner where E used to snap.
+    let drop_x = (area.x + area.width - 10) as f64;
+    let drop_y = (area.y + 4) as f64;
+    server.synth(vec![SyntheticEvent::Move { x: drop_x, y: drop_y }]);
+    pump_all(&mut [&mut a, &mut b]);
+    let before_drop = find_win(&server, id_a).frame.unwrap();
+    release_left(&server);
+    let after_drop = wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    let arr = find_arranged(&server, id_a);
+    assert_eq!(after_drop.frame.unwrap(), before_drop, "dropped window stays right where it was let go");
+    assert_eq!((after_drop.frame.unwrap().width, after_drop.frame.unwrap().height), (start_a.width, start_a.height));
+    assert!(!arr.tiled && !arr.zoomed, "dropped in corner must not tile or zoom: tiled={} zoomed={}", arr.tiled, arr.zoomed);
+    assert_eq!(server.snap().window, None, "guide cleared after drop");
+    assert!(server.snap().pads.is_empty());
+
+    a.destroy();
+    b.destroy();
+}
+
+/// In Standard (floating) mode, every one of the nine letters (`Q W E A S D
+/// Z X C`), a swap letter (`J`), and `Escape` work during a drag; disabling
+/// `tiling.snap` turns off both the guide and its keys.
+#[test]
+fn drag_guide_keys_in_floating_mode() {
+    let server = TestServer::start("1280x800");
+    let (mut a, mut b, id_a, id_b, area) = open_pair(&server);
+
+    let tile_keys = [
+        ("Q", KEY_Q, Tile::TopLeft),
+        ("W", KEY_W, Tile::Top),
+        ("E", KEY_E, Tile::TopRight),
+        ("A", KEY_A, Tile::Left),
+        ("D", KEY_D, Tile::Right),
+        ("Z", KEY_Z, Tile::BottomLeft),
+        ("X", KEY_X, Tile::Bottom),
+        ("C", KEY_C, Tile::BottomRight),
+    ];
+    for (name, key, tile) in tile_keys {
+        start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+        tap_key(&server, key);
+        wait_until(&server, &mut [&mut a, &mut b], &format!("tile {name}"), |s| {
+            let arr = find_arranged(s, id_a);
+            (s.snap().window.is_none() && arr.tiled && !arr.zoomed && approx_part(arr.part, tile.fraction())).then_some(())
+        });
+        release_left(&server);
+        wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    }
+
+    // S zooms to the whole tiling area.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    tap_key(&server, KEY_S);
+    wait_until(&server, &mut [&mut a, &mut b], "zoom via S", |s| {
+        let arr = find_arranged(s, id_a);
+        (s.snap().window.is_none() && arr.zoomed && !arr.tiled).then_some(())
+    });
+    release_left(&server);
+    let zoomed = wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    assert_eq!(zoomed.frame.unwrap(), area);
+
+    // Escape while dragging a zoomed window restores zoom.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.synth(vec![SyntheticEvent::Move { x: (area.x + 500) as f64, y: (area.y + 300) as f64 }]);
+    pump_all(&mut [&mut a, &mut b]);
+    tap_key(&server, KEY_ESC);
+    wait_until(&server, &mut [&mut a, &mut b], "escape restores zoom", |s| {
+        let arr = find_arranged(s, id_a);
+        (s.snap().window.is_none() && arr.zoomed).then_some(())
+    });
+    release_left(&server);
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+
+    // Put Alpha in Left half, then swap with Beta via J: Beta takes Left half
+    // and Alpha takes Beta's frame.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    tap_key(&server, KEY_A);
+    wait_until(&server, &mut [&mut a, &mut b], "left half before swap", |s| {
+        let arr = find_arranged(s, id_a);
+        (arr.tiled && approx_part(arr.part, Tile::Left.fraction())).then_some(())
+    });
+    release_left(&server);
+    let left_frame = wait_settled(&server, &mut [&mut a, &mut b], id_a).frame.unwrap();
+    let beta_before = wait_settled(&server, &mut [&mut a, &mut b], id_b).frame.unwrap();
+
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    let swap_pad = server.snap().pads.into_iter().find(|p| p.place == format!("Window {id_b}")).expect("Beta swap key");
+    assert_eq!(swap_pad.letter, "J");
+    tap_key(&server, KEY_J);
+    wait_until(&server, &mut [&mut a, &mut b], "swap via J", |s| {
+        let wa = find_win(s, id_a).frame?;
+        let wb = find_win(s, id_b).frame?;
+        let ab = find_arranged(s, id_b);
+        (s.snap().window.is_none() && wa == beta_before && wb == left_frame && ab.tiled && approx_part(ab.part, Tile::Left.fraction())).then_some(())
+    });
+    release_left(&server);
+
+    // Escape from a floating drag restores Alpha's exact frame.
+    let free_before = wait_settled(&server, &mut [&mut a, &mut b], id_a).frame.unwrap();
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.synth(vec![SyntheticEvent::Move { x: (area.x + 700) as f64, y: (area.y + 420) as f64 }]);
+    pump_all(&mut [&mut a, &mut b]);
+    tap_key(&server, KEY_ESC);
+    wait_until(&server, &mut [&mut a, &mut b], "escape restores floating frame", |s| {
+        let wa = find_win(s, id_a).frame?;
+        (s.snap().window.is_none() && wa == free_before).then_some(())
+    });
+    release_left(&server);
+
+    // Preferences ▸ Windows ▸ Dragging a Window off disables guide and keys.
+    let mut settings = match server.request(&Request::GetSettings) {
+        Reply::Settings { settings } => settings,
+        other => panic!("GetSettings failed: {other:?}"),
+    };
+    settings.tiling.snap = false;
+    assert!(matches!(server.request(&Request::SetSettings { settings }), Reply::Ok));
+
+    start_drag(&server, &mut [&mut a, &mut b], id_a, false);
+    assert_eq!(server.snap().window, None, "no guide when snap setting is off");
+    assert_eq!(server.snap().guide, None);
+    tap_key(&server, KEY_Q);
+    pump_all(&mut [&mut a, &mut b]);
+    release_left(&server);
+    let after_off = wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    let arr_off = find_arranged(&server, id_a);
+    assert!(!arr_off.tiled && !arr_off.zoomed, "Q must not tile when guide is disabled");
+    assert_eq!((after_off.frame.unwrap().width, after_off.frame.unwrap().height), (free_before.width, free_before.height));
+
+    a.destroy();
+    b.destroy();
+}
+
+/// In Auto-Tiling mode, each of the eight slot letters locks the window into
+/// that slot, `S` zooms, `U` unlocks a locked window, `J` swaps tiles and
+/// transfers any lock, `Escape` cancels, and letting go with no key pressed
+/// follows `auto_dropped` (matching `tiling.snap = false`).
+#[test]
+fn drag_guide_keys_and_drop_in_auto_tiling() {
+    let server = TestServer::start("1280x800");
+    let (mut a, mut b, id_a, id_b, area) = open_pair(&server);
+
+    let _ = server.request(&Request::SetAutoTiling { on: Some(true), workspace: None, output: None });
+    wait_until(&server, &mut [&mut a, &mut b], "auto-tiling active", |s| {
+        let aa = find_arranged(s, id_a);
+        let ab = find_arranged(s, id_b);
+        (aa.tiled && ab.tiled).then_some(())
+    });
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    wait_settled(&server, &mut [&mut a, &mut b], id_b);
+
+    let slot_keys = [
+        ("Q", KEY_Q, Tile::TopLeft),
+        ("W", KEY_W, Tile::Top),
+        ("E", KEY_E, Tile::TopRight),
+        ("A", KEY_A, Tile::Left),
+        ("D", KEY_D, Tile::Right),
+        ("Z", KEY_Z, Tile::BottomLeft),
+        ("X", KEY_X, Tile::Bottom),
+        ("C", KEY_C, Tile::BottomRight),
+    ];
+    for (name, key, tile) in slot_keys {
+        start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+        let snap = server.snap();
+        let entry = snap.pads.iter().find(|p| p.letter == name).expect("slot entry");
+        assert!(entry.lock, "Auto-Tiling slot {name} must advertise lock=true");
+        let whole = snap.pads.iter().find(|p| p.letter == "S").expect("S entry");
+        assert!(!whole.lock, "S zooms rather than locking");
+        tap_key(&server, key);
+        wait_until(&server, &mut [&mut a, &mut b], &format!("auto-tiling lock {name}"), |s| {
+            (s.snap().window.is_none() && find_win(s, id_a).locked_slot == Some(tile)).then_some(())
+        });
+        release_left(&server);
+        wait_settled(&server, &mut [&mut a, &mut b], id_a);
+        wait_settled(&server, &mut [&mut a, &mut b], id_b);
+    }
+
+    // While locked (BottomRight from loop), dragging lists U (Unlock) and
+    // pressing U unlocks Alpha.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    let snap = server.snap();
+    assert!(snap.pads.iter().any(|p| p.letter == "U" && p.place == "Unlock"), "locked drag lists U Unlock: {:?}", snap.pads);
+    assert_eq!(snap.pads.iter().filter(|p| p.letter == "U").count(), 1);
+    tap_key(&server, KEY_U);
+    wait_until(&server, &mut [&mut a, &mut b], "unlock via U", |s| (s.snap().window.is_none() && find_win(s, id_a).locked_slot.is_none()).then_some(()));
+    release_left(&server);
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+
+    // S zooms in Auto-Tiling mode; Escape during drag restores without changing lock.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    tap_key(&server, KEY_S);
+    wait_until(&server, &mut [&mut a, &mut b], "auto-tiling zoom S", |s| (s.snap().window.is_none() && find_arranged(s, id_a).zoomed).then_some(()));
+    release_left(&server);
+    // Unzoom via shortcut so both are tiles again.
+    let _ = server.request(&Request::RunShortcut { id: "zoom".into(), window: Some(id_a) });
+    wait_until(&server, &mut [&mut a, &mut b], "unzoomed", |s| (!find_arranged(s, id_a).zoomed).then_some(()));
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+
+    // Lock Alpha to Left, then swap with Beta via J: lock transfers to Beta.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    tap_key(&server, KEY_A);
+    wait_until(&server, &mut [&mut a, &mut b], "locked Left", |s| (find_win(s, id_a).locked_slot == Some(Tile::Left)).then_some(()));
+    release_left(&server);
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    wait_settled(&server, &mut [&mut a, &mut b], id_b);
+
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    tap_key(&server, KEY_J);
+    wait_until(&server, &mut [&mut a, &mut b], "auto swap via J transfers lock", |s| {
+        (s.snap().window.is_none() && find_win(s, id_a).locked_slot.is_none() && find_win(s, id_b).locked_slot == Some(Tile::Left)).then_some(())
+    });
+    release_left(&server);
+    wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    wait_settled(&server, &mut [&mut a, &mut b], id_b);
+
+    // Escape in Auto-Tiling restores Alpha's tile and keeps Beta's lock intact.
+    let a_before_esc = find_win(&server, id_a).frame.unwrap();
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.synth(vec![SyntheticEvent::Move { x: (area.x + 120) as f64, y: (area.y + 120) as f64 }]);
+    pump_all(&mut [&mut a, &mut b]);
+    tap_key(&server, KEY_ESC);
+    wait_until(&server, &mut [&mut a, &mut b], "auto escape", |s| {
+        (s.snap().window.is_none() && find_win(s, id_a).frame == Some(a_before_esc) && find_win(s, id_b).locked_slot == Some(Tile::Left)).then_some(())
+    });
+    release_left(&server);
+
+    // Dragging an unlocked auto-tile to the top-right corner (over its own tile)
+    // and letting go with NO key pressed must NOT lock it into TopRight: it
+    // follows `auto_dropped` (returns to its tile).
+    let a_tile = find_win(&server, id_a).frame.unwrap();
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.synth(vec![SyntheticEvent::Move { x: (a_tile.x + a_tile.width - 8) as f64, y: (a_tile.y + 8) as f64 }]);
+    pump_all(&mut [&mut a, &mut b]);
+    release_left(&server);
+    let a_after = wait_settled(&server, &mut [&mut a, &mut b], id_a);
+    assert_eq!(a_after.locked_slot, None, "dropping in corner with no key must not lock slot");
+    assert_eq!(a_after.frame.unwrap(), a_tile, "dropping over own tile returns it to its tile");
+
+    // Dragging Alpha onto the middle of Beta and letting go with NO key pressed
+    // swaps the two tiles via `auto_dropped` (same as `tiling.snap = false`),
+    // transferring Beta's Left lock to Alpha.
+    let b_tile = find_win(&server, id_b).frame.unwrap();
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.synth(vec![SyntheticEvent::Move { x: b_tile.x as f64 + b_tile.width as f64 / 2.0, y: b_tile.y as f64 + b_tile.height as f64 / 2.0 }]);
+    pump_all(&mut [&mut a, &mut b]);
+    release_left(&server);
+    wait_until(&server, &mut [&mut a, &mut b], "auto_dropped pointer swap", |s| {
+        (s.snap().window.is_none() && find_win(s, id_a).locked_slot == Some(Tile::Left) && find_win(s, id_b).locked_slot.is_none()).then_some(())
+    });
+
+    a.destroy();
+    b.destroy();
+}
+
+/// Nothing runs unless a window is being moved, measured strictly by counts:
+/// 0 pictures made and 0 elements placed before any move; 1 picture made on
+/// the first drag and 0 additional pictures during pointer motion on one
+/// display; 0 new pictures and 0 new elements placed once the move ends;
+/// cache hit (0 new pictures) on a repeat drag with the same guide contents.
+#[test]
+fn nothing_runs_unless_a_window_is_being_moved_by_counts() {
+    let server = TestServer::start("1280x800");
+    let (mut a, mut b, id_a, _id_b, area) = open_pair(&server);
+
+    // Move pointer around and render frames while no window is being moved.
+    let mid_x = (area.x + area.width / 2) as f64;
+    let mid_y = (area.y + area.height / 2) as f64;
+    for (i, (x, y)) in [(area.x as f64 + 20.0, area.y as f64 + 20.0), (mid_x, mid_y), ((area.x + area.width - 20) as f64, (area.y + area.height - 20) as f64)].into_iter().enumerate() {
+        server.synth(vec![SyntheticEvent::Move { x, y }]);
+        pump_all(&mut [&mut a, &mut b]);
+        server.screenshot(&format!("idle-before-{i}"));
+    }
+    let idle = server.snap();
+    assert_eq!(idle.window, None);
+    assert_eq!(idle.pictures_made, 0, "0 guide pictures made before any drag");
+    assert_eq!(idle.elements_placed, 0, "0 guide elements placed before any drag");
+
+    // Begin drag: exactly 1 picture made; rendering places elements.
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.screenshot("drag-1-start");
+    let drag1 = server.snap();
+    assert_eq!(drag1.pictures_made, 1, "first drag rasterizes 1 guide picture");
+    assert!(drag1.elements_placed >= 1, "active drag places guide element into frames");
+
+    // Pointer motion across the display makes 0 additional pictures; end at the
+    // center of `area` so the tab stays well inside the screen for drag 2.
+    for (i, (x, y)) in [(10.0, 10.0), ((area.x + area.width - 10) as f64, 10.0), (10.0, (area.y + area.height - 10) as f64), (mid_x, mid_y)].into_iter().enumerate() {
+        server.synth(vec![SyntheticEvent::Move { x, y }]);
+        pump_all(&mut [&mut a, &mut b]);
+        server.screenshot(&format!("drag-1-move-{i}"));
+    }
+    let drag1_after_moves = server.snap();
+    assert_eq!(drag1_after_moves.pictures_made, 1, "pointer motion on one display makes 0 new pictures");
+    assert!(drag1_after_moves.elements_placed > drag1.elements_placed);
+
+    // End drag: counts freeze across subsequent pointer motion and renders.
+    release_left(&server);
+    wait_until(&server, &mut [&mut a, &mut b], "drag ended", |s| s.snap().window.is_none().then_some(()));
+    server.screenshot("after-drag-settle");
+    let after = server.snap();
+    for i in 0..3 {
+        server.synth(vec![SyntheticEvent::Move { x: area.x as f64 + 40.0 + i as f64 * 80.0, y: area.y as f64 + 60.0 }]);
+        pump_all(&mut [&mut a, &mut b]);
+        server.screenshot(&format!("idle-after-{i}"));
+    }
+    let still_idle = server.snap();
+    assert_eq!(still_idle.pictures_made, after.pictures_made, "0 pictures made while idle after drag");
+    assert_eq!(still_idle.elements_placed, after.elements_placed, "0 elements placed while idle after drag");
+
+    // Second drag with identical guide contents hits the pixmap cache (0 new pictures).
+    start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+    server.screenshot("drag-2");
+    let drag2 = server.snap();
+    assert_eq!(drag2.pictures_made, after.pictures_made, "repeat drag with same guide hits cache (0 new pictures)");
+    assert!(drag2.elements_placed > still_idle.elements_placed, "second drag places guide element while active");
+    release_left(&server);
+    wait_until(&server, &mut [&mut a, &mut b], "second drag ended", |s| s.snap().window.is_none().then_some(()));
+
+    a.destroy();
+    b.destroy();
+}

@@ -507,9 +507,30 @@ oa pin data <TREE_ID> release data.json       # its view made again of the new d
   says in the person's language: a `facts`, `grid` or `section` block marked `"words": "app"`, its
   literal keys and titles only. Your data never is; mark your own view's literals the same way.
 
-**Kinds that ask and are pressed.** `plan`, `alert`, `job` and `checklist` ask the person, and
-their presses reach you as any press does (below). A kind gives nobody a power: what a press asks,
-you do with your own rights, and you set the pin to say what became of it.
+**Kinds that ask and are pressed.** `decision`, `plan`, `alert`, `job` and `checklist` ask the
+person, and their presses reach you as any press does (below, "A press, answered"). A kind gives
+nobody a power: what a press asks, you do with your own rights, and you set the pin to say what
+became of it. Pressed, a decision's choices say "You chose Ship Friday" in their place, a plan's
+buttons "Approved by you" or "You asked for changes", a job's Stop "Stop asked", each with what
+became of the press under it, until you set the pin; a checklist's tick stays as the person set
+it until you set its item. `oa pin kind NAME` says each kind's presses and its steps, worked
+through; in short, for each:
+```bash
+# decision, pressed “choose:release:1” (question “release”, its second choice):
+oa pin answer <TREE_ID> decisions "Going with Ship Friday"
+oa pin data <TREE_ID> decisions questions.json            # the whole list again, the question's "answer" set
+# plan, pressed “approve”:
+oa pin answer <TREE_ID> plan "Approved: starting with the client"
+oa pin data <TREE_ID> plan '{"approved":true}' --merge
+# job, pressed “stop:j-12”:
+oa pin answer <TREE_ID> build "Stopping it"
+oa pin data <TREE_ID> build '{"state":"stopping"}' --merge && oa job cancel j-12
+oa pin data <TREE_ID> build '{"state":"cancelled","ended":"2026-12-10T10:06:00Z"}' --merge
+# checklist, pressed “tick:backups” ({"backups":true}), where checking takes long:
+oa pin answer <TREE_ID> launch --working "Checking last night's backups" --progress 1/3
+oa pin answer <TREE_ID> launch "All three backups restore"
+oa pin data <TREE_ID> launch items.json                   # the whole list again, its "done" set
+```
 
 **A pin that waits on the person.** A `decision` with a question that has no `answer`, and a
 `plan` not yet `approved`, wait on them by themselves: each counts once on their Agent Pins tab, in
@@ -525,11 +546,12 @@ minutes, 3 asking pins an agent); a press that reached you, the person's Got It 
 `--attention off` ends it.
 - `plan` (`summary`, `steps` as `progress`'s, `risks`, `approved`, `note`): a field for what
   should change, then Ask for Changes and Approve, until `approved` is true (Approved is said in
-  their place). Approve reaches you as `approve` with the field (`{"changes":"…"}`): set
-  `oa pin data <TREE_ID> NAME '{"approved":true}' --merge`, then start. Ask for Changes reaches you as
-  `changes` with the field's words, empty where the person wrote none (then ask them what, with
-  `oa pin answer`): change the plan and set it again with `--attention`, once 10 minutes have
-  passed since its last ask (sooner, set it without, and say so with `oa pin answer`). A plan
+  their place). Approve reaches you as `approve` with the field (`{"changes":"…"}`): answer it,
+  set `oa pin data <TREE_ID> NAME '{"approved":true}' --merge`, then start. Ask for Changes reaches
+  you as `changes` with the field's words, empty where the person wrote none (then ask them what,
+  with `oa pin answer`): say you are on it (`--working`), change the plan and set it again with
+  `--attention`, once 10 minutes have passed since its last ask (sooner, set it without), and
+  answer what changed. A plan
   waits on the person until it is approved; a new version of it is no new question, so it tells
   them nothing by itself: that is your `--attention`'s. Approve on a
   pin is the person's word to you and no harness permission: no daemon, hook or Auto Approve reads
@@ -539,17 +561,19 @@ minutes, 3 asking pins an agent); a press that reached you, the person's Got It 
   told to you (`oa pin list` says whether it still asks). Set its level to `done` once it is.
 - `job` (`id`, `name`, `state`: `queued`, `running`, `stopping`, `succeeded`, `failed` or
   `cancelled`; `command`, `started`, `ended`, `progress` `{value, max}`, `output`, `exit`, `note`):
-  Stop while it is queued or running, reaching you as `stop:ID`. Stop it yourself: `'{"state":
-  "stopping"}' --merge` (it says Stopping… and offers no Stop), then `oa job cancel ID` (your own
+  Stop while it is queued or running, reaching you as `stop:ID`. Answer it, and stop it yourself:
+  `'{"state": "stopping"}' --merge` (it says Stopping… and offers no Stop), then `oa job cancel ID` (your own
   jobs and those of the agents below you; a lead's, any), then `'{"state":"cancelled","ended":…}'`.
   A Stop of a job already stopping or ended (pressed again meanwhile): answer it with `oa pin
   answer` and do nothing more. A job's pin fed by a source shows what its source prints: print
   `stopping` from it while the job stops.
 - `checklist` (`items` `[{id, text, done, detail}]`, `note`): an item a tick (the `tick` block),
   over a bar of how many are done. A tick reaches you as `tick:ID` with its own value alone
-  (`{"ID":true}`, or false). Set the item as ticked (the whole `items` again, its `done` changed),
-  or set it back and say why with `oa pin answer`: set it either way, as until the pin is set
-  again the person's app shows their tick, off.
+  (`{"ID":true}`, or false). Set the item as ticked (the whole `items` again, its `done` changed).
+  To leave it as it was, answer why first with `oa pin answer`, then set the pin: until its item
+  is set to their tick, or the pin is set after your answer, the person's app holds their tick (a
+  set of another item doesn't). Once ended it stays ended: a later reset of the list (the next
+  release) shows each item as its data says.
 
 **See what the person sees.** `oa pin set` and `oa pin data` answer what the pin looks like,
 drawn by the person's own app as its Agent Pins tab draws it (their theme and scale): a PNG in your
@@ -604,15 +628,34 @@ keep out of sections.
 | reads what became of their press | `oa pin answer` (its owner, the lead): your answer, on that line |
 | says Got It to an ask | `--attention off` (its owner, the lead): you take back your own ask |
 
-**A press, answered.** What a person presses is typed to you, with the pin's fields, and kept on
-the pin: their app says under its buttons whether it reached you ("Sent to b-api at 23:20.", "b-api
-is working: it gets this after its current step.") or why not. Answer it there, in a line (300
-characters at most), and they see it under the pin's buttons, in every app of theirs:
+**A press, answered.** What a person presses is given to you, with the pin's fields, and kept on
+the pin by the host with what became of it, so every app of theirs (a second one, one restarted)
+says the same at the control pressed, in its row for a grid's: "Sending…" with a turning ring as
+they press; then whether it reached you ("Sent to b-api at 23:20.", "b-api is working: it gets
+this after its current step.") or, in red with the control on again, why not; from the moment
+you are given it, by whichever road, "b-api has had this since 23:21."; then your words. The
+message names three steps; take them in order:
+1. **Answer at once**, in a line (300 characters at most). Where the work takes long, say what you
+   are doing in its place, `--working`: an answer ends the press, and no work is taken after it.
+2. **Say how far** while it is long, `--working` again with `--progress N/M` (a bar, "2 of 5"),
+   then answer when it is done. Work is shown with a turning ring, or its bar, until your answer.
+3. **Set the data** so the pin shows the result. A set ends a button's press; a grid row's ends
+   with its row (its pressed button gone from it), and a tick's with its item (at the person's
+   tick), for good: a later change of either (a reset for the next release) doesn't bring it
+   back. To refuse one, or ask again, answer why first, then set the pin: a set after your
+   answer ends it.
 ```bash
 oa pin answer <TREE_ID> standup "Got it: shipping the fix now"   # the latest press; --press ID for another
+oa pin answer <TREE_ID> standup --working "Building the release" --progress 2/5
+oa pin data <TREE_ID> standup '{"shipped":"2026-12-10T10:20:00Z"}' --merge
 oa pin list <TREE_ID>                         # each pin's presses, their ids, and what asks
 ```
-Set the pin again instead and the line says you updated it; say nothing and it says when it was sent.
+Leave a press you were given with no answer, no work said and the pin not set by your turn's end,
+and you are told so once, in the daemon's own line ("a person's press on your pin waits for your
+answer"), while their app says "b-api has had this since 23:21 and hasn't answered." Set the pin
+with no answer and the line says you updated it. A host older than words of work refuses
+`--working` in words and says nothing to the person; an app older than it shows the line under
+the buttons as before.
 
 **Files from the person.** An `attach` block asks them for files (a screenshot, a log): Attach…,
 a drop on it, or Paste. Nothing leaves their app until they press one of the pin's own buttons
@@ -739,9 +782,9 @@ oa pin source <TREE_ID> ci --pause | --resume | --off
 | `facts` | `rows`: `[{"key", "value"}]`, or an object (its keys then in the order of their letters): keys set right in a column of their own, a third of the pin at most, a key over its value in a narrow pin; 50 shown; `empty` |
 | `field` | `id`, `label`, `placeholder`, `value`, `keep`: one line of text, emptied once a press sends its words (`"keep": true` keeps them) |
 | `checkbox` | `id`, `label`, `value` |
-| `tick` | `id`, `label`, `value` (true or false), `action`, `detail` (under its words): a check box that is a press of its own, its `action` with `{"ID": true}` (or false) alone, none of the pin's fields; it shows the person's tick, off, until you set the pin again. Set its item either way. An app older than it shows a note in its place |
+| `tick` | `id`, `label`, `value` (true or false), `action`, `detail` (under its words): a check box that is a press of its own, its `action` with `{"ID": true}` (or false) alone, none of the pin's fields; it holds the person's tick, off, with what became of the press under it, until you set its item to it, or set the pin after your answer (a set of another item doesn't): to refuse, answer first, then set. Once ended, for good: a later change of its item doesn't hold it again. An app older than it shows a note in its place |
 | `select` | `id`, `label`, `options`, `value` |
-| `button` | `label`, `action`, `default` (true for the one Return presses; never in a grid's row, where Return would answer one row for the person: there it is ignored). Held to the width it has: a label longer than that is cut, said whole in its tip |
+| `button` | `label`, `action`, `default` (true for the one Return presses; never in a grid's row, where Return would answer one row for the person: there it is ignored), `pressed` (words said in its place once it is pressed, until the press ends: "You chose {}", its label at `{}`; a row of such buttons gives way whole to the one pressed; another person's press says "dana pressed Approve"). Held to the width it has: a label longer than that is cut, said whole in its tip |
 | `attach` | `id` (a key, as a picture's; "attach" without one; each its own), `label`, `most` (the files it takes: 1 without it, 20 at most), `"kind": "pictures"` (the person's file panel shows pictures first): asks the person for files, which go to you with their next press of one of the pin's buttons (Files from the person, below). Never in a grid's row. In `oa pin look` it shows as they see it before attaching: Attach… and its line naming who gets them ("For b-api, sent with this pin’s next press") |
 
 The view's top block may say `"collapsed": true`: the pin starts folded to its title.
@@ -750,10 +793,13 @@ The view's top block may say `"collapsed": true`: the pin starts folded to its t
 pin and the button's `action` with what its fields hold by their `id`s:
 `Your pin “Standup: b-api” (standup): “note” was pressed. Its fields: {"note":"…","urgent":true}`.
 A button in a grid's row says that row's `key` too (`{"row":"h1"}`: so in a grid's pin, give no
-field the id `row`, whose words it would hide), and once you are told the row shows it was
-pressed, its buttons off, until you set the pin again. That mark is the person's app's own: a
-second app, or the same one restarted or updated, shows the row unpressed. Answer by doing what
-was asked and setting the pin's data again. A block marked `"words": "app"` (a text or heading, a
+field the id `row`, whose words it would hide), and the row shows its press and what became of it
+in its last cell, its buttons off, until you set the row without the button pressed (or without
+the row), or set the pin after your answer (so to refuse, answer first, then set): a set of
+another row doesn't end it. Once ended it stays ended: the row's buttons put back later (the
+question asked again) are on. The host keeps all of it, so a second app, or the same one
+restarted or updated, shows the same. Answer by doing what was asked and setting
+the pin's data again. A block marked `"words": "app"` (a text or heading, a
 button's, field's, time's or command's label, a field's placeholder, a list's items: each a
 literal the app's catalog has whole) is said in the person's language, and its press still
 reaches you as your view writes it: its `action`, or, with none, its label as you wrote it.

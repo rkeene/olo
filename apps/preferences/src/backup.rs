@@ -558,7 +558,7 @@ fn app_of(path: &str) -> String {
         let stem = part.split('.').next().unwrap_or(part);
         match stem {
             "olo" | "tabula" | "" => continue,
-            "app_server" => return olo_kit::words::tr("Desktop (Preferences)").into(),
+            "app_server" | "updates" => return olo_kit::words::tr("Desktop (Preferences)").into(),
             "signatures" => return "Viewer".into(),
             "desktop" => return "Tracker".into(),
             "palette" => return "Palette".into(),

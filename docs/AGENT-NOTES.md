@@ -7755,12 +7755,16 @@ above is of the days before). What met:
   guest's own outgoing UDP (its DNS, dnf) goes out on ephemeral sockets
   bound to 0.0.0.0, which expire. In a test, `setsid CMD &` forks where
   the shell's child leads its group, so `$!` is a process already gone:
-  run the stand-in owner plainly. This host's `build` slot takes four
-  holders (`oa slot list`: `held=N/4`), so holding it doesn't make two
-  runs of your own wait for each other: start the next release-sized run
-  when the last one has ended (its own exit), not when the slot takes it.
-  A suite's run queued "behind" a release's dry run, 2026-12-08, got the
-  slot at once and was starting a second 96 GB machine with 89 GB free.
+  run the stand-in owner plainly. This host's `build` slot takes many
+  holders (`oa slot list`: 4 on 2026-12-08, `2/32 held` on 2026-12-10),
+  so holding it doesn't make two runs of your own wait for each other:
+  start the next release-sized run when the last one has ended (its own
+  exit), not when the slot takes it. A suite's run queued "behind" a
+  release's dry run, 2026-12-08, got the slot at once and was starting a
+  second 96 GB machine with 89 GB free. The same of forced reds, which
+  change the tree's sources for a run: queued while a check of the same
+  tree still built (2026-12-10), they ran beside it, their faults in the
+  files it compiled. Run them in the same script, after the check.
 - **An Armada fixture made by hand, and the SSH fallback (2026-12-07).**
   An account made with `useradd` rather than by Set Up doesn't linger:
   when its last login ended (the app's own connection is one), logind
@@ -8357,3 +8361,24 @@ above is of the days before). What met:
   account's default has no Token Pool and asks none (HACKING, "A daemon
   that isn't the account's own has no Token Pool");
   `OLO_ARMADA_POOL_SOCK` names one for it.
+- **A host's installed `~/.local/share/olo/desktop` bundle can lag
+  `olo-armadad` and break per-agent screen isolation (2026-12-10,
+  screens-shared).** `olo-armadad` isolates each agent's screens by
+  setting `OLO_SCREENS_STATE`, which `olo-screen` started honouring in
+  `5fcf3ed2f` (2026-12-08 09:29 UTC). A host whose dedicated account
+  (`olo-agent-armada`) still has an earlier bundle (such as
+  `2026.12.07-084b6a61`) runs a `olo-screen` that ignores
+  `OLO_SCREENS_STATE` and always reads `$HOME/.local/state/olo/screens`.
+  `olo-armadad` now checks `bin/olo-screen` for `OLO_SCREENS_STATE` and
+  fails closed when absent, `olo-rex-link screen --protocol` reports
+  `"screens-state"` only when supported, and Manage Host / Set Up Again
+  plans **Update Agent Screens** (`olo-rex-link screen install
+  --no-chrome` as the target account). To bring a host up to date once a
+  release carrying `5fcf3ed2f` (and this change) is published: stop any
+  running screens on that account (including agent screens under
+  `~/.local/state/olo-armada/run/r/*/olo-screens`, which `screen
+  install` now checks before replacing `olo-app-server`), then run
+  Manage Host ▸ Update (or Agent Screens ▸ Set Up Again), or as the
+  dedicated account run its `olo-rex-link screen install --no-chrome`.
+  `tools/dev/host-upgrade` updates only the calling user's `$HOME`, not
+  `olo-agent-armada`'s desktop bundle.

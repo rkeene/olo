@@ -4,14 +4,14 @@
 //! to install.
 //!
 //! ```text
-//! olo-release latest --prefix PREFIX
+//! olo-release latest --prefix PREFIX [--repo OWNER/NAME]
 //!     the newest release, and whether it's newer than what PREFIX (~/.local)
 //!     has, as JSON
-//! olo-release list --prefix PREFIX
+//! olo-release list --prefix PREFIX [--repo OWNER/NAME]
 //!     Olo's releases, the newest first, and which is installed, as JSON
-//!     ({"releases": [{"tag", "title", "version", "published", "installed"}],
+//!     ({"releases": [{"tag", "title", "version", "published", "summary", "installed"}],
 //!     "installed": VERSION})
-//! olo-release install --prefix PREFIX [--retire NAME]… [--without PART]… [--from ARCHIVE | --tag TAG]
+//! olo-release install --prefix PREFIX [--repo OWNER/NAME] [--retire NAME]… [--without PART]… [--from ARCHIVE | --tag TAG]
 //!     the newest release (or the one tagged TAG, an older one too; or
 //!     ARCHIVE, a file or a URL, its .sha256 beside it; without the
 //!     parts whose files' names begin PART: `olo-wallpapers-`) downloaded,
@@ -33,9 +33,9 @@ use std::{
 
 use serde_json::json;
 
-const USAGE: &str = "olo-release latest --prefix PREFIX
-olo-release list --prefix PREFIX
-olo-release install --prefix PREFIX [--retire NAME]... [--without PART]... [--from ARCHIVE | --tag TAG]";
+const USAGE: &str = "olo-release latest --prefix PREFIX [--repo OWNER/NAME]
+olo-release list --prefix PREFIX [--repo OWNER/NAME]
+olo-release install --prefix PREFIX [--repo OWNER/NAME] [--retire NAME]... [--without PART]... [--from ARCHIVE | --tag TAG]";
 
 fn option(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
@@ -55,10 +55,11 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let repo = option(&args, "--repo");
     let result = match args.first().map(String::as_str) {
-        Some("latest") => latest(&prefix),
-        Some("list") => list(&prefix),
-        Some("install") => install(&prefix, &args),
+        Some("latest") => latest(&prefix, repo.as_deref()),
+        Some("list") => list(&prefix, repo.as_deref()),
+        Some("install") => install(&prefix, repo.as_deref(), &args),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -71,13 +72,15 @@ fn main() {
 }
 
 /// `latest`: the newest release, and whether to offer it.
-fn latest(prefix: &std::path::Path) -> Result<(), String> {
-    let r = olo_release::latest()?;
+fn latest(prefix: &std::path::Path, repo: Option<&str>) -> Result<(), String> {
+    let r = olo_release::latest_repo(repo)?;
     let installed = olo_release::installed_in(prefix);
     say(json!({
         "version": r.version,
         "tag": r.tag,
         "title": r.title,
+        "summary": r.summary,
+        "repo": r.repo,
         "published": r.published,
         "committed": r.committed,
         "made": r.made(),
@@ -89,11 +92,22 @@ fn latest(prefix: &std::path::Path) -> Result<(), String> {
 
 /// `list`: the releases, and which is installed (About Olo's other
 /// releases).
-fn list(prefix: &std::path::Path) -> Result<(), String> {
-    let all = olo_release::list()?;
+fn list(prefix: &std::path::Path, repo: Option<&str>) -> Result<(), String> {
+    let all = olo_release::list_repo(repo)?;
     let installed = olo_release::installed_in(prefix);
-    let releases: Vec<serde_json::Value> =
-        all.iter().map(|r| json!({ "tag": r.tag, "title": r.title, "version": r.version, "published": r.published, "installed": installed.version.as_deref() == Some(r.version.as_str()) })).collect();
+    let releases: Vec<serde_json::Value> = all
+        .iter()
+        .map(|r| {
+            json!({
+                "tag": r.tag,
+                "title": r.title,
+                "version": r.version,
+                "published": r.published,
+                "summary": r.summary,
+                "installed": installed.version.as_deref() == Some(r.version.as_str()),
+            })
+        })
+        .collect();
     say(json!({ "releases": releases, "installed": installed.version }));
     Ok(())
 }
@@ -120,8 +134,8 @@ impl Progress {
 }
 
 /// `install`: the release fetched, checked, unpacked and put in place
-/// (`olo_release::install`), said as it goes.
-fn install(prefix: &std::path::Path, args: &[String]) -> Result<(), String> {
+/// (`olo_release::install_repo`), said as it goes.
+fn install(prefix: &std::path::Path, repo: Option<&str>, args: &[String]) -> Result<(), String> {
     let ask = olo_release::Install {
         from: option(args, "--from"),
         tag: option(args, "--tag"),
@@ -130,7 +144,7 @@ fn install(prefix: &std::path::Path, args: &[String]) -> Result<(), String> {
         without: args.windows(2).filter(|p| p[0] == "--without").map(|p| p[1].clone()).collect(),
     };
     let mut p = Progress { doing: "", last: None };
-    let (changed, version) = olo_release::install(prefix, &ask, &AtomicBool::new(false), &mut |doing, done, all| p.tell(doing, done, all))?;
+    let (changed, version) = olo_release::install_repo(prefix, repo, &ask, &AtomicBool::new(false), &mut |doing, done, all| p.tell(doing, done, all))?;
     say(json!({ "installed": changed, "version": version }));
     Ok(())
 }

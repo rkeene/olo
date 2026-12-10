@@ -1,6 +1,7 @@
 {
   "version": 1,
   "about": "Questions for the person, each with its choices as buttons: one a card, several a table; a choice recommended in words, never as the default; an answer, once taken, said in place of its buttons. While a question has no answer the pin waits on them: counted once on their Agent Pins tab till you set its answer, and told once (Activity and a desktop note) as it starts to wait and for each question added later, held to the ask limits.",
+  "pressed": "A choice reaches you as choose:ID:N (the question's id, else its place; the choice's place), and the person sees “You chose X” in place of its buttons, waiting on you. 1. At once, in a line: oa pin answer TREE NAME \"Going with X\". Where acting on it takes long, say what you are doing in its place: oa pin answer TREE NAME --working \"Migrating the tables\". 2. While it is long, how far as it goes on: oa pin answer TREE NAME --working \"Migrating the tables\" --progress 2/5; then answer when it is done (an answer ends the press). 3. Set the question's answer (the whole questions list again, its answer set): the row says Decided. To ask again, say why first with oa pin answer, then set it back without an answer: a set after your answer ends their press. Once ended, their press stays ended: a question asked again later shows its buttons.",
   "data": {
     "questions": [{
       "id?": "id",

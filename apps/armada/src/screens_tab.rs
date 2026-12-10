@@ -527,6 +527,14 @@ impl ArmadaApp {
         }
     }
 
+    /// Whether the host's installed `olo-screen` keeps each agent's screens in its own folder
+    /// (advertised as `"screens-state"` by `olo-rex-link screen --protocol`). True before the
+    /// helper is ready so nothing flashes stale while connecting.
+    fn host_screens_state(&self) -> bool {
+        let Helper::Ready(says) = &self.screens_pane.helper else { return true };
+        self.screens_pane.caps.get().unwrap_or_else(|| says.host.clone()).screens_state
+    }
+
     fn screens_caps(&self) -> PaneCapabilities {
         let says = match &self.screens_pane.helper {
             Helper::Ready(says) => says.clone(),
@@ -1486,9 +1494,11 @@ impl ArmadaApp {
             footer = footer.child(Button::new("Delete Screen…").enabled(selected.is_some() && !is_running && idle && !confirming).on_click(cx.msg(Msg::Screens(ScreensMsg::Delete))));
         }
         footer = footer.child(div().flex_1().min_w_0());
+        let stale_isolation = self.conn.is_some() && matches!(self.screens_pane.helper, Helper::Ready(_)) && !self.host_screens_state();
         let said = match (&self.screens_pane.busy, &self.screens_pane.failed) {
             (Some(doing), _) => Some((doing_said(doing).to_owned(), false)),
             (None, Some(why)) => Some((failure_said(why), true)),
+            _ if stale_isolation => Some((olo_kit::words::tr("Olo on this host keeps every agent’s screens in the account’s folder.").to_owned(), true)),
             _ => None,
         };
         if let Some((said, failed)) = said {
@@ -1497,11 +1507,11 @@ impl ArmadaApp {
             line = if failed { line.color(style::c(olo_theme::readable(p.failure, p.panel_background, 4.5))) } else { line.dim(true) };
             footer = footer.child(div().flex_shrink().min_w_0().child(line));
         }
-        // (Olo on the host is older than its screens need, so a Stop or Take Control is
-        // refused in words that name this: what mends it, where they name it. Not on a host
-        // not connected; while it is being set up, that is said in the list's place.)
+        // (Olo on the host is older than its screens need, so Stop, Take Control, or per-agent
+        // screen isolation isn't supported yet: offer Set Up Again to upgrade the host's bundle.
+        // Not on a host not connected; while it is being set up, that is said in the list's place.)
         let caps = self.screens_caps();
-        if self.conn.is_some() && !(caps.can_control && caps.stop_expected) {
+        if self.conn.is_some() && !(caps.can_control && caps.stop_expected && self.host_screens_state()) {
             footer = footer.child(Button::new("Set Up Again").enabled(idle).on_click(cx.msg(Msg::Screens(ScreensMsg::SetUp))));
         }
         let mut page = page(head, body);
@@ -2249,33 +2259,52 @@ mod tests {
     }
 
     /// The line where a project with no screens of its own would list them holds its words
-    /// whole in a longer language at the list's width, beside the screen and with the
-    /// page's tabs folded: the project's name alone is cut, in its middle (whole in its tip),
-    /// and the count under it whole. In German, a project of twenty letters; run alone, in a
-    /// process of its own. (Fault: "No agent of Website has a screen." cut at its end at the
-    /// list's 216 points, and in German for every name.)
+    /// whole in a longer language at the list's width, beside the screen and with the page's
+    /// tabs folded: the words on either side of the project's name drawn whole, and the count
+    /// under it; the name alone cut, in its middle, drawn with its start, its "…" and its end
+    /// inside the list. A project of twenty letters, in German, whose words come before the
+    /// name, and in Japanese, whose words come after it; each run alone, in a process of its
+    /// own. (Faults: "No agent of Website has a screen." cut at its end at the list's 216
+    /// points, and in German for every name; the name given the line's whole width, run past
+    /// the list and clipped there with its end lost, or the words after it pushed out.)
     #[test]
-    fn the_empty_projects_line_holds_its_words_whole_in_german() {
-        use crate::projects::test_host::{alone_in, ask, drawn_at, project};
-        if !alone_in("de", "screens_tab::tests::the_empty_projects_line_holds_its_words_whole_in_german") {
+    fn the_empty_projects_line_holds_its_words_whole_in_german_and_japanese() {
+        use crate::projects::test_host::{WAIT, alone_in, ask, drawn_at, project};
+        const TEST: &str = "screens_tab::tests::the_empty_projects_line_holds_its_words_whole_in_german_and_japanese";
+        if !alone_in("de", TEST) {
+            alone_in("ja", TEST);
             return;
         }
         let _lint = olo_kit::lint::Lint::new();
         let (window, _asked, _dir) = screens_on_a_host(|_| (true, String::new()));
-        assert_eq!(olo_kit::words::tr("No screens in {}"), "Keine Bildschirme in {}", "not in German: no German catalog in Olo's data?");
+        let template = olo_kit::words::tr("No screens in {}");
+        assert!(["Keine Bildschirme in {}", "{} の画面はありません"].contains(&template), "not in German or Japanese: no catalog in Olo's data? {template}");
+        let name = "Zahlungsverkehr Nord";
         ask(&window, |app, cx| {
-            app.trees.push(project("kasse", "Zahlungsverkehr Nord", 1));
+            app.trees.push(project("kasse", name, 1));
             app.set_active_tree(Some("kasse".into()), cx);
         });
-        let whole = "Keine Bildschirme in Zahlungsverkehr Nord 5 in anderen Projekten";
+        let (before, after) = template.split_once("{}").map(|(b, a)| (b.trim(), a.trim())).unwrap();
+        let other = olo_kit::words::count(5, "1 in another project", "{n} in other projects");
+        let whole = format!("{} {other}", template.replacen("{}", name, 1));
         for width in [1060.0, 490.0] {
-            let (_, folded) = drawn_at(&window, width, |nodes| nodes.iter().any(|n| n.role == "Row" && n.name.as_deref() == Some(whole)));
+            let (_, folded) = drawn_at(&window, width, |nodes| nodes.iter().any(|n| n.role == "Row" && n.name.as_deref() == Some(whole.as_str())));
             assert_eq!(folded, width < 500.0, "the tabs aren't as meant at {width}");
-            let cut: Vec<String> = ask(&window, |_, cx| cx.cut_texts().into_iter().map(|(_, words)| words.to_string()).collect());
-            let row: Vec<&String> = cut.iter().filter(|c| ["Bildschirm", "Projekt", "Zahlungsverkehr"].iter().any(|w| c.contains(w))).collect();
-            assert!(row.iter().all(|c| c.as_str() == "Zahlungsverkehr Nord"), "at {width}, more than the name is cut: {row:?}");
+            // (What the line draws, as the review reads it: each run of words drawn whole
+            // inside what holds it, none clipped there.)
+            let (tx, rx) = std::sync::mpsc::channel();
+            window.with(move |cx| {
+                let _ = tx.send(olo_kit::review::drawn_lines(cx).into_iter().map(|(words, _, _)| words).collect::<Vec<_>>());
+            });
+            let drawn = rx.recv_timeout(WAIT).expect("the window's looper answers");
+            for words in [before, after, other.as_str()].into_iter().filter(|w| !w.is_empty()) {
+                assert!(drawn.contains(&words.to_owned()), "at {width}, “{words}” isn't drawn whole: {drawn:?}");
+            }
+            let cut_in_its_middle = |shown: &str| shown.split_once('…').is_some_and(|(start, end)| !start.is_empty() && !end.is_empty() && name.starts_with(start) && name.ends_with(end));
+            let shown: Vec<&String> = drawn.iter().filter(|d| d.as_str() == name || cut_in_its_middle(d)).collect();
+            assert_eq!(shown.len(), 1, "at {width}, the name isn't drawn once, whole or cut in its middle inside the list: {drawn:?}");
             if width > 1000.0 {
-                assert_eq!(row, ["Zahlungsverkehr Nord"], "beside the screen, the name fits: the case tests nothing");
+                assert!(cut_in_its_middle(shown[0]), "beside the screen, the name must be cut in its middle, or the case tests nothing: {shown:?}");
             }
         }
         window.close();

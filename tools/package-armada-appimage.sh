@@ -23,6 +23,15 @@ OUT_DIR=$(dirname "$OUT")
 mkdir -p "$OUT_DIR"
 OUT=$(realpath -m "$OUT")
 
+# Verify the binary stays within the standalone AppImage glibc floor before
+# touching mksquashfs or the AppImage runtime. Propagate exit 3 unchanged so
+# tools/release.sh stops the release loudly on a glibc floor regression.
+rc=0
+/usr/bin/python3 -I "$REPO/tools/glibc-floor-check" "$BIN" || rc=$?
+if [ "$rc" -ne 0 ]; then
+    exit "$rc"
+fi
+
 if ! command -v mksquashfs >/dev/null 2>&1; then
     echo "package-armada-appimage.sh: mksquashfs not found (install squashfs-tools)" >&2
     exit 1

@@ -270,6 +270,10 @@ pub struct ReleaseOffer {
     /// When what it holds was made, in seconds since the epoch.
     pub made: u64,
     pub download_bytes: u64,
+    /// Concise summary from the release notes, if any.
+    pub summary: Option<String>,
+    /// Fork repository (`owner/name`), or None for official releases.
+    pub repo: Option<String>,
 }
 
 /// What olo-session offers besides a build's programs.
@@ -296,6 +300,8 @@ impl UpgradeOffer {
                 title: r["title"].as_str().filter(|t| !t.is_empty()).or(r["version"].as_str()).unwrap_or("a new release").to_owned(),
                 made: r["made"].as_u64().unwrap_or(0),
                 download_bytes: r["download_bytes"].as_u64().unwrap_or(0),
+                summary: r["summary"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                repo: r["repo"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
             }),
             installing: i
                 .is_object()

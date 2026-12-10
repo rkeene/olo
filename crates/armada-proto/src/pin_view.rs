@@ -21,6 +21,11 @@ pub const MOST_ITEM: usize = 500;
 pub const MOST_POINTS: usize = 1000;
 /// The most rows a `facts` block shows: the rest are said ("and 14 more").
 pub const MOST_FACTS: usize = 50;
+/// The most rows of a `grid` drawn, the most of its columns, and the most blocks of one of
+/// its cells.
+pub const GRID_ROWS: usize = 50;
+pub const GRID_COLUMNS: usize = 8;
+pub const CELL_BLOCKS: usize = 8;
 /// The most `section` folds a pin keeps (`PinInfo::folds`, by the sections' ids): a fold
 /// past them is refused in words.
 pub const MOST_SECTION_FOLDS: usize = 64;
@@ -474,6 +479,116 @@ pub fn attach_ids_wrong(view: &Value) -> Option<String> {
     }
     walk(view, &mut named, &mut wrong);
     wrong
+}
+
+/// A button's action, as its press sends it: its `action`, else its label as drawn.
+pub fn button_action(block: &Value, data: Option<&Value>) -> String {
+    match block.get("action").and_then(Value::as_str) {
+        Some(action) => action.to_owned(),
+        None => shown(&prop_text(block, data, "label"), MOST_LABEL, false).0,
+    }
+}
+
+/// A `tick` block's action: its own, else `tick:ID`.
+pub fn tick_action(block: &Value) -> String {
+    match block.get("action").and_then(Value::as_str) {
+        Some(action) => action.to_owned(),
+        None => format!("tick:{}", block.get("id").and_then(Value::as_str).unwrap_or("tick")),
+    }
+}
+
+/// What of a view a press on one of its items is about, as every app draws it: the values
+/// of its ticks of one action, and each grid's rows (its key, and whether a button of that
+/// action is in it), the grids in the order an app numbers them (`PinPress::grid`).
+#[derive(Default)]
+struct Items {
+    ticks: Vec<bool>,
+    grids: Vec<Vec<(String, bool)>>,
+}
+
+/// `block` and what is in it, read with `data` (none where it came out of the data, whose
+/// words are as they are), `depth` deep: as the app draws it, to [`DEEPEST`]; every grid
+/// counted as it comes, a folded section's and an empty one's too, those in a grid's cells
+/// after it (its first [`GRID_ROWS`] rows, its columns' cells, [`CELL_BLOCKS`] of each).
+/// (Not held to [`MOST_BLOCKS`], as the app is: a grid it draws has all before it drawn too,
+/// or folded, and the same place here.)
+fn items_in(block: &Value, data: Option<&Value>, depth: usize, action: &str, out: &mut Items) {
+    if depth > DEEPEST {
+        return;
+    }
+    match kind_of(block) {
+        "column" | "row" | "section" => {
+            for child in block.get("children").and_then(Value::as_array).into_iter().flatten() {
+                items_in(child, data, depth + 1, action, out);
+            }
+        }
+        "tick" if tick_action(block) == action => out.ticks.push(prop(block, data, "value").as_bool().unwrap_or(false)),
+        "grid" => {
+            let at = out.grids.len();
+            out.grids.push(Vec::new());
+            let across = block.get("columns").and_then(Value::as_array).map_or(0, |c| c.len().min(GRID_COLUMNS));
+            let Value::Array(rows) = prop(block, data, "rows") else { return };
+            if across == 0 {
+                return;
+            }
+            let cells_data = if data.is_none() || matches!(block.get("rows"), Some(Value::String(_))) { None } else { data };
+            for (i, row) in rows.iter().take(GRID_ROWS).enumerate() {
+                let (key, cells) = match row {
+                    Value::Object(map) => (map.get("key").map(said).filter(|k| !k.is_empty()).unwrap_or_else(|| i.to_string()), map.get("cells").and_then(Value::as_array).cloned().unwrap_or_default()),
+                    Value::Array(cells) => (i.to_string(), cells.clone()),
+                    other => (i.to_string(), vec![other.clone()]),
+                };
+                let has = cells.iter().any(|c| has_button(c, cells_data, action));
+                out.grids[at].push((key, has));
+                for cell in cells.iter().take(across) {
+                    match cell {
+                        Value::Array(blocks) => blocks.iter().take(CELL_BLOCKS).for_each(|b| items_in(b, cells_data, depth + 1, action, out)),
+                        Value::Object(map) if map.contains_key("type") => items_in(cell, cells_data, depth + 1, action, out),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a grid's cell (words, a block, blocks, a column's children), read with `data`,
+/// has a button of `action`.
+pub fn has_button(cell: &Value, data: Option<&Value>, action: &str) -> bool {
+    match cell {
+        Value::Array(blocks) => blocks.iter().any(|b| has_button(b, data, action)),
+        Value::Object(_) if kind_of(cell) == "button" => button_action(cell, data) == action,
+        Value::Object(map) => map.get("children").is_some_and(|c| has_button(c, data, action)),
+        _ => false,
+    }
+}
+
+/// How many grids `block`, `depth` deep, has as the app numbers them: what an app counts of a
+/// folded section it doesn't draw, so a grid's place is the same folded or open.
+pub fn grids_in(block: &Value, data: Option<&Value>, depth: usize) -> usize {
+    let mut out = Items::default();
+    items_in(block, data, depth, "", &mut out);
+    out.grids.len()
+}
+
+/// Whether `press`, on an item of a pin (a tick's, a grid's row's: `PinPress::of_an_item`),
+/// shows acted on in the pin's `view` read with its `data`: a tick of its action at the value
+/// given, or none of that action left; its grid's row of its key without a button of its
+/// action, or no such row (a press of no grid, an older app's: no grid's row of its key with
+/// that button). A press on neither never is.
+pub fn item_acted(view: &Value, data: &Value, press: &crate::PinPress) -> bool {
+    let mut out = Items::default();
+    items_in(view, Some(data), 0, &press.action, &mut out);
+    if let Some(given) = press.ticked {
+        return out.ticks.is_empty() || out.ticks.contains(&given);
+    }
+    let Some(key) = &press.row else { return false };
+    let has = |grid: &Vec<(String, bool)>| grid.iter().find(|(k, _)| k == key).is_some_and(|(_, has)| *has);
+    match press.grid {
+        Some(at) => !out.grids.get(at as usize).is_some_and(has),
+        None => !out.grids.iter().any(has),
+    }
 }
 
 #[cfg(test)]

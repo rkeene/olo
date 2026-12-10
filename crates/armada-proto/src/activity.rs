@@ -400,6 +400,14 @@ pub fn activity_of(kind: crate::EventKind, handle: Option<&str>, payload: &serde
         K::DaemonNotice if payload.get("conversation_to_choose").and_then(|v| v.as_bool()) == Some(true) && payload.get("passed_over").is_none() => {
             Some((act::WANTS, format!("conversation:{}", handle?)))
         }
+        // (An agent with no lead holding kept messages behind an unknown screen: an item for
+        // the person directing it. Agents with a lead keep this out of Activity.)
+        K::DaemonNotice
+            if payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true) =>
+        {
+            Some((act::AGENT, format!("unknown_screen:{}", handle?)))
+        }
         // (A person's doing, where the daemon wrote it as one: `by_person` is only ever
         // written of a person's own request, never of an agent's or the daemon's.)
         K::PersonActed => Some((act::PEOPLE, text("about").or_else(|| handle.map(str::to_owned))?)),

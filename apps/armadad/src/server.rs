@@ -507,6 +507,9 @@ pub fn run_daemon(state_dir: PathBuf, sock_path: PathBuf) -> Result<(), String> 
         libc::signal(libc::SIGURG, handle_sigurg as *const () as libc::sighandler_t);
     }
 
+    // (Presses an older daemon kept on items since acted on, ended before any app lists
+    // them.)
+    engine.take_up_acted();
     let (taking, accepting) = (people.clone(), engine.clone());
     std::thread::Builder::new().name("armadad-accept".into()).spawn(move || taking.take(&accepting)).map_err(|e| format!("cannot start a thread: {e}"))?;
 

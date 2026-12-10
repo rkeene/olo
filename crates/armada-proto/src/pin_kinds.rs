@@ -163,6 +163,12 @@ impl Kind {
         said(&self.file(self.shape_json, "shape.json")["about"])
     }
 
+    /// What its presses are and how to answer each (its `shape.json`'s `pressed`): none
+    /// for a kind that isn't pressed.
+    pub fn pressed(&self) -> Option<String> {
+        self.file(self.shape_json, "shape.json").get("pressed").map(said).filter(|p| !p.is_empty())
+    }
+
     /// The shape its data must have, in the language above.
     pub fn shape(&self) -> Value {
         self.file(self.shape_json, "shape.json")["data"].clone()
@@ -721,7 +727,8 @@ mod tests {
     /// in the app's catalog (which `tools/dev/words gather` never fills from a kind: it reads
     /// Rust). (Faults: an example the skill gives that a host refuses; a view that leaves
     /// `each` or `{{@` for the app; a decision's choice made the default; an agent's words
-    /// looked up in the app's catalog; a kind's button said in English in every language.)
+    /// looked up in the app's catalog; a kind's button, or its words once pressed, said in
+    /// English in every language.)
     #[test]
     fn each_kinds_example_expands_to_plain_blocks() {
         /// The kind's own forms left in `value`: an object with `each`, `if`, `unless` or
@@ -744,6 +751,14 @@ mod tests {
         fn bound_marks(block: &Value, out: &mut Vec<String>, literals: &mut Vec<String>) {
             match block {
                 Value::Object(map) => {
+                    // (A button's words once pressed, marked or not: a kind's view is the
+                    // host's, so the app says them in the person's language.)
+                    if let Some(pressed) = map.get("pressed") {
+                        match pressed.as_str() {
+                            Some(t) if !t.contains("{{") && !t.trim().is_empty() => literals.push(t.to_owned()),
+                            _ => out.push(format!("pressed: {pressed}")),
+                        }
+                    }
                     if map.get("words").and_then(Value::as_str) == Some("app") {
                         let kind = map.get("type").and_then(Value::as_str).unwrap_or_default();
                         let facts = kind == "facts";

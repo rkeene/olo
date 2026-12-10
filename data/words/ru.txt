@@ -436,8 +436,14 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 Каждый раздел списка — это колонка на доске для одного этапа работы. В последнюю колонку попадают выполненные задачи. Перетаскивайте задачи между колонками.
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Идёт сборка Olo. Olo обновится, как только она завершится. Нажмите, чтобы открыть Обновление ПО.
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Идёт сборка Olo. Обновление начнётся, как только она завершится.
+
+A build of Olo is still running.
+Сборка Olo ещё идёт.
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Сборка Olo ещё идёт. По её завершении Olo обновится, а ваши окна останутся открытыми.
@@ -535,6 +541,12 @@ A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 Готовы новая сборка Olo ({}) и {}. Нажмите, чтобы выбрать.
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+Готовы новая сборка Olo ({}) и {}. Нажмите, чтобы открыть Обновление ПО.
+
+A new build of Olo is ready ({}). Click to open Software Update.
+Готова новая сборка Olo ({}). Нажмите, чтобы открыть Обновление ПО.
+
 A new build of Olo is ready ({}). Click to upgrade.
 Готова новая сборка Olo ({}). Нажмите, чтобы обновить.
 
@@ -544,6 +556,9 @@ A new build of Olo is ready ({}). Install it now? Your windows stay open.
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 Готова новая сборка Olo ({}). При установке перезапустится оконный сервер. Окна Olo останутся открытыми, но будут закрыты: {}.
 
+A new build of Olo is ready.
+Готова новая сборка Olo.
+
 A new name for the session “{}”:
 Новое имя для сеанса «{}»:
 
@@ -552,6 +567,9 @@ A new name for the tab “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 С этим Olo пришёл более новый Token Pool. «Обновить» передаёт ему работу; ничего из того, на что он отвечает, не обрывается.
+
+A newer release
+Новый выпуск
 
 A newer version was installed after {} started. Restart it to use the new one.
 После запуска {} была установлена более новая версия. Перезапустите, чтобы использовать её.
@@ -1671,6 +1689,9 @@ Approve requests without asking, for a while
 
 Approved
 Одобрено
+
+Approved by you
+Одобрено вами
 
 Approving without asking: {} left (until {})
 Запросы одобряются автоматически: осталось {} (до {})
@@ -2989,6 +3010,9 @@ Checking the packages…
 Checking your password…
 Проверка пароля…
 
+Checking {}…
+Проверка {}…
+
 Checking…
 Проверка…
 
@@ -3916,6 +3940,9 @@ Couldn't look for a newer release: {}
 Couldn't paste: {}
 Не удалось вставить: {}
 
+Couldn't reach {} on GitHub.
+Не удалось подключиться к {} на GitHub.
+
 Couldn't reload: {}
 Не удалось перезапустить: {}
 
@@ -3924,6 +3951,9 @@ Couldn't save the change: {}
 
 Couldn't save the setting: {}
 Не удалось сохранить настройку: {}
+
+Couldn't save update settings: {}
+Не удалось сохранить настройки обновлений: {}
 
 Couldn't save what was dropped: {}
 Не удалось сохранить перенесённые данные: {}
@@ -5026,6 +5056,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 Перетаскивая окно за заголовок, отпустите его в нужном месте или нажмите букву этого места, и окно встанет туда. Отпустите его на месте другого окна, чтобы поменять их местами. Escape возвращает всё как было.
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+Перетаскивайте окно за заголовок и нажмите букву из подсказки, чтобы разместить его или поменять местами с другим окном. Escape возвращает всё как было.
+
 Drag with:
 Перетаскивать:
 
@@ -5227,6 +5260,12 @@ Each shows in the Deskbar as it changes. A click on one there opens its app: Act
 Each window takes half of the room left, round in a spiral.
 Каждое окно занимает половину оставшегося места, по спирали.
 
+Earlier Message
+Предыдущее сообщение
+
+Earlier message
+Предыдущее сообщение
+
 Edge
 Край
 
@@ -5406,6 +5445,9 @@ Enter an SSH address such as user@host or user@host:2222.
 
 Enter an op://VAULT/ITEM/private key reference.
 Введите ссылку вида op://VAULT/ITEM/private key.
+
+Enter owner/name or a github.com/owner/name address.
+Введите владелец/название или адрес github.com/владелец/название.
 
 Enter secret…
 Введите секрет…
@@ -6439,6 +6481,9 @@ Get Info
 Get items from Passwords
 Получать записи из Passwords
 
+Get releases from a fork
+Получать выпуски из форка
+
 Getting ready
 Подготовка
 
@@ -6537,6 +6582,9 @@ Go
 
 Go Back
 Вернуться
+
+Go back to {}?
+Вернуться к {}?
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 Вернуться к {}?\n\nЭтот выпуск заменит {}. Olo загрузит его (около {} МБ), установит и перезапустится на месте. Настройки сохранятся; всё, что появилось в Olo позже, будет недоступно до следующего обновления.
@@ -7243,6 +7291,15 @@ Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 Включить пароли и данные входа, защитив их паролем
 
+Includes {}. Built {}. Your windows stay open.
+Включает {}. Собрано {}. Ваши окна останутся открытыми.
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+Включает {}. При установке перезапустится оконный сервер. Окна Olo останутся открытыми, но будут закрыты: {}.
+
+Includes {}. Your windows stay open.
+Включает {}. Ваши окна останутся открытыми.
+
 Incoming call
 Входящий вызов
 
@@ -7348,6 +7405,9 @@ Install the program on the host first.
 Install what Agent Screens draw with
 Установить то, чем рисуют экраны агентов
 
+Install {}?
+Установить {}?
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 Установить {}?\n\nOlo загрузит выпуск (около {} МБ), установит его и перезапустится на месте.
 
@@ -7371,6 +7431,9 @@ Installed, but its service isn’t running.
 
 Installing
 Установка
+
+Installing {} ({}, {}%). Click to open Software Update.
+Установка {} ({}, {}%). Нажмите, чтобы открыть Обновление ПО.
 
 Installing {}: {} ({}%)…
 Установка {}: {} ({}%)…
@@ -7518,6 +7581,9 @@ It needs at least three palms and three fingers among the touches it learns from
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 Всегда звучит на 25% громкости, кроме беззвучного режима.
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+Этот выпуск заменит {}. Olo загрузит его (около {} МБ), установит и перезапустится на месте. Настройки сохранятся; всё, что появилось в Olo позже, будет недоступно до следующего обновления.
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 Он запускает сервер Rex этого компьютера. Откройте его, чтобы другие ваши устройства могли подключаться к этим сеансам.
@@ -7975,6 +8041,12 @@ Keep {} going when it stops with work left
 Keeping it in Passwords…
 Сохранение в Passwords…
 
+Keeping official releases.
+Остаются официальные выпуски.
+
+Keeping releases from {}.
+Остаются выпуски из {}.
+
 Keeping the key in Passwords (unlock it if it asks)…
 Сохранение ключа в Passwords (разблокируйте по запросу)…
 
@@ -8196,6 +8268,12 @@ Lately
 
 Latency
 Задержка
+
+Later Message
+Следующее сообщение
+
+Later message
+Следующее сообщение
 
 Later: until more is waiting
 Позже, когда появятся новые
@@ -8682,6 +8760,9 @@ Looking for network devices…
 
 Looking for phones nearby…
 Поиск телефонов поблизости…
+
+Looking for releases in {}…
+Поиск выпусков в {}…
 
 Looking for security keys…
 Поиск ключей безопасности…
@@ -10099,6 +10180,12 @@ No mouse is connected. These settings are for any you connect.
 No new notifications
 Новых уведомлений нет
 
+No newer official release (installed from {}).
+Нет более нового официального выпуска (установлено из {}).
+
+No newer release in {}.
+В {} нет более нового выпуска.
+
 No notes.
 Заметок нет.
 
@@ -11011,6 +11098,9 @@ Olo has no typing helper for {}.
 Olo installs its skills for agents at each agent’s start, or now.
 Olo устанавливает свои навыки для агентов при каждом запуске агента — или сейчас.
 
+Olo installs whatever that repository publishes.
+Olo устанавливает всё, что публикует этот репозиторий.
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo помещается в домашнюю папку учётной записи на хосте, и больше никуда. Загружается около 600 МБ: несколько минут.
 
@@ -11041,6 +11131,15 @@ Olo проверяет наличие новых выпусков каждый �
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo проверяет наличие новых выпусков через две минуты после запуска, а затем каждый час.
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом узле ({}) хранит экраны всех агентов в папке учётной записи. Загружает последний выпуск Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает хотя бы один экран, ничего не заменяется.
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+Olo на этом узле хранит экраны всех агентов в папке учётной записи.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом узле хранит экраны всех агентов в папке учётной записи. Загружает последний выпуск Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает хотя бы один экран, ничего не заменяется.
+
 Olo runs on this computer: there is nothing to install on it.
 Olo работает на этом компьютере: устанавливать на него ничего не нужно.
 
@@ -11049,6 +11148,12 @@ Olo saying its name
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo обновляет свои навыки для агентов при каждом запуске агента — или сейчас.
+
+Olo upgrades once the build finishes. Your windows stay open.
+Olo обновится, как только сборка завершится. Ваши окна останутся открытыми.
+
+Olo will download it (about {} MB), install it and reload in place.
+Olo загрузит выпуск (около {} МБ), установит его и перезапустится на месте.
 
 Olo {} is on the host
 Olo {} на хосте
@@ -11289,6 +11394,9 @@ Only an https:// address: one that can be listened in on could be changed on its
 
 Only files and pictures can be attached, not text or links.
 Прикрепить можно только файлы и изображения, но не текст или ссылки.
+
+Only github.com repositories are supported.
+Поддерживаются только репозитории github.com.
 
 Only on battery power
 Только при питании от батареи
@@ -12835,6 +12943,9 @@ Reject
 Release:
 Выпуск:
 
+Releases from {}.
+Выпуски из {}.
+
 Reload
 Обновить
 
@@ -12846,6 +12957,9 @@ Reload Server Configuration
 
 Reload Without the Cache
 Обновить без кеша
+
+Reloading…
+Перезапуск…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 Перезагружает olo-armadad.service: демон перезапускает сам себя и сохраняет работу всех агентов и терминалов. (Демон из версии до обновлений на месте вместо этого перезапускается; его агентов можно возобновить.)
@@ -13173,6 +13287,9 @@ Repositories
 
 Repository
 Репозиторий
+
+Repository:
+Репозиторий:
 
 Req/hr
 Запр./ч
@@ -15292,6 +15409,9 @@ Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 Остановить и удалить пользовательский olo-armadad.service для {}
 
+Stop asked
+Остановка запрошена
+
 Stop charging at {}% (and start again below {}%)
 Прекращать зарядку при {}% (возобновлять ниже {}%)
 
@@ -15864,6 +15984,9 @@ That host has no session to forward through. Connect to it and open a session fi
 
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 Сервером Rex на этом узле нельзя управлять отсюда: подключение к нему выполняется не по SSH под учётной записью.
+
+That is the official Olo repository.
+Это официальный репозиторий Olo.
 
 That isn't a telephone number or an address.
 Это не номер телефона и не адрес.
@@ -17077,6 +17200,12 @@ This kernel’s build hasn’t been checked yet: Olo’s module stays out until 
 This keyboard has no backlight.
 У этой клавиатуры нет подсветки.
 
+This message had {n} files attached; only its words are filled in.
+one: К этому сообщению был прикреплён {n} файл; подставлен только текст.
+few: К этому сообщению было прикреплено {n} файла; подставлен только текст.
+many: К этому сообщению было прикреплено {n} файлов; подставлен только текст.
+other: К этому сообщению было прикреплено {n} файла; подставлен только текст.
+
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 Эта страница относится ко входу, которого больше не ждут. Закройте её и начните заново в Token Pool.
 
@@ -17959,6 +18088,9 @@ Upcoming
 Update
 Обновить
 
+Update Agent Screens
+Обновить Экраны агентов
+
 Update Interval
 Интервал обновления
 
@@ -18061,6 +18193,9 @@ Upgrade
 Upgrade & Reload
 Обновить и перезапустить
 
+Upgrade Build
+Обновить сборку
+
 Upgrade Fedora
 Обновить Fedora
 
@@ -18090,6 +18225,12 @@ Upload stopped: nothing of it is left on the host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 Отправлено в папку {} (сейчас показан другой агент, поэтому ничего не введено): {}
+
+Uploading Olo’s screen helper failed.
+Не удалось загрузить помощник экранов Olo.
+
+Uploading Olo’s screen helper…
+Загрузка помощника экранов Olo…
 
 Uploading binary over SSH failed.
 Не удалось загрузить программу по SSH.
@@ -18138,6 +18279,9 @@ Use Default
 
 Use F1, F2, etc. as standard function keys
 F1–F12 как обычные функциональные клавиши
+
+Use Fork
+Использовать форк
 
 Use Google Drive Instead…
 Использовать Google Drive…
@@ -19129,11 +19273,17 @@ Yesterday {}
 You
 Вы
 
+You asked for changes
+Вы запросили изменения
+
 You can keep using {} meanwhile.
 Тем временем можно продолжать работать на {}.
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 Пока копируются ваши файлы, можно продолжать работать на {}. Затем он остановится насовсем, после последнего копирования изменений; его файлы сохранятся.
+
+You chose {}
+Вы выбрали {}
 
 You don't have permission to see inside this folder.
 У вас нет прав на просмотр содержимого этой папки.
@@ -20212,6 +20362,9 @@ olo-agent-armada has passwordless sudo here, from an earlier Set Up: with no san
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 olo-armadad и команда «oa» уже установлены, активны и исправны на этом хосте. Изменения не нужны — сохраните подключение, чтобы сразу начать работу.
 
+olo-armadad didn’t answer
+olo-armadad не ответил
+
 olo-armadad gets them when it next starts.
 olo-armadad получит их при следующем запуске.
 
@@ -20347,6 +20500,9 @@ out of the archive
 overdue, {}
 просрочена, {}
 
+owner/name
+владелец/название
+
 part of the screen
 часть экрана
 
@@ -20376,6 +20532,9 @@ process {}
 
 pull request #{} {}{}
 запрос на слияние №{} {}{}
+
+putting it in place
+установка на место
 
 quitting in {} s at most
 выход не позднее чем через {} с
@@ -22039,6 +22198,9 @@ Armada удалён: {}
 {} freed
 Освобождено {}
 
+{} from {}
+{} из {}
+
 {} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
 {} отправятся в Корзину учётной записи на хосте, каждый со своей историей, профилем Chrome и всем, что он хранил.
 
@@ -22060,8 +22222,20 @@ Armada удалён: {}
 {} has changed · open Armada again
 {} изменился · откройте Armada снова
 
+{} has had this since {} and hasn’t answered.
+{} получил это в {} и пока не ответил.
+
+{} has had this since {}.
+{} получил это в {}.
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 У {} пока нет собственного Token Pool. «Установить» размещает его там; его учётные записи принадлежат ему.
+
+{} has no releases for {}.
+В {} нет выпусков для {}.
+
+{} has no releases.
+В {} нет выпусков.
 
 {} has this in its inbox: it’s given to it at its prompt.
 Это во входящих у {}: будет передано ему у подсказки ввода.
@@ -22209,6 +22383,9 @@ Armada удалён: {}
 
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 Доступна версия {} от {} (загрузка: {}). Установить? Olo скачает её в фоне и переключится на неё. Ваши окна останутся открыты.{}
+
+{} is ready. Click to open Software Update.
+{} готов. Нажмите, чтобы открыть Обновление ПО.
 
 {} is ready. Click to upgrade.
 Доступно обновление {}. Нажмите для установки.
@@ -22549,6 +22726,9 @@ Armada удалён: {}
 {} pressed in the last minute
 Нажатий за минуту: {}
 
+{} pressed {}
+{} нажал {}
+
 {} profile · not in force: {}
 Профиль {} · не действует: {}
 
@@ -22662,6 +22842,12 @@ Armada удалён: {}
 
 {} to deal with, {}
 Требуют внимания: {}, {}
+
+{} to download · {}
+Загрузить {} · {}
+
+{} to download.
+Загрузить {}.
 
 {} to nice {}
 {} до nice {}
@@ -23499,3 +23685,6 @@ other: … и ещё {n} строки
 
 ✓ {}: told {}
 ✓ {}: передано {}
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome не установлен через NixOS.\n\nДобавьте pkgs.google-chrome в пакеты NixOS или Home Manager, при необходимости разрешите несвободные пакеты и пересоберите конфигурацию. Olo не будет скачивать отдельный браузер в NixOS.

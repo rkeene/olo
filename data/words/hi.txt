@@ -432,8 +432,14 @@ A battery kept full wears faster: for a computer that's mostly plugged in.
 A board's lanes are the list's sections, one for each stage of the work, and last what's done. Drag to-dos between them.
 सूची का हर खंड बोर्ड पर एक कॉलम बनता है। हर कॉलम काम का एक चरण दिखाता है और आखिरी कॉलम में पूरे हुए कार्य रहते हैं। कार्य को खींचकर दूसरे कॉलम में ले जाएँ।
 
+A build of Olo is running. Olo upgrades once it finishes. Click to open Software Update.
+Olo का बिल्ड चल रहा है। इसके पूरा होते ही Olo अपग्रेड होगा। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
+
 A build of Olo is running: Olo upgrades as soon as it has finished.
 Olo का बिल्ड चल रहा है। पूरा होते ही अपग्रेड हो जाएगा।
+
+A build of Olo is still running.
+Olo का बिल्ड अभी चल रहा है।
 
 A build of Olo is still running. Olo upgrades as soon as it has finished: your windows stay open.
 Olo का बिल्ड अभी चल रहा है। पूरा होते ही अपग्रेड होगा और आपकी विंडो खुली रहेंगी।
@@ -531,6 +537,12 @@ A name, without “/”.
 A new build of Olo ({}) and {} are ready. Click to choose.
 Olo का नया बिल्ड ({}) और {} तैयार हैं। चुनने के लिए क्लिक करें।
 
+A new build of Olo ({}) and {} are ready. Click to open Software Update.
+Olo का नया बिल्ड ({}) और {} तैयार हैं। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
+
+A new build of Olo is ready ({}). Click to open Software Update.
+Olo का नया बिल्ड तैयार है ({})। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
+
 A new build of Olo is ready ({}). Click to upgrade.
 Olo का नया बिल्ड तैयार है ({})। अपग्रेड करने के लिए क्लिक करें।
 
@@ -540,6 +552,9 @@ Olo का नया बिल्ड तैयार है ({})। अभी �
 A new build of Olo is ready ({}). Installing it restarts the window server: Olo's windows stay open, but {} will close.
 Olo का नया बिल्ड तैयार है ({})। इंस्टॉल करने पर विंडो सर्वर फिर शुरू होगा। Olo की विंडो खुली रहेंगी, लेकिन {} बंद हो जाएँगे।
 
+A new build of Olo is ready.
+Olo का नया बिल्ड तैयार है।
+
 A new name for the session “{}”:
 सत्र “{}” का नया नाम:
 
@@ -548,6 +563,9 @@ A new name for the tab “{}”:
 
 A newer Token Pool came with this Olo. Update hands over to it; nothing it’s answering is cut.
 इस Olo के साथ नया Token Pool आया है। अपडेट करने पर काम उसे सौंप दिया जाता है; जिसका जवाब चल रहा है वह नहीं कटता।
+
+A newer release
+नया संस्करण
 
 A newer version was installed after {} started. Restart it to use the new one.
 {} के शुरू होने के बाद एक नया संस्करण इंस्टॉल हुआ। उसे इस्तेमाल करने के लिए इसे रीस्टार्ट करें।
@@ -1655,6 +1673,9 @@ Approve requests without asking, for a while
 
 Approved
 स्वीकृत
+
+Approved by you
+आपने स्वीकृत किया
 
 Approving without asking: {} left (until {})
 बिना पूछे मंज़ूरी चालू: {} शेष ({} तक)
@@ -2957,6 +2978,9 @@ Checking the packages…
 Checking your password…
 पासवर्ड की जाँच हो रही है…
 
+Checking {}…
+{} की जाँच हो रही है…
+
 Checking…
 जाँच जारी है…
 
@@ -3866,6 +3890,9 @@ Couldn't look for a newer release: {}
 Couldn't paste: {}
 पेस्ट नहीं कर सके: {}
 
+Couldn't reach {} on GitHub.
+GitHub पर {} तक नहीं पहुँच सके।
+
 Couldn't reload: {}
 फिर शुरू नहीं कर सके: {}
 
@@ -3874,6 +3901,9 @@ Couldn't save the change: {}
 
 Couldn't save the setting: {}
 सेटिंग नहीं सहेज सके: {}
+
+Couldn't save update settings: {}
+अपडेट सेटिंग सहेजी नहीं जा सकीं: {}
 
 Couldn't save what was dropped: {}
 छोड़े गए आइटम नहीं सहेज सके: {}
@@ -4958,6 +4988,9 @@ Downloads ▸ Rex ▸ {} ▸ {}
 Drag a window by its tab and let go in a place, or press its letter, to put it there. Let go in another window's place to swap the two. Escape puts it all back.
 किसी विंडो को उसके टैब से खींचते समय, उसे किसी जगह में छोड़ें या उस जगह का अक्षर दबाएँ, और विंडो वहाँ आ जाती है। दूसरी विंडो की जगह में छोड़ने पर दोनों की अदला-बदली होती है। Escape सब कुछ वापस रख देता है।
 
+Drag a window by its tab and press a letter from the guide to place it or swap it with another window. Escape puts it back.
+किसी विंडो को उसके टैब से खींचते समय गाइड का कोई अक्षर दबाकर उसे किसी जगह पर रखें या दूसरी विंडो से बदलें। Escape उसे वापस रख देता है।
+
 Drag with:
 खींचने का तरीका:
 
@@ -5159,6 +5192,12 @@ Each shows in the Deskbar as it changes. A click on one there opens its app: Act
 Each window takes half of the room left, round in a spiral.
 हर विंडो बची हुई जगह का आधा हिस्सा लेती है, सर्पिल में घूमते हुए।
 
+Earlier Message
+पिछला संदेश
+
+Earlier message
+पिछला संदेश
+
 Edge
 EDGE
 
@@ -5338,6 +5377,9 @@ user@host या user@host:2222 जैसा SSH पता लिखें।
 
 Enter an op://VAULT/ITEM/private key reference.
 op://VAULT/ITEM/private key वाला संदर्भ लिखें।
+
+Enter owner/name or a github.com/owner/name address.
+owner/name या github.com/owner/name पता दर्ज करें।
 
 Enter secret…
 गोपनीय मान लिखें…
@@ -6357,6 +6399,9 @@ Get Info
 Get items from Passwords
 Passwords से आइटम लें
 
+Get releases from a fork
+फ़ॉर्क से संस्करण प्राप्त करें
+
 Getting ready
 तैयारी जारी है
 
@@ -6455,6 +6500,9 @@ Go
 
 Go Back
 वापस जाएँ
+
+Go back to {}?
+{} पर वापस जाएँ?
 
 Go back to {}?\n\nIt replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
 {0} पर वापस जाएँ?\n\nयह {1} की जगह लेगा। Olo इसे डाउनलोड (लगभग {2} MB) और इंस्टॉल करके यहीं रीस्टार्ट होगा। आपकी सेटिंग सुरक्षित रहेंगी; उसके बाद जुड़ी सुविधाएँ अगले अपग्रेड तक नहीं रहेंगी।
@@ -7153,6 +7201,15 @@ Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 पासवर्ड और लॉगिन शामिल करें, पासवर्ड से सुरक्षित रखें
 
+Includes {}. Built {}. Your windows stay open.
+इसमें {} शामिल हैं। बिल्ड {}। आपकी विंडो खुली रहेंगी।
+
+Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
+इसमें {} शामिल हैं। इंस्टॉल करने पर विंडो सर्वर फिर शुरू होगा। Olo की विंडो खुली रहेंगी, लेकिन {} बंद हो जाएँगे।
+
+Includes {}. Your windows stay open.
+इसमें {} शामिल हैं। आपकी विंडो खुली रहेंगी।
+
 Incoming call
 आने वाली कॉल
 
@@ -7258,6 +7315,9 @@ Install the program on the host first.
 Install what Agent Screens draw with
 एजेंट स्क्रीन जिनसे बनती हैं वह इंस्टॉल करें
 
+Install {}?
+{} इंस्टॉल करें?
+
 Install {}?\n\nOlo downloads it (about {} MB), installs it and restarts in place.
 {0} इंस्टॉल करें?\n\nOlo इसे डाउनलोड (लगभग {1} MB) और इंस्टॉल करके यहीं रीस्टार्ट होता है।
 
@@ -7281,6 +7341,9 @@ Installed, but its service isn’t running.
 
 Installing
 इंस्टॉल हो रहा है
+
+Installing {} ({}, {}%). Click to open Software Update.
+{} इंस्टॉल हो रहा है ({}, {}%)। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
 
 Installing {}: {} ({}%)…
 {} इंस्टॉल हो रहा है: {} ({}%)…
@@ -7428,6 +7491,9 @@ It needs at least three palms and three fingers among the touches it learns from
 
 It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.
 मौजूदा स्तर चाहे जो हो, ध्वनि पूरी आवाज़ की एक चौथाई पर बजेगी। म्यूट होने पर नहीं बजेगी।
+
+It replaces {}. Olo will download it (about {} MB), install it and reload in place. Your settings are kept; what Olo gained since then is gone until you upgrade again.
+यह {0} की जगह लेगा। Olo इसे डाउनलोड (लगभग {1} MB) और इंस्टॉल करके यहीं रीस्टार्ट होगा। आपकी सेटिंग सुरक्षित रहेंगी; उसके बाद जुड़ी सुविधाएँ अगले अपग्रेड तक नहीं रहेंगी।
 
 It runs this computer’s Rex server. Open it to let your other devices reach these sessions.
 यह इस कंप्यूटर का Rex सर्वर चलाता है। अपने दूसरे डिवाइस को इन सत्रों तक पहुँचने देने के लिए इसे खोलें।
@@ -7881,6 +7947,12 @@ Keep {} going when it stops with work left
 Keeping it in Passwords…
 Passwords में रख रहे हैं…
 
+Keeping official releases.
+आधिकारिक संस्करण रखे जा रहे हैं।
+
+Keeping releases from {}.
+{} के संस्करण रखे जा रहे हैं।
+
 Keeping the key in Passwords (unlock it if it asks)…
 कुंजी Passwords में रख रहे हैं (पूछे तो अनलॉक करें)…
 
@@ -8102,6 +8174,12 @@ Lately
 
 Latency
 विलंब
+
+Later Message
+अगला संदेश
+
+Later message
+अगला संदेश
 
 Later: until more is waiting
 बाद में: और आइटम आने तक
@@ -8588,6 +8666,9 @@ Looking for network devices…
 
 Looking for phones nearby…
 आसपास के फ़ोन खोजे जा रहे हैं…
+
+Looking for releases in {}…
+{} में संस्करण खोजे जा रहे हैं…
 
 Looking for security keys…
 सुरक्षा कुंजियाँ खोज रहे हैं…
@@ -10005,6 +10086,12 @@ No mouse is connected. These settings are for any you connect.
 No new notifications
 कोई नई सूचना नहीं
 
+No newer official release (installed from {}).
+कोई नया आधिकारिक संस्करण नहीं ({} से इंस्टॉल)।
+
+No newer release in {}.
+{} में कोई नया संस्करण नहीं।
+
 No notes.
 कोई नोट नहीं।
 
@@ -10917,6 +11004,9 @@ Olo has no typing helper for {}.
 Olo installs its skills for agents at each agent’s start, or now.
 Olo अपने एजेंट कौशल हर एजेंट की शुरुआत पर इंस्टॉल करता है, या अभी।
 
+Olo installs whatever that repository publishes.
+Olo उस रिपॉज़िटरी से प्रकाशित हर संस्करण इंस्टॉल करता है।
+
 Olo is put under the account’s home on the host and nowhere else. About 600 MB is fetched: a few minutes.
 Olo होस्ट पर खाते के होम में रखा जाता है, और कहीं नहीं। लगभग 600 MB लाया जाता है: कुछ मिनट।
 
@@ -10947,6 +11037,15 @@ Olo हर घंटे नया संस्करण खोजता है�
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo शुरू होने के दो मिनट बाद और फिर हर घंटे नया संस्करण खोजता है।
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo ({}) हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है। Olo का नवीनतम संस्करण (चेकसम से जांचा गया, वॉलपेपर या Chrome के बिना) {} के रूप में ~/.local/share/olo/desktop में डाउनलोड करता है। कोई स्क्रीन चल रही हो तो कुछ नहीं बदला जाता।
+
+Olo on this host keeps every agent’s screens in the account’s folder.
+इस होस्ट पर Olo हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है।
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है। Olo का नवीनतम संस्करण (चेकसम से जांचा गया, वॉलपेपर या Chrome के बिना) {} के रूप में ~/.local/share/olo/desktop में डाउनलोड करता है। कोई स्क्रीन चल रही हो तो कुछ नहीं बदला जाता।
+
 Olo runs on this computer: there is nothing to install on it.
 Olo इसी कंप्यूटर पर चलता है: इस पर कुछ इंस्टॉल करने की ज़रूरत नहीं है।
 
@@ -10955,6 +11054,12 @@ Olo के नाम की आवाज़
 
 Olo updates its skills for agents at each agent’s start, or now.
 Olo अपने एजेंट कौशल हर एजेंट की शुरुआत पर अपडेट करता है, या अभी।
+
+Olo upgrades once the build finishes. Your windows stay open.
+बिल्ड पूरा होते ही Olo अपग्रेड होगा। आपकी विंडो खुली रहेंगी।
+
+Olo will download it (about {} MB), install it and reload in place.
+Olo इसे डाउनलोड (लगभग {} MB) और इंस्टॉल करके यहीं रीस्टार्ट होगा।
 
 Olo {} is on the host
 Olo {} होस्ट पर है
@@ -11195,6 +11300,9 @@ Only an https:// address: one that can be listened in on could be changed on its
 
 Only files and pictures can be attached, not text or links.
 सिर्फ़ फ़ाइलें और चित्र संलग्न किए जा सकते हैं, टेक्स्ट या लिंक नहीं।
+
+Only github.com repositories are supported.
+केवल github.com रिपॉज़िटरी समर्थित हैं।
 
 Only on battery power
 सिर्फ़ बैटरी पर
@@ -12735,6 +12843,9 @@ Reject
 Release:
 संस्करण:
 
+Releases from {}.
+{} से संस्करण।
+
 Reload
 फिर लोड करें
 
@@ -12746,6 +12857,9 @@ Reload Server Configuration
 
 Reload Without the Cache
 कैश के बिना फिर लोड करें
+
+Reloading…
+रीलोड हो रहा है…
 
 Reloads olo-armadad.service: the daemon re-executes itself and keeps every agent and terminal running. (A daemon from before in-place updates is restarted instead; its agents can be resumed.)
 olo-armadad.service फिर से लोड करता है: डेमन खुद को फिर से चलाता है और हर एजेंट और टर्मिनल चलता रहता है। (जगह पर अपडेट से पहले का डेमन इसके बजाय फिर से शुरू किया जाता है; उसके एजेंट फिर से चालू किए जा सकते हैं।)
@@ -13071,6 +13185,9 @@ Repositories
 
 Repository
 सॉफ़्टवेयर स्रोत
+
+Repository:
+रिपॉज़िटरी:
 
 Req/hr
 अनुरोध/घंटा
@@ -15176,6 +15293,9 @@ Stop and remove system olo-armadad.service
 Stop and remove user olo-armadad.service for {}
 {} के लिए उपयोगकर्ता olo-armadad.service रोकें और हटाएँ
 
+Stop asked
+रोकने को कहा गया
+
 Stop charging at {}% (and start again below {}%)
 {}% पर चार्जिंग रोकें ({}% से कम होने पर फिर शुरू करें)
 
@@ -15744,6 +15864,9 @@ That host has no session to forward through. Connect to it and open a session fi
 
 That host’s Rex server can’t be looked after from here: it isn’t reached over SSH as an account.
 उस होस्ट के Rex सर्वर की देखभाल यहाँ से नहीं की जा सकती: उस तक खाते के रूप में SSH से नहीं पहुँचा जाता।
+
+That is the official Olo repository.
+यह Olo की आधिकारिक रिपॉज़िटरी है।
 
 That isn't a telephone number or an address.
 यह फ़ोन नंबर या पता नहीं है।
@@ -16925,6 +17048,10 @@ This kernel’s build hasn’t been checked yet: Olo’s module stays out until 
 This keyboard has no backlight.
 इस कीबोर्ड में बैकलाइट नहीं है।
 
+This message had {n} files attached; only its words are filled in.
+one: इस संदेश के साथ {n} फ़ाइल जुड़ी थी; केवल इसके शब्द भरे गए हैं।
+other: इस संदेश के साथ {n} फ़ाइलें जुड़ी थीं; केवल इसके शब्द भरे गए हैं।
+
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 यह पेज उस लॉगिन का है जिसका अब इंतज़ार नहीं है। इसे बंद करें और Token Pool में फिर शुरू करें।
 
@@ -17807,6 +17934,9 @@ Upcoming
 Update
 अपडेट
 
+Update Agent Screens
+एजेंट स्क्रीन अपडेट करें
+
 Update Interval
 अपडेट का अंतराल
 
@@ -17909,6 +18039,9 @@ Upgrade
 Upgrade & Reload
 अपग्रेड और रीलोड करें
 
+Upgrade Build
+बिल्ड अपग्रेड करें
+
 Upgrade Fedora
 Fedora अपग्रेड करें
 
@@ -17938,6 +18071,12 @@ Upload stopped: nothing of it is left on the host.
 
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 {} के फ़ोल्डर में अपलोड किया गया (अब कोई दूसरा एजेंट दिख रहा है, इसलिए कुछ टाइप नहीं हुआ): {}
+
+Uploading Olo’s screen helper failed.
+Olo स्क्रीन हेल्पर अपलोड करना विफल रहा।
+
+Uploading Olo’s screen helper…
+Olo स्क्रीन हेल्पर अपलोड हो रहा है…
 
 Uploading binary over SSH failed.
 SSH से बाइनरी अपलोड करना विफल रहा।
@@ -17986,6 +18125,9 @@ Use Default
 
 Use F1, F2, etc. as standard function keys
 F1, F2 आदि को सामान्य फ़ंक्शन कुंजियाँ बनाएँ
+
+Use Fork
+फ़ॉर्क उपयोग करें
 
 Use Google Drive Instead…
 इसकी जगह Google Drive इस्तेमाल करें…
@@ -18977,11 +19119,17 @@ Yesterday {}
 You
 आप
 
+You asked for changes
+आपने बदलाव माँगे
+
 You can keep using {} meanwhile.
 तब तक आप {} का इस्तेमाल करते रह सकते हैं।
 
 You can keep using {} while your files are copied. Then it stops for good, after a last copy of what changed; its files are kept.
 आपकी फ़ाइलें कॉपी होते समय आप {} का इस्तेमाल करते रह सकते हैं। फिर बदले हुए की आख़िरी कॉपी के बाद वह हमेशा के लिए रुक जाता है; उसकी फ़ाइलें रखी जाती हैं।
+
+You chose {}
+आपने {} चुना
 
 You don't have permission to see inside this folder.
 आपको इस फ़ोल्डर की सामग्री देखने की अनुमति नहीं है।
@@ -20038,6 +20186,9 @@ olo-agent-armada के पास यहाँ बिना पासवर्�
 olo-armadad and the “oa” command are already installed, active, and healthy on this host. No changes are needed — save the connection to start using it now.
 olo-armadad और “oa” कमांड इस होस्ट पर पहले से इंस्टॉल, सक्रिय और ठीक हैं। कोई बदलाव ज़रूरी नहीं — अभी इस्तेमाल शुरू करने के लिए कनेक्शन सहेजें।
 
+olo-armadad didn’t answer
+olo-armadad ने जवाब नहीं दिया
+
 olo-armadad gets them when it next starts.
 olo-armadad को ये अपने अगले प्रारंभ पर मिलेंगी।
 
@@ -20165,6 +20316,9 @@ out of the archive
 overdue, {}
 समय सीमा बीत गई, {}
 
+owner/name
+owner/name
+
 part of the screen
 स्क्रीन का हिस्सा
 
@@ -20194,6 +20348,9 @@ process {}
 
 pull request #{} {}{}
 पुल अनुरोध #{} {}{}
+
+putting it in place
+जगह पर रखा जा रहा है
 
 quitting in {} s at most
 अधिकतम {} सेकंड में बंद होगा
@@ -21605,6 +21762,9 @@ other: {n} पहले से वहाँ थे।
 {} freed
 {} खाली हुआ
 
+{} from {}
+{1} का {0}
+
 {} go to the Trash of the account on the host, each with its history, its Chrome profile and what it kept.
 {} होस्ट पर खाते की रद्दी में जाती हैं, हर एक अपने इतिहास, अपनी Chrome प्रोफ़ाइल और जो उसने रखा उसके साथ।
 
@@ -21626,8 +21786,20 @@ Armada के पढ़ने के बाद {} बदल गई है। इ
 {} has changed · open Armada again
 {} बदल गई है · Armada फिर से खोलें
 
+{} has had this since {} and hasn’t answered.
+{} के पास यह {} से है और उसने जवाब नहीं दिया।
+
+{} has had this since {}.
+{} के पास यह {} से है।
+
 {} has no Token Pool of its own yet. Install puts one there; its accounts are its own.
 {} के पास अभी अपना Token Pool नहीं है। इंस्टॉल करने पर वहाँ एक रखा जाता है; उसके खाते उसके अपने होते हैं।
+
+{} has no releases for {}.
+{0} में {1} के लिए कोई संस्करण नहीं है।
+
+{} has no releases.
+{} में कोई संस्करण नहीं है।
 
 {} has this in its inbox: it’s given to it at its prompt.
 {} के इनबॉक्स में यह है: यह उसे उसके प्रॉम्प्ट पर दिया जाएगा।
@@ -21775,6 +21947,9 @@ Passwords में {} से इसे Passwords लॉक होने तक 
 
 {} is ready, made {} ({} to download). Install it? Olo downloads it in the background and switches to it when it's done: your windows stay open.{}
 {0} तैयार है। {1} को बना, डाउनलोड {2}। इंस्टॉल करें? Olo पृष्ठभूमि में डाउनलोड पूरा करके नए संस्करण पर जाएगा। आपकी विंडो खुली रहेंगी।{3}
+
+{} is ready. Click to open Software Update.
+{} तैयार है। सॉफ़्टवेयर अपडेट खोलने के लिए क्लिक करें।
 
 {} is ready. Click to upgrade.
 {} तैयार है। अपग्रेड करने के लिए क्लिक करें।
@@ -22115,6 +22290,9 @@ Olo के {1} संदेशों में से {0} अभी {2} मे�
 {} pressed in the last minute
 पिछले मिनट में {} बार दबाया
 
+{} pressed {}
+{} ने {} दबाया
+
 {} profile · not in force: {}
 {} प्रोफ़ाइल · लागू नहीं: {}
 
@@ -22228,6 +22406,12 @@ Olo के {1} संदेशों में से {0} अभी {2} मे�
 
 {} to deal with, {}
 {} पर कार्रवाई बाकी, {}
+
+{} to download · {}
+डाउनलोड {} · {}
+
+{} to download.
+डाउनलोड {}।
 
 {} to nice {}
 {} का nice मान {} करें
@@ -23055,3 +23239,6 @@ other: … और {n} पंक्तियाँ
 
 ✓ {}: told {}
 ✓ {}: {} को बताया गया
+
+Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Google Chrome, NixOS के ज़रिए इंस्टॉल नहीं है।\n\nअपने NixOS या Home Manager पैकेजों में pkgs.google-chrome जोड़ें, ज़रूरत होने पर गैर-मुक्त पैकेजों की अनुमति दें और कॉन्फ़िगरेशन दोबारा बनाएँ। Olo, NixOS पर अलग ब्राउज़र डाउनलोड नहीं करेगा।

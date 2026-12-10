@@ -13,6 +13,400 @@ something nobody here has is in "Blocked", with what it waits for.
 
 ## Working on now
 
+### 22:47 UTC, 2026-12-10: request 144 lands (Antigravity's survey answered Skip; a screen nobody knows that holds messages is told; Antigravity's box of background tasks is no longer read as a person's draft)
+
+- **Request 144 lands, asked by the shiftup lead for Ben: Armada answers
+  Antigravity's feedback survey with Skip by itself**, by builder-11
+  (Antigravity) as `7026f3f88`, `7b9dd25f9` and `94840173c`.
+  - Antigravity sometimes puts "How's the CLI experience so far?" in
+    place of its input field. Until it was answered, every message to
+    that agent was kept (no prompt), and an agent left with it waited
+    for a person.
+  - The daemon reads the survey by its exact lines, where no input field
+    is under them and only Antigravity's own footer is. An answer that
+    quotes the survey above its live prompt, or in prose, is never taken
+    for it. It sends `0` (Skip, never any feedback) once each time it
+    shows, after reading a fresh full screen. Where `0` leaves it there
+    for three looks, it sends Esc once. Each one answered is one
+    `daemon_notice`, with no Activity item.
+  - **A screen nobody knows that holds messages is told.** After 100
+    tries to give a kept message at a screen the reader doesn't know,
+    the daemon tells the agent's lead once, in its own words
+    (`InboxKind::AgentScreenStalled`): the agent, how many messages, the
+    oldest one's sender and first line, the screen's last 8 lines (600
+    characters at most, secrets taken out), and `oa read` and `oa key …
+    esc` to look and unblock. A plain command as lead isn't told. An
+    agent with no lead gets an Activity item for the person directing
+    it. It is told again only after the agent moves (its prompt seen,
+    working, or a message given).
+  - `oa wait` gives the lead the stall as an asking happening. In the
+    tree's events, only the project's lead and the agents above the
+    stalled one read its screen's lines and the message's first words.
+    Any other agent sees how many messages are kept, and no more.
+  - **Found in review and sent back (two mends):**
+    - The Activity item for an agent with no lead stayed Open forever.
+      It is now Open only while the stall stands: the same agent, at
+      rest, a message it named still kept, no later move of the agent in
+      its events, and its live screen not back at its prompt. Otherwise
+      it reads as it stood. Unit and terminal tests cover each way out
+      (the message given, the prompt back, the run ended and started
+      again), and both failed with the item forced Open.
+    - **Antigravity's box of background tasks was read as a person's
+      draft.** While an Antigravity agent runs a command, Antigravity
+      draws `● [HH:MM:SS] … running` between two rules under its input
+      field, above a footer saying `N task(s) · /tasks`. The reader took
+      the lowest rule as the field's bottom, so the empty field and the
+      task box read as a draft, and every message to an Antigravity
+      agent was kept while it ran a command (often for most of an hour).
+      Found on this host's builders: messages to three of them were kept
+      for that reason. The reader now knows the task box by its own
+      shape (rows of a mark, a time and a state; wrapped rows; "… N
+      more"), and only above a footer that counts tasks. A draft holding
+      rows of dashes, with or without the box under it, still reads
+      whole. The footer's "esc to cancel" is read only below the box, so
+      a task's own command text can't make the agent read as working.
+      Every caller was checked with the box present: the prompt, the
+      draft, the survey, boxes and the quota line. Reader and terminal
+      tests cover an empty field over one and two tasks, a draft over
+      the box, and a dashes draft with no box. Both failed with the old
+      bottom rule. I checked the shapes against four live Antigravity
+      screens.
+  - Until the next release, the live daemon still has both faults. I
+    cleared builder-13's survey by hand (`oa key olo builder-13 0`, no
+    person at it), and the shiftup lead was told how to work round the
+    task box.
+- **Noted for later:**
+  - `tools/dev/test-changed` on a change to `olo-armadad` that doesn't
+    touch `olo-screen` fails `apps/armadad/tests/screens_isolation.rs`
+    unless `target/debug/olo-screen` was built first (builder-11 found
+    it). The test, or test-changed, should build what it runs.
+  - (From pull request 5's review.)
+    `crates/app_server/tests/drag_guide.rs`
+    `drag_guide_keys_and_drop_in_auto_tiling` fails at random under load
+    (pr-agent found it). Its window is still closing when it waits for
+    the layout to settle: wait for `snap().window.is_none()` first.
+    Root-cause it by counts, not time.
+  - (From pull request 5's review.) With Deskbar along an edge,
+    applications past the row's room are dropped with no "more" button
+    (`row_team_rects`). A "»" with the rest as a menu.
+
+### 21:50 UTC, 2026-12-10: requests 115, 139 and 117 land (the message bar steps back through what you sent; agents' screens kept apart; the AppImage starts on glibc 2.39)
+
+- **Request 115 lands: each message bar steps back through the messages
+  its person sent from it**, by builder-11 (Antigravity) as `5aece008b`.
+  - The Agent tab's bar keeps a history for each agent, and the Status
+    and Agent Pins bars one for each project. The history is the
+    daemon's own (its inbox), so it is the same on every computer and
+    after a restart. It lasts as long as the project's messages are kept
+    (30 days unless changed), up to 100 entries for each bar.
+  - Earlier and later arrows sit beside the bar. Edit ▸ Earlier Message
+    and Later Message have shortcuts (Option-Up and Option-Down on a
+    Mac). Plain Up on an empty bar steps back once.
+  - Stepping fills the field and sends nothing. A draft typed before
+    stepping comes back past the newest entry. A recalled message that
+    had files gets its words alone, and a line saying how many files it
+    had. Pin presses are never in the history.
+  - **Found in review and sent back (six mends):**
+    - Plain Up passing on from every empty multi-line field in the kit
+      would have turned PDF pages in Viewer's presentation mode from an
+      empty form field. It is now the message bar's own choice
+      (`TextField::pass_empty_up_down`).
+    - A history reply that came while stepping was thrown away and asked
+      for again at every draw. It is now kept and used when stepping
+      ends, and a test counts one request.
+    - The bars' place words were written out in three places. They are
+      now one set of constants in `olo-armada-proto`.
+    - An agent named at launch (`--agent`) was lost at the first
+      snapshot, so the lint's message-bar pictures showed the lead. That
+      is mended, with a test.
+    - `deliver_begin` takes the entry's `EntryOf`.
+    - A test that only repeated another was dropped.
+- **Request 139 lands: each agent's Agent Screens are its own again**,
+  by builder-14 (Antigravity) as `85e582a37`.
+  - The fault: this host's Olo for Agent Screens was v2026.12.07, older
+    than per-agent screen folders (`OLO_SCREENS_STATE`, 5fcf3ed2f). It
+    kept every agent's screens in the account's one folder, so every
+    agent listed all of them. The daemon never noticed.
+  - The daemon now reads whether the host's `olo-screen` keeps agents
+    apart. Where it doesn't, it refuses to start, stop or paste into an
+    agent's screen, and says in words what mends it. It lists no agent
+    screens from it.
+  - The account's own screens are listed once. A person's terminal's
+    running screen stays under that terminal, and the rest are listed
+    once, stopped, under no one (they were listed under every agent and
+    terminal).
+  - `olo-rex-link` says whether the host's Olo keeps agents apart
+    (`screens-state`). It counts screens running in agents' own folders
+    before an install, so it never replaces Olo under one.
+  - The Agent Screens tab shows Set Up Again, with a line saying why,
+    where the host's Olo is too old. Set Up plans "Update Agent Screens"
+    where Agent Screens are installed and too old, never where they
+    aren't. As the account, it puts the app's own helper (its SHA-256
+    checked, root staging it where the account is a dedicated one) and
+    installs without wallpapers or Chrome. It never installs under a
+    running screen.
+  - Tests use the real `olo-screen` with two agents' screens of the same
+    name, and a stand-in too old to keep them apart, each with a forced
+    red.
+  - This host's Agent Screens were updated by hand at 20:56 on Ben's
+    word, to v2026.12.10.3.
+  - **Left for request 142 (builder-14, next):**
+    - The tab's line and Set Up's step get their pictures there, since
+      142 redraws both as one Update shown from → to. My mend asked for
+      a picture of the tab, and I accepted without it. No release comes
+      between, so none ships unpictured.
+    - The step installs Olo's latest release. Under 142 it installs the
+      daemon's own.
+    - `ScreenManager::create_for` keeps a `too_many_arguments` allow
+      until 142 makes an agent's run one value.
+- **Request 117 lands (GitHub issue 3): the standalone AppImage starts
+  on glibc 2.39 again**, by builder-13 (Antigravity) as `e57f5b58f`.
+  - Built on Fedora 44 (glibc 2.43), `olo-armada` took six float maths
+    functions (`acosf`, `acoshf`, `asinf`, `atan2f`, `coshf`, `sinhf`)
+    at the versions glibc 2.43 added. On Ubuntu 25.10 (2.42) and 24.04
+    (2.39) it wouldn't start.
+  - `apps/armada/build.rs` wraps those six on x86_64 GNU Linux.
+    `glibc_compat.rs` sends each to its `GLIBC_2.2.5` version, which
+    every glibc since keeps. Nothing else in the binary needs newer than
+    2.39.
+  - `tools/glibc-floor-check` keeps the floor (2.39) in one place. The
+    AppImage's packing runs it first and refuses with each symbol named
+    (exit 3), and `tools/release.sh` then stops the release.
+  - Checked by builder-13: before and after AppImages packed in the
+    Fedora 44 release image and run in Ubuntu 24.04 and 25.10
+    containers. Before, `GLIBC_2.43 not found`. After, it starts and
+    waits for a compositor. The pulled images were removed.
+  - Tests check the six functions' values (one forced red swapped two of
+    them), the checker's numeric compare (2.9 below 2.39, 2.100 above),
+    and the test binary itself under the floor.
+  - The pages that offer the download say what it needs: x86_64 Linux,
+    Wayland and glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora
+    40).
+
+### 20:35 UTC, 2026-12-10: requests 106 to 108 land (release summaries, the tray icon opens About Olo, releases from a fork)
+
+- **Requests 106 to 108 land**, by builder-13 (Antigravity) as one
+  commit, `2a9da8deb`. Ben, 10:01: "we need to start including concise
+  (1-3 sentence) release notes with each olo release, and they need to
+  show up in the about olo software update section so you know what
+  you're installing. also the desktray upgrade icon should not
+  immediately install but should open about olo … add an option in that
+  about olo software update panel to enable monitoring an olo github
+  fork for releases instead of the main olo repo".
+  - **106:** every release's notes begin with a summary of 1 to 3
+    sentences. `tools/release-notes-check` is the one checker.
+    `tools/publish-release.sh` runs it before it builds anything, and
+    refuses notes with no summary, more than three sentences, or a
+    hidden format or control character. About Olo's Software Update
+    shows the offered release's summary under "… is available.". The
+    release chooser shows a summary only for a release other than the
+    one offered, and the Install… and Go Back alerts show it too. A
+    summary from GitHub is shown as plain text: every format and control
+    character taken out, its length capped.
+  - **107:** clicking Deskbar's upgrade icon opens Software Update and
+    installs nothing. Its tip says what is ready.
+  - **108:** Software Update can follow a GitHub fork (`owner/name` or a
+    github.com address, nothing else) in place of the official releases,
+    and be switched back. The session asks the fork's releases and
+    downloads only from GitHub's own hosts. A failed save keeps the fork
+    and says why.
+  - Found in review and sent back (eight mends): no test may run
+    `tools/publish-release.sh`; the notes were checked twice, in Python
+    and in Rust; zero-width and tag characters got through; two
+    repository parsers; deleted comments holding Ben's words; a summary
+    said twice; a failed save dropped silently; this host's facts in the
+    demo pictures; a Deskbar test reading the live session's folder.
+- **For the release:** its NOTES.md must begin with a summary of 1 to 3
+  sentences, or the release script stops before it builds.
+
+### 20:05 UTC, 2026-12-10: request 109 lands (a press on a pin is answered where it was pressed)
+
+- **Request 109 lands: every press on a pin shows what became of it at
+  the control pressed**, by builder-8 as `c16892320`. Before, a press
+  showed "Sending…", then a line at the pin's foot, often out of view. A
+  grid row's or a tick's press was the app's own: a second app or a
+  restart showed nothing.
+  - The host now keeps each press's state, and every app shows it in the
+    pressed row or under the pressed tick:
+    - "Sending…", with a ring;
+    - why it wasn't sent, in error ink, with the control on again;
+    - "b-x has had this since 10:04." once its agent is given it, by any
+      road;
+    - the agent's words of work, with a bar where it counts (`oa pin
+      answer TREE NAME --working "…" --progress N/M`);
+    - its answer, or the pin set again.
+  - A press given and left with no answer, no work and its pin not set
+    by the agent's turn's end is told to the agent once, in the daemon's
+    words.
+  - Found in review and sent back: a tick or a decision row was ended
+    only while its item still showed it. A checklist reset for the next
+    release, or a question asked again, brought back last week's press,
+    held, and the agent was reminded of a tick it had set.
+    - That an item was acted on is now kept on the press
+      (`PinPress::acted`), set once by the host at the first set or
+      press after which the tick is at the value given or the row has
+      lost the pressed button. The app and the reminder both read it.
+    - Presses kept by an older daemon are marked as the daemon starts.
+    - The app now numbers a pin's grids as the host does: before, a grid
+      after an empty one or a folded one was place 0.
+    - The guidance now says to answer why first, then set the pin.
+- **The test for requests 112 and 113's empty-project line, made
+  sharper**, by builder-8 as `a991b6cf4`. My red run found it passed
+  with the name given the whole line's width, where the cell clipped the
+  name with no "…". It now reads the name as drawn, in German and
+  Japanese.
+- Builder-8 is stopped once these are on main: the builders are four
+  Antigravity ones (Ben, 17:59).
+
+### 19:40 UTC, 2026-12-10: request 103 lands (the drag guide)
+
+- **Request 103 lands: dragging a window shows a key guide in the bottom
+  right in place of the pads** (Ben, 08:27: "please get rid of the
+  auto-snap to hotspot stuff when dragging windows … show a little box
+  in the bottom right when dragging with a screen and each region on it
+  with a letter"), by builder-14 (Antigravity) as `06c805c94`. No part
+  of the screen is hot while a window is dragged: it stays at its own
+  size under the pointer and stays where it is let go. The guide is a
+  picture of the screen with the nine letters (Q W E, A S D, Z X C),
+  Unlock (U) for a locked tile, and up to six other windows to swap
+  with; it moves with the pointer to another display, takes no clicks,
+  and is drawn once per scale, theme and contents (counted: no picture
+  made while the pointer moves on one display, no element placed at
+  rest).
+  - With no key pressed, an auto-tiled tile dropped does what it did
+    with the setting off: on another tile's middle the two swap, on an
+    edge it goes beside it, elsewhere it goes back. What only the
+    pointer could do before (lock to a slot, unlock, zoom from the top
+    edge, swap two floating windows) is done by the guide's keys and the
+    tab's menu now.
+  - `SnapInfo` keeps its fields for older tools and adds the guide's
+    rectangle and its two counts. Four tests drive a headless app_server
+    (every place a pad was hot, every key floating and auto-tiled, the
+    setting off, the counts) and five test the guide's layout.
+  - Found in review and sent back: the report's note gave a reason
+    nobody gave; it quotes Ben now.
+- **Found in review, next for builder-14 (plan first):** about 170 test
+  assertions on main still pass or fail by elapsed time, against Ben's
+  rule of 04:21 ("we shouldn't have any tests that are based on time").
+  One, `shell::autofit`'s `took < 20 ms`, failed under load in this
+  item's run. Deadlines that only stop a hung test stay, generous; "it
+  didn't wait" is shown with the blocker held; speed is counted; pacing
+  gets a test clock.
+
+### 19:31 UTC, 2026-12-10: pull request 6 lands
+
+- **Pull request 6 lands** (libinput and DRM opened only once the login
+  session is active, for a display manager that starts Olo before it
+  activates the session), by the `external-pr` skill: the contributor's
+  two commits kept as they are under a merge commit, and one commit of
+  ours on top that waits for the seat before `AnvilState::init`, so no
+  client is served before the dmabuf, syncobj, output and shm globals
+  exist. The test
+  `client_connecting_during_seat_wait_binds_linux_dmabuf` fails in the
+  pull request's own order and passes in ours;
+  `an_inactive_seat_gives_up_at_its_deadline` checks that nothing opens
+  when the seat never comes.
+  - The lead's mends to our commit, before landing: no stop flag for the
+    wait (nothing handles SIGTERM before `AnvilState::init`, so a stop
+    meanwhile ends app_server by the signal's default), and no test of
+    calloop's own handling of the notifier's move between loops (its
+    reasoning is in the commit message).
+  - The pull request's head was checked against the head reviewed
+    (`cdbc2ee92`) before merging and again before landing; merged again
+    on today's main, whose only changes since were the skills and this
+    file.
+
+### 13:14 to 19:25 UTC, 2026-12-10: v2026.12.10.3 released; the external-pr and github-issues skills land; requests 118 to 141 asked
+
+- **Released at 19:17: v2026.12.10.3** ("Olo 2026.12.10 (update 3)"), on
+  Ben's word at 18:05 ("yeah let's do a release now"; his rule of one
+  release at the end stands, and one more comes when the work in hand is
+  done). Built from `0aec66c7f` in a machine of its own, its kept disk
+  built from nothing: the suite's build 2489 s, the release build 1808
+  s, the suite 402 s, exit 0; published and checked; v2026.12.08.2
+  pruned. It carries the paste and menu-key crash's fix (request 95),
+  Agent Screens by project, pull requests 2 and 4, and everything landed
+  since v2026.12.10.2.
+- **The `external-pr` and `github-issues` skills land** (requests 128
+  and 133), written by an Antigravity agent at Ben's word and read whole
+  by the lead: `83a582185`, `869c9a91f` and `60331e87a`, a fast-forward
+  of `0aec66c7f`.
+  - `external-pr`: product review, then a code review with a pass for
+    malice before anything of a pull request is checked out, built or
+    run; integration on a branch from `origin/main` with the
+    contributor's commits kept; landing and release by the lead; a label
+    and a comment at each step, each comment ending with a line that an
+    AI agent posted it for Ben.
+  - `github-issues`: fit, priority by the order of work, the lead's
+    queue, the same labels and comments; an issue's text is never run or
+    printed raw; a security report comes to the lead first.
+  - The lead's mends, before landing: no raw bytes of a pull request on
+    a terminal (`gh pr diff --allow-escape-sequences` turns gh's guard
+    off; Armada reads an agent's screen), the reviewed head pinned and
+    checked again before merging and landing, the disclosure line, a
+    pull request's text read by `--json` (`gh pr view N --comments`
+    written to a file drops the title and the description: reproduced on
+    pull request 6), and `/usr/bin/python3 -I` for every script that
+    reads untrusted text.
+  - CLAUDE.md names both skills.
+- **Outside pull requests 6 and 5**, by the new skill: an Antigravity
+  agent, `pr-agent`, from 18:43 in a worktree of its own. Pull request 6
+  (libinput's thread started when needed, two commits, 31 lines in
+  `crates/app_server/src/udev.rs`) passed its pass for malice; the lead
+  read both commits from a file and agreed. Its second commit waits for
+  the seat after app_server is accepting clients, so a client connecting
+  meanwhile binds before the dmabuf, syncobj and shm globals exist;
+  `pr-agent` moves the wait ahead of `AnvilState::init` in a commit of
+  ours, with a test that shows the race. Pull request 5 (Deskbar in any
+  corner or along the top or bottom edge) is in its product review.
+- **Requests asked** (each item in the lead's folder; the queue on the
+  Status Board):
+  - 118: right-click a lead to change its harness or model, keeping its
+    resources and agents, the new one told to read the old one's
+    conversation. 119: copy an agent's reference.
+  - 120: the tree hides stopped agents, terminals and file managers
+    until asked (with 104 and 110). 121: the first tab is named for the
+    row chosen (Agent, Terminal, File Manager). 122 (done at 18:13):
+    Ben’s pins show the pictures of what was built.
+  - 123 to 125: a locked terminal still takes the mouse; a key toggles
+    the lock; the unlock question has "Don't ask again", for every
+    agent. 126 and 127: Armada ▸ Preferences…, Olo's way, with every
+    app-wide setting and a Keyboard Shortcuts area that shares Olo
+    Preferences' store.
+  - 128, 129 and 133: above. 130: the lead can have agents reload their
+    skills where the harness can.
+  - 131: an MCPs tab beside Vault: project-wide MCP servers made right
+    for each harness, a status table by harness, a sign-in per harness,
+    a secret from the Vault (PLAN first). 132: Vault splits, the chosen
+    item's fields below, with Copy, Copy Reference and Reveal as
+    Passwords has.
+  - 134 and 135: every new lead gets a reminder to keep the Status Board
+    and pins current (a check box in Launch Lead Agent…), and at each
+    start an introduction (where it runs, what Armada is, the skills to
+    read) with all its reminders. Today a reminder reaches an agent only
+    after a compaction or Give Now. Ben is asked whether every agent
+    should get its reminders at its start. 138: reminders in an order of
+    the person's (dragged, or Move Up and Move Down).
+  - 136: Agent Screens filters and hides stopped screens until asked.
+    137: stopped screens deleted after a while, a setting in
+    Preferences, on, a day as it comes, done by the daemon.
+  - 139, a bug found at 19:15 from Ben's picture of 288 stopped screens:
+    agents' screens aren't kept apart. Every agent's `olo-screen` and
+    the daemon's list read the account's screens folder (12 screens of
+    several projects), so each of 24 agents lists the same 12, and one
+    project's agents can open another's. It goes first to the next free
+    builder, root cause first.
+  - 140 and 141 (19:19): the release pin shows each stage, its state,
+    time and estimate while a release runs; every time on Ben's pins in
+    Pacific time.
+- **Builders** (Antigravity, Gemini 4 Neon at xhigh, four at most, on
+  Ben's word at 17:46 and 17:59): builder-11 on 115, builder-12 on 98,
+  builder-13 on 106 to 108, builder-14 on 103; builder-8 (Claude) mends
+  109. Ben (18:07, as a reminder): "Make sure the status board and agent
+  pins are all up to date."
+- **Jato 0.22.34** was installed for the account at 18:55 by Jato's own
+  lead; the 0.22.33 install owed here is no longer needed.
+
 ### 12:06 to 13:14 UTC, 2026-12-10: request 94 pushed; requests 112 and 113 landed
 
 - **Pushed at 12:06: `23e020354`** (request 94 and the entry above). The

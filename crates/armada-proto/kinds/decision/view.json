@@ -13,7 +13,7 @@
           { "if": "@.answer", "key": "Decided", "value": "{{=@.answer}}" }
         ] },
         { "unless": "@.answer", "type": "row", "children": [
-          { "each": "@.choices", "block": { "type": "button", "label": "{{@}}", "action": "choose:{{=@@.id|@@index}}:{{=@index}}" } }
+          { "each": "@.choices", "block": { "type": "button", "label": "{{@}}", "action": "choose:{{=@@.id|@@index}}:{{=@index}}", "pressed": "You chose {}" } }
         ] }
       ] } }
     ] },
@@ -30,7 +30,7 @@
           "{{=@.recommended}}",
           [
             { "if": "@.answer", "type": "facts", "words": "app", "rows": [{ "key": "Decided", "value": "{{=@.answer}}" }] },
-            { "each": "@.choices", "block": { "unless": "@@.answer", "type": "button", "label": "{{@}}", "action": "choose:{{=@@.id|@@index}}:{{=@index}}" } }
+            { "each": "@.choices", "block": { "unless": "@@.answer", "type": "button", "label": "{{@}}", "action": "choose:{{=@@.id|@@index}}:{{=@index}}", "pressed": "You chose {}" } }
           ]
         ]
       } }]

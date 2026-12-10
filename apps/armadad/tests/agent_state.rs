@@ -35,19 +35,35 @@ impl Daemon {
     fn start(name: &str, state_home: Option<&str>) -> Daemon {
         use std::os::unix::fs::DirBuilderExt as _;
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = PathBuf::from(format!("/var/tmp/olo-armadad-agent-state-{}-{name}", std::process::id()));
+        let dir = {
+            let base = std::env::temp_dir();
+            let candidate = base.join(format!("as-{}-{name}", std::process::id()));
+            if candidate.join("s/run/e/0123456789abcdef/d.sock").as_os_str().len() <= 107 {
+                candidate
+            } else {
+                PathBuf::from(format!("/var/tmp/as-{}-{name}", std::process::id()))
+            }
+        };
         let _ = std::fs::remove_dir_all(&dir);
-        let home = dir.join("home");
-        let state = dir.join("state");
+        let home = dir.join("h");
+        let state = dir.join("s");
         let runtime = dir.join("rt");
         let tools = home.join(".local/share/olo/desktop/bin");
         for d in [&home, &state, &runtime, &dir.join("bin"), &tools] {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d).unwrap();
         }
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_olo-armadad"), dir.join("bin/oa")).unwrap();
+        // Stand-in for Olo's `olo-screen` (contains `OLO_SCREENS_STATE` so the daemon treats
+        // it as supporting per-agent screen isolation):
+        // - In the account's runtime (`rt`), reports stopped `shot` and stopped `account-only`.
+        // - In a personal terminal's run (no `OLO_SCREENS_STATE`, no manifest `XDG_STATE_HOME`),
+        //   reports `shot` running and `account-only` stopped.
+        // - In an agent's own folder (`OLO_SCREENS_STATE` or manifest `XDG_STATE_HOME`), reports
+        //   that agent's stopped `shot`.
         let tool = format!(
-            "#!/bin/sh\necho \"RUN=$XDG_RUNTIME_DIR S=${{OLO_SCREENS_STATE-unset}}\" >> {}\nif [ \"$1\" = list ]; then echo '[{{\"name\":\"shot\",\"state\":\"stopped\"}}]'; fi\n",
-            dir.join("tool.log").display()
+            "#!/bin/sh\necho \"RUN=$XDG_RUNTIME_DIR S=${{OLO_SCREENS_STATE-unset}}\" >> {}\nif [ \"$1\" = list ]; then\n  if [ \"$XDG_RUNTIME_DIR\" = \"{}\" ]; then\n    echo '[{{\"name\":\"shot\",\"state\":\"stopped\"}},{{\"name\":\"account-only\",\"state\":\"stopped\"}}]'\n  elif [ -z \"${{OLO_SCREENS_STATE:-}}\" ] && [ -z \"${{XDG_STATE_HOME:-}}\" ]; then\n    echo '[{{\"name\":\"shot\",\"state\":\"running\"}},{{\"name\":\"account-only\",\"state\":\"stopped\"}}]'\n  else\n    echo '[{{\"name\":\"shot\",\"state\":\"stopped\"}}]'\n  fi\nfi\n",
+            dir.join("tool.log").display(),
+            runtime.display(),
         );
         std::fs::write(tools.join("olo-screen"), tool).unwrap();
         std::fs::set_permissions(tools.join("olo-screen"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -161,20 +177,36 @@ fn an_agents_screens_keep_theirs_in_its_own_folder_and_the_rest_of_its_state_is_
     assert_eq!(term_screens, "unset");
 
     // The daemon lists each one's screen `shot` with the folder its run finds it in, as it
-    // asked Olo's `olo-screen` in that run, which was given the same.
+    // asked Olo's `olo-screen` in that run, which was given the same. For a person's terminal
+    // sharing the account's folder, its running `shot` is listed once under `term`, and every
+    // other stopped screen in the account's folder (`account-only`) is listed once as unowned
+    // ("Not in a project"), never under `term` or an agent.
     let by = Instant::now() + Duration::from_secs(30);
-    let listed = loop {
+    let (screens, listed) = loop {
         let Some(ResponseData::Screens(screens)) = daemon.ask(Request::ScreenList).and_then(|r| r.data) else { panic!("no screens") };
         let of = |handle: &str| screens.iter().find(|s| s.assigned_agent.as_deref() == Some(handle) && s.screen_id.starts_with("shot@")).and_then(|s| s.screens_state.clone());
         let listed = ["a", "b", "c", "term"].map(of);
         if listed.iter().all(Option::is_some) || Instant::now() > by {
-            break listed;
+            break (screens, listed);
         }
         std::thread::sleep(Duration::from_millis(100));
     };
     let accounts = daemon.home.join(".local/state/olo/screens").display().to_string();
-    let expected = [a_screens.clone(), b_screens.clone(), d.join("c-state/olo/screens").display().to_string(), accounts];
+    let expected = [a_screens.clone(), b_screens.clone(), d.join("c-state/olo/screens").display().to_string(), accounts.clone()];
     assert_eq!(listed, expected.clone().map(Some), "the daemon lists the screens elsewhere than their runs find them");
+    let account_shots: Vec<_> = screens
+        .iter()
+        .filter(|s| s.name == "shot" && (s.screens_state.is_none() || s.screens_state.as_deref() == Some(accounts.as_str())))
+        .collect();
+    assert_eq!(account_shots.len(), 1, "account screen `shot` running in `term` must be listed once, not duplicated: {account_shots:?}");
+    assert_eq!(account_shots[0].assigned_agent.as_deref(), Some("term"));
+    assert!(account_shots[0].running, "term's `shot` should be listed as running: {:?}", account_shots[0]);
+    let account_only: Vec<_> = screens.iter().filter(|s| s.name == "account-only").collect();
+    assert_eq!(account_only.len(), 1, "stopped account screen `account-only` must be listed once as no one's: {account_only:?}");
+    assert_eq!(account_only[0].assigned_agent, None);
+    assert_eq!(account_only[0].tree_id, None);
+    assert!(!account_only[0].running);
+    assert_eq!(account_only[0].screens_state, None);
     let log = std::fs::read_to_string(d.join("tool.log")).unwrap_or_default();
     for (run, screens) in [(&a_run, &a_screens), (&b_run, &b_screens), (&c_run, &"unset".to_owned()), (&term_run, &"unset".to_owned())] {
         assert!(log.lines().any(|l| l == format!("RUN={run} S={screens}")), "olo-screen was run in {run} with other screens' state than its run's {screens}:\n{log}");

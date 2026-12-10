@@ -19,6 +19,7 @@ mod config;
 mod fleet;
 mod file_manager;
 mod file_manager_pane;
+mod glibc_compat;
 mod host_dialog;
 mod host_setup;
 mod host_wizard;
@@ -1377,6 +1378,21 @@ impl ArmadaApp {
         shown.into_iter().find(|field| field.is_focused(cx))
     }
 
+    /// Which tab's message bar is shown and eligible for Edit ▸ Earlier/Later Message right now.
+    /// None while disconnected, viewing a shell or file manager, on tabs without a bar, when a
+    /// bar gave way in a short tab, or while another text field (a pin's own input) has focus.
+    pub(crate) fn active_message_bar(&self, cx: &Cx<Self>) -> Option<message_row::MessageFrom> {
+        if self.is_disconnected() {
+            return None;
+        }
+        match self.tab {
+            MainTab::Agent if self.shown_file_manager().is_none() && self.current_agent().is_some_and(|a| a.cli != CliKind::Command) => Some(message_row::MessageFrom::Agent),
+            MainTab::Board if self.status_bar_drawn => Some(message_row::MessageFrom::Status),
+            MainTab::Pins if self.pins_bar_drawn && !self.pins_pane.fields().any(|f| f.is_focused(cx)) => Some(message_row::MessageFrom::Pins),
+            _ => None,
+        }
+    }
+
     /// What a page takes off the width it is told for the tab view's panel round it:
     /// [`PAGE_INSETS`], or nothing where the tabs are folded into their pop-up and no
     /// panel is round the page (it is told its own width there). Every page asks this,
@@ -1491,6 +1507,7 @@ impl ArmadaApp {
     }
 
     fn refresh_live(&mut self, cx: &mut Cx<Self>) {
+        self.clear_message_history_asked();
         let Some(conn) = self.conn.clone() else {
             if let Some(hid) = self.config.active_host_id.clone() {
                 self.connect_again(&hid, cx);
@@ -1633,9 +1650,14 @@ impl ArmadaApp {
         for a in &left.agents {
             self.other_live.insert(a.agent_id.clone(), a.state.is_live());
         }
-        if let Some(was) = self.active_tree.take() {
+        // (Before any project has loaded, keep an agent asked for at launch (`--agent`)
+        // or restored from saved state so the first snapshot does not wipe it to `lead`.)
+        let asked_agent = if let Some(was) = self.active_tree.take() {
             self.left_projects.insert((host.clone(), was), left);
-        }
+            None
+        } else {
+            left.selected_agent
+        };
         let back = tree.clone().and_then(|t| self.left_projects.remove(&(host, t)));
         self.reading_project = tree.is_some() && back.is_none();
         self.project_unread = None;
@@ -1645,7 +1667,7 @@ impl ArmadaApp {
         }
         self.active_tree = tree;
         self.agents = back.agents;
-        self.selected_agent = back.selected_agent;
+        self.selected_agent = back.selected_agent.or(asked_agent);
         self.board = back.board;
         self.selected_board_entries.clear();
         self.jobs = back.jobs;
@@ -2485,6 +2507,9 @@ impl ArmadaApp {
         // (And over Agent Screens', which selects many too.)
         let screens_shown = self.tab == MainTab::Screens && self.screens_ready();
         let select_all = select_all || (screens_shown && self.edit_field(cx).is_none() && self.screens_pane.lists_any());
+        let active_bar = self.active_message_bar(cx);
+        let earlier_msg = active_bar.is_some_and(|from| self.can_step_history(from, -1));
+        let later_msg = active_bar.is_some_and(|from| self.can_step_history(from, 1));
         let edit_menu = Menu::new("Edit")
             .item("Copy", "terminal.copy")
             .key("c")
@@ -2495,7 +2520,14 @@ impl ArmadaApp {
             .separator()
             .item("Select All", "terminal.select_all")
             .key("a")
-            .enabled(select_all);
+            .enabled(select_all)
+            .separator()
+            .item("Earlier Message", "message.earlier")
+            .shortcut(olo_kit_base::keys::Shortcut { key: olo_kit::keys::evdev("up"), shift: false, command: false, alt: true })
+            .enabled(earlier_msg)
+            .item("Later Message", "message.later")
+            .shortcut(olo_kit_base::keys::Shortcut { key: olo_kit::keys::evdev("down"), shift: false, command: false, alt: true })
+            .enabled(later_msg);
 
         let dismissing = self.selected_board_entries.len();
         let board_action_label = crate::board::dismiss_label(dismissing);
@@ -4027,6 +4059,16 @@ impl View for ArmadaApp {
             "terminal.copy" => self.terminal.update(cx, |t, cx| t.copy(cx)),
             "terminal.paste" => self.terminal.update(cx, |t, cx| t.paste(cx)),
             "terminal.select_all" => self.terminal.update(cx, |t, cx| t.select_all(cx)),
+            "message.earlier" => {
+                if let Some(from) = self.active_message_bar(cx) {
+                    self.message(Msg::Message(message_row::MessageMsg::StepHistory(from, -1)), cx);
+                }
+            }
+            "message.later" => {
+                if let Some(from) = self.active_message_bar(cx) {
+                    self.message(Msg::Message(message_row::MessageMsg::StepHistory(from, 1)), cx);
+                }
+            }
             "refresh" => {
                 self.refresh_live(cx);
                 if self.tab == MainTab::Agent

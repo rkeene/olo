@@ -8809,6 +8809,7 @@ dependencies = [
  "olo-crash",
  "olo-net",
  "olo-pqc",
+ "olo-protocol",
  "rustls",
  "serde",
  "serde_json",

@@ -578,6 +578,14 @@ struct Now {
     decisions: HashSet<String>,
     /// Who answered each approval, question and decision of the page, where a person did.
     answers: HashMap<String, (u64, PersonNamed)>,
+    /// Message ids named by unknown-screen stall items on this page that are still undelivered.
+    kept_msg_ids: HashSet<String>,
+    /// Latest movement or lifecycle event seq per `agent_id` for stalled agents on this page.
+    moved_seq: HashMap<String, u64>,
+    /// Highest unknown-screen stall seq already cleared by movement in the live run per handle.
+    stall_cleared_seq: HashMap<String, u64>,
+    /// Handles whose live PTY is currently at its harness's input prompt.
+    at_prompt: HashSet<String>,
 }
 
 impl ArmadaEngine {
@@ -833,7 +841,20 @@ impl ArmadaEngine {
         // (What the tree is now, to say items by: the page's files and who answered its
         // asks are put on it once the page is known.)
         let cut_off = agents.keys().filter(|h| self.endpoints.get(tree, h).is_some_and(|ep| ep.cut_off().is_some())).cloned().collect();
-        let mut now = Now { agents, cut_off, files: HashMap::new(), file_ids, pins, pin_asks, decisions, answers: HashMap::new() };
+        let mut now = Now {
+            agents,
+            cut_off,
+            files: HashMap::new(),
+            file_ids,
+            pins,
+            pin_asks,
+            decisions,
+            answers: HashMap::new(),
+            kept_msg_ids: HashSet::new(),
+            moved_seq: HashMap::new(),
+            stall_cleared_seq: HashMap::new(),
+            at_prompt: HashSet::new(),
+        };
         // (In the order a person chose, the whole list, and the page past the first `skip` of
         // it: by When, the list's own order, turned where up; by Who or What, every item said
         // first, its events read whole as a page's are, to be sorted by its words. No file's
@@ -902,6 +923,61 @@ impl ArmadaEngine {
             })
             .collect();
         (now.files, now.answers) = (files, answers);
+        // (For any unled unknown-screen stall on this page or its news, read the live and durable
+        // evidence needed to tell whether the stall still stands or the agent has moved past it:
+        // zero extra queries on pages with none.)
+        let mut stall_msg_ids: Vec<String> = Vec::new();
+        let mut stall_agent_ids: Vec<String> = Vec::new();
+        let mut stall_handles: Vec<String> = Vec::new();
+        for ev in page.iter().chain(news.iter()).filter(|r| r.kind == ActivityKind::Agent).filter_map(|r| events.get(&r.seq)) {
+            if ev.kind == EventKind::DaemonNotice
+                && ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && ev.payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true)
+            {
+                if let Some(arr) = ev.payload.get("msg_ids").and_then(|v| v.as_array()) {
+                    stall_msg_ids.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+                }
+                if let Some(handle) = ev.handle.as_deref() {
+                    if !stall_handles.iter().any(|h| h == handle) {
+                        stall_handles.push(handle.to_owned());
+                    }
+                    if let Some(aid) = ev.agent_id.as_deref().or_else(|| now.agents.get(handle).map(|a| a.agent_id.as_str()))
+                        && !stall_agent_ids.iter().any(|id| id == aid)
+                    {
+                        stall_agent_ids.push(aid.to_owned());
+                    }
+                }
+            }
+        }
+        if !stall_msg_ids.is_empty() {
+            stall_msg_ids.sort();
+            stall_msg_ids.dedup();
+            now.kept_msg_ids = self.db.undelivered_inbox_ids(&stall_msg_ids)?;
+        }
+        if !stall_agent_ids.is_empty() {
+            now.moved_seq = self.db.latest_agent_move_seqs(&stall_agent_ids)?;
+        }
+        if !stall_handles.is_empty() {
+            {
+                let runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+                for handle in &stall_handles {
+                    if let Some(marks) = runs.get(&(tree.to_owned(), handle.clone()))
+                        && marks.unknown_screen_cleared_seq > 0
+                    {
+                        now.stall_cleared_seq.insert(handle.clone(), marks.unknown_screen_cleared_seq);
+                    }
+                }
+            }
+            for handle in &stall_handles {
+                if let Some(sess) = self.ptys.get(tree, handle)
+                    && let Ok(stored) = self.db.get_agent(tree, handle)
+                    && let Some(agent) = crate::harness::screen_agent(stored.manifest.cli)
+                    && olo_agent_screen::at_prompt(agent, &sess.active_bottom_text(u16::MAX))
+                {
+                    now.at_prompt.insert(handle.clone());
+                }
+            }
+        }
         let said = |r: &Row| item_of(r, &events, &now);
         Ok(ActivityPage {
             items: page.into_iter().filter_map(said).collect(),
@@ -1048,6 +1124,36 @@ fn as_it_stood(ev: &ArmadaEvent, r: &Row, now: &Now) -> ActivityItem {
         crate::engine::hooks::one_line(&ev.summary, 200)
     };
     ActivityItem { line, target, state, count, ..item }
+}
+
+/// Whether an unknown-screen stall event `ev` for `handle` still stands now: the same agent
+/// still exists in a stallable state (`Idle` or `QuotaExhausted` with no dialog), at least one
+/// of its recorded `msg_ids` is still undelivered, no later delivery/state/lifecycle event
+/// exists for that agent (`seq > ev.seq`), and the live run has neither cleared the stall nor
+/// returned to its prompt.
+fn stall_stands(ev: &ArmadaEvent, handle: &str, now: &Now) -> bool {
+    let Some(agent) = now.agents.get(handle) else { return false };
+    if ev.agent_id.as_deref().is_some_and(|id| id != agent.agent_id) {
+        return false;
+    }
+    if !matches!(agent.state, AgentState::Idle | AgentState::QuotaExhausted { dialog: None, .. }) {
+        return false;
+    }
+    let msg_ids: Vec<&str> = ev.payload.get("msg_ids").and_then(|v| v.as_array()).map(|arr| arr.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    if !msg_ids.is_empty() && !msg_ids.iter().any(|id| now.kept_msg_ids.contains(*id)) {
+        return false;
+    }
+    let agent_id = ev.agent_id.as_deref().unwrap_or(agent.agent_id.as_str());
+    if now.moved_seq.get(agent_id).is_some_and(|&seq| seq > ev.seq) {
+        return false;
+    }
+    if now.stall_cleared_seq.get(handle).is_some_and(|&seq| seq >= ev.seq) {
+        return false;
+    }
+    if now.at_prompt.contains(handle) {
+        return false;
+    }
+    true
 }
 
 /// Whether an agent whose state is `standing` runs again (after a stop, or its quota run out).
@@ -1258,6 +1364,22 @@ fn event_item(ev: &ArmadaEvent, now: &Now) -> Option<ActivityItem> {
             let target = ActivityTarget::Conversation { handle };
             let answered_by = answered_by(&target, state, ev.seq, now);
             Some(ActivityItem { line, target, state, answered_by, ..base(ev, ActivityKind::WantsYou) })
+        }
+        // (An agent with no lead holding kept messages behind an unknown screen: an item for
+        // the person directing it, pointing to its terminal; Open while the stall stands, and
+        // AsItStood once the agent moves past it.)
+        EventKind::DaemonNotice
+            if ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                && ev.payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true) =>
+        {
+            let handle = ev.handle.clone()?;
+            let state = if stall_stands(ev, &handle, now) { ActivityState::Open } else { ActivityState::AsItStood };
+            Some(ActivityItem {
+                line: crate::engine::hooks::one_line(&ev.summary, 200),
+                target: ActivityTarget::Agent { handle },
+                state,
+                ..base(ev, ActivityKind::Agent)
+            })
         }
         // (What an agent's folder's settings (or the account's own Codex settings) bring,
         // told as it started: an item of its agent's, which wants nobody, said as the event
@@ -2555,6 +2677,90 @@ mod tests {
         assert_eq!((item.line.as_str(), item.person.as_deref(), item.known_by, item.seen), ("jo told b-1: Look at the logs.", Some("jo"), Some(KnownBy::ThisComputer), true));
         // (Two engines on one database: each ended whole before the other.)
         super::super::tests::ended(again);
+        super::super::tests::ended(eng);
+    }
+
+    /// An unled agent's unknown-screen stall Activity item stays `Open` while the stall
+    /// stands (including when another message arrives behind it) and turns `AsItStood` once
+    /// the agent moves past it: its held `msg_ids` delivered, its live run seeing movement
+    /// (prompt back while a draft still holds the message), or its run ending or starting
+    /// again with a later lifecycle event.
+    #[test]
+    fn unknown_screen_stall_activity_item_follows_present() {
+        let (eng, _dir) = test_engine();
+        project(&eng, "site");
+        let solo = AgentManifest::minimal("site", "solo", CliKind::Antigravity, "/srv/site");
+        assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: solo, start_now: false }).is_ok());
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Idle).unwrap();
+
+        let ana = person("ana");
+        let env = MessageEnvelope::Human {
+            user: UserIdentity { handle: "ana".into(), email: String::new(), display_name: "ana".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } },
+            place: None,
+        };
+        let stall_states = || -> Vec<(u64, ActivityState)> {
+            list(&eng, &ana, &[ActivityKind::Agent], false)
+                .items
+                .into_iter()
+                .filter(|i| i.by.as_deref() == Some("solo") && i.line.contains("unknown screen"))
+                .map(|i| (i.seq, i.state))
+                .collect()
+        };
+
+        // 1. Open while standing, even if another message arrives behind it.
+        let m1 = eng.db.add_inbox_entry("site", "solo", "first held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s1 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m1.id] }),
+        );
+        assert_eq!(stall_states(), vec![(s1, ActivityState::Open)]);
+        event(&eng, "solo", EventKind::PeerMessage, "another held message", serde_json::json!({ "text": "second" }));
+        assert_eq!(stall_states(), vec![(s1, ActivityState::Open)]);
+
+        // 2. Delivering the held `msg_ids` flips the item to `AsItStood` even without a later event.
+        eng.db.take_kept("site", "solo", olo_armada_proto::DeliveryRoad::Typed, |_| true).unwrap();
+        assert_eq!(stall_states(), vec![(s1, ActivityState::AsItStood)]);
+
+        // 3. A second stall is `Open` while the older one stays `AsItStood`, and live movement
+        //    (e.g. prompt returning behind a draft, message still kept) flips it to `AsItStood`.
+        let m2 = eng.db.add_inbox_entry("site", "solo", "second held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s2 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m2.id] }),
+        );
+        let key = ("site".to_owned(), "solo".to_owned());
+        eng.with_run(&key, |m| {
+            m.unknown_screen_told = true;
+            m.unknown_screen_seq = Some(s2);
+        });
+        assert_eq!(stall_states(), vec![(s2, ActivityState::Open), (s1, ActivityState::AsItStood)]);
+        eng.unknown_screen_moved(&key);
+        assert_eq!(stall_states(), vec![(s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+
+        // 4. A third stall turns `AsItStood` when the run ends and stays `AsItStood` even if
+        //    the agent starts again and reaches `Idle` with `m3` still undelivered.
+        let m3 = eng.db.add_inbox_entry("site", "solo", "third held", &env, false, olo_armada_proto::InboxKind::Message, None).unwrap();
+        let s3 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({ "unknown_screen_hold": true, "no_lead": true, "msg_ids": [m3.id] }),
+        );
+        assert_eq!(stall_states(), vec![(s3, ActivityState::Open), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Stopped).unwrap();
+        event(&eng, "solo", EventKind::AgentExited, "solo exited", serde_json::json!({ "code": 0 }));
+        assert_eq!(stall_states(), vec![(s3, ActivityState::AsItStood), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+        event(&eng, "solo", EventKind::AgentStarted, "solo started", serde_json::json!({}));
+        eng.db.update_agent("site", "solo", |a| a.state = AgentState::Idle).unwrap();
+        assert_eq!(stall_states(), vec![(s3, ActivityState::AsItStood), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+
         super::super::tests::ended(eng);
     }
 }
