@@ -9,6 +9,7 @@ pub mod authority;
 pub mod capture;
 pub mod clients;
 pub mod codex_daemon;
+pub mod copilot;
 pub mod drain;
 pub mod gateway;
 pub mod hello;

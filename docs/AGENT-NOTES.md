@@ -13,6 +13,27 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **Copilot's CLI proxy settings belong to its own process.** Verified
+  with installed Copilot 1.0.124 on NixOS: `settings.json.env` changes
+  child processes, so `env.NODE_EXTRA_CA_CERTS` there does not trust a
+  proxy. Use client-scoped shell settings instead. Its active identity is
+  `config.json.lastLoggedInUser` (the file starts with a `//` comment);
+  Secret Service selectors are `service=copilot-cli` and
+  `username=https://github.com:LOGIN:github`, with an unsuffixed legacy
+  entry. Never print the token. This client's model API and GitHub quota
+  endpoint accept the same saved token without a v2-token exchange.
+  Premium response snapshots are form fields (`rem`, `rst`), not JSON.
+  `/models` may report token prices rather than a billing multiplier;
+  count a model as free only when every reported price is zero.
+- **Existing shell-based tests need FHS command paths on NixOS.**
+  Several Token Pool tests use `/usr/bin/bash`, `/bin/true` and
+  `/usr/bin/mv`. Run them in a private Bubblewrap mount namespace with
+  `/run/current-system/sw/bin` bound read-only over `/usr/bin` and
+  `/bin`, rather than changing the host. Cargo with Nix-vendored sources
+  can copy read-only source files into build-script output directories
+  (`tree-sitter`'s `stdlib-symbols.txt`, `zstd-sys`'s include headers);
+  a later incremental run cannot overwrite them. Keep those generated
+  copies owner-writable in the task's build directory.
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run

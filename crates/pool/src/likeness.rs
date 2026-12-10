@@ -182,6 +182,7 @@ impl Like {
     pub fn request(&self, what: What) -> Option<Sent> {
         let c = &self.capture;
         match (c.provider, what) {
+            (Provider::Copilot, _) => None,
             (Provider::Claude, What::Usage | What::Credits) => c.find("api.anthropic.com", "GET", "/api/oauth/usage", CLAUDE_RUNS).cloned().map(as_session),
             // Profile uses `claude-code/<ver>` with no `anthropic-beta`; never
             // synthesize it from `/api/oauth/usage` (which uses `claude-cli/...`).

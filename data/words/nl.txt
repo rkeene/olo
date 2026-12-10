@@ -3109,6 +3109,9 @@ Claude Code vraagt via zijn eigen hook, die zijn antwoord vasthoudt tijdens het 
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code houdt sommige opdrachten vast zodat een persoon ze controleert, ook nadat Automatisch goedkeuren ze heeft toegestaan, waaronder een die uit de hoofdmap (/) verwijdert. Met Ja beantwoordt Automatisch goedkeuren die voor {} met Ja na het aftellen, en ze worden uitgevoerd zonder dat iemand is gevraagd.
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+Actieve sessies van Claude Code, Codex en GitHub Copilot op {} verschijnen hier.
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Sessies van Claude Code, Codex en Antigravity, om ze daar te hervatten.
 
@@ -6314,6 +6317,9 @@ Git-identiteit
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub antwoordde {}
 
@@ -6928,6 +6934,9 @@ Importeren
 
 Import Key File
 Sleutelbestand importeren
+
+Import Sign-In
+Aanmelding importeren
 
 Import WireGuard…
 WireGuard importeren…
@@ -8980,6 +8989,9 @@ Maandag
 
 Month
 Maand
+
+Monthly
+Maandelijks
 
 More
 Meer
@@ -13321,6 +13333,9 @@ Opnieuw uitvoeren
 
 Run again
 Opnieuw uitgevoerd
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+Voer copilot login uit op de computer van de pool en importeer de GitHub Copilot-aanmelding.
 
 Run module
 Module uitvoeren
@@ -22055,6 +22070,9 @@ meestal {}, {} op het 99e percentiel, langste {} ({} metingen in de afgelopen mi
 
 {} uses the Token Pool from its next request.
 {} gebruikt de Token Pool vanaf zijn volgende verzoek.
+
+{} uses the pool from a new terminal shell.
+{} gebruikt de pool vanuit een nieuwe terminalshell.
 
 {} uses the pool from its next request.
 {} gebruikt de pool vanaf het volgende verzoek.

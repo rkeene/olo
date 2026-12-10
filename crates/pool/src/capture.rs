@@ -455,6 +455,7 @@ pub fn installed(p: Provider) -> Option<Installed> {
     let name = match p {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Copilot => return None,
         Provider::Antigravity => "agy",
     };
     let exe = on_path(name)?;
@@ -561,7 +562,7 @@ fn version_of(p: Provider, real: &Path) -> Option<String> {
     match p {
         Provider::Claude => s.split("/versions/").nth(1).and_then(pick),
         Provider::Codex => s.split("/releases/").nth(1).and_then(pick),
-        Provider::Antigravity => None,
+        Provider::Antigravity | Provider::Copilot => None,
     }
 }
 
@@ -1177,6 +1178,9 @@ fn client_env(sb: &Sandbox, p: Provider, port: u16, ca: &Path, exe: &Path) -> Ve
         ("XDG_STATE_HOME".to_owned(), sb.home().join(".local/state").display().to_string()),
     ];
     match p {
+        Provider::Copilot => {
+            env.push(("NODE_EXTRA_CA_CERTS".into(), ca.display().to_string()));
+        }
         Provider::Claude => {
             env.push(("CLAUDE_CONFIG_DIR".into(), sb.home().join(".claude").display().to_string()));
             env.push(("NODE_EXTRA_CA_CERTS".into(), ca.display().to_string()));
@@ -1309,6 +1313,7 @@ fn steps(p: Provider) -> Vec<Step> {
     let s = Duration::from_secs;
     let args = |a: &[&str]| a.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
     match p {
+        Provider::Copilot => Vec::new(),
         Provider::Claude => vec![
             // (A session first: what it reads it asks for itself, before
             // print mode's runs leave it kept, its usage among it.)
@@ -1677,6 +1682,7 @@ pub fn capture(account: &Account, cred: &Credential, progress: &dyn Fn(&str)) ->
     // (The tokens made up for its runs: Codex's expired one.)
     let made_up = std::cell::RefCell::new(Vec::new());
     let write = |expired: bool| match p {
+        Provider::Copilot => Err("GitHub Copilot's requests are forwarded directly; no client capture is needed.".into()),
         Provider::Claude => claude_files(&sb, account, cred, expired),
         Provider::Codex => codex_files(&sb, account, cred, expired, &made_up),
         Provider::Antigravity => agy_files(&sb, account, cred, expired),
@@ -1724,6 +1730,7 @@ pub fn capture(account: &Account, cred: &Credential, progress: &dyn Fn(&str)) ->
     let hosts: &[&str] = match p {
         Provider::Claude => &["api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai"],
         Provider::Codex => &["chatgpt.com", "auth.openai.com"],
+        Provider::Copilot => &[crate::copilot::HOST],
         Provider::Antigravity => &["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com"],
     };
     sent.retain(|s| hosts.contains(&s.host.as_str()));
@@ -1857,7 +1864,7 @@ pub fn follow(shared: Arc<crate::gateway::Shared>, initial_delay: Duration) {
             }
             specs
         };
-        let stamps = || -> [Option<String>; 2] { Provider::SERVED.map(|p| installed(p).map(|i| i.stamp)) };
+        let stamps = || -> [Option<String>; 3] { Provider::SERVED.map(|p| installed(p).map(|i| i.stamp)) };
         // SAFETY: Linux inotify_init1 and eventfd with valid flags.
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
         if fd < 0 {

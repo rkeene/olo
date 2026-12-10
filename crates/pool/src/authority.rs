@@ -33,6 +33,11 @@ pub const LEGACY_HOSTS: &[&str] = &["api.anthropic.com", "chatgpt.com"];
 /// covers these hosts without touching `pool-ca.pem` so running Claude Code
 /// and Codex sessions keep trusting their existing CA undisturbed.
 pub const AGY_HOSTS: &[&str] = &["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com"];
+pub const COPILOT_HOSTS: &[&str] = &[crate::copilot::HOST];
+
+pub fn copilot_cert_path() -> PathBuf {
+    olo_xdg::config_dir().join("pool-copilot-ca.pem")
+}
 
 const NAME: &str = "Olo Token Pool";
 const AGY_NAME: &str = "Olo Token Pool (Antigravity)";
@@ -193,6 +198,7 @@ pub struct Authority {
     primary_covers_agy: bool,
     issuer: Issuer<'static, KeyPair>,
     agy_issuer: Option<Issuer<'static, KeyPair>>,
+    copilot: Option<(String, Issuer<'static, KeyPair>)>,
 }
 
 impl Authority {
@@ -223,7 +229,7 @@ impl Authority {
             let issuer = Issuer::new(params_for(chrono::Utc::now(), NAME, HOSTS), key);
             Some((cert_pem, issuer))
         });
-        let authority = match existing {
+        let mut authority = match existing {
             Some((cert_pem, issuer)) => {
                 if covers_hosts(&cert_pem, &issuer, AGY_HOSTS) {
                     // Primary covers all 4 hosts: remove any stale leftover companion CA
@@ -233,7 +239,7 @@ impl Authority {
                         let _ = std::fs::remove_file(dir.join("pool-agy-ca.pem"));
                         let _ = std::fs::remove_file(dir.join("pool-agy-ca.key"));
                     }
-                    let a = Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer, agy_issuer: None };
+                    let a = Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer, agy_issuer: None, copilot: None };
                     if lock.is_ok()
                         && let Err(e) = a.write_bundle_to(&bundle_file)
                     {
@@ -262,7 +268,7 @@ impl Authority {
                             }
                         },
                     };
-                    let a = Authority { cert_pem, agy_cert_pem, agy_error, primary_covers_agy: false, issuer, agy_issuer };
+                    let a = Authority { cert_pem, agy_cert_pem, agy_error, primary_covers_agy: false, issuer, agy_issuer, copilot: None };
                     if lock.is_ok()
                         && let Err(e) = a.write_bundle_to(&bundle_file)
                     {
@@ -272,7 +278,7 @@ impl Authority {
                 }
             }
             None => {
-                let _lock = lock.map_err(|e| format!("Couldn’t lock the pool’s certificate directory: {e}"))?;
+                let _lock = lock.as_ref().map_err(|e| format!("Couldn’t lock the pool’s certificate directory: {e}"))?;
                 let key = KeyPair::generate().map_err(|e| e.to_string())?;
                 let p = params_for(chrono::Utc::now(), NAME, HOSTS);
                 let cert_pem = p.self_signed(&key).map_err(|e| e.to_string())?.pem();
@@ -280,13 +286,22 @@ impl Authority {
                 write_public(&cert_file, cert_pem.as_bytes()).map_err(|e| format!("Couldn’t keep the pool’s certificate: {e}"))?;
                 let _ = std::fs::remove_file(dir.join("pool-agy-ca.pem"));
                 let _ = std::fs::remove_file(dir.join("pool-agy-ca.key"));
-                let a = Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer: Issuer::new(p, key), agy_issuer: None };
+                let a = Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer: Issuer::new(p, key), agy_issuer: None, copilot: None };
                 if let Err(e) = a.write_bundle_to(&bundle_file) {
                     tracing::warn!("pool: {e}");
                 }
                 a
             }
         };
+        authority.copilot = open_companion(dir, "copilot", "Olo Token Pool (GitHub Copilot)", COPILOT_HOSTS).or_else(|| {
+            match lock.as_ref().map_err(|e| e.to_string()).and_then(|_| create_companion(dir, "copilot", "Olo Token Pool (GitHub Copilot)", COPILOT_HOSTS)) {
+                Ok(ca) => Some(ca),
+                Err(e) => {
+                    tracing::warn!("pool: GitHub Copilot certificate unavailable; existing providers remain active: {e}");
+                    None
+                }
+            }
+        });
         Ok(authority)
     }
 
@@ -295,7 +310,14 @@ impl Authority {
         let key = KeyPair::generate().expect("a key");
         let p = params_for(chrono::Utc::now(), NAME, HOSTS);
         let cert_pem = p.self_signed(&key).expect("a certificate").pem();
-        Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer: Issuer::new(p, key), agy_issuer: None }
+        let key2 = KeyPair::generate().expect("a key");
+        let params = params_for(chrono::Utc::now(), "Olo Token Pool (GitHub Copilot)", COPILOT_HOSTS);
+        let copilot = Some((params.self_signed(&key2).expect("a certificate").pem(), Issuer::new(params, key2)));
+        Authority { cert_pem, agy_cert_pem: None, agy_error: None, primary_covers_agy: true, issuer: Issuer::new(p, key), agy_issuer: None, copilot }
+    }
+
+    pub fn copilot_pem(&self) -> Option<&str> {
+        self.copilot.as_ref().map(|(pem, _)| pem.as_str())
     }
 
     /// Whether this authority can sign Antigravity Cloud Code hosts.
@@ -340,11 +362,12 @@ impl Authority {
             Some(pem) => Some(CertificateDer::from_pem_slice(pem.as_bytes()).map_err(|e| e.to_string())?),
             None => None,
         };
+        let copilot_ca_der = self.copilot_pem().map(|pem| CertificateDer::from_pem_slice(pem.as_bytes())).transpose().map_err(|e| e.to_string())?;
         let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
         olo_pqc::tls::install_default();
         let provider = Arc::new(olo_pqc::tls::provider());
         let hosts = if self.has_agy() { HOSTS } else { LEGACY_HOSTS };
-        for host in hosts {
+        for host in hosts.iter().chain(COPILOT_HOSTS.iter().filter(|_| self.copilot.is_some())) {
             let key = KeyPair::generate().map_err(|e| e.to_string())?;
             let mut p = CertificateParams::new(vec![(*host).to_owned()]).map_err(|e| e.to_string())?;
             let now = chrono::Utc::now();
@@ -359,6 +382,12 @@ impl Authority {
             let (issuer, parent_der) = match (AGY_HOSTS.contains(host), &self.agy_issuer, &agy_ca_der) {
                 (true, Some(agy_iss), Some(agy_der)) => (agy_iss, agy_der),
                 _ => (&self.issuer, &ca_der),
+            };
+            let (issuer, parent_der) = if COPILOT_HOSTS.contains(host) {
+                let (_, issuer) = self.copilot.as_ref().ok_or("GitHub Copilot's certificate is unavailable")?;
+                (issuer, copilot_ca_der.as_ref().ok_or("GitHub Copilot's certificate is unavailable")?)
+            } else {
+                (issuer, parent_der)
             };
             let cert = p.signed_by(&key, issuer).map_err(|e| e.to_string())?;
             let chain: Vec<CertificateDer<'static>> = vec![cert.der().clone(), parent_der.clone()];
@@ -375,20 +404,28 @@ impl Authority {
 }
 
 fn open_existing_agy_companion(dir: &Path) -> Option<(String, Issuer<'static, KeyPair>)> {
-    let (cert_file, key_file) = (dir.join("pool-agy-ca.pem"), dir.join("pool-agy-ca.key"));
+    open_companion(dir, "agy", AGY_NAME, AGY_HOSTS)
+}
+
+fn open_companion(dir: &Path, id: &str, name: &str, hosts: &[&str]) -> Option<(String, Issuer<'static, KeyPair>)> {
+    let (cert_file, key_file) = (dir.join(format!("pool-{id}-ca.pem")), dir.join(format!("pool-{id}-ca.key")));
     let (cert_pem, k) = (std::fs::read_to_string(&cert_file).ok()?, std::fs::read_to_string(&key_file).ok()?);
     let key = KeyPair::from_pem(&k).ok()?;
-    let issuer = Issuer::new(params_for(chrono::Utc::now(), AGY_NAME, AGY_HOSTS), key);
-    covers_hosts(&cert_pem, &issuer, AGY_HOSTS).then_some((cert_pem, issuer))
+    let issuer = Issuer::new(params_for(chrono::Utc::now(), name, hosts), key);
+    covers_hosts(&cert_pem, &issuer, hosts).then_some((cert_pem, issuer))
 }
 
 fn create_agy_companion(dir: &Path) -> Result<(String, Issuer<'static, KeyPair>), String> {
-    let (cert_file, key_file) = (dir.join("pool-agy-ca.pem"), dir.join("pool-agy-ca.key"));
+    create_companion(dir, "agy", AGY_NAME, AGY_HOSTS)
+}
+
+fn create_companion(dir: &Path, id: &str, name: &str, hosts: &[&str]) -> Result<(String, Issuer<'static, KeyPair>), String> {
+    let (cert_file, key_file) = (dir.join(format!("pool-{id}-ca.pem")), dir.join(format!("pool-{id}-ca.key")));
     let key = KeyPair::generate().map_err(|e| e.to_string())?;
-    let p = params_for(chrono::Utc::now(), AGY_NAME, AGY_HOSTS);
+    let p = params_for(chrono::Utc::now(), name, hosts);
     let cert_pem = p.self_signed(&key).map_err(|e| e.to_string())?.pem();
-    crate::store::write_private(&key_file, key.serialize_pem().as_bytes()).map_err(|e| format!("Couldn’t keep the pool’s Antigravity certificate key: {e}"))?;
-    write_public(&cert_file, cert_pem.as_bytes()).map_err(|e| format!("Couldn’t keep the pool’s Antigravity certificate: {e}"))?;
+    crate::store::write_private(&key_file, key.serialize_pem().as_bytes()).map_err(|e| format!("Couldn’t keep {name}'s certificate key: {e}"))?;
+    write_public(&cert_file, cert_pem.as_bytes()).map_err(|e| format!("Couldn’t keep {name}'s certificate: {e}"))?;
     Ok((cert_pem, Issuer::new(p, key)))
 }
 

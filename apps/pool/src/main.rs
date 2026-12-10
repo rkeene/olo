@@ -42,7 +42,7 @@ use serde_json::Value;
 // ---- the command line -------------------------------------------------
 
 const USAGE: &str =
-    "usage: olo-pool [--tab accounts|activity|service | --service | --status [--json] | --clients [--json] | --capture | --restart-codex-service | --on | --off | --restart | --put-back claude|codex]
+    "usage: olo-pool [--tab accounts|activity|service | --service | --status [--json] | --clients [--json] | --capture | --restart-codex-service | --on | --off | --restart | --put-back claude|codex|copilot]
   (none)            open Token Pool (starting the gateway if it isn't running)
   --tab TAB         open Token Pool directly to accounts, activity, or service
   --service         run the gateway in the background (the session does)

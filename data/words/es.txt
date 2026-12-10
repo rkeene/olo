@@ -3109,6 +3109,9 @@ Claude Code pregunta mediante su propio hook, que retiene su respuesta durante l
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code reserva algunos comandos para que una persona los revise incluso después de que Aprobar solo los permitiera, entre ellos uno que borra de la carpeta raíz (/). Con Sí, Aprobar solo responde Sí a esos por {} tras su cuenta atrás, y se ejecutan sin preguntar a nadie.
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+Las sesiones de Claude Code, Codex y GitHub Copilot en {} aparecen aquí mientras se ejecutan.
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Sesiones de Claude Code, Codex y Antigravity, para reanudarlas allí.
 
@@ -6314,6 +6317,9 @@ Identidad de Git
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub respondió {}
 
@@ -6928,6 +6934,9 @@ Importar
 
 Import Key File
 Importar archivo de clave
+
+Import Sign-In
+Importar inicio de sesión
 
 Import WireGuard…
 Importar WireGuard…
@@ -8980,6 +8989,9 @@ Lunes
 
 Month
 Mes
+
+Monthly
+Mensual
 
 More
 Más
@@ -13321,6 +13333,9 @@ Ejecutar de nuevo
 
 Run again
 Ejecutado de nuevo
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+Ejecute copilot login en el equipo del fondo e importe su inicio de sesión de GitHub Copilot.
 
 Run module
 Ejecutar módulo
@@ -22055,6 +22070,9 @@ Se quedó en la papelera: {}.
 
 {} uses the Token Pool from its next request.
 {} usa el Token Pool desde su próxima solicitud.
+
+{} uses the pool from a new terminal shell.
+{} usa el fondo desde una nueva sesión de terminal.
 
 {} uses the pool from its next request.
 {} usa el pool desde su próxima solicitud.

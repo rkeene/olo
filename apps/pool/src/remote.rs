@@ -847,7 +847,7 @@ impl<R: Reach> Task<R> {
             (stands.accounts, stands.off) = (Some(view.accounts.len()), view.off);
             (self.stood)(Ok(stands.clone()));
         }
-        let mut clients = [false; 2];
+        let mut clients = [false; 3];
         for (p, on) in &view.clients {
             if PROVIDERS.contains(p) {
                 clients[client_index(*p)] = *on;

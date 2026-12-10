@@ -31,6 +31,7 @@ impl Connections {
         let company = match provider {
             Provider::Claude => "Anthropic",
             Provider::Codex => "OpenAI",
+            Provider::Copilot => "GitHub",
             Provider::Antigravity => "Google",
         };
         match (self.pool, self.direct) {
@@ -70,6 +71,8 @@ pub struct Running {
     pub claude: Vec<Process>,
     /// Codex's windows (and `codex exec`s).
     pub codex: Vec<Process>,
+    #[serde(default)]
+    pub copilot: Vec<Process>,
     pub daemon: Option<Daemon>,
 }
 
@@ -154,6 +157,7 @@ pub fn scan(proxy_port: u16) -> Running {
         match provider {
             Some(Provider::Claude) => out.claude.push(process),
             Some(Provider::Codex) => out.codex.push(process),
+            Some(Provider::Copilot) => out.copilot.push(process),
             _ => {}
         }
     }

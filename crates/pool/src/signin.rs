@@ -110,6 +110,7 @@ pub fn program(p: Provider) -> &'static str {
     match p {
         Provider::Claude => "claude",
         Provider::Codex => "codex",
+        Provider::Copilot => "copilot",
         Provider::Antigravity => "agy",
     }
 }
@@ -126,6 +127,7 @@ pub fn spec(p: Provider, agy: Option<&Path>, proxy_port: u16, pools_env: &dyn Fn
     let (program, args): (String, Vec<String>) = match p {
         Provider::Claude => ("claude".into(), vec!["auth".into(), "login".into()]),
         Provider::Codex => ("codex".into(), vec!["-c".into(), "cli_auth_credentials_store=\"file\"".into(), "login".into()]),
+        Provider::Copilot => return Err("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into()),
         Provider::Antigravity => (agy.and_then(Path::to_str).ok_or("Antigravity’s agy isn’t installed here.")?.to_owned(), Vec::new()),
     };
     let person = match p {
@@ -136,7 +138,7 @@ pub fn spec(p: Provider, agy: Option<&Path>, proxy_port: u16, pools_env: &dyn Fn
                 Some(v) => v.into_string().map(|v| (k.to_owned(), Some(v))).map_err(|_| format!("Your {k} isn’t text, so a sign-in couldn’t give it back to your browser.")),
             })
             .collect::<Result<_, _>>()?,
-        Provider::Claude | Provider::Codex => Vec::new(),
+        Provider::Claude | Provider::Codex | Provider::Copilot => Vec::new(),
     };
     let config = olo_xdg::config_dir();
     let mut pools = vec![crate::intercept::url(proxy_port)];
@@ -186,6 +188,7 @@ pub fn environment(spec: &Spec, dir: &Path, own: &dyn Fn(&str) -> Option<OsStrin
     Ok(match spec.provider {
         Provider::Claude => vec![("CLAUDE_CONFIG_DIR".into(), Some(d.into()))],
         Provider::Codex => vec![("CODEX_HOME".into(), Some(d.into()))],
+        Provider::Copilot => return Err("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into()),
         Provider::Antigravity => {
             let bin = format!("{d}/{}", import::OPENER_DIR);
             if bin.contains(':') {

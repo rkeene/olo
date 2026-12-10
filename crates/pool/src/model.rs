@@ -17,6 +17,8 @@ pub enum Provider {
     Claude,
     /// Codex, on a ChatGPT subscription.
     Codex,
+    /// GitHub Copilot CLI, on a GitHub.com subscription.
+    Copilot,
     /// Antigravity, on a Google subscription.
     #[serde(rename = "agy", alias = "antigravity")]
     Antigravity,
@@ -26,18 +28,19 @@ impl Provider {
     /// Every provider the pool knows, in canonical display order: for
     /// reading what an older build wrote (a vault, a capture, a host's
     /// status), never for choosing one.
-    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Antigravity];
+    pub const ALL: [Provider; 4] = [Provider::Claude, Provider::Codex, Provider::Copilot, Provider::Antigravity];
 
     /// What the pool serves, offers and shows, in canonical display order
     /// (Antigravity is no longer one of them: Google's service doesn't work
     /// through the pool; an account of it is dormant).
-    pub const SERVED: [Provider; 2] = [Provider::Claude, Provider::Codex];
+    pub const SERVED: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Copilot];
 
     /// Stable wire/protocol key ("claude", "codex", "agy").
     pub fn key(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Copilot => "copilot",
             Provider::Antigravity => "agy",
         }
     }
@@ -46,6 +49,7 @@ impl Provider {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
+            Provider::Copilot => "GitHub Copilot",
             Provider::Antigravity => "Antigravity",
         }
     }
@@ -57,6 +61,7 @@ impl Provider {
         match s.to_ascii_lowercase().as_str() {
             "claude" | "claude-code" | "anthropic" => Some(Provider::Claude),
             "codex" | "chatgpt" | "openai" => Some(Provider::Codex),
+            "copilot" | "github-copilot" => Some(Provider::Copilot),
             "agy" | "antigravity" | "gemini" | "google" => Some(Provider::Antigravity),
             _ => None,
         }
@@ -220,7 +225,7 @@ impl Window {
             // left (Codex's review: "the gain is min(demand, 100) −
             // min(demand, remaining)"). Used up before it had a rate (in its
             // first minutes): all of it wanted.
-            Provider::Claude | Provider::Antigravity => {
+            Provider::Claude | Provider::Copilot | Provider::Antigravity => {
                 let demand = match self.rate(now) {
                     Some(rate) => rate * (next - at) as f64,
                     None if used >= 100.0 => 100.0,
@@ -1194,7 +1199,7 @@ pub fn agy_family(model: &str) -> String {
 pub fn request_family(provider: Provider, model: &str) -> String {
     match provider {
         Provider::Antigravity => agy_family(model),
-        Provider::Claude | Provider::Codex => model_family(model),
+        Provider::Claude | Provider::Codex | Provider::Copilot => model_family(model),
     }
 }
 

@@ -104,6 +104,7 @@ fn client_of(headers: &HeaderMap) -> String {
     match first {
         "claude-cli" | "claude-code" => "Claude Code".into(),
         f if f.starts_with("codex") => "Codex".into(),
+        f if f.to_ascii_lowercase().contains("copilot") => "GitHub Copilot".into(),
         f if f.eq_ignore_ascii_case("antigravity") => "Antigravity".into(),
         "" => "Unknown".into(),
         f => f.chars().take(40).collect(),
@@ -239,6 +240,7 @@ fn provider_index(p: Provider) -> usize {
         Provider::Claude => 0,
         Provider::Codex => 1,
         Provider::Antigravity => 2,
+        Provider::Copilot => 3,
     }
 }
 
@@ -277,6 +279,7 @@ pub struct SignedInAs {
 
 pub struct Shared {
     pub pool: Mutex<Pool>,
+    pub(crate) copilot_catalog: crate::copilot::Catalog,
     store: Mutex<Option<Store>>,
     /// The HTTP client for the network there is now.
     http: olo_net::PerNetwork<reqwest::Client>,
@@ -305,7 +308,7 @@ pub struct Shared {
     pub drain: crate::drain::Drain,
     /// The clients the person turned the pool off for, still pointed at
     /// its proxy (`clients::set`): their requests pass straight through.
-    paused: [std::sync::atomic::AtomicBool; 3],
+    paused: [std::sync::atomic::AtomicBool; 4],
     /// What opens the app's window when asked over the gateway
     /// (`/pool/open`: a launch that found no copy taking launches, while
     /// this one serves).
@@ -672,6 +675,7 @@ impl Shared {
         let capture_disk = lazy || store.is_some();
         let shared = Arc::new(Shared {
             pool: Mutex::new(Pool { saved, loaded: true, ..Default::default() }),
+            copilot_catalog: Default::default(),
             store: Mutex::new(store),
             http,
             up,
@@ -908,7 +912,7 @@ impl Shared {
                                     match provider {
                                         Provider::Claude => crate::upstream::refresh_claude_version(),
                                         Provider::Antigravity => crate::upstream::refresh_agy_version(),
-                                        Provider::Codex => {}
+                                        Provider::Codex | Provider::Copilot => {}
                                     }
                                     s.keep_capture(&id, c);
                                     // Re-read quota and reset credits right away with the new capture
@@ -3341,6 +3345,7 @@ fn host_of(provider: Provider) -> &'static str {
     match provider {
         Provider::Claude => "api.anthropic.com",
         Provider::Codex => "chatgpt.com",
+        Provider::Copilot => "api.individual.githubcopilot.com",
         Provider::Antigravity => "daily-cloudcode-pa.googleapis.com",
     }
 }
@@ -3359,7 +3364,7 @@ fn unavailable(provider: Provider, status: StatusCode, message: &str, retry: Opt
             let kind = if status == StatusCode::TOO_MANY_REQUESTS { "rate_limit_error" } else { "overloaded_error" };
             json!({"type": "error", "error": {"type": kind, "message": message}})
         }
-        Provider::Codex => {
+        Provider::Codex | Provider::Copilot => {
             let kind = if status == StatusCode::TOO_MANY_REQUESTS { "usage_limit_reached" } else { "server_error" };
             json!({"error": {"type": kind, "message": message}})
         }
@@ -3409,7 +3414,7 @@ fn resend_plain(provider: Provider, status: StatusCode, headers: &HeaderMap) -> 
 
 /// A request body as sent, decompressed if its `content-encoding` says it
 /// is (zstd, gzip, deflate); empty if it can't be.
-fn plain<'a>(headers: &HeaderMap, body: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+pub(crate) fn plain<'a>(headers: &HeaderMap, body: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
     use std::io::Read;
     let coding = headers.get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_ascii_lowercase();
     let reader: Box<dyn Read + 'a> = match coding.as_str() {
@@ -3622,6 +3627,7 @@ pub async fn serve_host(
         let base = match provider {
             Provider::Claude => format!("{}/v1/{rest}", s.up.claude),
             Provider::Codex => format!("{}/{rest}", s.up.codex),
+            Provider::Copilot => format!("{}/{rest}", s.up.copilot),
             Provider::Antigravity => format!("{}/{}", s.up.agy_for_host(target_host.as_deref()), rest.trim_start_matches('/')),
         };
         match &query {

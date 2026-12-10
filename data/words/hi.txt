@@ -3109,6 +3109,9 @@ Claude Code अपने हुक से पूछता है, जो उल�
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code कुछ कमांड किसी व्यक्ति की जाँच के लिए रोक रखता है, अपने आप मंज़ूरी के अनुमति देने के बाद भी, जिनमें रूट फ़ोल्डर (/) से मिटाने वाली एक कमांड भी है। हाँ चुनने पर, अपने आप मंज़ूरी उलटी गिनती के बाद {} के लिए उनका जवाब हाँ देगी, और वे किसी से पूछे बिना चलेंगी।
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+{} पर चल रहे Claude Code, Codex और GitHub Copilot सत्र यहाँ दिखते हैं।
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Claude Code, Codex और Antigravity के सत्र, ताकि उन्हें वहाँ फिर शुरू किया जा सके।
 
@@ -6314,6 +6317,9 @@ Git पहचान
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub का जवाब: {}
 
@@ -6928,6 +6934,9 @@ Import
 
 Import Key File
 कुंजी फ़ाइल आयात करें
+
+Import Sign-In
+साइन-इन आयात करें
 
 Import WireGuard…
 WireGuard आयात करें…
@@ -8980,6 +8989,9 @@ Monday
 
 Month
 महीना
+
+Monthly
+मासिक
 
 More
 अधिक
@@ -13321,6 +13333,9 @@ Run Again
 
 Run again
 फिर से चलाया
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+पूल के कंप्यूटर पर copilot login चलाएँ, फिर उसका GitHub Copilot साइन-इन आयात करें।
 
 Run module
 मॉड्यूल चलाएँ
@@ -22055,6 +22070,9 @@ Olo के {1} संदेशों में से {0} अभी {2} मे�
 
 {} uses the Token Pool from its next request.
 {} अपने अगले अनुरोध से Token Pool इस्तेमाल करता है।
+
+{} uses the pool from a new terminal shell.
+{} नए टर्मिनल शेल से पूल का उपयोग करता है।
 
 {} uses the pool from its next request.
 {} अगले अनुरोध से पूल इस्तेमाल करता है।

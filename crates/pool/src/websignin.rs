@@ -134,7 +134,7 @@ impl Flow {
     pub fn begin(p: Provider, hint: Option<&str>, pages: &Pages) -> Result<Flow, String> {
         let (verifier, state) = (secret(), secret());
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let id = upstream::client_id(p);
+        let id = upstream::client_id(p).ok_or("Sign in with GitHub Copilot, then import its sign-in.")?;
         match p {
             Provider::Claude => {
                 // (Any port: Claude's page comes back to whichever its
@@ -165,6 +165,7 @@ impl Flow {
                 );
                 Ok(Flow { provider: p, listener, url, verifier, state, redirect, path: "/auth/callback" })
             }
+            Provider::Copilot => Err("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into()),
             Provider::Antigravity => Err(format!("The Token Pool doesn’t serve {}.", p.client())),
         }
     }
@@ -420,6 +421,7 @@ fn exchanged(p: Provider, up: &Upstreams, code: &upstream::Code<'_>) -> Result<F
                     org: None,
                 })
             }
+            Provider::Copilot => Err("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into()),
             Provider::Antigravity => Err(format!("The Token Pool doesn’t serve {}.", p.client())),
         }
     })
@@ -448,7 +450,7 @@ impl ManualFlow {
     pub fn begin(p: Provider, hint: Option<&str>, pages: &Pages) -> Result<ManualFlow, String> {
         let (verifier, state) = (secret(), secret());
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let id = upstream::client_id(p);
+        let id = upstream::client_id(p).ok_or("Sign in with GitHub Copilot, then import its sign-in.")?;
         match p {
             Provider::Claude => {
                 let redirect = pages.claude_manual_redirect.clone();
@@ -473,6 +475,7 @@ impl ManualFlow {
                 );
                 Ok(ManualFlow { provider: p, url, verifier, state, redirect })
             }
+            Provider::Copilot => Err("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into()),
             Provider::Antigravity => Err(format!("The Token Pool doesn’t serve {}.", p.client())),
         }
     }

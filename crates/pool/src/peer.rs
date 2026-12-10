@@ -34,6 +34,7 @@ impl Program {
         match provider {
             Provider::Claude => exe.contains("/claude/versions/") || exe_name == "claude" || arg0 == "claude" || self.args.iter().any(|a| a.contains("@anthropic-ai/claude-code")),
             Provider::Codex => exe_name == "codex" || arg0 == "codex",
+            Provider::Copilot => exe_name == "copilot" || arg0 == "copilot",
             Provider::Antigravity => exe_name == "agy" || arg0 == "agy",
         }
     }

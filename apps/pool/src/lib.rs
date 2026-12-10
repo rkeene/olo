@@ -15,7 +15,7 @@ use olo_token_pool::model::Provider;
 
 pub const APP_ID: &str = "olo.pool";
 /// What the pool serves, in the order the app shows it.
-pub const PROVIDERS: [Provider; 2] = Provider::SERVED;
+pub const PROVIDERS: [Provider; 3] = Provider::SERVED;
 
 pub fn client_index(p: Provider) -> usize {
     PROVIDERS.iter().position(|&q| q == p).unwrap_or(0)

@@ -3094,6 +3094,9 @@ Claude Code는 자체 훅을 통해 묻고, 훅은 카운트다운 동안 답을
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code는 자동 승인이 허용한 뒤에도 일부 명령을 사람이 확인하도록 맡깁니다. 루트 폴더(/)에서 삭제하는 명령도 그중 하나입니다. 예로 하면 자동 승인이 카운트다운 후 {} 대신 예라고 답하고, 아무에게도 묻지 않고 실행됩니다.
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+{}에서 실행 중인 Claude Code, Codex 및 GitHub Copilot 세션이 여기에 표시됩니다.
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 호스트에서 이어서 작업할 수 있도록 Claude Code, Codex, Antigravity 세션을 복사합니다.
 
@@ -6280,6 +6283,9 @@ Git 사용자 정보
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub 응답: {}
 
@@ -6894,6 +6900,9 @@ Import
 
 Import Key File
 키 파일 가져오기
+
+Import Sign-In
+로그인 가져오기
 
 Import WireGuard…
 WireGuard 가져오기…
@@ -8940,6 +8949,9 @@ Monday
 
 Month
 월
+
+Monthly
+월간
 
 More
 더 보기
@@ -13278,6 +13290,9 @@ Run Again
 
 Run again
 다시 실행됨
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+풀의 컴퓨터에서 copilot login을 실행한 다음 GitHub Copilot 로그인을 가져오세요.
 
 Run module
 모듈 실행
@@ -21858,6 +21873,9 @@ Olo 문구 {1}개 중 {0}개가 {2}(으)로 제공됩니다. 나머지는 영어
 
 {} uses the Token Pool from its next request.
 {}은(는) 다음 요청부터 Token Pool을 사용합니다.
+
+{} uses the pool from a new terminal shell.
+{}은(는) 새 터미널 셸에서 풀을 사용합니다.
 
 {} uses the pool from its next request.
 {}은(는) 다음 요청부터 풀을 사용합니다.
