@@ -3094,6 +3094,9 @@ Claude Code 透過自己的掛鉤詢問，掛鉤會在倒數計時期間保留�
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 即使自動核准已允許，Claude Code 仍會把一些命令留給人檢查，其中包括從根資料夾（/）刪除的命令。選擇「是」後，自動核准會在倒數計時結束後替 {} 回答「是」，這些命令會在不詢問任何人的情況下執行。
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+{} 上正在執行的 Claude Code、Codex 和 GitHub Copilot 工作階段會顯示在這裡。
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Claude Code、Codex 與 Antigravity 的工作階段，方便在該主機上繼續。
 
@@ -6280,6 +6283,9 @@ Git 身分
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub 回應：{}
 
@@ -6894,6 +6900,9 @@ Import
 
 Import Key File
 匯入金鑰檔案
+
+Import Sign-In
+匯入登入
 
 Import WireGuard…
 匯入 WireGuard…
@@ -8940,6 +8949,9 @@ Monday
 
 Month
 月
+
+Monthly
+每月
 
 More
 更多
@@ -13278,6 +13290,9 @@ Run Again
 
 Run again
 再次執行
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+在權杖池所在的電腦上執行 copilot login，然後匯入其 GitHub Copilot 登入。
 
 Run module
 執行模組
@@ -21858,6 +21873,9 @@ Olo 的 {1} 條文案中，已有 {0} 條譯為{2}，其餘仍以英語顯示。
 
 {} uses the Token Pool from its next request.
 {} 從下一次要求起使用 Token Pool。
+
+{} uses the pool from a new terminal shell.
+{} 從新的終端機 shell 開始使用權杖池。
 
 {} uses the pool from its next request.
 {} 從下一個要求起使用池。

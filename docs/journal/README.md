@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-10
 
+### GitHub Copilot in Token Pool
+
+*14:41* — Personal GitHub.com Copilot sign-ins can be imported from the login keyring. The monthly premium meter shows used allowance; the Service tab has a separate Copilot switch.
+
+![GitHub Copilot in Token Pool](2026-12-10/144100-github-copilot-in-token-pool.png)
+
 ### Armada Set Up's last page: the limits given
 
 *01:01* — The Limits row gives the open files Set Up set. The note under it says what takes effect later or not at all. Here a file Set Up didn't write was at the path Set Up uses for the kernel's limits, so Set Up left it.

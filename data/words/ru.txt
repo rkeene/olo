@@ -3139,6 +3139,9 @@ Claude Code спрашивает через собственный хук, ко�
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code оставляет некоторые команды на проверку человеку, даже когда автоодобрение их разрешило, в том числе удаляющую из корневой папки (/). С «Да» автоодобрение отвечает на них «Да» за {} после отсчёта, и они выполняются, никого не спрашивая.
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+Здесь отображаются работающие сеансы Claude Code, Codex и GitHub Copilot на {}.
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Сеансы Claude Code, Codex и Antigravity, чтобы продолжить их там.
 
@@ -6382,6 +6385,9 @@ Git identity
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 Ответ GitHub: {}
 
@@ -6996,6 +7002,9 @@ Import
 
 Import Key File
 Импорт файла ключа
+
+Import Sign-In
+Импортировать вход
 
 Import WireGuard…
 Импортировать WireGuard…
@@ -9060,6 +9069,9 @@ Monday
 
 Month
 Месяц
+
+Monthly
+Месячный
 
 More
 Больше
@@ -13407,6 +13419,9 @@ Run Again
 
 Run again
 Запущено снова
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+Выполните copilot login на компьютере пула, затем импортируйте вход в GitHub Copilot.
 
 Run module
 Запустить модуль
@@ -22449,6 +22464,9 @@ Armada удалён: {}
 
 {} uses the Token Pool from its next request.
 {} использует Token Pool со следующего запроса.
+
+{} uses the pool from a new terminal shell.
+{} использует пул из новой оболочки терминала.
 
 {} uses the pool from its next request.
 {} со следующего запроса использует пул.

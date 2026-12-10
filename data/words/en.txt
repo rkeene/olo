@@ -1029,6 +1029,7 @@ Claude Code and Codex get a tool to title their tab with what they’re working 
 Claude Code and Codex started in a tab of a group whose tabs are in more than one repository are told the group’s name and those repositories and worktrees, theirs marked. Codex asks you once to trust Terminal’s hook (/hooks).
 Claude Code asks through its own hook, which holds its answer for the countdown: only a box showing what its hook asked is answered.
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Claude Code and Codex sessions on {} show here while they run.
 Claude Code and Codex there go back to their own sign-ins.
@@ -2091,6 +2092,7 @@ Getting the sensor ready…
 Git Worktrees
 Git identity
 GitHub
+GitHub Copilot
 GitHub answered {}
 GitHub answered {}.
 GitHub couldn’t be reached ({}).
@@ -2296,6 +2298,7 @@ Image
 Immediately needs a small helper that only the administrator can install. Until it's installed, Immediately restarts or shuts down as Restart and Shut Down do.
 Import
 Import Key File
+Import Sign-In
 Import WireGuard…
 Import from Passwords…
 Import into the Vault
@@ -2978,6 +2981,7 @@ Module settings
 Modules
 Monday
 Month
+Monthly
 More
 More Menus
 More main windows
@@ -4424,6 +4428,7 @@ Ruby
 Ruler
 Run Again
 Run again
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
 Run module
 Run on it with “olo-screen run”
 Running
@@ -7284,6 +7289,7 @@ your own picture
 {} updated this pin at {}.
 {} updates selected
 {} uses the Token Pool from its next request.
+{} uses the pool from a new terminal shell.
 {} uses the pool from its next request.
 {} waiting in {}
 {} waits on an approval: it gets this once that’s answered.

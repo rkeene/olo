@@ -20,6 +20,9 @@ pub struct Upstreams {
     pub codex: String,
     /// ChatGPT's backend (the usage report).
     pub chatgpt: String,
+    /// GitHub Copilot's personal-account model API.
+    pub copilot: String,
+    pub github: String,
     /// Antigravity's Cloud Code daily API (`daily-cloudcode-pa.googleapis.com`).
     pub agy: String,
     /// Antigravity's Cloud Code production API (`cloudcode-pa.googleapis.com`).
@@ -38,6 +41,8 @@ impl Default for Upstreams {
             claude: "https://api.anthropic.com".into(),
             codex: "https://chatgpt.com/backend-api/codex".into(),
             chatgpt: "https://chatgpt.com/backend-api".into(),
+            copilot: "https://api.individual.githubcopilot.com".into(),
+            github: "https://api.github.com".into(),
             agy: "https://daily-cloudcode-pa.googleapis.com".into(),
             agy_prod: "https://cloudcode-pa.googleapis.com".into(),
             claude_oauth: "https://platform.claude.com/v1/oauth/token".into(),
@@ -65,6 +70,8 @@ impl Upstreams {
             claude: base.clone(),
             codex: format!("{base}/backend-api/codex"),
             chatgpt: format!("{base}/backend-api"),
+            copilot: base.clone(),
+            github: base.clone(),
             agy: base.clone(),
             agy_prod: base.clone(),
             claude_oauth: format!("{base}/oauth"),
@@ -290,7 +297,7 @@ pub async fn refresh(client: &Client, up: &Upstreams, p: Provider, c: &Credentia
                     let (url, id) = match p {
                         Provider::Claude => (&up.claude_oauth, CLAUDE_CLIENT),
                         Provider::Codex => (&up.codex_oauth, CODEX_CLIENT),
-                        Provider::Antigravity => unreachable!(),
+                        Provider::Antigravity | Provider::Copilot => unreachable!(),
                     };
                     client
                         .post(url)
@@ -300,6 +307,7 @@ pub async fn refresh(client: &Client, up: &Upstreams, p: Provider, c: &Credentia
                         .await
                         .map_err(|e| Failure::Other(format!("Refreshing the sign-in: {e}")))?
                 }
+                Provider::Copilot => return Err(Failure::Refused("Sign in to GitHub Copilot again, then import its sign-in.".into())),
                 Provider::Antigravity => {
                     let secret = agy_client_secret();
                     let body = format!("grant_type=refresh_token&refresh_token={}&client_id={}&client_secret={}", url_encode(token), url_encode(AGY_CLIENT_ID), url_encode(&secret));
@@ -645,6 +653,7 @@ fn parse_agy_available_models(d: &Value) -> Vec<Window> {
 pub fn parse_usage(p: Provider, d: &Value) -> (Vec<Window>, Option<String>) {
     let mut out: Vec<Window> = Vec::new();
     match p {
+        Provider::Copilot => crate::copilot::parse_usage(d),
         Provider::Claude => {
             // The server's rows first: every meter, as it lists them.
             for row in d["limits"].as_array().into_iter().flatten() {
@@ -851,17 +860,24 @@ pub async fn usage(client: &Client, up: &Upstreams, p: Provider, c: &Credential,
     let url = match p {
         Provider::Claude => format!("{}/api/oauth/usage", up.claude),
         Provider::Codex => format!("{}/wham/usage", up.chatgpt),
+        Provider::Copilot => format!("{}/copilot_internal/user", up.github),
         Provider::Antigravity => unreachable!(),
     };
     let mut req = authorize(client.get(url), p, c).timeout(Duration::from_secs(20));
     if p == Provider::Claude {
         req = with_claude_headers(req).header("content-type", "application/json");
     }
+    if p == Provider::Copilot {
+        req = req.header("user-agent", "Olo-Token-Pool").header("accept", "application/json");
+    }
     let r = req.send().await.map_err(|e| Failure::Other(format!("Reading the quota: {e}")))?;
     if !r.status().is_success() {
         return Err(http_failure("Reading the quota", r).await);
     }
     let d: Value = read_json_bounded(r, "Reading the quota", 2 << 20).await?;
+    if p == Provider::Copilot {
+        crate::copilot::supported_usage(&d).map_err(Failure::Refused)?;
+    }
     Ok(parse_usage(p, &d))
 }
 
@@ -929,6 +945,7 @@ pub async fn exchange(client: &Client, up: &Upstreams, p: Provider, code: &Code<
             url_encode(CODEX_CLIENT),
             url_encode(code.verifier)
         )),
+        Provider::Copilot => return Err(Failure::NotSent("Sign in with GitHub Copilot, then import its sign-in.".into())),
         Provider::Antigravity => return Err(Failure::NotSent("The Token Pool doesn’t serve Antigravity.".into())),
     };
     let r = asked.timeout(Duration::from_secs(30)).send().await.map_err(|e| Failure::Other(format!("{DOING}: {e}")))?;
@@ -939,11 +956,12 @@ pub async fn exchange(client: &Client, up: &Upstreams, p: Provider, code: &Code<
 }
 
 /// The clients' ids at their providers' sign-in pages.
-pub fn client_id(p: Provider) -> &'static str {
+pub fn client_id(p: Provider) -> Option<&'static str> {
     match p {
-        Provider::Claude => CLAUDE_CLIENT,
-        Provider::Codex => CODEX_CLIENT,
-        Provider::Antigravity => AGY_CLIENT_ID,
+        Provider::Claude => Some(CLAUDE_CLIENT),
+        Provider::Codex => Some(CODEX_CLIENT),
+        Provider::Copilot => None,
+        Provider::Antigravity => Some(AGY_CLIENT_ID),
     }
 }
 
@@ -953,6 +971,7 @@ pub fn parse_credits(p: Provider, d: &Value) -> Vec<ResetCredit> {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     match p {
+        Provider::Copilot => Vec::new(),
         // ChatGPT's (Codex's `RateLimitResetCreditDetails`): `status`,
         // `reset_type`, `title`.
         Provider::Codex => {
@@ -1081,6 +1100,9 @@ pub struct ClaimSummary {
 
 /// Read an account's reset credits.
 pub async fn credits(client: &Client, up: &Upstreams, p: Provider, c: &Credential, like: Option<&Like>) -> Result<Vec<ResetCredit>, Failure> {
+    if p == Provider::Copilot {
+        return Ok(Vec::new());
+    }
     if p == Provider::Antigravity {
         let credits = agy_quota_summary(client, up, c, like).await.credits?;
         return credits.ok_or_else(|| Failure::Other("Reading reset credits: quota summary endpoint unavailable".into()));
@@ -1093,7 +1115,7 @@ pub async fn credits(client: &Client, up: &Upstreams, p: Provider, c: &Credentia
     let url = match p {
         Provider::Claude => format!("{}/api/oauth/usage?cedar_ember=1&skip_spend=1", up.claude),
         Provider::Codex => format!("{}/wham/rate-limit-reset-credits", up.chatgpt),
-        Provider::Antigravity => unreachable!(),
+        Provider::Antigravity | Provider::Copilot => unreachable!(),
     };
     let mut req = authorize(client.get(url), p, c).timeout(Duration::from_secs(20));
     if p == Provider::Claude {
@@ -1147,6 +1169,7 @@ pub async fn redeem(
         // ChatGPT choose the next credit, as its own session does; Antigravity
         // sends `project`, `resetId`, and idempotency `requestId`.
         let body = match p {
+            Provider::Copilot => return Err(Failure::NotSent("GitHub Copilot has no reset credits.".into())),
             Provider::Claude => {
                 let program = credit.program.as_deref().unwrap_or("cedar_ember");
                 likeness::with_fields(&sent.body, &[("program", json!(program)), ("grant_id", json!(credit.id)), ("request_id", json!(request))])
@@ -1181,6 +1204,7 @@ pub async fn redeem(
         return claimed(p, &ok_claim_json(DOING, p, answer)?);
     }
     let (url, body) = match p {
+        Provider::Copilot => return Err(Failure::NotSent("GitHub Copilot has no reset credits.".into())),
         // (In Codex's order: its request id, then the credit.)
         // (One ChatGPT chooses, `available_count`'s, named by none.)
         Provider::Codex if credit.id.is_empty() => (format!("{}/wham/rate-limit-reset-credits/consume", up.chatgpt), json!({"redeem_request_id": request})),
@@ -1201,7 +1225,7 @@ pub async fn redeem(
     match p {
         Provider::Claude => req = with_claude_headers(req),
         Provider::Antigravity => req = with_agy_headers(req),
-        Provider::Codex => {}
+        Provider::Codex | Provider::Copilot => {}
     }
     let r = req.send().await.map_err(|e| if e.is_connect() || e.is_builder() { Failure::NotSent(format!("{DOING}: {e}")) } else { Failure::Other(format!("{DOING}: {e}")) })?;
     if !r.status().is_success() {
@@ -1217,6 +1241,7 @@ pub async fn redeem(
 /// `ClaimBankedQuotaResetResponse` (with optional `quotaSummary`).
 fn claimed(p: Provider, d: &Value) -> Result<Option<ClaimSummary>, Failure> {
     match p {
+        Provider::Copilot => Err(Failure::NotSent("GitHub Copilot has no reset credits.".into())),
         // (Refused: nothing was spent, so no claim is left unclear.)
         Provider::Claude => match d["result"].as_str() {
             Some("reset" | "already_used") => Ok(None),
@@ -1468,6 +1493,9 @@ pub fn agy_rejection(h: &axum::http::HeaderMap, body: &[u8], family: &str, now: 
 
 /// The quota a response's headers report, and a rejection if it was one.
 pub fn header_windows(h: &axum::http::HeaderMap, p: Provider, family: &str, status: u16, now: i64) -> (Vec<Window>, Option<Rejection>) {
+    if p == Provider::Copilot {
+        return crate::copilot::header_windows(h, status, now);
+    }
     let mut out = Vec::new();
     match p {
         Provider::Claude => {
@@ -1504,7 +1532,7 @@ pub fn header_windows(h: &axum::http::HeaderMap, p: Provider, family: &str, stat
             }
         }
         // Antigravity carries 429 quota/capacity details in the JSON body (`agy_rejection`).
-        Provider::Antigravity => return (out, None),
+        Provider::Antigravity | Provider::Copilot => return (out, None),
     }
     if status != 429 {
         return (out, None);

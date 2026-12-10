@@ -66,6 +66,9 @@ pub fn pooled(host: &str, path: &str) -> Option<(Provider, String)> {
             let rest = path.strip_prefix("/backend-api/codex/")?;
             (!rest.is_empty()).then(|| (Provider::Codex, rest.to_owned()))
         }
+        "api.individual.githubcopilot.com" => {
+            matches!(path, "/chat/completions" | "/responses" | "/v1/messages" | "/v1/messages/count_tokens").then(|| (Provider::Copilot, path.trim_start_matches('/').to_owned()))
+        }
         _ => None,
     }
 }
@@ -121,7 +124,7 @@ pub async fn serve(shared: Arc<Shared>, authority: Arc<Authority>, port: u16, se
 /// Whether the proxy intercepts TLS for `host`: the two the pool serves,
 /// and no other (Antigravity's Cloud Code hosts go through as tunnels).
 pub fn intercepts_host(host: &str) -> bool {
-    crate::authority::LEGACY_HOSTS.contains(&host)
+    crate::authority::LEGACY_HOSTS.contains(&host) || crate::authority::COPILOT_HOSTS.contains(&host)
 }
 
 /// One client connection: a CONNECT, opened (a provider's host, for its
@@ -296,6 +299,7 @@ impl tokio::io::AsyncWrite for Prefixed {
 fn provider_of(host: &str) -> Provider {
     match host {
         "chatgpt.com" => Provider::Codex,
+        "api.individual.githubcopilot.com" => Provider::Copilot,
         "daily-cloudcode-pa.googleapis.com" | "cloudcode-pa.googleapis.com" => Provider::Antigravity,
         _ => Provider::Claude,
     }
@@ -356,7 +360,8 @@ async fn request(shared: Arc<Shared>, host: &str, req: hyper::Request<hyper::bod
     // The pool's, unless its client is turned off (or it has no account
     // for it): then the client's own, passed through. Decided for each
     // request, so turning a client off or on needs no restart of it.
-    let answer = match pooled(host, &path) {
+    let free_copilot = host == crate::copilot::HOST && shared.copilot_catalog.free_request(&parts.headers, &body);
+    let answer = match pooled(host, &path).filter(|(p, _)| *p != Provider::Copilot || !free_copilot) {
         Some((provider, rest)) if shared.routes(provider) => {
             crate::gateway::serve_host(shared, provider, Some(host.to_owned()), rest, query, parts.method, parts.headers, parts.extensions, body).await
         }
@@ -364,13 +369,15 @@ async fn request(shared: Arc<Shared>, host: &str, req: hyper::Request<hyper::bod
             // (A usage report asked by a client the pool serves: what it
             // is told of its usage, as its answers' headers are. `told`.
             // Antigravity's quota summary and model list are POSTs.)
-            let report = crate::told::is_report(host, &path).filter(|p| {
+            let catalog = host == crate::copilot::HOST && path == "/models" && parts.method == Method::GET;
+            let report = catalog.then_some(Provider::Copilot).or_else(|| crate::told::is_report(host, &path)).filter(|p| {
                 let expected = if *p == Provider::Antigravity { Method::POST } else { Method::GET };
                 parts.method == expected && shared.routes(*p)
             });
+            let request_headers = catalog.then(|| parts.headers.clone());
             let answer = through(&shared, host, &path, query.as_deref(), parts.method, parts.headers, parts.extensions, body).await;
             match report {
-                Some(provider) => told(&shared, provider, answer).await,
+                Some(provider) => told(&shared, provider, request_headers.as_ref(), answer).await,
                 None => answer,
             }
         }
@@ -387,12 +394,12 @@ const REPORT_MOST: usize = 1 << 20;
 /// account it would choose now (`Shared::more_to_draw`); else, and where
 /// it isn't a report the pool can read (not a 2xx, too big, a coding or
 /// a shape it doesn't know), as it came.
-async fn told(shared: &Shared, provider: Provider, answer: Response) -> Response {
+async fn told(shared: &Shared, provider: Provider, request_headers: Option<&HeaderMap>, answer: Response) -> Response {
     use futures_util::StreamExt as _;
     if !answer.status().is_success() {
         return answer;
     }
-    if provider != Provider::Antigravity && !shared.more_to_draw(provider, "", None) {
+    if !matches!(provider, Provider::Antigravity | Provider::Copilot) && !shared.more_to_draw(provider, "", None) {
         return answer;
     }
     let (mut parts, body) = answer.into_parts();
@@ -417,9 +424,16 @@ async fn told(shared: &Shared, provider: Provider, answer: Response) -> Response
     }
     let bytes = Bytes::from(buf);
     let coding = parts.headers.get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let said = crate::gateway::decoded_bounded(&coding, &bytes, REPORT_MOST)
-        .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain).ok())
-        .and_then(|mut report| crate::told::report_for(provider, &mut report, |fam| shared.more_to_draw(provider, fam, None)).then(|| report.to_string()));
+    let said = crate::gateway::decoded_bounded(&coding, &bytes, REPORT_MOST).and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain).ok()).and_then(|mut report| {
+        if provider == Provider::Copilot {
+            if let Some(headers) = request_headers {
+                shared.copilot_catalog.remember(headers, &report);
+            }
+            None
+        } else {
+            crate::told::report_for(provider, &mut report, |fam| shared.more_to_draw(provider, fam, None)).then(|| report.to_string())
+        }
+    });
     match said {
         Some(text) => {
             // (Said plain: its coding and its length were the other's.)

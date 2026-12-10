@@ -107,7 +107,7 @@ pub enum Msg {
     Changed,
     /// The clients' switches as read, and the record of their settings if
     /// it can't be read ([`clients::record`]).
-    Clients([bool; 2], Option<clients::Unread>),
+    Clients([bool; 3], Option<clients::Unread>),
     ClientSet(Provider, bool, Result<(), String>, Option<bool>),
     /// The record of the clients' settings set aside, as it was renamed;
     /// None: it read again by then, and was left.
@@ -716,7 +716,7 @@ const DEMO_SIGN_IN: &str = "The demo’s accounts are made up: nothing is signed
 pub struct Told {
     /// Whether each client goes through the pool ([`PROVIDERS`]' order);
     /// none: not read yet.
-    pub clients: Option<[bool; 2]>,
+    pub clients: Option<[bool; 3]>,
     pub note: Option<Note>,
     /// The separate sign-in waited for ([`Waited`]).
     pub waiting: Option<Waited>,
@@ -1084,7 +1084,7 @@ pub struct Hub {
     proxy_port: u16,
     proxy: Proxy,
     win: Option<WindowHandle<PoolWindow>>,
-    clients: Option<[bool; 2]>,
+    clients: Option<[bool; 3]>,
     /// The clients' record, if it can't be read ([`Told::record`]).
     record: Option<clients::Unread>,
     client_tx: std::sync::mpsc::Sender<(Provider, bool)>,
@@ -1805,7 +1805,12 @@ impl Hub {
                                 (_, Some(_)) => "from its next start",
                             };
                             let verb = if on { "uses the pool" } else { "is back to its own sign-in" };
-                            (format!("{} {verb} {when}.", prov.client()), false)
+                            let note = if on && prov == Provider::Copilot {
+                                olo_kit::tr!("{} uses the pool from a new terminal shell.", prov.client()).to_string()
+                            } else {
+                                format!("{} {verb} {when}.", prov.client())
+                            };
+                            (note, false)
                         }
                         Err(e) => (e, true),
                     }
@@ -2020,13 +2025,13 @@ fn add_menu(whose: &str, busy: bool) -> Menu {
     // (A sign-in of the pool's own, made in the browser: any account,
     // whichever one its client is signed in as.)
     menu = menu.separator();
-    for p in PROVIDERS {
+    for p in PROVIDERS.into_iter().filter(|p| *p != Provider::Copilot) {
         menu = menu.item(olo_kit::tr!("Sign In to {} Separately…", p.client()).to_string(), format!("separate:{}", p.key())).enabled(!busy);
     }
     // (The same, without opening a browser: copy the link, sign in anywhere,
     // and paste back the code or redirected URL.)
     menu = menu.separator();
-    for p in PROVIDERS {
+    for p in PROVIDERS.into_iter().filter(|p| *p != Provider::Copilot) {
         menu = menu.item(olo_kit::tr!("Sign In to {} with Link…", p.client()).to_string(), format!("manual:{}", p.key())).enabled(!busy);
     }
     menu
@@ -3023,12 +3028,7 @@ fn record_alert(p: &olo_kit::palette::Palette, unread: &clients::Unread) -> Elem
                     .child(StringView::new(body).size(style::SMALL_SIZE).color(style::c(tone.words_ink(p))).wrap(true)),
             ),
         )
-        .child(
-            widgets::button_row()
-                .w_full()
-                .h(px(m::CONTROL_HEIGHT))
-                .child(Button::new("Set Aside…").id("pool-set-record-aside").on_click(|_: &ClickEvent, _| ask_to_set_record_aside())),
-        )
+        .child(widgets::button_row().w_full().h(px(m::CONTROL_HEIGHT)).child(Button::new("Set Aside…").id("pool-set-record-aside").on_click(|_: &ClickEvent, _| ask_to_set_record_aside())))
         .into_element()
 }
 
@@ -3449,7 +3449,7 @@ impl PoolWindow {
         cx.after(Duration::from_secs(if busy { 1 } else { 20 }), WinMsg::Tick);
     }
 
-    fn snapshot(&self) -> (Pool, Activity, Option<Running>, Option<[bool; 2]>) {
+    fn snapshot(&self) -> (Pool, Activity, Option<Running>, Option<[bool; 3]>) {
         if demo_enabled() {
             let d = demo_data();
             return (d.pool, d.activity, Some(d.running), Some(d.uses));
@@ -3552,9 +3552,9 @@ impl PoolWindow {
             .enabled(a.credit().is_some() && a.kept_on.is_none())
             .separator()
             .item("Sign In Again…", "sign-in-browser")
-            .enabled(!busy)
+            .enabled(!busy && a.provider != Provider::Copilot)
             .item("Sign In Again with Link…", "sign-in-link")
-            .enabled(!busy)
+            .enabled(!busy && a.provider != Provider::Copilot)
             .item(format!("Use {whose} {} Sign-In", a.provider.client()), "sign-in")
             .enabled(!busy)
             .separator()
@@ -4081,15 +4081,20 @@ impl PoolWindow {
             // another sign-in is under way: one at a time, Cancel Sign-In
             // in Add Account…'s place. Opus's review, 2026-11-28.)
             let client = account.provider.client();
-            let how = match &self.of.host {
-                None => olo_kit::tr!("Opens {}’s sign-in page in your browser. The sign-in is this Token Pool’s own.", client),
-                Some(host) => olo_kit::tr!("Opens {}’s sign-in page in your browser. The sign-in goes to {}’s Token Pool.", client, host),
+            let how = if account.provider == Provider::Copilot {
+                olo_kit::words::tr("Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.").to_owned()
+            } else {
+                match &self.of.host {
+                    None => olo_kit::tr!("Opens {}’s sign-in page in your browser. The sign-in is this Token Pool’s own.", client),
+                    Some(host) => olo_kit::tr!("Opens {}’s sign-in page in your browser. The sign-in goes to {}’s Token Pool.", client, host),
+                }
             };
-            let btn = Button::new("Sign In Again")
+            let action = if account.provider == Provider::Copilot { Act::SignIn(account.id.clone()) } else { Act::SignInSeparately(account.provider, Some(account.id.clone())) };
+            let btn = Button::new(if account.provider == Provider::Copilot { "Import Sign-In" } else { "Sign In Again" })
                 .id(format!("pool-signin-{}", account.id))
                 .min_width(wide)
                 .enabled(!self.signing_in() && self.told.service.stands == Stands::Running)
-                .on_click(cx.msg::<ClickEvent>(WinMsg::Do(Act::SignInSeparately(account.provider, Some(account.id.clone())))));
+                .on_click(cx.msg::<ClickEvent>(WinMsg::Do(action)));
             let btn = olo_kit::tip::on(btn.into_element(), format!("pool-signin-tip-{}", account.id), how.to_string());
             div().w_full().h(px(m::CONTROL_HEIGHT)).flex().flex_row().items_center().justify_between().gap(px(m::SPACING)).child(title_group).child(btn)
         } else {
@@ -4778,7 +4783,7 @@ impl PoolWindow {
     /// client passed through on its own sign-in from its next request,
     /// nothing restarted or cut. Restart starts the service again in a
     /// copy that takes over while this one finishes what it has.
-    fn service_tab(&self, pool: &Pool, running: Option<&Running>, uses: Option<[bool; 2]>, p: &olo_kit::palette::Palette, cx: &mut Cx<Self>) -> Element {
+    fn service_tab(&self, pool: &Pool, running: Option<&Running>, uses: Option<[bool; 3]>, p: &olo_kit::palette::Palette, cx: &mut Cx<Self>) -> Element {
         const INDENT: f32 = 18.0;
         let vp = cx.viewport_size();
         let narrow = f32::from(vp.width) < 480.0;
@@ -4861,6 +4866,7 @@ impl PoolWindow {
         //    restarting. Only while there is a pool to use.
         let claude_on = uses.is_some_and(|c| c[client_index(Provider::Claude)]);
         let codex_on = uses.is_some_and(|c| c[client_index(Provider::Codex)]);
+        let copilot_on = uses.is_some_and(|c| c[client_index(Provider::Copilot)]);
         let claude_procs = running.map(|r| r.claude.as_slice()).unwrap_or(&[]);
         let daemon = running.and_then(|r| r.daemon.as_ref());
         let needs_restart = daemon.is_some_and(|d| d.stale || (codex_on && d.connections.direct > 0 && d.connections.pool == 0));
@@ -4885,11 +4891,13 @@ impl PoolWindow {
                 // their own switches say: those wait, dimmed, as they are.)
                 CheckBox::new(prov.client(), on).id(format!("pool-client-{}", prov.key())).enabled(uses.is_some() && idle && !off).on_toggle(move |on: &bool, _| act(Act::Client(prov, *on)))
             };
-            let claude_count = match (running.is_some(), claude_procs.len()) {
+            let process_count = |count| match (running.is_some(), count) {
                 (false, _) => String::new(),
                 (true, 0) => olo_kit::words::tr("Idle").to_string(),
                 (true, n) => olo_kit::tr!("{} running", n).to_string(),
             };
+            let claude_count = process_count(claude_procs.len());
+            let copilot_count = process_count(running.map_or(0, |r| r.copilot.len()));
             let codex_count = match daemon {
                 None if running.is_none() => String::new(),
                 None => olo_kit::words::tr("Stopped").to_string(),
@@ -4905,7 +4913,7 @@ impl PoolWindow {
                 let r = div().w_full().flex().flex_row().items_center().gap(px(m::TIGHT)).child(div().flex_shrink_0().child(check));
                 if said.is_empty() { r } else { r.child(status_cell(said, ink)) }
             };
-            // (The first of two on a row: as wide as its words, whole.)
+            // (The first switches on a row: as wide as their words, whole.)
             let whole = |check: CheckBox, said: String, ink: Hsla| {
                 let r = div().flex_none().flex().flex_row().items_center().gap(px(m::TIGHT)).child(check);
                 if said.is_empty() { r } else { r.child(StringView::new("·").color(sec).height(m::MARK_ROW)).child(StringView::new(said).color(ink).height(m::MARK_ROW)) }
@@ -4922,14 +4930,23 @@ impl PoolWindow {
                 // one under the other pushed the footer out of it.)
                 .child({
                     let both = div().w_full().flex();
-                    let codex = row(switch(Provider::Codex, codex_on), codex_count, if needs_restart { style::c(p.failure) } else { sec });
+                    let codex_ink = if needs_restart { style::c(p.failure) } else { sec };
+                    let copilot = row(switch(Provider::Copilot, copilot_on), copilot_count, sec);
                     if compact_h {
                         // (The second after the first, with the rest of
                         // the row for what it says: not at the window's
                         // half.)
-                        both.flex_row().gap(px(2.0 * m::SPACING)).child(whole(switch(Provider::Claude, claude_on), claude_count, sec)).child(div().flex_1().min_w_0().child(codex))
+                        both.flex_row()
+                            .gap(px(2.0 * m::SPACING))
+                            .child(whole(switch(Provider::Claude, claude_on), claude_count, sec))
+                            .child(whole(switch(Provider::Codex, codex_on), codex_count, codex_ink))
+                            .child(div().flex_1().min_w_0().child(copilot))
                     } else {
-                        both.flex_col().gap(px(m::TIGHT)).child(row(switch(Provider::Claude, claude_on), claude_count, sec)).child(codex)
+                        both.flex_col()
+                            .gap(px(m::TIGHT))
+                            .child(row(switch(Provider::Claude, claude_on), claude_count, sec))
+                            .child(row(switch(Provider::Codex, codex_on), codex_count, codex_ink))
+                            .child(copilot)
                     }
                 });
             // (Codex's service started before the pool's settings changed,
@@ -5000,6 +5017,11 @@ impl PoolWindow {
                 sessions.push(session(Provider::Codex, format!("{} · since {} · {title}", where_at(th.cwd.as_deref()), clock(d.started)), false));
             }
         }
+        for Process { started, cwd, connections, .. } in running.map(|r| r.copilot.as_slice()).unwrap_or(&[]) {
+            let wrong = copilot_on && !off && connections.direct > 0 && connections.pool == 0;
+            let at = where_at(cwd.as_deref());
+            sessions.push(session(Provider::Copilot, if wrong { format!("{at} · bypassing pool · since {}", clock(*started)) } else { format!("{at} · since {}", clock(*started)) }, wrong));
+        }
         let count = match (running.is_some(), sessions.len()) {
             (false, _) | (true, 0) => String::new(),
             (true, n) => olo_kit::tr!("{} running", n).to_string(),
@@ -5018,7 +5040,7 @@ impl PoolWindow {
                     .items_center()
                     .child(icon_box("terminal", 48.0))
                     .child(div().pt(px(8.0)).child(StringView::new("No sessions running").bold(true).height(m::LABEL_ROW)))
-                    .child(div().pt(px(4.0)).child(quiet(olo_kit::tr!("Claude\u{a0}Code and Codex sessions on {} show here while they run.", place).to_string())))
+                    .child(div().pt(px(4.0)).child(quiet(olo_kit::tr!("Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.", place).to_string())))
             };
             list = list.child(div().w_full().pt(px(if compact_h { 16.0 } else { 72.0 })).pb(px(16.0)).px(px(24.0)).flex().flex_col().items_center().child(said));
         } else {

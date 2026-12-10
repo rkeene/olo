@@ -267,7 +267,7 @@ pub fn last_synced_at(pool: &Pool) -> Option<i64> {
 /// Activity). `service`: how the pool's service stands where that isn't
 /// the pool's own to say (a host's that isn't running, or can't be
 /// reached); `off`: turned off, its clients passed through.
-pub fn tab_lights(pool: &Pool, running: Option<&Running>, uses: Option<[bool; 2]>, service: Option<Light>, off: bool) -> [Option<Light>; 3] {
+pub fn tab_lights(pool: &Pool, running: Option<&Running>, uses: Option<[bool; 3]>, service: Option<Light>, off: bool) -> [Option<Light>; 3] {
     let t = now();
     let any_signed_out = pool.saved.accounts.iter().filter(|a| a.provider.is_served()).any(|a| a.signed_out.is_some());
     let any_provider_exhausted = crate::PROVIDERS.iter().any(|&prov| {
@@ -360,6 +360,7 @@ pub fn provider_hue(p: Provider) -> Hue {
     match p {
         Provider::Claude => Hue::Orange,
         Provider::Codex => Hue::Blue,
+        Provider::Copilot => Hue::Gray,
         Provider::Antigravity => Hue::Purple,
     }
 }
@@ -424,7 +425,7 @@ pub struct DemoData {
     pub pool: Pool,
     pub activity: Activity,
     pub running: Running,
-    pub uses: [bool; 2],
+    pub uses: [bool; 3],
 }
 
 pub fn demo_data() -> DemoData {
@@ -432,7 +433,7 @@ pub fn demo_data() -> DemoData {
     if mode == "empty" {
         let mut pool = Pool::default();
         pool.loaded = true;
-        return DemoData { pool, activity: Activity::default(), running: Running::default(), uses: [true, true] };
+        return DemoData { pool, activity: Activity::default(), running: Running::default(), uses: [true, true, true] };
     }
 
     let t = now();
@@ -576,7 +577,12 @@ pub fn demo_data() -> DemoData {
 
     let mut pool = Pool::default();
     pool.loaded = true;
-    pool.saved.accounts = vec![claude_work, claude_personal, codex_team, codex_old, agy_ultra, agy_dev];
+    let mut copilot = Account::new("acc-copilot".into(), "GitHub Copilot".into(), Provider::Copilot);
+    copilot.email = Some("demo".into());
+    copilot.plan = Some("pro".into());
+    copilot.synced = Some(t);
+    copilot.windows = vec![QuotaWindow { name: "premium_interactions".into(), label: "Monthly".into(), used: 43.8, resets_at: Some(t + 86400 * 12), models: vec![] }];
+    pool.saved.accounts = vec![claude_work, claude_personal, codex_team, codex_old, copilot, agy_ultra, agy_dev];
     // (The account just signed in, under the name the pictures give it:
     // its row and its note say the same.)
     if let (Some(id), Ok(name)) = (demo_joined(), std::env::var("OLO_POOL_DEMO_JOINED_NAME"))
@@ -646,6 +652,7 @@ pub fn demo_data() -> DemoData {
     let mut running = Running {
         claude: vec![Process { pid: 41208, started: t - 5_400, cwd: Some(PathBuf::from("/workspace/olo")), connections: Connections { pool: 2, direct: 0 } }],
         codex: vec![],
+        copilot: vec![],
         daemon: Some(Daemon { pid: 38910, started: t - 14_200, version: Some("0.168.0".into()), stale: false, connections: Connections { pool: 0, direct: 0 }, threads: Ok(vec![]) }),
     };
 
@@ -655,7 +662,7 @@ pub fn demo_data() -> DemoData {
         running.daemon = None;
     }
 
-    DemoData { pool, activity, running, uses: [true, true] }
+    DemoData { pool, activity, running, uses: [true, true, true] }
 }
 
 #[cfg(test)]
@@ -686,7 +693,7 @@ mod tests {
         // in their own order.
         let codex = sorted_accounts(&d.pool.saved.accounts, Provider::Codex, now());
         assert_eq!(codex[0].name, "Sandbox");
-        assert_eq!(sorted_providers(&d.pool.saved.accounts, now()), vec![Provider::Claude, Provider::Codex]);
+        assert_eq!(sorted_providers(&d.pool.saved.accounts, now()), vec![Provider::Claude, Provider::Codex, Provider::Copilot]);
         let act = merged_activity(&d.activity);
         let (c, x) = (act.totals("Claude Code", now() - 3600), act.totals("Codex", now() - 3600));
         assert_eq!((c.failed, x.failed), (0, 1));

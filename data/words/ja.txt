@@ -3094,6 +3094,9 @@ Claude Code は自身のフックを通じて確認し、フックはカウン�
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 Claude Code は、自動承認が許可した後でも、一部のコマンドを人の確認用に保留します。ルートフォルダ（/）から削除するコマンドもその一つです。「はい」にすると、自動承認はカウントダウンの後に{}について「はい」と答え、誰にも確認せずに実行されます。
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+{} で実行中の Claude Code、Codex、GitHub Copilot のセッションがここに表示されます。
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 リモートで再開するためのClaude Code、Codex、Antigravityのセッション。
 
@@ -6280,6 +6283,9 @@ Gitユーザー情報
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHubの応答：{}
 
@@ -6894,6 +6900,9 @@ Import
 
 Import Key File
 鍵ファイルをインポート
+
+Import Sign-In
+サインインを読み込む
 
 Import WireGuard…
 WireGuard設定をインポート…
@@ -8940,6 +8949,9 @@ Monday
 
 Month
 月
+
+Monthly
+月間
 
 More
 その他
@@ -13278,6 +13290,9 @@ Run Again
 
 Run again
 再実行
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+プールのコンピューターで copilot login を実行し、GitHub Copilot のサインインを読み込んでください。
 
 Run module
 モジュールを実行
@@ -21858,6 +21873,9 @@ Oloの全{1}項目のうち{0}項目を{2}で利用できます。残りは英�
 
 {} uses the Token Pool from its next request.
 {} は次のリクエストから Token Pool を使います。
+
+{} uses the pool from a new terminal shell.
+{} は新しいターミナルシェルからプールを使用します。
 
 {} uses the pool from its next request.
 {}は次のリクエストからプールを使います。

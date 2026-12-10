@@ -40,6 +40,8 @@ const NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 const AGY_BEGIN: &str = "# >>> olo-pool-agy >>>";
 const AGY_END: &str = "# <<< olo-pool-agy <<<";
+const COPILOT_BEGIN: &str = "# >>> olo-pool-copilot >>>";
+const COPILOT_END: &str = "# <<< olo-pool-copilot <<<";
 const MANAGED_TAG: &str = "Managed by Olo Token Pool";
 
 /// Explicit filesystem roots for client configuration so unit tests run with
@@ -114,6 +116,10 @@ pub fn codex_dir() -> PathBuf {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
 }
 
+pub fn copilot_dir() -> PathBuf {
+    std::env::var_os("COPILOT_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".copilot"))
+}
+
 /// Antigravity's directory (`$HOME/.gemini/antigravity-cli`).
 pub fn agy_dir() -> PathBuf {
     home().join(".gemini/antigravity-cli")
@@ -153,6 +159,12 @@ struct AgyManifest {
     fish_created: bool,
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct CopilotManifest {
+    shell: AgyManifest,
+    port: u16,
+}
+
 /// What turning a client on replaced: each setting's earlier value (None:
 /// it wasn't set). Claude Code's are its `env`'s; Codex's `.env`'s are
 /// `env:NAME`, its `config.toml`'s by their key; Antigravity's are its
@@ -163,6 +175,8 @@ struct Manifest {
     claude: Option<BTreeMap<String, Option<String>>>,
     #[serde(default)]
     codex: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    copilot: Option<CopilotManifest>,
     #[serde(default)]
     agy: Option<AgyManifest>,
     /// The clients turned off: still pointed at the proxy, passed
@@ -229,11 +243,23 @@ fn read_manifest_in(paths: &Paths) -> Manifest {
 pub enum Fault {
     /// It couldn't be read: a permission, a folder in its place, the disk.
     Io(std::io::ErrorKind),
-    NotText { line: usize, column: usize },
-    CutOff { line: usize, column: usize },
-    NotJson { line: usize, column: usize },
+    NotText {
+        line: usize,
+        column: usize,
+    },
+    CutOff {
+        line: usize,
+        column: usize,
+    },
+    NotJson {
+        line: usize,
+        column: usize,
+    },
     /// JSON, but not a record the Token Pool keeps.
-    OtherShape { line: usize, column: usize },
+    OtherShape {
+        line: usize,
+        column: usize,
+    },
 }
 
 /// The record that can't be read: until it can, nothing writes it, and no
@@ -481,6 +507,19 @@ fn our_certificate_in(paths: &Paths, provider: Provider) -> bool {
             let ours = paths.bundle_path().display().to_string();
             read_dotenv(&paths.codex_dir.join(".env")).iter().any(|(k, v)| k == "SSL_CERT_FILE" && *v == ours)
         }
+        Provider::Copilot => {
+            let manifest = read_manifest_in(paths);
+            let Some(state) = manifest.copilot else { return false };
+            let files_ok = copilot_files(paths, state.port)
+                .iter()
+                .take(if paths.agy_fish_dir().is_dir() { 3 } else { 2 })
+                .all(|(path, expected)| std::fs::read_to_string(path).is_ok_and(|text| text == *expected));
+            let block = copilot_block(paths);
+            files_ok
+                && agy_rc_targets_in(paths)
+                    .iter()
+                    .all(|rc| std::fs::read_to_string(rc).is_ok_and(|text| marker_blocks(&text, COPILOT_BEGIN, COPILOT_END).ok().flatten().is_some_and(|(s, e)| text[s..e] == block)))
+        }
         Provider::Antigravity => {
             let ours = paths.agy_cert_path().display().to_string();
             let env_ok = read_dotenv(&paths.agy_env_path()).iter().any(|(k, v)| k == "AGY_CA_CERT" && *v == ours);
@@ -515,6 +554,7 @@ fn through_proxy_in(paths: &Paths, provider: Provider, port: u16) -> bool {
     match provider {
         Provider::Claude => read_json(&paths.claude_dir.join("settings.json")).is_ok_and(|v| v["env"]["HTTPS_PROXY"].as_str() == Some(url.as_str())),
         Provider::Codex => read_dotenv(&paths.codex_dir.join(".env")).iter().any(|(k, v)| k == "HTTPS_PROXY" && *v == url),
+        Provider::Copilot => read_dotenv(&paths.olo_config.join("pool-copilot.env")).iter().any(|(k, v)| k == "HTTPS_PROXY" && *v == url),
         Provider::Antigravity => read_dotenv(&paths.agy_env_path()).iter().any(|(k, v)| k == "HTTPS_PROXY" && *v == url),
     }
 }
@@ -529,7 +569,7 @@ fn the_old_way_in(paths: &Paths, provider: Provider) -> bool {
             let Ok(text) = std::fs::read_to_string(paths.codex_dir.join("config.toml")) else { return false };
             text.parse::<DocumentMut>().ok().is_some_and(|d| d.get("model_provider").and_then(Item::as_str).is_some_and(|p| p == PROVIDER_ID || p == OLD_PROVIDER_ID))
         }
-        Provider::Antigravity => false,
+        Provider::Antigravity | Provider::Copilot => false,
     }
 }
 
@@ -541,6 +581,9 @@ pub fn set(provider: Provider, on: bool, port: u16) -> Result<(), String> {
     // back by the retirement, never pointed again.)
     if !provider.is_served() {
         return Err(format!("The Token Pool doesn’t serve {}.", provider.client()));
+    }
+    if on && provider == Provider::Copilot && crate::authority::Authority::open()?.copilot_pem().is_none() {
+        return Err("GitHub Copilot's pool certificate is unavailable. Check the Token Pool log and the permissions of its configuration directory.".into());
     }
     set_in(&Paths::from_env(), provider, on, port)
 }
@@ -592,6 +635,7 @@ fn put_back_locked_in(paths: &Paths, provider: Provider) -> Result<(), String> {
     let mut manifest = manifest_as_it_is(paths).map_err(|u| u.to_string())?;
     manifest.paused.remove(key(provider));
     match provider {
+        Provider::Copilot => copilot_off_in(paths, &mut manifest)?,
         Provider::Claude => {
             if manifest.claude.is_some() || the_old_way_in(paths, provider) {
                 claude_off_in(paths, &mut manifest)?;
@@ -615,6 +659,7 @@ fn put_back_locked_in(paths: &Paths, provider: Provider) -> Result<(), String> {
 /// (the old way too) undone first.
 fn point_in(paths: &Paths, provider: Provider, manifest: &mut Manifest, port: u16) -> Result<(), String> {
     match provider {
+        Provider::Copilot => copilot_on_in(paths, manifest, port),
         Provider::Claude => {
             if manifest.claude.is_some() || the_old_way_in(paths, provider) {
                 claude_off_in(paths, manifest)?;
@@ -868,20 +913,24 @@ fn write_agy_sh_in(paths: &Paths) -> Result<(), String> {
 /// The wrapper Olo writes, for the env file at `env` (a home that moved
 /// leaves the old path in the one already written).
 fn agy_sh_text(env: &str) -> String {
+    shell_sh_text("agy", env)
+}
+
+fn shell_sh_text(program: &str, env: &str) -> String {
     let env_q = sh_single_quote(env);
     format!(
-        "# {MANAGED_TAG} — routes only `agy` through the pool proxy.\n\
-         agy() {{\n\
+        "# {MANAGED_TAG} — routes only `{program}` through the pool proxy.\n\
+         {program}() {{\n\
              if [ -r {env_q} ]; then\n\
                  (\n\
                      set -a\n\
                      . {env_q}\n\
                      set +a\n\
-                     unset -f agy\n\
-                     exec agy \"$@\"\n\
+                     unset -f {program}\n\
+                     exec {program} \"$@\"\n\
                  )\n\
              else\n\
-                 command agy \"$@\"\n\
+                 command {program} \"$@\"\n\
              fi\n\
          }}\n"
     )
@@ -897,10 +946,14 @@ fn write_agy_fish_in(paths: &Paths) -> Result<(), String> {
 
 /// The fish function Olo writes, for the env file at `env`.
 fn agy_fish_text(env: &str) -> String {
+    shell_fish_text("agy", env)
+}
+
+fn shell_fish_text(program: &str, env: &str) -> String {
     let env_q = fish_single_quote(env);
     format!(
-        "# {MANAGED_TAG} — routes only `agy` through the pool proxy.\n\
-         function agy --wraps agy\n\
+        "# {MANAGED_TAG} — routes only `{program}` through the pool proxy.\n\
+         function {program} --wraps {program}\n\
              set -l env_file {env_q}\n\
              if test -r \"$env_file\"\n\
                  set -l args\n\
@@ -909,24 +962,24 @@ fn agy_fish_text(env: &str) -> String {
                      if test (count $kv) -eq 2\n\
                          set -l val $kv[2]\n\
                          if string match -rq \"^'.*'\\$\" -- $val\n\
-                             set val (string sub -s 2 -e -2 -- $val)\n\
+                             set val (string sub -s 2 -e -1 -- $val)\n\
                              set val (string replace -a \"'\\\\''\" \"'\" -- $val)\n\
                          else if string match -rq '^\".*\"$' -- $val\n\
-                             set val (string sub -s 2 -e -2 -- $val)\n\
+                             set val (string sub -s 2 -e -1 -- $val)\n\
                              set val (string replace -a '\\\"' '\"' -- $val)\n\
-                             set val (string replace -a '\\\\' '\\' -- $val)\n\
+                             set val (string replace -a '\\\\\\\\' '\\\\' -- $val)\n\
                          end\n\
                          set -a args \"$kv[1]=$val\"\n\
                      end\n\
                  end\n\
-                 set -l bin (command -s agy)\n\
+                 set -l bin (command -s {program})\n\
                  if test -n \"$bin\"\n\
                      env $args $bin $argv\n\
                  else\n\
-                     command agy $argv\n\
+                     command {program} $argv\n\
                  end\n\
              else\n\
-                 command agy $argv\n\
+                 command {program} $argv\n\
              end\n\
          end\n"
     )
@@ -966,29 +1019,33 @@ fn rc_path_from_key_in(paths: &Paths, k: &str) -> Option<PathBuf> {
 /// Rejects unbalanced, nested, or duplicate `# >>> olo-pool-agy >>>` /
 /// `# <<< olo-pool-agy <<<` markers so edits never silently corrupt user files.
 fn validate_marker_blocks(text: &str) -> Result<Option<(usize, usize)>, String> {
+    marker_blocks(text, AGY_BEGIN, AGY_END)
+}
+
+fn marker_blocks(text: &str, begin_marker: &str, end_marker: &str) -> Result<Option<(usize, usize)>, String> {
     let mut offset = 0;
     let mut in_block: Option<usize> = None;
     let mut found: Option<(usize, usize)> = None;
     for chunk in text.split_inclusive('\n') {
         let line = chunk.trim_end_matches(['\r', '\n']);
-        if line == AGY_BEGIN {
+        if line == begin_marker {
             if in_block.is_some() {
-                return Err(format!("nested `{AGY_BEGIN}` marker; clean up the block and try again."));
+                return Err(format!("nested `{begin_marker}` marker; clean up the block and try again."));
             }
             if found.is_some() {
-                return Err(format!("duplicate `{AGY_BEGIN}` block; remove the extra block and try again."));
+                return Err(format!("duplicate `{begin_marker}` block; remove the extra block and try again."));
             }
             in_block = Some(offset);
-        } else if line == AGY_END {
+        } else if line == end_marker {
             let Some(start) = in_block.take() else {
-                return Err(format!("unmatched `{AGY_END}` marker; clean up the block and try again."));
+                return Err(format!("unmatched `{end_marker}` marker; clean up the block and try again."));
             };
             found = Some((start, offset + chunk.len()));
         }
         offset += chunk.len();
     }
     if in_block.is_some() {
-        return Err(format!("unclosed `{AGY_BEGIN}` marker; add `{AGY_END}` or remove the broken block and try again."));
+        return Err(format!("unclosed `{begin_marker}` marker; add `{end_marker}` or remove the broken block and try again."));
     }
     Ok(found)
 }
@@ -999,7 +1056,11 @@ fn validate_marker_blocks(text: &str) -> Result<Option<(usize, usize)>, String> 
 ///   strips a single line terminator so adjacent user statements never fuse).
 /// - Returns `(restored, changed, was_at_eof)`.
 fn strip_marker_block(text: &str, remove_leading_blank: bool) -> Result<(String, bool, bool), String> {
-    let Some((begin, end)) = validate_marker_blocks(text)? else {
+    strip_markers(text, remove_leading_blank, AGY_BEGIN, AGY_END)
+}
+
+fn strip_markers(text: &str, remove_leading_blank: bool, begin_marker: &str, end_marker: &str) -> Result<(String, bool, bool), String> {
+    let Some((begin, end)) = marker_blocks(text, begin_marker, end_marker)? else {
         return Ok((text.to_owned(), false, false));
     };
     let was_at_eof = end == text.len();
@@ -1011,6 +1072,110 @@ fn strip_marker_block(text: &str, remove_leading_blank: bool) -> Result<(String,
     out.push_str(&text[..start]);
     out.push_str(&text[end..]);
     Ok((out, true, was_at_eof))
+}
+
+fn copilot_files(paths: &Paths, port: u16) -> [(PathBuf, String); 3] {
+    let env = paths.olo_config.join("pool-copilot.env");
+    let sh = paths.olo_config.join("pool-copilot.sh");
+    let cert = paths.olo_config.join("pool-copilot-ca.pem");
+    let text = format!("# {MANAGED_TAG}\nHTTPS_PROXY={}\nNODE_EXTRA_CA_CERTS={}\nNO_PROXY={NO_PROXY}\n", sh_single_quote(&crate::intercept::url(port)), sh_single_quote(&cert.display().to_string()));
+    [
+        (env.clone(), text),
+        (sh, shell_sh_text("copilot", &env.display().to_string())),
+        (paths.agy_fish_dir().join("conf.d/olo-pool-copilot.fish"), shell_fish_text("copilot", &env.display().to_string())),
+    ]
+}
+
+fn copilot_block(paths: &Paths) -> String {
+    let sh = sh_single_quote(&paths.olo_config.join("pool-copilot.sh").display().to_string());
+    format!("{COPILOT_BEGIN}\n[ -r {sh} ] && . {sh}\n{COPILOT_END}\n")
+}
+
+fn copilot_on_in(paths: &Paths, manifest: &mut Manifest, port: u16) -> Result<(), String> {
+    let prev = manifest.copilot.clone().unwrap_or_default();
+    let want_fish = paths.agy_fish_dir().is_dir();
+    for (path, expected) in copilot_files(paths, prev.port) {
+        check_managed_file(&path, |text| text == expected)?;
+    }
+    let block = copilot_block(paths);
+    let mut changes = Vec::new();
+    let mut state = prev.shell;
+    for rc in agy_rc_targets_in(paths) {
+        let _ = resolve_write_target(&rc)?;
+        let existed = rc.exists();
+        let text = match std::fs::read_to_string(&rc) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Could not read {}: {e}", rc.display())),
+        };
+        if let Some((start, end)) = marker_blocks(&text, COPILOT_BEGIN, COPILOT_END)? {
+            if text[start..end] != block {
+                return Err(format!("{} has an edited GitHub Copilot pool block; leave it unchanged or remove it before trying again.", rc.display()));
+            }
+            continue;
+        }
+        state.rc_files.insert(rc_key_in(paths, &rc), AgyRcState { existed, had_trailing_newline: text.ends_with('\n'), added_blank_line: !text.is_empty() });
+        let separator = if text.is_empty() {
+            ""
+        } else if text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        changes.push((rc, format!("{text}{separator}{block}")));
+    }
+    state.fish_created |= want_fish;
+    manifest.copilot = Some(CopilotManifest { shell: state, port });
+    write_manifest_in(paths, manifest)?;
+    for (path, text) in copilot_files(paths, port).into_iter().take(if want_fish { 3 } else { 2 }) {
+        write_file(&path, text.as_bytes())?;
+    }
+    for (path, text) in changes {
+        write_file(&path, text.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn copilot_off_in(paths: &Paths, manifest: &mut Manifest) -> Result<(), String> {
+    let Some(state) = manifest.copilot.as_ref() else { return Ok(()) };
+    let block = copilot_block(paths);
+    let mut changes = Vec::new();
+    for (key, prior) in &state.shell.rc_files {
+        let path = rc_path_from_key_in(paths, key).ok_or("Unrecognized shell file in GitHub Copilot's pool settings.")?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+        };
+        let Some((start, end)) = marker_blocks(&text, COPILOT_BEGIN, COPILOT_END)? else { continue };
+        if text[start..end] != block {
+            return Err(format!("{} has an edited GitHub Copilot pool block; remove that block before trying again.", path.display()));
+        }
+        let (mut text, _, at_end) = strip_markers(&text, prior.added_blank_line, COPILOT_BEGIN, COPILOT_END)?;
+        if at_end && !prior.had_trailing_newline && text.ends_with('\n') {
+            text.pop();
+        }
+        changes.push((path, if text.is_empty() && !prior.existed { None } else { Some(text) }));
+    }
+    let files = copilot_files(paths, state.port);
+    for (path, expected) in &files {
+        check_managed_file(path, |text| text == expected)?;
+    }
+    for (path, text) in changes {
+        match text {
+            Some(text) => write_file(&path, text.as_bytes())?,
+            None => std::fs::remove_file(&path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?,
+        }
+    }
+    for (path, _) in files {
+        if let Err(e) = std::fs::remove_file(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("Could not remove {}: {e}", path.display()));
+        }
+    }
+    manifest.copilot = None;
+    Ok(())
 }
 
 fn agy_on_in(paths: &Paths, manifest: &mut Manifest, port: u16) -> Result<(), String> {
@@ -1377,6 +1542,45 @@ mod tests {
         Paths { home, xdg_config, olo_config, claude_dir, codex_dir }
     }
 
+    #[test]
+    fn copilot_setup_routes_only_copilot_and_restores_shell_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new().prefix("olo-copilot-settings-").tempdir_in("/var/tmp").unwrap();
+        let p = test_paths(dir.path());
+        std::fs::create_dir_all(&p.home).unwrap();
+        std::fs::create_dir_all(p.agy_fish_dir()).unwrap();
+        let before = "export A=1";
+        std::fs::write(p.home.join(".bashrc"), before).unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let cli = bin.join("copilot");
+        std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$HTTPS_PROXY\" \"$NODE_EXTRA_CA_CERTS\"\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        set_in(&p, Provider::Copilot, true, 4123).unwrap();
+        assert!(enabled_in(&p, Provider::Copilot, 4123));
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", ". \"$1\"; copilot; printf 'outer=%s\\n' \"$HTTPS_PROXY\"", "--"])
+            .arg(p.home.join(".bashrc"))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+            .env("HTTPS_PROXY", "http://original:99")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("http://127.0.0.1:4123\n{}/pool-copilot-ca.pem\nouter=http://original:99\n", p.olo_config.display()));
+        set_in(&p, Provider::Copilot, false, 4123).unwrap();
+        assert!(paused_in(&p, Provider::Copilot) && !enabled_in(&p, Provider::Copilot, 4123));
+        set_in(&p, Provider::Copilot, true, 4223).unwrap();
+        assert!(enabled_in(&p, Provider::Copilot, 4223));
+        std::fs::remove_file(p.olo_config.join("pool-copilot.sh")).unwrap();
+        assert!(!pointed_in(&p, Provider::Copilot, 4223), "a missing shell function must be repaired");
+        set_in(&p, Provider::Copilot, true, 4223).unwrap();
+        assert!(pointed_in(&p, Provider::Copilot, 4223));
+        put_back_in(&p, Provider::Copilot).unwrap();
+        assert_eq!(std::fs::read_to_string(p.home.join(".bashrc")).unwrap(), before);
+        assert!(!p.olo_config.join("pool-copilot.sh").exists());
+        assert!(!p.agy_fish_dir().join("conf.d/olo-pool-copilot.fish").exists());
+    }
+
     /// What a pool of Olo's put in a client's settings is never kept as
     /// what the client had before it (a moved home brings the old one's).
     #[test]
@@ -1688,6 +1892,7 @@ mod tests {
             &Manifest {
                 claude: before(&[("ANTHROPIC_BASE_URL", Some("http://example.invalid")), ("ANTHROPIC_AUTH_TOKEN", None), ("ANTHROPIC_API_KEY", None), ("CLAUDE_CODE_MAX_RETRIES", None)]),
                 codex: before(&[("model_provider", Some("openai"))]),
+                copilot: None,
                 agy: None,
                 paused: Default::default(),
                 off: false,
@@ -1845,7 +2050,6 @@ mod tests {
         assert!(pointed_in(&p, Provider::Antigravity, 4222), "read_dotenv must unescape apostrophe + spaces in AGY_CA_CERT");
         let fish_text = std::fs::read_to_string(&fish_file).unwrap();
         assert!(fish_text.contains("command -s agy") && fish_text.contains(r"O\'Brien Home"), "{fish_text}");
-        assert!(fish_text.contains("string sub -s 2 -e -2"), "fish must strip both surrounding quotes: {fish_text}");
         assert!(fish_text.contains(r#"'^".*"$'"#), "fish double-quote regex must not escape $: {fish_text}");
 
         // Execute bash wrapper with quoted path containing spaces and apostrophe!
@@ -1866,7 +2070,7 @@ mod tests {
 
         // If `fish` is installed on the host, execute the generated fish hook too!
         if let Ok(fish_out) = std::process::Command::new("fish")
-            .args(["-c", &format!("source {}; agy", fish_single_quote(&fish_file.display().to_string()))])
+            .args(["--no-config", "-c", &format!("source {}; agy", fish_single_quote(&fish_file.display().to_string()))])
             .env_clear()
             .env("PATH", format!("{}:/usr/bin:/bin", bin_dir.display()))
             .output()

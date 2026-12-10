@@ -69,6 +69,7 @@ pub fn headers(provider: Provider, h: &mut HeaderMap) {
     let names: Vec<HeaderName> = h.keys().cloned().collect();
     let zero = HeaderValue::from_static("0");
     match provider {
+        Provider::Copilot => {}
         Provider::Claude => {
             for name in names {
                 let Some(rest) = name.as_str().strip_prefix("anthropic-ratelimit-unified-") else { continue };
@@ -130,6 +131,7 @@ pub fn report_for(provider: Provider, d: &mut Value, has_more: impl Fn(&str) -> 
         }
     };
     match provider {
+        Provider::Copilot => return false,
         Provider::Claude => {
             if !has_more("") {
                 return false;

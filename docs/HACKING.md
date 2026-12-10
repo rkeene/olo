@@ -30286,6 +30286,46 @@ which check the real account).
 
 ## Token Pool (apps/pool, crates/pool)
 
+**GitHub Copilot CLI.** The third provider (`copilot`) serves personal
+GitHub.com subscriptions at `api.individual.githubcopilot.com`. Import
+the active Copilot sign-in with Add Account, then enable GitHub Copilot
+in Service. The importer reads Copilot's active GitHub identity and its
+Secret Service token, and checks `/copilot_internal/user` before adding
+it. Business, enterprise and unknown API endpoints are refused. Separate
+browser sign-in and token renewal are not provided: sign in with the
+client again and import that sign-in.
+
+The switch installs a reversible, client-scoped function in Bash/Zsh
+startup files and Fish's `conf.d`. Open a new terminal shell after
+enabling it. Only `copilot` receives `HTTPS_PROXY` and
+`NODE_EXTRA_CA_CERTS`; commands launched by another program or by an
+absolute executable path need those variables explicitly. Copilot's
+`settings.json.env` applies to its children, not its own HTTP client,
+so it cannot configure this proxy. The dedicated `pool-copilot-ca.pem`
+does not replace the certificates trusted by Claude Code or Codex.
+`olo-pool --put-back copilot` restores the shell files. Turning the
+switch off instead passes requests through without interrupting them.
+
+Model requests (`/v1/messages`, `/v1/messages/count_tokens`,
+`/chat/completions`, `/responses`) use the selected pool token.
+Discovery, GitHub authentication, MCP and telemetry keep the client's
+own identity. Discovery's `/models` response is forwarded unchanged;
+models explicitly priced at zero stay on that identity and continue
+working when premium allowance is spent. The pool caches this metadata
+per sign-in, in memory, without polling. Monthly premium allowance comes
+from `/copilot_internal/user` and response quota snapshots. A 402/429
+only triggers quota failover when its snapshot reports exhaustion;
+a burst limit does not exhaust the month's quota. There are no reset
+credits. Unsupported hosts are tunneled without account substitution.
+
+`crates/pool/tests/copilot.rs` tests forwarding, gzip requests, quota
+failover, free-model passthrough and unsupported subscription rejection
+against an isolated fake upstream. Its separate, explicitly opted-in
+`installed_copilot_uses_an_isolated_pool` test takes an executable in
+`OLO_COPILOT_CLI`, imports the existing keyring sign-in, starts a pool on
+port 0, and checks a real CLI reply and the pool's recorded activity.
+It never changes the real client's configuration or the live pool.
+
 (Its window is on olo-kit. What outlives it is a `Hub` on the app's
 looper, `ui.rs` (the gateway serves with no window open): which clients
 use the pool, a sign-in being read, the last thing said, how the
@@ -30311,7 +30351,7 @@ to see the status of the token pool service and restart it or turn it
 on/off"): how the service stands (a light and a word: Running since
 when at which address, Off, Stopped with why; for a host also Checking…,
 Not installed, Needs updating, Can’t reach), which clients use the pool
-(the two switches), Codex's own service and its Restart, what runs of
+(the three switches), Codex's own service and its Restart, what runs of
 the clients on the pool's computer, and in its footer **Turn Off / Turn
 On** and **Restart**. *Off* is the pool passing every client straight
 through on its own sign-in from its next request (`clients::set_off`,

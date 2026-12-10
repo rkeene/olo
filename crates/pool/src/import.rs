@@ -542,11 +542,73 @@ pub fn this_computer(p: Provider) -> Imported {
             Imported { found: read_claude(&claude_dir(), home_meta.as_deref()), unlocked: false }
         }
         Provider::Codex => Imported { found: read_codex(&codex_dir()), unlocked: false },
+        Provider::Copilot => copilot_here(&crate::clients::copilot_dir()),
         Provider::Antigravity => {
             let asked = agy_keyring();
             Imported { found: agy_here(asked.keyring, &agy_dir()), unlocked: asked.unlocked }
         }
     }
+}
+
+fn copilot_here(dir: &Path) -> Imported {
+    let mut imported = copilot_here_with(dir, &|username| {
+        if cfg!(test) || std::env::var_os("OLO_POOL_TEST_ISOLATE").is_some() {
+            Asked { keyring: Keyring::Absent, unlocked: false }
+        } else {
+            ask_keyring(&[("service", "copilot-cli"), ("username", username)])
+        }
+    });
+    if let Ok(found) = &imported.found {
+        let credential = found.credential.clone();
+        let checked = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("Could not check the Copilot subscription: {e}"))?;
+            runtime.block_on(async {
+                crate::upstream::usage(&reqwest::Client::new(), &crate::upstream::Upstreams::from_env(), Provider::Copilot, &credential, None).await.map(|(_, plan)| plan).map_err(|e| e.to_string())
+            })
+        })
+        .join()
+        .map_err(|_| "Checking the Copilot subscription stopped unexpectedly.".to_owned())
+        .and_then(|r| r);
+        match checked {
+            Ok(plan) => imported.found.as_mut().unwrap().plan = plan,
+            Err(error) => imported.found = Err(error),
+        }
+    }
+    imported
+}
+
+fn copilot_here_with(dir: &Path, lookup: &dyn Fn(&str) -> Asked) -> Imported {
+    let mut unlocked = false;
+    let found = (|| {
+        let path = dir.join("config.json");
+        let data = bytes(&path, Within::Anywhere)?.ok_or("Sign in with copilot login, then try again.")?;
+        let text = std::str::from_utf8(&data).map_err(|_| "GitHub Copilot's config.json is not UTF-8.")?;
+        // Copilot prefixes its JSON state with a generated // comment.
+        let json = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let config: Value = serde_json::from_str(&json).map_err(|_| "GitHub Copilot's config.json could not be read.")?;
+        let user = &config["lastLoggedInUser"];
+        let host = user["host"].as_str().ok_or("Sign in with copilot login, then try again.")?;
+        if host.trim_end_matches('/') != "https://github.com" {
+            return Err("The Token Pool currently supports GitHub.com Copilot sign-ins only.".into());
+        }
+        let login = user["login"].as_str().filter(|s| !s.is_empty()).ok_or("GitHub Copilot has no active sign-in.")?;
+        for username in [format!("{host}:{login}:github"), format!("{host}:{login}")] {
+            let asked = lookup(&username);
+            unlocked |= asked.unlocked;
+            match asked.keyring {
+                Keyring::Kept(data) => {
+                    let token = String::from_utf8(data).map_err(|_| "GitHub Copilot's saved token could not be read.")?;
+                    return Ok(Found { provider: Provider::Copilot, credential: crate::copilot::credential(token)?, email: Some(login.to_owned()), plan: None, org: None });
+                }
+                Keyring::Absent => {}
+                Keyring::Locked => return Err("Unlock the login keyring, then import GitHub Copilot's sign-in again.".into()),
+                Keyring::TooBig => return Err("GitHub Copilot's saved token is too large.".into()),
+                Keyring::Failed(e) => return Err(format!("Could not read GitHub Copilot's sign-in from the login keyring: {e}")),
+            }
+        }
+        Err("No GitHub Copilot sign-in was found in the login keyring. Run copilot login on this computer first.".into())
+    })();
+    Imported { found, unlocked }
 }
 
 /// Where a separate sign-in's directory goes: in the runtime directory
@@ -631,6 +693,7 @@ pub(crate) fn sign_in_file(p: Provider, dir: &Path) -> (PathBuf, &'static str) {
     match p {
         Provider::Claude => (dir.to_path_buf(), ".credentials.json"),
         Provider::Codex => (dir.to_path_buf(), "auth.json"),
+        Provider::Copilot => (dir.to_path_buf(), "config.json"),
         Provider::Antigravity => (dir.join(".gemini/antigravity-cli"), AGY_FILE),
     }
 }
@@ -676,7 +739,7 @@ fn prepare_sign_in_with(p: Provider, dir: &Path, proxy_port: u16, exe: &Path, ag
     }
     let agy = match p {
         Provider::Antigravity => Some(agy().ok_or("Antigravity’s agy isn’t installed here (on your PATH or in ~/.local/bin).")?),
-        Provider::Claude | Provider::Codex => None,
+        Provider::Claude | Provider::Codex | Provider::Copilot => None,
     };
     let spec = crate::signin::spec(p, agy.as_deref(), proxy_port, own)?;
     // (What the launcher will set, found settable now, as it will be.)
@@ -811,6 +874,7 @@ pub fn read_separate(p: Provider, dir: &Path) -> Result<Found, Unread> {
     match p {
         Provider::Claude => read_claude_with(dir, None, Within::Private(dir)),
         Provider::Codex => read_codex_with(dir, Within::Private(dir)),
+        Provider::Copilot => Err(Unread::Never("Sign in with copilot login, then import this computer's GitHub Copilot sign-in.".into())),
         Provider::Antigravity => read_agy_with(&dir.join(".gemini/antigravity-cli"), Within::Private(dir)),
     }
 }
@@ -860,6 +924,27 @@ pub fn discard_beneath(dir: &Path, base: &Path) {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    #[test]
+    fn copilot_import_uses_only_the_active_github_identity() {
+        let dir = scratch("copilot");
+        std::fs::write(
+            dir.path().join("config.json"),
+            "// Generated state\n{\"lastLoggedInUser\":{\"host\":\"https://github.com\",\"login\":\"active\"},\"loggedInUsers\":[{\"host\":\"https://github.com\",\"login\":\"other\"}]}",
+        )
+        .unwrap();
+        let imported = copilot_here_with(dir.path(), &|username| {
+            assert_eq!(username, "https://github.com:active:github");
+            Asked { keyring: Keyring::Kept(b"fake-github-token".to_vec()), unlocked: true }
+        });
+        assert!(imported.unlocked);
+        let found = imported.found.unwrap();
+        assert_eq!(found.email.as_deref(), Some("active"));
+        assert_eq!(found.credential.access, "fake-github-token");
+        assert!(found.credential.refresh.is_none());
+        std::fs::write(dir.path().join("config.json"), r#"{"lastLoggedInUser":{"host":"https://elsewhere.invalid","login":"active"}}"#).unwrap();
+        assert!(copilot_here_with(dir.path(), &|_| panic!("must not read a credential for another host")).found.is_err());
+    }
 
     fn scratch(name: &str) -> tempfile::TempDir {
         tempfile::Builder::new().prefix(&format!("olo-pool-import-{name}-")).tempdir_in("/var/tmp").unwrap()

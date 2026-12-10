@@ -84,7 +84,7 @@ impl ManualSignInSheet {
             let placeholder = match provider {
                 Provider::Claude => olo_kit::words::tr("Paste code (code#state) or callback URL"),
                 Provider::Codex => olo_kit::words::tr("Paste callback URL (http://127.0.0.1:1455/…) or code"),
-                Provider::Antigravity => olo_kit::words::tr("Paste authorization code or callback URL"),
+                Provider::Antigravity | Provider::Copilot => olo_kit::words::tr("Paste authorization code or callback URL"),
             };
             let code_field = text_field(cx, |f| f.name("Authorization code").hint(placeholder));
             cx.subscribe(&code_field, |_, e: &TextFieldEvent, cx| match e {
@@ -188,7 +188,7 @@ impl View for ManualSignInSheet {
             Provider::Codex => {
                 olo_kit::words::tr("2. After signing in, your browser redirects to a local address (the page won’t load). Paste that full URL from the address bar — or its code — below:").to_string()
             }
-            Provider::Antigravity => olo_kit::words::tr("2. After signing in, paste the authorization code or callback URL below:").to_string(),
+            Provider::Antigravity | Provider::Copilot => olo_kit::words::tr("2. After signing in, paste the authorization code or callback URL below:").to_string(),
         };
 
         // Read-only sunken URL well matching TextField's chrome, clickable to copy.

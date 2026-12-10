@@ -3094,6 +3094,9 @@ Claude Code 通过自己的钩子询问，钩子会在倒计时期间保留它�
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
 即使自动批准已允许，Claude Code 仍会把一些命令留给人检查，其中包括从根文件夹（/）删除的命令。选择“是”后，自动批准会在倒计时结束后替 {} 回答“是”，这些命令会在不询问任何人的情况下运行。
 
+Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
+{} 上正在运行的 Claude Code、Codex 和 GitHub Copilot 会话会显示在这里。
+
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 复制 Claude Code、Codex 和 Antigravity 的会话，以便在远程继续。
 
@@ -6280,6 +6283,9 @@ Git 身份
 GitHub
 GitHub
 
+GitHub Copilot
+GitHub Copilot
+
 GitHub answered {}
 GitHub 响应：{}
 
@@ -6894,6 +6900,9 @@ Import
 
 Import Key File
 导入密钥文件
+
+Import Sign-In
+导入登录
 
 Import WireGuard…
 导入 WireGuard…
@@ -8940,6 +8949,9 @@ Monday
 
 Month
 月
+
+Monthly
+每月
 
 More
 更多
@@ -13278,6 +13290,9 @@ Run Again
 
 Run again
 再次运行
+
+Run copilot login on the pool's computer, then import its GitHub Copilot sign-in.
+在令牌池所在的计算机上运行 copilot login，然后导入其 GitHub Copilot 登录。
 
 Run module
 运行模块
@@ -21858,6 +21873,9 @@ Olo 的 {1} 条文案中，已有 {0} 条译为{2}，其余仍以英语显示。
 
 {} uses the Token Pool from its next request.
 {} 从下一次请求起使用 Token Pool。
+
+{} uses the pool from a new terminal shell.
+{} 从新的终端 shell 开始使用令牌池。
 
 {} uses the pool from its next request.
 {} 从下一个请求起使用池。
