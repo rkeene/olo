@@ -163,7 +163,8 @@ let
         cp -r data/wallpapers "$out/share/olo/"
 
         makeWrapper "$out/bin/olo-session" "$out/bin/olo-nixos-session" \
-          --set OLO_UPGRADE_RELEASES 0
+          --set OLO_UPGRADE_RELEASES 0 \
+          --run 'if [ -z "''${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then echo "Olo cannot start: XDG_RUNTIME_DIR is missing. Check the display manager and systemd-logind session logs." >&2; exit 1; fi'
         sed -e "s|^Exec=.*|Exec=$out/bin/olo-nixos-session|" \
           -e "s|^TryExec=.*|TryExec=$out/bin/olo-nixos-session|" \
           data/session/olo.desktop > "$out/share/wayland-sessions/olo.desktop"
