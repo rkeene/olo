@@ -178,6 +178,7 @@ fn ui_lint_deskbar_widgets() {
     heat.look = Look::Heatmap;
     widgets.push(heat);
     widgets.push(Widget::new(101, Measure::pool("codex", &[])));
+    widgets.push(Widget::new(102, Measure::pool("copilot", &["Monthly"])));
     let mut settings = Settings::default();
     settings.deskbar.widgets = widgets.clone();
     let sources = olo_system::meters::Sources {
@@ -188,7 +189,7 @@ fn ui_lint_deskbar_widgets() {
         interfaces: vec![("wlp0s20f3".into(), "Wi-Fi (Intel Wi-Fi 7 BE200 320MHz)".into())],
         sensors: vec![("nvme/Composite".into(), "Samsung SSD 990 PRO with Heatsink 4TB".into())],
         battery: true,
-        pool: vec![("claude".into(), claude.map(String::from).to_vec()), ("codex".into(), codex.map(String::from).to_vec())],
+        pool: vec![("claude".into(), claude.map(String::from).to_vec()), ("codex".into(), codex.map(String::from).to_vec()), ("copilot".into(), vec!["Monthly".into()])],
     };
     let (w, h) = Panel::Deskbar.size();
     let options = WindowOptions::new(Panel::Deskbar.title(), w as f32, h as f32).fits_content();

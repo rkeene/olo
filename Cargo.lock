@@ -9510,6 +9510,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "olo-ai",
  "olo-net",
  "olo-pqc",
  "olo-protocol",

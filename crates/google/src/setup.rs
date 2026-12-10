@@ -7,8 +7,8 @@
 //!
 //! The person chooses the Google account's login in Passwords. An agent
 //! screen is started for it and the login shared with that screen
-//! (Passwords' sharing with agent screens); Claude Code is started in a
-//! Terminal window (Preferences ▸ AI's model and effort) with the task:
+//! (Passwords' sharing with agent screens); Claude Code or GitHub Copilot
+//! is started in a Terminal window with the task:
 //! the screen, how to sign in with the login there without seeing or
 //! typing its password, the steps in Google Cloud (a project, the APIs
 //! Olo's services use, the sign-in's consent screen named "Olo
@@ -97,13 +97,14 @@ pub enum Task {
 }
 
 /// Its agent screen running (started if it isn't), `login` shared with
-/// it, and Claude Code started in a Terminal window with the task. The
+/// it, and a coding agent started in a Terminal window with the task. The
 /// screen's name. Blocks.
 pub fn start(login: &Shareable, task: &Task, settings: &olo_protocol::ClaudeCode) -> Result<String, String> {
+    let command = agent_command(settings)?;
     let screen = screen_name();
     running(&screen)?;
     share(&screen, login)?;
-    claude(&brief(&screen, login, task), settings)?;
+    agent(&brief(&screen, login, task), settings, &command)?;
     Ok(screen)
 }
 
@@ -205,7 +206,7 @@ pub fn steps(app: &str) -> Vec<(&'static str, String, &'static str)> {
 /// the account.
 pub const DONE: &str = "olo-preferences --google-setup-done";
 
-/// The task, as Claude Code is given it.
+/// The task given to the coding agent.
 pub fn brief(screen: &str, login: &Shareable, task: &Task) -> String {
     let head = format!(
         "Connect a Google account to Olo, for the person at this computer. Google lets only a registered app sign someone in, so each account Olo connects has an app of its own in its own Google Cloud project, called “Olo (the account's address)”; Olo's Mail, Calendar and DiskBackup all sign in through it.
@@ -257,23 +258,26 @@ Change nothing else in that project.",
     format!("{head}{rest} Say what you're doing as you go; the person is following along here and may tell you something.")
 }
 
-/// Where Claude Code works: a folder of its own (Claude Code asks once
+/// Where the agent works: a folder of its own (Claude Code asks once
 /// whether to trust the folder it starts in; the home folder would be far
 /// more than the task needs), the task kept there too.
 pub fn work_dir() -> std::path::PathBuf {
     olo_xdg::state_dir().join("google-agent-setup")
 }
 
-/// Claude Code started in a new Terminal window with `prompt`, with
-/// `settings`' model and effort, let use olo-screen and the finishing
-/// command without asking each time (the person sees them, and can stop
-/// it).
-fn claude(prompt: &str, settings: &olo_protocol::ClaudeCode) -> Result<(), String> {
+/// The coding agent started in a new Terminal window with `prompt`,
+/// allowed to use its screen and the finishing command.
+fn agent(prompt: &str, settings: &olo_protocol::ClaudeCode, command: &std::path::Path) -> Result<(), String> {
     let dir = work_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let _ = std::fs::write(dir.join("TASK.md"), prompt);
+    std::fs::write(dir.join("TASK.md"), prompt).map_err(|e| format!("Couldn't save the agent's task: {e}"))?;
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let access = [olo_xdg::runtime_dir().join("olo-screens"), home.join("Downloads")];
+    for path in &access {
+        std::fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     let mut c = Command::new(program("olo-terminal"));
-    c.arg("-w").arg(&dir).arg("-e").args(claude_args(prompt, settings));
+    c.arg("-w").arg(&dir).arg("-e").args(agent_args(prompt, settings, command, &access));
     // (Its own session: not one a Claude Code session started this from
     // would make it, which turns its transcript off.)
     for (k, _) in std::env::vars_os() {
@@ -281,8 +285,47 @@ fn claude(prompt: &str, settings: &olo_protocol::ClaudeCode) -> Result<(), Strin
             c.env_remove(k);
         }
     }
+    c.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
     c.spawn().map(drop).map_err(|e| format!("Terminal didn't start: {e}"))
+}
+
+/// Resolve the executable before making a screen or sharing a login.
+fn agent_command(settings: &olo_protocol::ClaudeCode) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &std::path::Path| path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let find = |name: &str| {
+        let path = std::path::Path::new(name);
+        if path.is_absolute() {
+            executable(path).then(|| path.to_owned())
+        } else {
+            olo_xdg::find_program(name).filter(|p| executable(p)).or_else(|| {
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| executable(p))
+            })
+        }
+    };
+    let configured = std::env::var("OLO_GOOGLE_AGENT_COMMAND").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| settings.command.clone());
+    if !configured.trim().is_empty() {
+        return find(configured.trim()).ok_or_else(|| format!("The agent executable '{}' wasn't found or isn't executable. Choose its path in Preferences ▸ AI.", configured.trim()));
+    }
+    ["claude", "copilot"].into_iter().find_map(find).ok_or_else(|| "No Claude Code or GitHub Copilot executable was found. Install one on PATH, or enter its full path in Preferences ▸ AI.".into())
+}
+
+/// Native arguments for the selected agent; Claude's model preferences
+/// never become Copilot model identifiers.
+fn agent_args(prompt: &str, settings: &olo_protocol::ClaudeCode, command: &std::path::Path, access: &[std::path::PathBuf]) -> Vec<String> {
+    if command.file_name().is_some_and(|n| n == "copilot") {
+        let mut args = vec![command.to_string_lossy().into_owned(), "--allow-tool".into(), "shell(olo-screen:*)".into(), "--allow-tool".into(), format!("shell({DONE}:*)")];
+        for path in access {
+            args.extend(["--add-dir".into(), path.to_string_lossy().into_owned()]);
+        }
+        args.extend(["--interactive".into(), prompt.to_owned()]);
+        return args;
+    }
+    let mut args = claude_args(prompt, settings);
+    args[0] = command.to_string_lossy().into_owned();
+    args
 }
 
 /// The command Terminal runs: `claude` and its arguments.
@@ -291,6 +334,10 @@ pub fn claude_args(prompt: &str, settings: &olo_protocol::ClaudeCode) -> Vec<Str
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     vec![
         command,
+        "--permission-mode".into(),
+        "auto".into(),
+        "--settings".into(),
+        r#"{"autoMemoryEnabled":false}"#.into(),
         // (One value each, before the prompt: a list option takes the
         // words after it.)
         "--allowedTools".into(),
@@ -378,5 +425,22 @@ mod tests {
         assert_eq!(args[args.len() - 1], "do it", "the prompt last");
         assert!(args.windows(2).any(|w| w[0] == "--allowedTools" && w[1] == "Bash(olo-screen *),Bash(olo-preferences --google-setup-done *)"));
         assert!(args.contains(&"--no-chrome".to_owned()) && args.iter().any(|a| a.ends_with("/olo-screens")));
+    }
+
+    #[ignore = "live: installed GitHub Copilot's command-line parser"]
+    #[test]
+    fn a_configured_copilot_accepts_the_setup_task() {
+        let cli = std::env::var("OLO_COPILOT_CLI").expect("set OLO_COPILOT_CLI to explicitly opt in");
+        let settings = olo_protocol::ClaudeCode { command: cli, ..Default::default() };
+        let command = agent_command(&settings).unwrap();
+        let access = std::path::PathBuf::from(format!("/var/tmp/olo-google-parser-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&access).unwrap();
+        let args = agent_args("Connect this Google account", &settings, &command, std::slice::from_ref(&access));
+        let output = Command::new(command).args(&args[1..]).args(["--no-auto-update", "--help"]).output();
+        std::fs::remove_dir(&access).unwrap();
+        let output = output.unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let missing = olo_protocol::ClaudeCode { command: "/nonexistent/olo-google-test/copilot".into(), ..settings };
+        assert!(agent_command(&missing).unwrap_err().contains("Preferences"));
     }
 }

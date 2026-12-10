@@ -23262,3 +23262,12 @@ other: … и ещё {n} строки
 
 ✓ {}: told {}
 ✓ {}: передано {}
+
+AI features use OpenAI’s models through the Token Pool’s Codex or GitHub Copilot accounts.
+Функции ИИ используют модели OpenAI через учётные записи Codex или GitHub Copilot в Token Pool.
+
+Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model and thinking settings below apply to Claude Code.
+Оставьте команду пустой для поиска Claude Code или GitHub Copilot в PATH. Параметры модели и рассуждений ниже относятся к Claude Code.
+
+Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
+Claude Code или GitHub Copilot настраивает приложение Google Cloud для учётной записи на отдельном экране, используя данные входа из Passwords. За работой можно следить в Terminal.

@@ -1,6 +1,6 @@
 //! How Olo's AI features (Preferences ▸ AI) reach their models:
 //! OpenAI's (`AI_MODELS`, Astra 6 first) through the Token Pool's Codex
-//! accounts, its gateway on this computer. Claude (through the pool's
+//! or GitHub Copilot accounts, its gateway on this computer. Claude (through the pool's
 //! Claude accounts, or straight to Anthropic with a saved API key) is
 //! kept for when Claude models are offered again; none is now. One blocking call at a time (the Messages API, or the
 //! Responses API for OpenAI's); call it off the UI thread (a feature's
@@ -154,7 +154,7 @@ fn fallbacks(model: &str) -> bool {
     !model.starts_with("claude-haiku")
 }
 
-/// OpenAI's model, asked through the pool's Codex route.
+/// A model using the Responses API.
 pub fn is_openai(model: &str) -> bool {
     model.starts_with("gpt-")
 }
@@ -264,7 +264,7 @@ fn ask_openai(feature: &AiFeature, ask: &Ask) -> Result<Value, Error> {
         Ok(base) => base.trim_end_matches('/').to_owned(),
         Err(_) => {
             let port = std::env::var("OLO_POOL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(POOL_PORT);
-            format!("http://127.0.0.1:{port}/codex")
+            format!("http://127.0.0.1:{port}/ai")
         }
     };
     let url = format!("{base}/v1/responses");
@@ -298,7 +298,7 @@ pub fn ask_streaming(settings: &AiSettings, feature: &AiFeature, ask: &Ask, canc
         Ok(base) => base.trim_end_matches('/').to_owned(),
         Err(_) => {
             let port = std::env::var("OLO_POOL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(POOL_PORT);
-            format!("http://127.0.0.1:{port}/codex")
+            format!("http://127.0.0.1:{port}/ai")
         }
     };
     let url = format!("{base}/v1/responses");

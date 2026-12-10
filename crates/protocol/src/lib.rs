@@ -2012,6 +2012,9 @@ pub struct AiSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClaudeCode {
+    /// Task agent executable (Claude Code or GitHub Copilot). Empty:
+    /// detect an installed agent. Kept under this key for older settings.
+    pub command: String,
     /// A model id ([`CLAUDE_MODELS`]).
     pub model: String,
     /// An effort id ([`AI_EFFORTS`]: Claude Code's own levels).
@@ -2021,7 +2024,7 @@ pub struct ClaudeCode {
 impl Default for ClaudeCode {
     /// Ben, 2026-11-08: "default to opus 5.5 on medium".
     fn default() -> Self {
-        ClaudeCode { model: CLAUDE_MODELS[0].0.into(), effort: "medium".into() }
+        ClaudeCode { command: String::new(), model: CLAUDE_MODELS[0].0.into(), effort: "medium".into() }
     }
 }
 

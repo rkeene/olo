@@ -559,7 +559,7 @@ fn pool_options(ui: &mut Ui, id: u32, provider: &str, chosen: &[String], view: P
             }
         }
     }
-    // (The two it serves, and the one the person's widget already has — an
+    // (Those it serves, and the one the person's widget already has — an
     // Antigravity setting written by an older build reads as its own name,
     // never as "Other", and is never offered to a widget that hasn't it.)
     let mut names: Vec<(String, String)> = pool::SERVED.iter().map(|p| (p.to_string(), pool::provider_name(p))).collect();

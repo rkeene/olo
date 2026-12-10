@@ -579,14 +579,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                     items.push(div().flex().child(MenuField::new("google-login", names, st.login.min(found.len() - 1)).label("Google account’s login:").enabled(!busy).on_change(pick)).into_element());
                 }
             }
-            let what = match &task {
-                Task::Make => {
-                    "An agent (Claude Code, in a Terminal window: Preferences ▸ AI) signs in to Google Cloud as that account on an agent screen of its own, with the login shared from Passwords (it never sees the password), makes the account’s app there, and signs Olo in with it. You follow along, and can talk to it there."
-                }
-                Task::Extend { .. } => {
-                    "An agent (Claude Code, in a Terminal window) signs in to Google Cloud as that account on an agent screen of its own, with the login shared from Passwords (it never sees the password), brings DiskBackup’s app up to date, and signs Olo in with it. DiskBackup goes on backing up throughout."
-                }
-            };
+            let what = "Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.";
             items.push(StringView::new(what).dim(true).wrap(true).into_element());
             say(&mut items, &doing);
             let started = matches!(doing, Doing::Agent { .. });

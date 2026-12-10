@@ -12436,10 +12436,11 @@ as keys.
 ## AI features (crates/ai, Preferences ▸ AI)
 
 Preferences ▸ AI (`olo-preferences ai`) holds `Settings::ai`
-(`AiSettings`). Its Claude Code box is the model (`CLAUDE_MODELS`: Opus
-5.5 by default, Sonnet 5.5, Haiku 5.5, Fable 5.1) and effort (`AI_EFFORTS`,
-Claude Code's own levels; Medium by default) Olo starts Claude Code with
-for a task in a Terminal window (`AiSettings::claude_code`: `claude
+(`AiSettings`). Its Agent box selects the task executable (Claude Code
+or GitHub Copilot, detected on PATH when Command is empty). The model
+(`CLAUDE_MODELS`: Opus 5.5 by default, Sonnet 5.5, Haiku 5.5, Fable 5.1)
+and effort (`AI_EFFORTS`, Medium by default) apply to Claude Code.
+Olo starts it for a task in a Terminal window (`AiSettings::claude_code`: `claude
 --model … --effort …`; DiskBackup's Agent Setup; Ben, 2026-11-08: "have
 the claude code model selectable in the ai prefs, default to opus 5.5 on
 medium"). Each feature is an `AiFeature { enabled, model, effort }`,
@@ -12451,7 +12452,8 @@ Emoji (the emoji picker's ⌘↩, low effort by default: it's asked while
 the person waits); Weather's sits in the left column with Ask. `AI_MODELS` is OpenAI's current Codex
 models (Astra 6, the default; Sol 6.1, Terra 6.1, Luna 6), reached
 through the Token Pool's gateway (`http://127.0.0.1:{OLO_POOL_PORT or
-17891}/codex`) and its Codex accounts. A model no longer listed (a
+17891}/ai`) and its Codex or GitHub Copilot accounts. The gateway chooses
+an available Codex account first, then Copilot. A model no longer listed (a
 Claude model chosen before they were dropped) is read as the default
 (`AiFeature::model_id`), keeping its effort. Claude is still spoken by
 `olo_ai` for when it is offered again: through the pool's `/claude`
@@ -30325,6 +30327,32 @@ against an isolated fake upstream. Its separate, explicitly opted-in
 `OLO_COPILOT_CLI`, imports the existing keyring sign-in, starts a pool on
 port 0, and checks a real CLI reply and the pool's recorded activity.
 It never changes the real client's configuration or the live pool.
+
+Deskbar's widget provider menu and quota discovery use
+`olo_protocol::pool::{SERVED, PROVIDERS}`, not the gateway's provider
+enum. Copilot is listed there too, with its Monthly quota.
+Its compact widget label is `Copilot Mo`, so its name and remaining
+quota fit together in Deskbar.
+
+Olo's AI features use `/ai/v1/responses`, which chooses an available
+Codex account first, then GitHub Copilot, using the existing account
+scheduler. The requested model is preserved: the subscription must
+support that model and the Responses API. Direct CLI routes keep their
+provider-specific behavior. This desktop-only endpoint has the same
+loopback/Origin restrictions as those routes; hosted pools refuse it.
+
+Google account setup detects Claude Code or GitHub Copilot on PATH.
+Preferences ▸ AI ▸ Agent has an optional Command field for an executable
+outside PATH; it takes a single executable path, not shell arguments.
+The existing `ai.claude_code` settings key is kept for compatibility.
+Model and thinking settings apply to Claude only; Copilot uses its own
+model settings. `OLO_GOOGLE_AGENT_COMMAND` overrides discovery for tests.
+The executable is checked before starting a screen or sharing a login.
+An executable named `copilot` gets Copilot's native arguments; other
+names keep Claude's launch protocol, including custom Claude wrappers.
+The screen-files and Downloads directories exist before being passed
+with `--add-dir`. The opted-in `a_configured_copilot_accepts_the_setup_task`
+test runs the installed Copilot's argument parser without starting a task.
 
 (Its window is on olo-kit. What outlives it is a `Hub` on the app's
 looper, `ui.rs` (the gateway serves with no window open): which clients

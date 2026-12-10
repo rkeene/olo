@@ -39,7 +39,7 @@ pub struct PoolMeters {
 pub struct PoolAccount {
     pub id: String,
     pub name: String,
-    /// "claude", "codex" or "agy".
+    /// "claude", "codex", "copilot" or "agy".
     pub provider: String,
     pub enabled: bool,
     /// Its sign-in no longer works (and why).
@@ -168,11 +168,12 @@ fn length_rank(label: &str) -> u8 {
     }
 }
 
-/// "Claude", "Codex", "Antigravity": a provider as people call it.
+/// A provider as people call it.
 pub fn provider_name(provider: &str) -> String {
     match provider {
         "claude" => "Claude".into(),
         "codex" => "Codex".into(),
+        "copilot" => "GitHub Copilot".into(),
         "agy" | "antigravity" => "Antigravity".into(),
         other => {
             let mut c = other.chars();
@@ -184,11 +185,11 @@ pub fn provider_name(provider: &str) -> String {
 /// Every provider name a pool may have written: what an older build's
 /// settings, manifests and activity say, and what this one still reads
 /// (`agy`'s accounts are dormant). Never what it offers: [`SERVED`].
-pub const PROVIDERS: [&str; 3] = ["claude", "codex", "agy"];
+pub const PROVIDERS: [&str; 4] = ["claude", "codex", "copilot", "agy"];
 
 /// The providers the pool serves, and the only ones it offers: Claude
-/// Code and Codex. (Antigravity uses its own sign-in again, 2026-11-30.)
-pub const SERVED: [&str; 2] = ["claude", "codex"];
+/// Code, Codex and GitHub Copilot. Antigravity uses its own sign-in.
+pub const SERVED: [&str; 3] = ["claude", "codex", "copilot"];
 
 /// One account, as a widget counts it.
 #[derive(Debug, Clone, PartialEq)]
@@ -327,11 +328,12 @@ impl Availability {
     }
 }
 
-/// "Claude Code", "Codex", "Antigravity": a provider's client.
+/// A provider's client.
 pub fn client_name(provider: &str) -> &'static str {
     match provider {
         "claude" => "Claude Code",
         "codex" => "Codex",
+        "copilot" => "GitHub Copilot",
         "agy" | "antigravity" => "Antigravity",
         _ => "its client",
     }
@@ -593,8 +595,8 @@ mod tests {
 
     #[test]
     fn antigravity_provider_and_client_names() {
-        assert_eq!(PROVIDERS, ["claude", "codex", "agy"]);
-        assert_eq!(SERVED, ["claude", "codex"], "what it offers, and nothing else");
+        assert_eq!(PROVIDERS, ["claude", "codex", "copilot", "agy"]);
+        assert_eq!(SERVED, ["claude", "codex", "copilot"], "what it offers, and nothing else");
         assert_eq!(provider_name("agy"), "Antigravity");
         assert_eq!(provider_name("antigravity"), "Antigravity");
         assert_eq!(client_name("agy"), "Antigravity");
@@ -609,5 +611,25 @@ mod tests {
         let a = availability(&m, "agy", None, false, 1_000).expect("scoped-only Antigravity account counted");
         assert!((a.left - 0.2).abs() < 1e-9, "least scoped window (20% left) holds it back: {}", a.left);
         assert_eq!(a.title(), "Antigravity");
+    }
+
+    #[test]
+    fn copilot_monthly_widget() {
+        let provider = *SERVED.iter().find(|p| **p == "copilot").expect("Copilot offered in the widget editor");
+        let m = PoolMeters { pid: 1, loaded: true, accounts: vec![account("Personal", provider, vec![window("Monthly", 25.0, Some(90_000))])], paused: vec![] };
+        let choices: Vec<_> = PROVIDERS
+            .iter()
+            .filter_map(|p| {
+                let quotas = m.quotas(p);
+                (!quotas.is_empty()).then_some((provider_name(p), quotas))
+            })
+            .collect();
+        assert_eq!(choices, vec![("GitHub Copilot".to_owned(), vec!["Monthly".to_owned()])]);
+        let a = availability(&m, provider, Some("Monthly"), false, 1_000).unwrap();
+        assert_eq!(a.title(), "GitHub Copilot Monthly");
+        assert_eq!(a.fraction(), 0.75);
+        assert_eq!(client_name(provider), "GitHub Copilot");
+        let widget = crate::deskbar::Widget::new(1, crate::deskbar::Measure::pool(provider, &["Monthly"]));
+        assert_eq!(widget.short_label(), "Copilot Mo", "the monthly meter keeps its name beside its value in Deskbar");
     }
 }

@@ -24,6 +24,74 @@ fn saved(token: &str) -> Saved {
     saved
 }
 
+#[ignore = "live: isolated Token Pool gateway and HTTP providers"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_ai_uses_copilot_without_a_codex_account() {
+    let response = || async {
+        Response::builder().header("content-type", "text/event-stream").body(Body::from(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"{\\\"answer\\\":\\\"Sunny\\\"}\"}\n\n\
+             data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"{\\\"answer\\\":\\\"Sunny\\\"}\"}]}]}}\n\n"
+        )).unwrap()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new().route("/responses", post(response)).route("/backend-api/codex/responses", post(response)).layer(axum::middleware::from_fn({
+        let seen = seen.clone();
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push((req.uri().path().to_owned(), req.headers()["authorization"].to_str().unwrap().to_owned()));
+                next.run(req).await
+            }
+        }
+    }));
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = olo_ai::Ask {
+        system: "Forecast".into(),
+        content: vec![olo_ai::text_block("What is the weather?")],
+        schema: json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}),
+        max_tokens: 100,
+        history: vec![],
+    };
+    let body = olo_ai::openai_body(&Default::default(), &ask);
+    for (codex, exhausted, enabled, expected) in [(false, false, true, Some("copilot")), (true, false, true, Some("codex")), (true, true, true, Some("copilot")), (false, false, false, None)] {
+        let mut saved = saved("copilot");
+        saved.accounts[0].enabled = enabled;
+        if codex {
+            let mut account = Account::new("codex".into(), "Codex".into(), Provider::Codex);
+            if exhausted {
+                account.windows.push(Window { name: "five_hour".into(), label: "5-hour".into(), used: 100.0, resets_at: Some(now() + 3600), models: vec![] });
+            }
+            saved.accounts.push(account);
+            saved.credentials.insert("codex".into(), Credential { access: "codex".into(), refresh: None, expires_at: None, account_id: None });
+        }
+        let shared = Shared::new(saved, None, Upstreams::fake(&format!("http://{upstream}")), || {});
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = olo_token_pool::gateway::router(shared, addr.port());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        let response = client.post(format!("http://{addr}/ai/v1/responses")).json(&body).send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        if let Some(provider) = expected {
+            assert_eq!(status, StatusCode::OK, "{text}");
+            assert_eq!(olo_ai::openai_answer(&text).unwrap(), json!({"answer":"Sunny"}));
+            let requests = seen.lock().unwrap();
+            let (path, auth) = requests.last().unwrap();
+            assert_eq!(auth, &format!("Bearer {provider}"));
+            assert_eq!(path, if provider == "codex" { "/backend-api/codex/responses" } else { "/responses" });
+        } else {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+        }
+        let denied = client.post(format!("http://{addr}/ai/v1/responses")).header("origin", "https://example.com").json(&body).send().await.unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        task.abort();
+    }
+    upstream_task.abort();
+}
+
 #[ignore = "live: isolated Token Pool proxy and HTTP provider"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn copilot_routes_models_and_fails_over_without_changing_client_discovery() {
@@ -149,6 +217,7 @@ async fn copilot_routes_models_and_fails_over_without_changing_client_discovery(
 #[ignore = "live: existing GitHub Copilot sign-in and a real model request"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn installed_copilot_uses_an_isolated_pool() {
+    olo_pqc::tls::install_default();
     let cli = std::env::var_os("OLO_COPILOT_CLI").expect("set OLO_COPILOT_CLI to explicitly opt in");
     let imported = olo_token_pool::import::this_computer(Provider::Copilot).found.unwrap();
     let dir = tempfile::Builder::new().prefix("olo-copilot-live-").tempdir_in("/var/tmp").unwrap();
@@ -173,4 +242,30 @@ async fn installed_copilot_uses_an_isolated_pool() {
     assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "OLO_COPILOT_OK");
     let snapshot = shared.snapshot();
     assert!(snapshot.served.iter().any(|r| r.account_id == "copilot-test" && r.request.status == 200), "Copilot's request bypassed the pool");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = olo_token_pool::gateway::router(shared, addr.port());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = olo_ai::Ask {
+        system: "Reply with the requested JSON and do not use tools.".into(),
+        content: vec![olo_ai::text_block("Set answer to OLO_AI_OK.")],
+        schema: json!({"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}),
+        max_tokens: 100,
+        history: vec![],
+    };
+    let response = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/ai/v1/responses"))
+        .header("user-agent", "olo-ai/test")
+        .json(&olo_ai::openai_body(&Default::default(), &ask))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(olo_ai::openai_answer(&text).unwrap(), json!({"answer":"OLO_AI_OK"}));
+    task.abort();
 }

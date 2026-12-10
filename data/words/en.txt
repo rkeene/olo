@@ -221,6 +221,7 @@ A week before, at 9 AM
 A word back or on
 AI
 AI features use OpenAI’s models through the Token Pool’s Codex accounts, spent in its order.
+AI features use OpenAI’s models through the Token Pool’s Codex or GitHub Copilot accounts.
 API Credential
 API ID:
 API hash:
@@ -1029,6 +1030,7 @@ Claude Code and Codex get a tool to title their tab with what they’re working 
 Claude Code and Codex started in a tab of a group whose tabs are in more than one repository are told the group’s name and those repositories and worktrees, theirs marked. Codex asks you once to trust Terminal’s hook (/hooks).
 Claude Code asks through its own hook, which holds its answer for the countdown: only a box showing what its hook asked is answered.
 Claude Code keeps some commands for a person to check even after Auto Approve allowed them, among them one that deletes from the root folder (/). With Yes, Auto Approve answers those Yes for {} after its countdown, and they run with nobody asked.
+Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude Code, Codex and GitHub Copilot sessions on {} show here while they run.
 Claude Code’s, Codex’s and Antigravity’s sessions, to resume them there.
 Claude Code and Codex sessions on {} show here while they run.
@@ -2694,6 +2696,7 @@ Leave Out What Can Be Downloaded or Built Again
 Leave Rescue
 Leave it to Claude: nothing is answered; it waits for a person
 Leave the DNS servers empty to use the network's. DNS servers set for every link (the DNS tab) take the place of these.
+Leave the command empty to find Claude Code or GitHub Copilot on PATH. The model and thinking settings below apply to Claude Code.
 Leaving zombies
 Left
 Left Arrow

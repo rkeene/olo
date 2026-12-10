@@ -172,7 +172,7 @@ impl Widget {
             Measure::Temperature { .. } => "Temp".into(),
             Measure::Power => "Pwr".into(),
             Measure::Pool { provider, quotas, .. } => {
-                let name = crate::pool::provider_name(provider);
+                let name = if provider == "copilot" { "Copilot".into() } else { crate::pool::provider_name(provider) };
                 if quotas.is_empty() { name } else { format!("{name} {}", quotas.iter().map(|q| short_quota(q)).collect::<Vec<_>>().join("/")) }
             }
             Measure::App { .. } | Measure::Divider { .. } => self.default_label(),
@@ -192,6 +192,9 @@ impl Widget {
 
 /// A quota said short: "5h", "Wk", "Wk Fable".
 fn short_quota(q: &str) -> String {
+    if q == "Monthly" {
+        return "Mo".into();
+    }
     let q = q.replace("-hour", "h").replace(" hour", "h").replace("-day", "d");
     match q.strip_prefix("Weekly") {
         Some(rest) => format!("Wk{rest}"),
@@ -226,7 +229,7 @@ pub enum Measure {
     /// Token Pool's quotas (`crate::pool`): what's left of a provider's
     /// quotas across its accounts.
     Pool {
-        /// "claude" or "codex".
+        /// "claude", "codex" or "copilot".
         provider: String,
         /// The quotas as the pool calls them ("5-hour", "Weekly", "Weekly
         /// Fable"), each a series of its own (Ben, 2026-11-13: "make the
