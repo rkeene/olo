@@ -13,6 +13,12 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **Keep Nix development libraries out of host Git and SSH.** The
+  development shell's `LD_LIBRARY_PATH` can make system OpenSSH load
+  `libdl` and `libpthread` from a newer glibc than its own, failing
+  before connecting with `GLIBC_ABI_DT_X86_64_PLT not found`. Run
+  host Git/SSH commands with that override removed
+  (`env -u LD_LIBRARY_PATH git push …`); keep it for Olo's dev builds.
 - **Copilot's native events differ from Claude Code's.** Verified with
   Copilot CLI 1.0.125 using a private home and a local test provider:
   a fresh `SessionStart.source` is `new`, and the hook first comes when
