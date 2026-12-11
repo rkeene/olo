@@ -1418,6 +1418,16 @@ after a burst it says a change).
 | `tools/` | `install-session.sh` (release build → `~/.local`, session entry → `/usr/share/wayland-sessions`, an atomic system's `/usr/local/share/wayland-sessions`), `dev/tsession` (headless UI testing), `genicon.py`/`genicons.sh`/`mkicons.py`/`iconsheet.py` (icons, see [ICONS.md](ICONS.md)), `mkbrand.py` (the brand's pictures, see [BRAND.md](BRAND.md)), `dev/readme-shots` (the README's and website's 4K screenshots, on an Agent Screen). |
 
 Build: `jato build -p olo-<app>` (plus `jato build --bin olo-app-server` once, for headless testing; use `jato` for every `build`, `check`, `test`, `clippy`, `bench`, `run`, `dev`, and `cargo` subcommand, and `jato rust-analyzer shim install` once per user/PATH — verified with `jato rust-analyzer shim status` — to share a cache-backed `rust-analyzer` across worktrees; falls back to bare `cargo` only when `jato` is not installed). Between small edits, when the installed `jato` supports semantic queries (`jato diag --help`), prefer the instant CLI semantic queries backed by that warm `jato rust-analyzer` daemon: `jato diag <FILE>` instead of repeated `jato check`/`cargo check`, and `jato def <FILE:LINE:COL>`, `jato refs <FILE:LINE:COL>`, `jato hover <FILE:LINE:COL>`, and `jato symbols <FILE>` for fast semantic navigation (otherwise fall back to `jato check -p olo-<app>`). For full `rustc` borrowck/macro checks of one package (or when an open editor holds an unsaved buffer), run `jato check -p olo-<app>` (add `--tests` when editing test targets or `--all-targets` for all package targets; `jato diag --check` runs a workspace-wide `jato check --workspace --all-targets --message-format=json`), and keep `jato check -p`, `jato test -p`, and `jato clippy -p` for final gates.
+
+WordCraft and DeckCraft's NixOS packages and module are in `nix/olo`
+([configuration and checks](../nix/olo/README.md)). They retain the
+upstream desktop entries, icons and MIME registrations, so Deskbar,
+the palette and Tracker discover them without an Olo-specific registry.
+The GUI launchers select Wayland; the CLI tools are packaged too.
+These external apps keep their own UI, rather than using Olo's kit.
+The module registers `data/session/olo.portal` with NixOS's portal
+frontend; `olo-session` embeds that same descriptor for other systems.
+
 How long a release build takes after a change (ThinkPad, 16 threads,
 2026-11-05, the whole workspace): the kit (then olo-ui) 92 s, app_server 47
 s, a leaf app 2.8 s. A kit change is bound by CPU, not by any one step:
