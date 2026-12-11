@@ -97,6 +97,16 @@ impl AgyAuthManager {
     /// Inspect direct host sign-in status for any supported harness (`agy`, `claude`, `codex`, `pi`).
     pub fn status_for(&self, cli: CliKind) -> AgyAuthStatus {
         let cli_available = self.find_cli_binary(cli).is_some();
+        if cli == CliKind::Copilot {
+            return AgyAuthStatus {
+                cli_available,
+                signed_in: false,
+                email: None,
+                auth_method: Some("copilot-cli".into()),
+                expires_at: None,
+                detail: Some("Copilot CLI manages its own sign-in; Armada cannot inspect it.".into()),
+            };
+        }
         let Some(rel_path) = token_rel_path(cli) else {
             return AgyAuthStatus {
                 cli_available,
@@ -149,6 +159,9 @@ impl AgyAuthManager {
     /// Start an interactive direct sign-in / account-switch session for `agy`, `claude`, or `codex`.
     pub fn start_login_for(self: &Arc<Self>, cli: CliKind) -> Result<AgyLoginSession, String> {
         if !matches!(cli, CliKind::Antigravity | CliKind::Claude | CliKind::Codex) {
+            if cli == CliKind::Copilot {
+                return Err("Sign in with `copilot login`, then import its active account into the Token Pool.".into());
+            }
             return Err(format!("{} does not use interactive browser OAuth sign-in.", cli_display_name(cli)));
         }
         let bin_path = self.find_cli_binary(cli).ok_or_else(|| format!("{} CLI (`{}`) was not found on this host.", cli_display_name(cli), cli.as_str()))?;
@@ -332,16 +345,21 @@ impl AgyAuthManager {
 /// Harness `cli`'s program on this host for an account of home `home`: on `PATH`, else in the
 /// folders the account installs programs in, else `/usr/local/bin` or `/usr/bin`.
 pub fn find_program(home: &Path, cli: CliKind) -> Option<PathBuf> {
-    let bin = cli.as_str();
+    let bins: &[&str] = match cli {
+        CliKind::Copilot => &["copilot", "copilot-cli"],
+        _ => &[cli.as_str()],
+    };
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let p = dir.join(bin);
-            if p.is_file() {
-                return Some(p);
+            for bin in bins {
+                let p = dir.join(bin);
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
-    account_bin_dirs(home).into_iter().chain([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]).map(|dir| dir.join(bin)).find(|p| p.is_file())
+    account_bin_dirs(home).into_iter().chain([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]).flat_map(|dir| bins.iter().map(move |bin| dir.join(bin))).find(|p| p.is_file())
 }
 
 /// The folders programs install themselves in for one account, under its home.
@@ -353,6 +371,7 @@ pub fn cli_display_name(cli: CliKind) -> &'static str {
     match cli {
         CliKind::Claude => "Claude Code",
         CliKind::Codex => "Codex",
+        CliKind::Copilot => "GitHub Copilot CLI",
         CliKind::Antigravity => "Antigravity",
         CliKind::Pi => "Pi",
         CliKind::Command => "Command",
@@ -364,7 +383,7 @@ fn token_rel_path(cli: CliKind) -> Option<&'static str> {
         CliKind::Antigravity => Some(AGY_TOKEN_REL),
         CliKind::Claude => Some(CLAUDE_TOKEN_REL),
         CliKind::Codex => Some(CODEX_TOKEN_REL),
-        CliKind::Pi | CliKind::Command => None,
+        CliKind::Copilot | CliKind::Pi | CliKind::Command => None,
     }
 }
 

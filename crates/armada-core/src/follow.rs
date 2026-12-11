@@ -142,11 +142,12 @@ fn program_of(pid: i32) -> Option<String> {
 }
 
 /// The program a harness runs as, by its first argument's name: what [`process_below`] finds.
-fn harness_program(cli: CliKind) -> Option<&'static str> {
+fn harness_programs(cli: CliKind) -> &'static [&'static str] {
     match cli {
-        CliKind::Claude => Some("claude"),
-        CliKind::Codex => Some("codex"),
-        CliKind::Antigravity | CliKind::Pi | CliKind::Command => None,
+        CliKind::Claude => &["claude"],
+        CliKind::Codex => &["codex"],
+        CliKind::Copilot => &["copilot", "copilot-cli"],
+        CliKind::Antigravity | CliKind::Pi | CliKind::Command => &[],
     }
 }
 
@@ -262,7 +263,7 @@ impl ArmadaEngine {
     /// The process of `me`'s run that is its harness (its `claude`), where it runs here.
     fn harness_now(&self, me: &StoredAgent) -> Option<i32> {
         let sess = self.ptys.get(&me.manifest.tree_id, &me.manifest.handle).filter(|s| s.is_alive())?;
-        process_below(sess.pid, harness_program(me.manifest.cli)?).and_then(|p| i32::try_from(p).ok())
+        harness_programs(me.manifest.cli).iter().find_map(|program| process_below(sess.pid, program)).and_then(|p| i32::try_from(p).ok())
     }
 
     /// Whether a hook's report came from `me`'s harness itself ([`Own`]): `sender`, the
@@ -272,11 +273,12 @@ impl ArmadaEngine {
         let Some(sess) = self.ptys.get(&me.manifest.tree_id, &me.manifest.handle).filter(|s| s.is_alive()) else {
             return Own::Unknown("its run isn't running here".into());
         };
-        let Some(program) = harness_program(me.manifest.cli) else {
+        let programs = harness_programs(me.manifest.cli);
+        if programs.is_empty() {
             return Own::Unknown(format!("{} reports nothing of its conversation", me.manifest.cli.as_str()));
-        };
-        let Some(harness) = process_below(sess.pid, program).and_then(|p| i32::try_from(p).ok()) else {
-            return Own::Unknown(format!("its harness's own process ({program}) wasn't found in its run"));
+        }
+        let Some(harness) = programs.iter().find_map(|program| process_below(sess.pid, program)).and_then(|p| i32::try_from(p).ok()) else {
+            return Own::Unknown(format!("its harness's own process ({}) wasn't found in its run", programs.join(" or ")));
         };
         let Some(pid) = sender else {
             return Own::Unknown("the process that reported couldn't be known".into());
@@ -361,7 +363,11 @@ impl ArmadaEngine {
         });
         for (report, own) in early {
             let Ok(me) = self.db.get_agent(tree_id, handle) else { return };
-            self.follow_report(&me, &report, own);
+            if me.manifest.cli == CliKind::Copilot {
+                self.hook_copilot_began(&me, &report, own);
+            } else {
+                self.follow_report(&me, &report, own);
+            }
         }
     }
 
@@ -633,7 +639,7 @@ impl ArmadaEngine {
     }
 
     /// Its harness's word that its start resumed `id`, the conversation recorded.
-    fn resume_proven(&self, me: &StoredAgent, id: &str) {
+    pub(super) fn resume_proven(&self, me: &StoredAgent, id: &str) {
         let Ok(now) = self.db.update_agent(&me.manifest.tree_id, &me.manifest.handle, |now| {
             if now.lineage.conversation_id.as_deref() == Some(id) {
                 now.lineage.resume_verified = true;
@@ -849,7 +855,7 @@ impl ArmadaEngine {
                     return refused(format!("Claude Code has no conversation {id} of {cwd}: its record would be {}", record.display()));
                 }
             }
-            CliKind::Codex | CliKind::Antigravity => match crate::conversations::owner(stored.manifest.cli, store, cwd, id) {
+            CliKind::Codex | CliKind::Copilot | CliKind::Antigravity => match crate::conversations::owner(stored.manifest.cli, store, cwd, id) {
                 Owner::Its => {}
                 Owner::Another { folders, .. } => {
                     return refused(format!("{id} is of {} by its record, not of {cwd}", folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(" and ")));

@@ -822,6 +822,7 @@ impl AdvancedWindow {
                 None => self.agent.auto_mode == Some(true),
             };
         let asks = match (self.agent.cli, self.agent.full_permissions) {
+            (CliKind::Copilot, _) => Some(olo_kit::tr!("Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.").to_owned()),
             (CliKind::Pi, _) => Some(olo_kit::tr!("Auto Approve answers only a box its harness’s own hook reports, and Pi has no such hook.").to_owned()),
             (CliKind::Codex, false) if reviewer => Some(olo_kit::tr!("Codex’s own review decides its commands; Auto Approve answers only a box Codex itself shows.").to_owned()),
             (CliKind::Claude, false) if self.agent.auto_approve_after_secs.is_some() => {

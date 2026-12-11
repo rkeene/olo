@@ -22867,3 +22867,66 @@ Deixe o comando vazio para procurar Claude Code ou GitHub Copilot no PATH. As co
 
 Claude Code or GitHub Copilot configures the account’s Google Cloud app on its own screen, using the login shared from Passwords. Follow its work in Terminal.
 Claude Code ou GitHub Copilot configura o app Google Cloud da conta em sua própria tela, com o login compartilhado pelo Passwords. Acompanhe o trabalho no Terminal.
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Os hooks do Copilot CLI não podem aprovar solicitações de permissão, portanto a aprovação automática não está disponível.
+
+Sign-in handled by Copilot CLI
+O Copilot CLI gerencia o login
+
+The account’s custom instructions apply
+As instruções personalizadas da conta se aplicam
+
+The account’s own settings turn every hook off
+As configurações da própria conta desativam todos os hooks
+
+The account’s own settings run {n} programs: {}
+one: As configurações da própria conta executam {n} programa: {}
+other: As configurações da própria conta executam {n} programas: {}
+
+The account’s own settings send hooks to {n} hosts: {}
+one: As configurações da própria conta enviam hooks para {n} host: {}
+other: As configurações da própria conta enviam hooks para {n} hosts: {}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+one: As configurações da própria conta ativam {n} plugin, retido na inicialização: {}
+other: As configurações da própria conta ativam {n} plugins, retidos na inicialização: {}
+
+The account’s own settings turn on {n} plugins: {}
+one: As configurações da própria conta ativam {n} plugin: {}
+other: As configurações da própria conta ativam {n} plugins: {}
+
+The account’s own settings add {n} plugin marketplaces: {}
+one: As configurações da própria conta adicionam {n} catálogo de plugins: {}
+other: As configurações da própria conta adicionam {n} catálogos de plugins: {}
+
+The account’s own settings change where it signs in or sends its requests: {}
+As configurações da própria conta mudam onde ele entra ou para onde envia suas solicitações: {}
+
+The account’s own settings set {n} environment variables: {}
+one: As configurações da própria conta definem {n} variável de ambiente: {}
+other: As configurações da própria conta definem {n} variáveis de ambiente: {}
+
+The account’s own settings name {n} MCP servers: {}
+one: As configurações da própria conta indicam {n} servidor MCP: {}
+other: As configurações da própria conta indicam {n} servidores MCP: {}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+one: As configurações da própria conta indicam {n} servidor MCP, desativado na inicialização: {}
+other: As configurações da própria conta indicam {n} servidores MCP, desativados na inicialização: {}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+one: As configurações desta pasta indicam {n} servidor MCP, desativado na inicialização: {}
+other: As configurações desta pasta indicam {n} servidores MCP, desativados na inicialização: {}
+
+Launches with --allow-all (all tools, paths and URLs).
+Inicia com --allow-all (todas as ferramentas, caminhos e URLs).
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+Caso contrário, o Copilot CLI usa suas próprias solicitações de permissão. O Armada pode entregar mensagens, mas não pode responder a essas solicitações.
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+O Token Pool atende ao Claude Code, Codex e GitHub Copilot CLI.

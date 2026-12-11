@@ -56,6 +56,7 @@ fn provider_name(cli: CliKind) -> &'static str {
     match cli {
         CliKind::Claude => "Claude Code",
         CliKind::Codex => "Codex",
+        CliKind::Copilot => "GitHub Copilot CLI",
         CliKind::Antigravity => "Antigravity",
         CliKind::Pi => "Pi",
         CliKind::Command => "Command",

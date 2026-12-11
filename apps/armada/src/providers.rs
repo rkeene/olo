@@ -1,9 +1,9 @@
 //! The Providers tab: how each agent program on the host signs in, and the host's Token
 //! Pool.
 //!
-//! - **Agent Programs** is a table of the four harnesses (Claude Code, Codex,
-//!   Antigravity, Pi): whether the program is on the host, what it signs in with (the
-//!   Token Pool, for the two the pool serves, or its own sign-in), as whom, and how that
+//! - **Agent Programs** is a table of the five harnesses (Claude Code, Codex,
+//!   GitHub Copilot CLI, Antigravity, Pi): whether the program is on the host, what it signs in with (the
+//!   Token Pool, for the programs the pool serves, or its own sign-in), as whom, and how that
 //!   stands. The row selected has its controls under the table, the same for every
 //!   program: what it signs in with, and Sign In… for its own; and, a row under them, how
 //!   Olo's skills stand where it reads them, with Install Skills (ARMADA-HOST-1 A: the
@@ -22,8 +22,8 @@ use olo_pool_ui::remote::{self, PoolStands};
 
 use super::*;
 
-/// The four harnesses, in the order the table shows them.
-pub(crate) const PROGRAMS: [CliKind; 4] = [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi];
+/// The five harnesses, in the order the table shows them.
+pub(crate) const PROGRAMS: [CliKind; 5] = [CliKind::Claude, CliKind::Codex, CliKind::Copilot, CliKind::Antigravity, CliKind::Pi];
 
 /// The width of the programs' box from which its table is wide (every column but the
 /// skills', and the reasons beside the controls).
@@ -337,6 +337,9 @@ impl ArmadaApp {
             // (Pi has no sign-in of its own: it uses the endpoints its settings name.)
             return (olo_kit::words::tr("Its endpoint settings").into(), String::new(), StatusMark::Healthy, olo_kit::words::tr("Ready").into());
         }
+        if cli == CliKind::Copilot {
+            return (olo_kit::words::tr("Its own sign-in").into(), olo_kit::words::tr("Copilot CLI").into(), StatusMark::Off, olo_kit::words::tr("Sign-in handled by Copilot CLI").into());
+        }
         match (p.direct_signed_in, &p.direct_email) {
             (true, Some(email)) => (olo_kit::words::tr("Its own sign-in").into(), email.clone(), StatusMark::Healthy, olo_kit::words::tr("Ready").into()),
             (true, None) => (olo_kit::words::tr("Its own sign-in").into(), olo_kit::words::tr("Signed in").into(), StatusMark::Healthy, olo_kit::words::tr("Ready").into()),
@@ -575,7 +578,7 @@ impl ArmadaApp {
             None => Some("Select a program."),
             Some(c) if !c.cli_available => Some("Install the program on the host first."),
             Some(c) if !c.supports_pool && c.cli == CliKind::Pi => Some("Pi uses the endpoints its own settings name."),
-            Some(c) if !c.supports_pool => Some("The Token Pool serves Claude Code and Codex."),
+            Some(c) if !c.supports_pool => Some("The Token Pool serves Claude Code, Codex and GitHub Copilot CLI."),
             Some(c) if !c.use_token_pool && !pool_serves => Some("The Token Pool has no account to serve it with yet."),
             _ => None,
         };
@@ -787,14 +790,7 @@ impl ArmadaApp {
                 - m::CONTROL_HEIGHT
                 - 2.0 * m::SECTION;
             let listed: Element = if self.pool.accounts.is_empty() {
-                let (title, detail) = (
-                    "No Accounts in the Pool",
-                    if self.pool_is_the_desktops() {
-                        "Open Token Pool to sign in to a Claude or ChatGPT account. The programs set to use the pool share it."
-                    } else {
-                        "Choose Manage Token Pool… to sign in to a Claude or ChatGPT account. The programs set to use the pool share it."
-                    },
-                );
+                let (title, detail) = ("No Accounts in the Pool", "Add an account to the pool");
                 // (Its icon where its words, 128 points with it, have 24 over them at a
                 // third of the well; its words without it where they have 10; else its
                 // title alone.)
@@ -896,7 +892,7 @@ mod tests {
 
     fn program(cli: CliKind, signed_in: bool, email: Option<&str>, skills: SkillsStand) -> ProviderConfigInfo {
         serde_json::from_value(serde_json::json!({
-            "cli": cli, "display_name": cli.display_name(), "supports_pool": matches!(cli, CliKind::Claude | CliKind::Codex), "use_token_pool": false,
+            "cli": cli, "display_name": cli.display_name(), "supports_pool": matches!(cli, CliKind::Claude | CliKind::Codex | CliKind::Copilot), "use_token_pool": false,
             "cli_available": true, "direct_signed_in": signed_in, "direct_email": email, "skills": skills,
         }))
         .unwrap()
@@ -996,7 +992,7 @@ mod tests {
         // `cli`'s Install Skills refused in the words a daemon with a state folder of its own
         // says, the longest a daemon has.)
         let worst = |cli: CliKind| Shown {
-            providers: [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi]
+            providers: [CliKind::Claude, CliKind::Codex, CliKind::Copilot, CliKind::Antigravity, CliKind::Pi]
                 .map(|c| ProviderConfigInfo { use_token_pool: c == CliKind::Codex, ..program(c, false, None, SkillsStand::Older) })
                 .to_vec(),
             agents: [users.clone(), vec![agent("ag", CliKind::Antigravity), agent("pi-1", CliKind::Pi)]].concat(),

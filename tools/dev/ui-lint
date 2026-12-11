@@ -217,6 +217,7 @@ def apps(home):
         # in the made-up home), under the list with its sign-in's fault: the page's most
         # sentences at once, which ran under its foot at its least height.)
         ("Armada's Skills Refused", ["olo-armada", "--tab", "providers", "--open", "install-skills-claude"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "skills-refused"}, False),
+        ("Armada's Copilot Skills", ["olo-armada", "--tab", "providers", "--open", "install-skills-copilot"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "skills-refused"}, False),
         # (And on an agent auto mode refused, by Claude Code's own hook from its stand-in,
         # with a draft in its bar: its card, its lead's line, and the bar's line over it.)
         ("Armada's Auto Mode Refused", ["olo-armada", "--agent", "b-check", "--draft", "Go ahead and push it."], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "refused"}, False),
@@ -229,11 +230,12 @@ def apps(home):
         # does is the longest: codex-no-sandbox.)
         ("Armada's Launch Lead", ["olo-armada", "--open", "launch-lead-claude"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "1"}, False),
         ("Armada's Launch Lead, Codex", ["olo-armada", "--open", "launch-lead-codex"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "1"}, False),
+        ("Armada's Launch Lead, Copilot", ["olo-armada", "--open", "launch-lead-copilot"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "1"}, False),
         # (And an agent's Advanced… at Conversation, which no tab leads to: b-plan's
         # conversations, b-tests' unsure, b-copy's none yet.)
         *[
             (f"Armada's Conversation{said}", ["olo-armada", "--agent", handle, "--open", "conversation"], {"OLO_ARMADA_STATE_DIR": os.path.join(home, ".armada-lint"), "OLO_ARMADA_SOCK": os.path.join(home, ".armada-lint", "armadad.sock"), "@armada": "1"}, False)
-            for handle, said in (("b-plan", ""), ("b-tests", ", Unsure"), ("b-copy", ", None Yet"))
+            for handle, said in (("b-plan", ""), ("b-tests", ", Unsure"), ("b-copy", ", None Yet"), ("b-copilot", ", Copilot"))
         ],
         # (And a project's dialogs, on the made-up project; and a host with no project yet,
         # as one just set up shows it: "@armada" names armada-lint's ARMADA_LINT_SEED.)

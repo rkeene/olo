@@ -1,4 +1,4 @@
-//! Coding agents in a terminal (Claude Code, Codex, Antigravity), read as
+//! Coding agents in a terminal (Claude Code, Codex, Copilot, Antigravity), read as
 //! a person reads them: which one a program is, what it is doing from the
 //! bottom of its screen, whether its own prompt is showing, and whether
 //! the question it asks may be answered Yes for the person. Text in, an
@@ -10,6 +10,8 @@
 //! harnesses in our olo rex?").
 
 use std::time::Duration;
+
+mod copilot;
 
 /// How long a question shows before Auto Approve answers it (Ben,
 /// 2026-11-09: "have it auto approve / select yes after 30s").
@@ -25,6 +27,7 @@ pub const KEEP_GOING_EVERY: Duration = Duration::from_secs(3600);
 pub enum Agent {
     Claude,
     Codex,
+    Copilot,
     /// Google's Antigravity CLI (`agy`). (Ben, 2026-11-23: "make sure
     /// that keep it going and auto approve and any and all other agent
     /// features for both terminal and olo rex work with antigravity tui
@@ -37,6 +40,7 @@ impl Agent {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+            Agent::Copilot => "GitHub Copilot CLI",
             Agent::Antigravity => "Antigravity",
         }
     }
@@ -70,6 +74,9 @@ pub fn identify(comm: &str, exe: &str, args: &[String]) -> Option<Agent> {
     }
     if names.iter().any(|n| n == "codex") || args.iter().any(|a| a.contains("@openai/codex")) {
         return Some(Agent::Codex);
+    }
+    if names.iter().any(|n| n == "copilot" || n == "copilot-cli") || args.iter().take(2).any(|a| a.contains("@github/copilot")) {
+        return Some(Agent::Copilot);
     }
     // (One program, `agy`, wherever its installer put it.)
     if names.iter().any(|n| n == "agy" || n == "antigravity") {
@@ -227,6 +234,7 @@ pub fn field_rows(agent: Agent, screen: &str) -> Option<(usize, usize)> {
             let lines: Vec<&str> = screen.lines().collect();
             agy_input_box(&lines).filter(|(_, _, chat)| *chat).map(|(top, bottom, _)| (top, bottom))
         }
+        Agent::Copilot => copilot::field(screen),
         Agent::Claude | Agent::Codex => None,
     }
 }
@@ -250,6 +258,7 @@ pub fn field_span(agent: Agent, screen: &str) -> Option<(usize, usize)> {
     // foot; with none, the prompt's row.)
     let edge_under = |row: usize| lines[row + 1..].iter().position(|l| !l.trim().is_empty() && drawn_only(l)).map_or(row, |at| row + 1 + at);
     match agent {
+        Agent::Copilot => copilot::field(screen),
         Agent::Claude => claude_field_row(&lines).map(|row| (edge_over(row), edge_under(row))),
         Agent::Codex => codex_ruled_field(&lines).or_else(|| {
             // (Its field unruled, before 0.174: from its prompt down to its status line.)
@@ -805,6 +814,9 @@ pub fn has_approval_fragment(agent: Agent, screen: &str) -> bool {
 /// prose (e.g. `"Do you want to keep the old API?"` or `"esc to cancel"`
 /// in docs or test logs) is never misclassified as `Blocked` or `Working`.
 pub fn classify(agent: Agent, screen: &str) -> State {
+    if agent == Agent::Copilot {
+        return copilot::classify(screen);
+    }
     let non_empty: Vec<&str> = screen.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     let tail_joined = |n: usize| -> String {
         let start = non_empty.len().saturating_sub(n);
@@ -918,6 +930,7 @@ pub fn classify(agent: Agent, screen: &str) -> State {
 /// Returns line indices in `lines` that correspond to the agent's own chat input prompt
 /// (as opposed to chooser cursor lines like `❯ 1. Yes` or `❯ No, exit`).
 fn prompt_line_indices(agent: Agent, lines: &[&str]) -> Vec<usize> {
+    let copilot_field = (agent == Agent::Copilot).then(|| copilot::field_lines(lines)).flatten();
     let rule = |l: &str| {
         let t = l.trim();
         t.contains("────") && (t.starts_with('─') || t.ends_with('─'))
@@ -927,6 +940,7 @@ fn prompt_line_indices(agent: Agent, lines: &[&str]) -> Vec<usize> {
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim_start();
         let is_prompt = match agent {
+            Agent::Copilot => copilot_field.is_some_and(|(top, bottom)| top < i && i < bottom && t.starts_with('❯')),
             Agent::Claude => (t.starts_with('❯') && lines[..i].iter().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| rule(l))) || t.starts_with("│ >") || t.starts_with("│ ❯"),
             Agent::Codex => t.strip_prefix('›').is_some_and(|rest| !numbered(rest.trim_start())),
             Agent::Antigravity => {
@@ -1003,6 +1017,9 @@ fn claude_spinner_over_field(screen: &str) -> bool {
 /// its field's two rules, with nothing being asked (a question's chosen
 /// answer begins with ">" too) and nothing under way.
 pub fn at_prompt(agent: Agent, screen: &str) -> bool {
+    if agent == Agent::Copilot {
+        return copilot::field(screen).is_some();
+    }
     // (Not while Claude Code's offer to send a drafted feedback report
     // stands over its field: what is typed there may answer it. Whoever
     // types by this word, Keep It Going, a refusal's reason, a notice
@@ -1037,7 +1054,7 @@ pub fn at_prompt(agent: Agent, screen: &str) -> bool {
         let t = l.trim_start();
         match agent {
             // (Read by its field's own row, above.)
-            Agent::Claude => false,
+            Agent::Claude | Agent::Copilot => false,
             Agent::Codex => t.strip_prefix('›').is_some_and(|rest| !numbered(rest.trim_start())),
             // (Its chat field as [`classify`] finds it, that field's own
             // first line, with nothing under way: one reading of where the
@@ -1318,6 +1335,7 @@ pub fn field_empty(agent: Agent, screen: &str) -> bool {
     }
     let lines: Vec<&str> = screen.lines().collect();
     match agent {
+        Agent::Copilot => copilot::text(screen).is_some_and(|text| text.is_empty()),
         Agent::Antigravity => {
             let Some((top, bottom, true)) = agy_input_box(&lines) else { return false };
             let inside: Vec<&str> = lines[top + 1..bottom].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -1380,6 +1398,7 @@ pub fn field_text(agent: Agent, screen: &str) -> Option<String> {
     }
     let lines: Vec<&str> = screen.lines().collect();
     let rows: Vec<String> = match agent {
+        Agent::Copilot => return copilot::text(screen),
         Agent::Claude => {
             let i = claude_field_row(&lines)?;
             let t = lines[i].trim_start();
@@ -1581,6 +1600,9 @@ pub fn approvable(screen: &str) -> Option<Ask> {
 /// that yes already: anywhere else, someone moved it and it is theirs.
 /// [`Ask::down`] says how far below the mark the yes is.
 pub fn approvable_for(agent: Agent, screen: &str) -> Option<Ask> {
+    if agent == Agent::Copilot {
+        return None;
+    }
     // Suppress Auto Approve while a drafted feedback report OR a feedback
     // survey owns foreground input (Astra #16).
     if feedback_draft_in_front(agent, screen) || parse_survey(agent, screen).is_some() || has_strong_survey_fragment(agent, screen) {
@@ -1735,7 +1757,7 @@ pub fn parse_survey(agent: Agent, screen: &str) -> Option<Survey> {
     let (asks, first, last) = match agent {
         Agent::Claude => ("How is Claude doing this session?", "1: Bad", "0: Dismiss"),
         Agent::Antigravity => ("How's the CLI experience so far?", "[1] Good", "[0] Skip"),
-        Agent::Codex => return None,
+        Agent::Codex | Agent::Copilot => return None,
     };
     let lines: Vec<&str> = screen.lines().collect();
     let input_spans = ruled_input_box_spans(&lines);
@@ -1757,7 +1779,7 @@ pub fn has_strong_survey_fragment(agent: Agent, screen: &str) -> bool {
     let (asks, first, second, last) = match agent {
         Agent::Claude => ("How is Claude doing this session?", "1: Bad", "2:", "0: Dismiss"),
         Agent::Antigravity => ("How's the CLI experience so far?", "[1] Good", "[2]", "[0] Skip"),
-        Agent::Codex => return false,
+        Agent::Codex | Agent::Copilot => return false,
     };
     let lines: Vec<&str> = screen.lines().collect();
     let input_spans = ruled_input_box_spans(&lines);
@@ -1793,7 +1815,7 @@ pub fn has_survey_fragment(agent: Agent, screen: &str) -> bool {
     let (first, last, min_prefix) = match agent {
         Agent::Claude => ("1: Bad", "0: Dismiss", 2usize),
         Agent::Antigravity => ("[1] Good", "[0] Skip", 3usize),
-        Agent::Codex => return false,
+        Agent::Codex | Agent::Copilot => return false,
     };
     let lines: Vec<&str> = screen.lines().collect();
     let input_spans = ruled_input_box_spans(&lines);

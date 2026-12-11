@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 /// How many of one kind are named before "and N more".
 pub const BRINGS_NAMED: usize = 5;
 
-/// What a start found its agent's own folder's settings bring (and Codex's, the account's
-/// own hooks and plugins): kept with the run ([`crate::StartedWith::brings`]).
+/// What a start found its agent's own folder's settings bring (and Codex's or Copilot's, the
+/// account's own settings): kept with the run ([`crate::StartedWith::brings`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderBrings {
     /// What they run, start or change, in the order read.
@@ -24,8 +24,8 @@ pub struct FolderBrings {
     /// start's is told again, whatever is shown. Empty where they bring nothing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
-    /// The same of the account's own (Codex's hooks and plugins in its home), told once for
-    /// the host, not an agent.
+    /// The same of the account's own (Codex's or Copilot's configuration in its home), told
+    /// once for the host, not an agent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account_hash: String,
 }
@@ -70,7 +70,7 @@ pub enum BroughtKind {
     HookUrl,
     /// A command a setting runs of itself (`statusLine`, `apiKeyHelper`): its program.
     Helper,
-    /// An MCP server its harness starts (Codex's `mcp_servers` in a trusted folder).
+    /// An MCP server its harness starts (Codex's `mcp_servers` or Copilot's MCP config).
     McpServer,
     /// An MCP server a folder's `.mcp.json` names (Claude Code: started where its settings
     /// allow it, or held off with the account's connectors).
@@ -211,15 +211,27 @@ impl FolderBrings {
         };
         match whose {
             Whose::Account => {
-                list(&[K::Hook, K::Helper], "The account’s own Codex settings run 1 program", "The account’s own Codex settings run {n} programs", None);
-                list(&[K::HookUrl], "The account’s own Codex settings send hooks to 1 host", "The account’s own Codex settings send hooks to {n} hosts", None);
-                list(&[K::Plugin], "The account’s own Codex settings turn on 1 plugin, held off at its start", "The account’s own Codex settings turn on {n} plugins, held off at its start", Some(true));
-                list(&[K::Plugin], "The account’s own Codex settings turn on 1 plugin", "The account’s own Codex settings turn on {n} plugins", Some(false));
+                list(&[K::Hook, K::Helper], "The account’s own settings run 1 program", "The account’s own settings run {n} programs", None);
+                list(&[K::HookUrl], "The account’s own settings send hooks to 1 host", "The account’s own settings send hooks to {n} hosts", None);
+                list(&[K::McpServer], "The account’s own settings name 1 MCP server, held off at its start", "The account’s own settings name {n} MCP servers, held off at its start", Some(true));
+                list(&[K::McpServer], "The account’s own settings name 1 MCP server", "The account’s own settings name {n} MCP servers", Some(false));
+                list(&[K::Plugin], "The account’s own settings turn on 1 plugin, held off at its start", "The account’s own settings turn on {n} plugins, held off at its start", Some(true));
+                list(&[K::Plugin], "The account’s own settings turn on 1 plugin", "The account’s own settings turn on {n} plugins", Some(false));
+                list(&[K::Marketplace], "The account’s own settings add 1 plugin marketplace", "The account’s own settings add {n} plugin marketplaces", None);
+                list(&[K::ProviderEnv], "The account’s own settings change where it signs in or sends its requests", "The account’s own settings change where it signs in or sends its requests", None);
+                list(&[K::Env], "The account’s own settings set 1 environment variable", "The account’s own settings set {n} environment variables", None);
+                if self.of(whose, &[K::HooksOff]).next().is_some() {
+                    said.push("The account’s own settings turn every hook off".to_owned());
+                }
+                if self.of(whose, &[K::Instructions]).next().is_some() {
+                    said.push("The account’s custom instructions apply".to_owned());
+                }
             }
             Whose::Folder => {
                 list(&[K::Hook, K::Helper], "This folder’s settings run 1 program", "This folder’s settings run {n} programs", None);
                 list(&[K::HookUrl], "This folder’s settings send hooks to 1 host", "This folder’s settings send hooks to {n} hosts", None);
-                list(&[K::McpServer], "This folder’s settings start 1 MCP server", "This folder’s settings start {n} MCP servers", None);
+                list(&[K::McpServer], "This folder’s settings name 1 MCP server, held off at its start", "This folder’s settings name {n} MCP servers, held off at its start", Some(true));
+                list(&[K::McpServer], "This folder’s settings start 1 MCP server", "This folder’s settings start {n} MCP servers", Some(false));
                 list(&[K::McpNamed], "This folder’s .mcp.json names 1 MCP server", "This folder’s .mcp.json names {n} MCP servers", Some(false));
                 list(&[K::Plugin], "This folder’s settings turn on 1 plugin, held off at its start", "This folder’s settings turn on {n} plugins, held off at its start", Some(true));
                 list(&[K::Plugin], "This folder’s settings turn on 1 plugin", "This folder’s settings turn on {n} plugins", Some(false));

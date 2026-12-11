@@ -4,6 +4,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-11
+
+### GitHub Copilot in Agent Armada
+
+*16:15* — GitHub Copilot CLI is available when launching a lead agent and in Providers, skills and conversation controls. Copilot permission prompts remain manual because its hooks cannot approve them.
+
+![GitHub Copilot in Agent Armada](2026-12-11/161545-github-copilot-in-agent-armada.png)
+
 ## 2026-12-10
 
 ### Choose the task agent executable

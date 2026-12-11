@@ -38882,10 +38882,11 @@ touching it:
   telemetry, `SIGURG` hot-upgrade FD handoff, strictly ordered FIFO
   input queue, and in-process `olo-rex-vt` `GhosttyTerminal` lossless
   `GHOSTSNP` binary snapshots.
-- **Core engine & 4 supported harnesses (`crates/armada-core`):**
+- **Core engine & 5 supported harnesses (`crates/armada-core`):**
   SQLite WAL owner-only store (`0700`/`0600`), native support for
-  **`claude`**, **`codex`**, **`agy`** (Antigravity), and **`pi`** (plus
-  `command`), the conversation it is in followed and its resume proven
+  **`claude`**, **`codex`**, **`copilot`** (GitHub Copilot CLI),
+  **`agy`** (Antigravity), and **`pi`** (plus `command`), the conversation
+  it is in followed and its resume proven
   by its harness's own word, with a backup before it ("The conversation
   it is in", below), session import, live-lineage fork safety (`FORK (read-only)` write guards
   until `oa tree adopt --from-fork`), role-bound `oa watch` cursor with
@@ -38894,6 +38895,20 @@ touching it:
   slots + capacity-only retries, remote Token Pool management, and
   remote Agent Screens (a person's password reference typed into a
   screen with `paste-secret`, and nowhere else).
+- **GitHub Copilot CLI in Armada:** `copilot` and the NixOS name
+  `copilot-cli` are both found. Its launch uses `--session-id` for fresh
+  and resumed sessions, `--model`, `--reasoning-effort` and `--deny-tool`.
+  Full Permissions adds `--allow-all`; Auto Approve and allow rules are
+  unavailable because its hooks cannot grant permission. The person
+  answers those prompts in its terminal. Armada reads its native
+  `session-state/ID/events.jsonl` under `COPILOT_HOME` (normally
+  `~/.copilot`), installs skills there, and keeps its hooks in a separate,
+  marked `hooks/olo-armada.json`, preserving other hooks. With account MCP
+  off, it disables built-ins and the exact names read from workspace,
+  account and installed-plugin MCP configuration; an unread configuration
+  refuses the start rather than claiming the connectors are off. This is
+  a start-time reading, not a sandbox. The Providers tab offers the Token
+  Pool; direct sign-in remains with Copilot CLI.
 - **The database's writes (`crates/armada-core/src/db.rs`,
   settle-waits, 2026-12-09):** every transaction begins through
   `write_tx`, IMMEDIATE: it takes the write lock as it begins, waiting

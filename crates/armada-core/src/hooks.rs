@@ -273,6 +273,90 @@ pub fn hook_command(exe: Option<&std::path::Path>, harness: CliKind) -> String {
     format!("'{}' hook {}", program.replace('\'', r"'\''"), harness.as_str())
 }
 
+fn copilot_context(answer: Option<String>) -> Option<String> {
+    let answer: Value = serde_json::from_str(answer.as_deref()?).ok()?;
+    let context = answer.pointer("/hookSpecificOutput/additionalContext")?.as_str()?;
+    (!context.trim().is_empty()).then(|| json!({ "additionalContext": context }).to_string())
+}
+
+/// Armada's hooks in Copilot's home, shared by its runs. The separate, marked file keeps
+/// the account's own settings and hooks intact.
+pub fn write_copilot_hooks(home: &std::path::Path, hook_cmd: &str) -> Result<(), String> {
+    use super::runs::HeldDir;
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let hooks = home.join("hooks");
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&hooks).map_err(|e| format!("make Copilot hooks folder {}: {e}", hooks.display()))?;
+    let held = HeldDir::open(&hooks).map_err(|e| format!("open Copilot hooks folder {}: {e}", hooks.display()))?;
+    let path = hooks.join("olo-armada.json");
+    let mut existing_bytes = None;
+    let mut config = json!({ "version": 1, "hooks": {} });
+    let existing = match held.at("olo-armada.json", libc::O_RDONLY | libc::O_NONBLOCK, 0) {
+        Ok(fd) => Some(std::fs::File::from(fd)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("open Copilot hooks file {}: {e}", path.display())),
+    };
+    if let Some(existing) = existing {
+        let metadata = existing.metadata().map_err(|e| format!("inspect Copilot hooks file {}: {e}", path.display()))?;
+        if !metadata.is_file() || metadata.len() > (1 << 20) {
+            return Err(format!("Copilot hooks file {} is not a regular file of at most 1 MiB", path.display()));
+        }
+        let mut bytes = String::new();
+        existing.take((1 << 20) + 1).read_to_string(&mut bytes).map_err(|e| format!("read Copilot hooks file {}: {e}", path.display()))?;
+        if bytes.len() > (1 << 20) {
+            return Err(format!("Copilot hooks file {} exceeds 1 MiB", path.display()));
+        }
+        config = serde_json::from_str(&bytes).map_err(|e| format!("read Copilot hooks file {}: {e}", path.display()))?;
+        if config["version"] != 1 || !config["hooks"].is_object() {
+            return Err(format!("Copilot hooks file {} has an unsupported structure", path.display()));
+        }
+        let owned = config["hooks"].as_object().is_some_and(|events| {
+            events.values().any(|entries| entries.as_array().is_some_and(|entries| entries.iter().any(|entry| entry.pointer("/env/OLO_ARMADA_MANAGED").and_then(Value::as_str) == Some("1"))))
+        });
+        if !owned {
+            return Err(format!("Copilot hooks file {} exists and is not managed by Olo Agent Armada", path.display()));
+        }
+        existing_bytes = Some(bytes);
+    }
+    let events = [
+        ("SessionStart", CLAUDE_HOOK_TIMEOUT_SECS),
+        ("SessionEnd", CLAUDE_HOOK_TIMEOUT_SECS),
+        ("PostToolUse", CLAUDE_HOOK_TIMEOUT_SECS),
+        ("UserPromptSubmit", CLAUDE_HOOK_TIMEOUT_SECS),
+        ("Stop", CLAUDE_HOOK_TIMEOUT_SECS),
+    ];
+    let event_hooks = config["hooks"].as_object_mut().ok_or_else(|| format!("Copilot hooks file {} has no hooks object", path.display()))?;
+    for (event, timeout) in events {
+        let entries = event_hooks.entry(event).or_insert_with(|| json!([]));
+        let entries = entries.as_array_mut().ok_or_else(|| format!("Copilot hook event `{event}` in {} is not an array", path.display()))?;
+        entries.retain(|entry| entry.pointer("/env/OLO_ARMADA_MANAGED").and_then(Value::as_str) != Some("1"));
+        entries.insert(0, json!({ "type": "command", "command": hook_cmd, "env": { "OLO_ARMADA_MANAGED": "1" }, "timeoutSec": timeout }));
+    }
+    let config = config.to_string();
+    if config.len() > (1 << 20) {
+        return Err(format!("Copilot hooks file {} would exceed 1 MiB", path.display()));
+    }
+    if existing_bytes.as_deref() == Some(config.as_str()) {
+        return Ok(());
+    }
+    let part = format!(".olo-armada.{}.part", olo_armada_proto::new_id());
+    let mut file = std::fs::File::from(held.at(&part, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600).map_err(|e| format!("create Copilot hooks file {}: {e}", hooks.join(&part).display()))?);
+    let part_name = HeldDir::name(&part).map_err(|e| e.to_string())?;
+    let name = c"olo-armada.json";
+    let replace = || {
+        // SAFETY: both names are single components, relative to the directory held open.
+        if unsafe { libc::renameat(held.0.as_raw_fd(), part_name.as_ptr(), held.0.as_raw_fd(), name.as_ptr()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    if let Err(e) = file.write_all(config.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| replace()) {
+        // SAFETY: the name is the temporary file created above, in the held directory.
+        unsafe { libc::unlinkat(held.0.as_raw_fd(), part_name.as_ptr(), 0) };
+        return Err(format!("write Copilot hooks file {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
 /// `text` as one line a person may be shown: every control character (an escape, a
 /// return, a tab), every mark that turns or hides text (bidirectional overrides,
 /// zero-width), as a space; spaces run together; at most `cap` characters, an ellipsis
@@ -586,7 +670,8 @@ impl ArmadaEngine {
     /// What agent `me`'s hook reported, taken in: what it is to print, if anything.
     pub(super) fn agent_hook(&self, me: &StoredAgent, harness: CliKind, report: &Value, sender: Option<i32>) -> Option<String> {
         let codex = harness == CliKind::Codex && me.manifest.cli == CliKind::Codex;
-        if !codex && (harness != CliKind::Claude || me.manifest.cli != CliKind::Claude) {
+        let copilot = harness == CliKind::Copilot && me.manifest.cli == CliKind::Copilot;
+        if !copilot && !codex && (harness != CliKind::Claude || me.manifest.cli != CliKind::Claude) {
             return None;
         }
         // (The daemon takes no hook from Codex that it didn't pass: a report of a Codex run
@@ -597,11 +682,55 @@ impl ArmadaEngine {
         if codex && !me.lineage.started_with.as_ref().is_some_and(|with| with.codex_hooks) {
             return None;
         }
+        if copilot && !me.lineage.started_with.as_ref().is_some_and(|with| with.copilot_hooks) {
+            return None;
+        }
         let key = (me.manifest.tree_id.clone(), me.manifest.handle.clone());
         // (By the engine's clock: a box is matched to its request by it, `match_box`.)
         let now = self.clock_at();
         let event = report.get("hook_event_name").and_then(Value::as_str).unwrap_or_default();
         self.hooks.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().last_report = Some(now);
+        if copilot {
+            if report.get("agent_id").is_some_and(|id| !id.is_null()) {
+                return None;
+            }
+            if matches!(event, "SessionStart" | "UserPromptSubmit") {
+                self.copilot_reported(me, report, sender);
+            }
+            match event {
+                "PostToolUse" => return copilot_context(self.tool_end_handed(me)),
+                "SessionStart" => {
+                    if matches!(report.get("source").and_then(Value::as_str), Some("new" | "startup" | "resume" | "clear")) {
+                        self.with_run(&key, |marks| {
+                            marks.at_rest = true;
+                            marks.stop_blocks = 0;
+                        });
+                        self.offer_waiter(&key.0, &key.1);
+                    }
+                }
+                "UserPromptSubmit" => {
+                    let typists = self.typists.lock().unwrap_or_else(|e| e.into_inner()).remove(&key).unwrap_or_default();
+                    let prompt = report.get("prompt").and_then(Value::as_str).unwrap_or_default();
+                    let handed = self.prompt_handed(me, prompt);
+                    let mut context: Vec<String> = typed_line(&typists).into_iter().chain(handed).collect();
+                    let is_command = prompt.trim_start().starts_with(['/', '!']);
+                    if !is_command && self.with_run(&key, |marks| std::mem::take(&mut marks.rules_due)) {
+                        context.push(rules_given(&self.state_dir, &me.agent_id));
+                    }
+                    let context = context.join("\n\n");
+                    return (!context.is_empty()).then(|| json!({ "additionalContext": context }).to_string());
+                }
+                "Stop" | "SessionEnd" => {
+                    self.with_run(&key, |marks| {
+                        marks.at_rest = true;
+                        marks.stop_blocks = 0;
+                    });
+                    self.offer_waiter(&key.0, &key.1);
+                }
+                _ => {}
+            }
+            return None;
+        }
         // (A hook of this run answers: a fixed line may be typed for it again.)
         let branch_held = self.with_run(&key, |m| {
             m.hook_silent = false;
@@ -980,6 +1109,7 @@ impl ArmadaEngine {
         if me.lineage.conversation_id.is_some() {
             return;
         }
+
         let store = self.store_of(&me.manifest);
         let sessions = store.codex_sessions();
         let Some(record) = report
@@ -1013,6 +1143,55 @@ impl ArmadaEngine {
         if took {
             self.with_run(&(me.manifest.tree_id.clone(), me.manifest.handle.clone()), |marks| marks.record_news = !marks.taken_up && !marks.turn_end_told);
         }
+    }
+
+    /// Copilot's run says its session id in the hook, and its session record says the
+    /// workspace it belongs to. Only that record, in the agent's selected home and cwd,
+    /// can confirm a fresh start or a resume.
+    fn copilot_reported(&self, me: &StoredAgent, report: &Value, sender: Option<i32>) {
+        let own = self.report_is_own(me, sender);
+        let key = (me.manifest.tree_id.clone(), me.manifest.handle.clone());
+        let queued = self.with_run(&key, |marks| {
+            if marks.saved {
+                return false;
+            }
+            marks.early.push((report.clone(), own.clone()));
+            true
+        });
+        if !queued {
+            self.hook_copilot_began(me, report, own);
+        }
+    }
+
+    pub(super) fn hook_copilot_began(&self, me: &StoredAgent, report: &Value, own: super::follow::Own) {
+        let Some(id) = report.get("session_id").and_then(Value::as_str).filter(|id| plain_id(id)) else { return };
+        if report.get("agent_id").is_some_and(|v| !v.is_null()) || own != super::follow::Own::Its {
+            return;
+        }
+        let store = self.store_of(&me.manifest);
+        if crate::conversations::owner(CliKind::Copilot, &store, &me.manifest.cwd, id) != crate::conversations::Owner::Its {
+            return;
+        }
+        if self.db.find_agent_by_session(id).ok().flatten().is_some_and(|other| other.agent_id != me.agent_id) {
+            return;
+        }
+        let Some(record) = crate::conversations::copilot_record(&store, id) else { return };
+        let key = (me.manifest.tree_id.clone(), me.manifest.handle.clone());
+        if me.lineage.conversation_id.as_deref() != Some(id) {
+            self.unsure(me, Some(id), "Copilot began a session other than the one the daemon assigned");
+            return;
+        }
+        let resuming = self.pending_stage2_verify.lock().unwrap_or_else(|e| e.into_inner()).get(&key).is_some_and(|(asked, _)| asked == id);
+        if resuming {
+            self.resume_proven(me, id);
+        }
+        let record = record.to_string_lossy().into_owned();
+        let _ = self.db.update_agent(&me.manifest.tree_id, &me.manifest.handle, |now| {
+            if now.lineage.conversation_id.as_deref() == Some(id) {
+                now.lineage.transcript_path = Some(record);
+                now.lineage.fresh_unconfirmed = false;
+            }
+        });
     }
 
     /// `text`, a prompt the daemon is about to type into run `key`, agent `agent_id`'s (what
@@ -1221,6 +1400,76 @@ impl ArmadaEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copilot_resumes_are_proven_by_the_next_native_prompt_when_session_start_is_absent() {
+        let (eng, dir) = crate::engine::tests::test_engine();
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let manifest = olo_armada_proto::AgentManifest::minimal("t", "cp", CliKind::Copilot, work.to_str().unwrap());
+        let reply =
+            eng.handle(olo_armada_proto::RpcEnvelope { id: 1, caller: olo_armada_proto::CallerContext::operator(), request: olo_armada_proto::Request::AgentUpsert { manifest, start_now: false } });
+        assert!(reply.ok, "{reply:?}");
+        let id = "copilot-resumed-session";
+        let record = eng.home_dir.join(".copilot/session-state").join(id).join("events.jsonl");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, format!("{}\n", json!({ "type": "session.start", "data": { "sessionId": id, "context": { "cwd": work } } }))).unwrap();
+        let mut me = eng.db.get_agent("t", "cp").unwrap();
+        me.lineage.conversation_id = Some(id.into());
+        eng.db.save_agent(&mut me).unwrap();
+        eng.pending_stage2_verify.lock().unwrap().insert(("t".into(), "cp".into()), (id.into(), 0));
+        let report = json!({ "hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": work, "prompt": "Continue" });
+        eng.hook_copilot_began(&me, &report, super::super::follow::Own::Unknown("unproven caller".into()));
+        assert!(!eng.db.get_agent("t", "cp").unwrap().lineage.resume_verified);
+        eng.hook_copilot_began(&me, &report, super::super::follow::Own::Its);
+        assert!(eng.db.get_agent("t", "cp").unwrap().lineage.resume_verified);
+    }
+
+    #[test]
+    fn copilot_hooks_are_managed_and_context_uses_its_native_response_shape() {
+        let base = crate::engine::tests::short_test_dir("copilot-hooks");
+        let cmd = "'/usr/local/bin/olo-armadad' hook copilot";
+        write_copilot_hooks(&base, cmd).unwrap();
+        let path = base.join("hooks/olo-armada.json");
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], 1);
+        for event in ["SessionStart", "SessionEnd", "PostToolUse", "UserPromptSubmit", "Stop"] {
+            assert_eq!(written["hooks"][event][0]["command"], cmd);
+            assert_eq!(written["hooks"][event][0]["env"]["OLO_ARMADA_MANAGED"], "1");
+        }
+        assert!(written["hooks"].get("PermissionRequest").is_none(), "Copilot hooks cannot allow a permission");
+        assert_eq!(copilot_context(Some(r#"{"hookSpecificOutput":{"additionalContext":"hello"}}"#.into())), Some(r#"{"additionalContext":"hello"}"#.into()));
+        assert_eq!(copilot_context(Some(r#"{"hookSpecificOutput":{"additionalContext":" "}}"#.into())), None);
+        assert_eq!(copilot_context(Some(r#"{"additionalContext":"wrong wrapper"}"#.into())), None);
+
+        let user_hooks = base.join("other.json");
+        std::fs::write(&user_hooks, "{}").unwrap();
+        std::fs::rename(&user_hooks, base.join("hooks/other.json")).unwrap();
+        assert!(write_copilot_hooks(&base, cmd).is_ok(), "an unrelated hook file is left alone");
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut config = config;
+        config["hooks"]["SessionStart"].as_array_mut().unwrap().push(json!({
+            "type": "command",
+            "command": "person-hook",
+        }));
+        std::fs::write(&path, config.to_string()).unwrap();
+        let updated_cmd = "'/opt/olo-armadad' hook copilot";
+        write_copilot_hooks(&base, updated_cmd).unwrap();
+        let updated: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated["hooks"]["SessionStart"][0]["command"], updated_cmd);
+        assert_eq!(updated["hooks"]["SessionStart"][1]["command"], "person-hook");
+
+        std::fs::write(&path, r#"{"version":1,"hooks":{"SessionStart":[]}}"#).unwrap();
+        assert!(write_copilot_hooks(&base, cmd).is_err(), "an unmarked file is never overwritten");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(base.join("missing.json"), &path).unwrap();
+        assert!(write_copilot_hooks(&base, cmd).is_err(), "a dangling symlink is never replaced");
+        std::fs::remove_file(&path).unwrap();
+        let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a valid path to a fixture owned by this test.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(write_copilot_hooks(&base, cmd).is_err(), "a FIFO is refused without waiting for a writer");
+    }
 
     #[test]
     fn the_hooks_ride_in_the_one_settings_the_manifest_passes_or_are_left_out_saying_why() {

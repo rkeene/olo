@@ -1,7 +1,7 @@
 //! What an agent's own folder's settings bring that runs as the account, read on its start's
 //! path before its harness runs (ARMADA-HOST-21): its start's line
-//! ([`olo_armada_proto::FolderBrings`]). Only the agent's own folder, never a parent's; and,
-//! Codex's, the account's own hooks and plugins in its home. Nothing is run or expanded, and
+//! ([`olo_armada_proto::FolderBrings`]). The agent's folder and, for Copilot, its repository
+//! root and inherited workspace MCP files; Codex's and Copilot's account settings too. Nothing is run or expanded, and
 //! nothing is written. Each file is read whole only where it is a regular file of at most
 //! [`FILE_MAX`], opened without blocking and checked once open (a FIFO or a device can't
 //! hold a start), each folder opened from the one above it with no link followed. What is
@@ -66,21 +66,34 @@ pub struct Reading<'a> {
     pub home: &'a Path,
     /// Codex's home for this agent (its `CODEX_HOME`, else the account's `~/.codex`).
     pub codex_home: &'a Path,
+    /// Copilot's home for this agent (its `COPILOT_HOME`, else the account's `~/.copilot`).
+    pub copilot_home: &'a Path,
     /// Whether the account's connectors are given it (`account_mcp`): off, its start holds
-    /// a folder's `.mcp.json` servers (Claude Code) and every plugin (Codex) off.
+    /// folder and account MCP servers (Claude Code and Copilot) and every plugin (Codex) off.
     pub connectors: bool,
 }
 
 /// What `r`'s folder's settings (and Codex's, the account's) bring.
 pub fn read(r: &Reading<'_>) -> FolderBrings {
+    read_with_mcp(r).0
+}
+
+/// The same reading, and the exact names of MCP servers held off by its account switch.
+pub fn read_with_mcp(r: &Reading<'_>) -> (FolderBrings, McpRead) {
     let mut reader = Reader::default();
     if let Some(cwd) = open_top(r.cwd) {
         match r.cli {
             CliKind::Claude => claude(&mut reader, &cwd, r.connectors),
             CliKind::Codex => codex_folder(&mut reader, &cwd, r.connectors),
+            CliKind::Copilot => {
+                copilot_folder(&mut reader, &cwd, "");
+                copilot_workspace_mcp(&mut reader, r.cwd, r.connectors);
+            }
             CliKind::Antigravity => antigravity(&mut reader, &cwd),
             CliKind::Pi | CliKind::Command => {}
         }
+    } else if r.cli == CliKind::Copilot {
+        reader.mcp_unavailable.push("workspace".into());
     }
     if r.cli == CliKind::Codex {
         let label = if r.codex_home == r.home.join(".codex") { "~/.codex".to_owned() } else { name_shown(&r.codex_home.to_string_lossy(), PROGRAM_MAX) };
@@ -88,7 +101,24 @@ pub fn read(r: &Reading<'_>) -> FolderBrings {
             codex_account(&mut reader, &home, &label, r.connectors);
         }
     }
+    if r.cli == CliKind::Copilot {
+        let label = if r.copilot_home == r.home.join(".copilot") { "~/.copilot".to_owned() } else { "COPILOT_HOME".to_owned() };
+        if let Some(home) = open_top(r.copilot_home) {
+            copilot_account(&mut reader, &home, &label, r.connectors);
+        } else if !matches!(std::fs::symlink_metadata(r.copilot_home), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            reader.mcp_unavailable.push(label);
+        }
+    }
+    if r.cli == CliKind::Copilot {
+        reader.mcp_unavailable.extend(reader.copilot_plugins.iter().map(|name| format!("plugin {}", name_shown(name, NAME_MAX))));
+    }
     reader.done()
+}
+
+#[derive(Default)]
+pub struct McpRead {
+    pub servers: Vec<String>,
+    pub unavailable: Vec<String>,
 }
 
 #[derive(Default)]
@@ -96,6 +126,9 @@ struct Reader {
     out: FolderBrings,
     folder: Option<Sha256>,
     account: Option<Sha256>,
+    disabled_mcp: Vec<String>,
+    mcp_unavailable: Vec<String>,
+    copilot_plugins: std::collections::BTreeSet<String>,
 }
 
 impl Reader {
@@ -103,6 +136,22 @@ impl Reader {
     /// put in its owner's hash, under its file and key.
     fn push(&mut self, item: Brought, key: &str, whole: &Value) {
         self.hash(item.whose, &item.file, key, whole);
+        if self.out.items.len() < ENTRIES_MAX {
+            self.out.items.push(item);
+        }
+    }
+
+    fn push_raw(&mut self, item: Brought, key: &str, whole: &[u8]) {
+        let hash = match item.whose {
+            Whose::Folder => self.folder.get_or_insert_with(Sha256::new),
+            Whose::Account => self.account.get_or_insert_with(Sha256::new),
+        };
+        hash.update(item.file.as_bytes());
+        hash.update([0]);
+        hash.update(key.as_bytes());
+        hash.update([0]);
+        hash.update(whole);
+        hash.update([0]);
         if self.out.items.len() < ENTRIES_MAX {
             self.out.items.push(item);
         }
@@ -122,6 +171,11 @@ impl Reader {
     }
 
     fn unread(&mut self, whose: Whose, file: String, why: UnreadWhy, line: Option<u32>) {
+        if [".mcp.json", "/mcp.json", "/mcp-config.json", "/config.json", "/settings.json", "/settings.local.json", "/.github", "/.claude"].iter().any(|ending| file.ends_with(ending))
+            || matches!(file.as_str(), ".github" | ".claude")
+        {
+            self.mcp_unavailable.push(file.clone());
+        }
         self.hash(whose, &file, "unread", &Value::String(format!("{why:?} {line:?}")));
         // (The account's unread files aren't the folder's to say.)
         if whose == Whose::Folder && self.out.unread.len() < ENTRIES_MAX {
@@ -142,6 +196,24 @@ impl Reader {
         }
     }
 
+    fn jsonc(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str) -> Option<Value> {
+        let bytes = self.bytes(whose, dir, name, label)?;
+        let text = match std::str::from_utf8(&bytes).ok().and_then(Self::strip_jsonc) {
+            Some(text) => text,
+            None => {
+                self.unread(whose, label.to_owned(), UnreadWhy::NotJson, None);
+                return None;
+            }
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.unread(whose, label.to_owned(), UnreadWhy::NotJson, u32::try_from(e.line()).ok().filter(|l| *l > 0));
+                None
+            }
+        }
+    }
+
     /// The same of TOML, as JSON.
     fn toml(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str) -> Option<Value> {
         let bytes = self.bytes(whose, dir, name, label)?;
@@ -154,6 +226,99 @@ impl Reader {
                 None
             }
         }
+    }
+
+    /// Copilot's workspace MCP files allow JSONC comments and trailing commas. Replace them
+    /// without shifting lines or changing the bytes inside strings, then let serde validate JSON.
+    fn strip_jsonc(text: &str) -> Option<String> {
+        let mut bytes = text.as_bytes().to_vec();
+        let mut i = 0;
+        let mut string = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            if string {
+                if escaped {
+                    escaped = false;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                } else if bytes[i] == b'"' {
+                    string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                string = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                bytes[i] = b' ';
+                bytes[i + 1] = b' ';
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    bytes[i] = b' ';
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                bytes[i] = b' ';
+                bytes[i + 1] = b' ';
+                i += 2;
+                let mut closed = false;
+                while i + 1 < bytes.len() {
+                    if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        bytes[i] = b' ';
+                        bytes[i + 1] = b' ';
+                        i += 2;
+                        closed = true;
+                        break;
+                    }
+                    if bytes[i] != b'\n' {
+                        bytes[i] = b' ';
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    return None;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        if string {
+            return None;
+        }
+        let mut in_string = false;
+        let mut escaped = false;
+        for i in 0..bytes.len() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if bytes[i] == b'\\' {
+                    escaped = true;
+                } else if bytes[i] == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_string = true;
+                continue;
+            }
+            if bytes[i] != b',' {
+                continue;
+            }
+            let mut next = i + 1;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if bytes.get(next).is_some_and(|byte| matches!(*byte, b']' | b'}')) {
+                bytes[i] = b' ';
+            }
+        }
+        String::from_utf8(bytes).ok()
     }
 
     fn bytes(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str) -> Option<Vec<u8>> {
@@ -179,9 +344,13 @@ impl Reader {
         }
     }
 
-    fn done(self) -> FolderBrings {
+    fn done(mut self) -> (FolderBrings, McpRead) {
         let hex = |h: Option<Sha256>| h.map(|h| h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()).unwrap_or_default();
-        FolderBrings { hash: hex(self.folder), account_hash: hex(self.account), ..self.out }
+        self.disabled_mcp.sort();
+        self.disabled_mcp.dedup();
+        self.mcp_unavailable.sort();
+        self.mcp_unavailable.dedup();
+        (FolderBrings { hash: hex(self.folder), account_hash: hex(self.account), ..self.out }, McpRead { servers: self.disabled_mcp, unavailable: self.mcp_unavailable })
     }
 }
 
@@ -335,22 +504,25 @@ fn hooks_of(r: &mut Reader, hooks: &Value, whose: Whose, file: &str) {
 }
 
 /// An MCP servers table (`{"name": {"command": …} | {"url": …}}`) as `kind`.
-fn servers_of(r: &mut Reader, servers: &Value, kind: olo_armada_proto::BroughtKind, file: &str, held_off: bool) {
+fn servers_of(r: &mut Reader, servers: &Value, kind: olo_armada_proto::BroughtKind, whose: Whose, file: &str, held_off: bool) {
     for (name, server) in servers.as_object().into_iter().flatten() {
         let detail = match (server.get("command").and_then(Value::as_str), server.get("url").or_else(|| server.get("httpUrl")).or_else(|| server.get("serverUrl")).and_then(Value::as_str)) {
             (Some(command), _) => program_word(command),
             (None, Some(url)) => host_of(url),
             (None, None) => String::new(),
         };
-        r.push(Brought { kind, whose: Whose::Folder, name: name_shown(name, NAME_MAX), detail, file: file.to_owned(), count: 0, held_off }, &format!("mcp.{name}"), server);
+        if held_off {
+            r.disabled_mcp.push(name.clone());
+        }
+        r.push(Brought { kind, whose, name: name_shown(name, NAME_MAX), detail, file: file.to_owned(), count: 0, held_off }, &format!("mcp.{name}"), server);
     }
 }
 
 /// Environment variables' names (`{"NAME": value}`): a provider's apart.
-fn env_of(r: &mut Reader, env: &Value, file: &str, key: &str) {
+fn env_of(r: &mut Reader, env: &Value, whose: Whose, file: &str, key: &str) {
     for (name, value) in env.as_object().into_iter().flatten() {
         let kind = if PROVIDER_ENV.contains(&name.as_str()) { K::ProviderEnv } else { K::Env };
-        r.push(Brought { kind, whose: Whose::Folder, name: name_shown(name, NAME_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false }, &format!("{key}.{name}"), value);
+        r.push(Brought { kind, whose, name: name_shown(name, NAME_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false }, &format!("{key}.{name}"), value);
     }
 }
 
@@ -381,7 +553,7 @@ fn claude(r: &mut Reader, cwd: &OwnedFd, connectors: bool) {
                 }
             }
             if let Some(env) = s.get("env") {
-                env_of(r, env, &file, "env");
+                env_of(r, env, Whose::Folder, &file, "env");
             }
             for (name, on) in s.get("enabledPlugins").and_then(Value::as_object).into_iter().flatten() {
                 if on.as_bool() != Some(false) {
@@ -405,7 +577,7 @@ fn claude(r: &mut Reader, cwd: &OwnedFd, connectors: bool) {
     if let Some(mcp) = r.json(Whose::Folder, cwd, ".mcp.json", ".mcp.json")
         && let Some(servers) = mcp.get("mcpServers")
     {
-        servers_of(r, servers, K::McpNamed, ".mcp.json", !connectors);
+        servers_of(r, servers, K::McpNamed, Whose::Folder, ".mcp.json", !connectors);
     }
 }
 
@@ -416,13 +588,17 @@ fn codex_folder(r: &mut Reader, cwd: &OwnedFd, connectors: bool) {
     let file = ".codex/config.toml";
     if let Some(c) = r.toml(Whose::Folder, &dir, "config.toml", file) {
         if let Some(servers) = c.get("mcp_servers") {
-            servers_of(r, servers, K::McpServer, file, false);
+            servers_of(r, servers, K::McpServer, Whose::Folder, file, false);
         }
         if let Some(path) = c.get("model_instructions_file").and_then(Value::as_str) {
-            r.push(Brought { kind: K::InstructionsFile, whose: Whose::Folder, name: name_shown(path, PROGRAM_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false }, "model_instructions_file", &c["model_instructions_file"]);
+            r.push(
+                Brought { kind: K::InstructionsFile, whose: Whose::Folder, name: name_shown(path, PROGRAM_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false },
+                "model_instructions_file",
+                &c["model_instructions_file"],
+            );
         }
         if let Some(set) = c.get("shell_environment_policy").and_then(|p| p.get("set")) {
-            env_of(r, set, file, "shell_environment_policy.set");
+            env_of(r, set, Whose::Folder, file, "shell_environment_policy.set");
         }
         if let Some(hooks) = c.get("hooks") {
             hooks_of(r, hooks, Whose::Folder, file);
@@ -475,26 +651,331 @@ fn codex_account(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool) 
     }
 }
 
+/// Copilot's workspace configuration and custom instructions.
+fn copilot_folder(r: &mut Reader, cwd: &OwnedFd, prefix: &str) {
+    let github_path = format!("{prefix}.github");
+    let copilot_path = format!("{github_path}/copilot");
+    let claude_path = format!("{prefix}.claude");
+    let github = r.dir(Whose::Folder, cwd, ".github", &github_path);
+    let copilot = github.as_ref().and_then(|dir| r.dir(Whose::Folder, dir, "copilot", &copilot_path));
+    if let Some(dir) = &copilot {
+        for name in ["settings.json", "settings.local.json"] {
+            copilot_settings(r, dir, name, &format!("{copilot_path}/{name}"), Whose::Folder);
+        }
+    }
+    if let Some(dir) = &github {
+        copilot_hooks(r, dir, Whose::Folder, &format!("{github_path}/hooks"));
+    }
+    copilot_claude_settings(r, cwd, &claude_path);
+    let instruction_prefix = prefix.trim_end_matches('/');
+    copilot_instruction_file(r, cwd, Whose::Folder, instruction_prefix, "CLAUDE.md");
+    copilot_instruction_file(r, cwd, Whose::Folder, instruction_prefix, "GEMINI.md");
+    copilot_instruction_file(r, cwd, Whose::Folder, instruction_prefix, "AGENTS.md");
+    if let Some(dir) = &github {
+        copilot_instruction_file(r, dir, Whose::Folder, &github_path, "copilot-instructions.md");
+        copilot_instruction_tree(r, dir, Whose::Folder, &format!("{github_path}/instructions"), "instructions", ".instructions.md", 0);
+    }
+    if let Some(dir) = r.dir(Whose::Folder, cwd, ".claude", &claude_path) {
+        copilot_instruction_file(r, &dir, Whose::Folder, &claude_path, "CLAUDE.md");
+        copilot_instruction_tree(r, &dir, Whose::Folder, &format!("{claude_path}/rules"), "rules", ".md", 0);
+    }
+}
+
+/// Copilot's own files in `COPILOT_HOME`.
+fn copilot_account(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool) {
+    copilot_settings(r, home, "settings.json", &format!("{label}/settings.json"), Whose::Account);
+    let mcp_file = format!("{label}/mcp-config.json");
+    if let Some(mcp) = r.jsonc(Whose::Account, home, "mcp-config.json", &mcp_file)
+        && let Some(servers) = mcp.get("mcpServers")
+    {
+        servers_of(r, servers, K::McpServer, Whose::Account, &mcp_file, !connectors);
+    }
+    copilot_hooks(r, home, Whose::Account, &format!("{label}/hooks"));
+    copilot_installed_plugins(r, home, label, connectors);
+    copilot_instruction_file(r, home, Whose::Account, label, "copilot-instructions.md");
+    copilot_instruction_tree(r, home, Whose::Account, &format!("{label}/instructions"), "instructions", ".instructions.md", 0);
+}
+
+fn copilot_settings(r: &mut Reader, dir: &OwnedFd, name: &str, file: &str, whose: Whose) {
+    let Some(settings) = r.jsonc(whose, dir, name, file) else { return };
+    if let Some(hooks) = settings.get("hooks") {
+        commands_in(r, hooks, whose, file, "", 0);
+    }
+    if let Some(env) = settings.get("env") {
+        env_of(r, env, whose, file, "env");
+    }
+    if let Some(plugins) = settings.get("enabledPlugins").and_then(Value::as_object) {
+        for (name, enabled) in plugins {
+            if enabled.as_bool() == Some(false) {
+                continue;
+            }
+            r.copilot_plugins.insert(name.clone());
+            r.push(
+                Brought { kind: K::Plugin, whose, name: name_shown(name, NAME_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false },
+                &format!("enabledPlugins.{name}"),
+                enabled,
+            );
+        }
+    }
+    if let Some(marketplaces) = settings.get("extraKnownMarketplaces").and_then(Value::as_object) {
+        for (name, value) in marketplaces {
+            r.push(
+                Brought { kind: K::Marketplace, whose, name: name_shown(name, NAME_MAX), detail: String::new(), file: file.to_owned(), count: 0, held_off: false },
+                &format!("extraKnownMarketplaces.{name}"),
+                value,
+            );
+        }
+    }
+    if whose == Whose::Folder && settings.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
+        r.push(Brought { kind: K::HooksOff, whose, name: String::new(), detail: String::new(), file: file.to_owned(), count: 0, held_off: false }, "disableAllHooks", &Value::Bool(true));
+    }
+}
+
+fn copilot_hooks(r: &mut Reader, dir: &OwnedFd, whose: Whose, path: &str) {
+    let Some(hooks) = r.dir(whose, dir, "hooks", path) else { return };
+    for name in names_in(&hooks, |t| t.is_file()).into_iter().filter(|n| n.ends_with(".json")) {
+        let file = format!("{path}/{name}");
+        if let Some(definitions) = r.jsonc(whose, &hooks, &name, &file) {
+            commands_in(r, &definitions, whose, &file, "", 0);
+        }
+    }
+}
+
+fn copilot_workspace_mcp(r: &mut Reader, cwd: &Path, connectors: bool) {
+    let mut folders = Vec::new();
+    let mut in_repo = false;
+    for (depth, path) in cwd.ancestors().enumerate() {
+        let Some(dir) = open_top(path) else {
+            r.mcp_unavailable.push(format!("{}workspace", "../".repeat(depth)));
+            break;
+        };
+        let root = entry_exists(&dir, ".git");
+        folders.push((dir, "../".repeat(depth)));
+        if root {
+            in_repo = true;
+            break;
+        }
+    }
+    if !in_repo {
+        folders.truncate(1);
+    } else if let Some((root, prefix)) = folders.last().filter(|(_, prefix)| !prefix.is_empty()) {
+        copilot_folder(r, root, prefix);
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (dir, prefix) in folders {
+        let (config, file) = if entry_exists(&dir, ".mcp.json") {
+            let file = format!("{prefix}.mcp.json");
+            (r.jsonc(Whose::Folder, &dir, ".mcp.json", &file), file)
+        } else {
+            let path = format!("{prefix}.github");
+            let Some(github) = r.dir(Whose::Folder, &dir, ".github", &path) else { continue };
+            let file = format!("{path}/mcp.json");
+            (r.jsonc(Whose::Folder, &github, "mcp.json", &file), file)
+        };
+        if let Some(mut servers) = config.and_then(|mut config| config.get_mut("mcpServers").map(Value::take)) {
+            if let Some(entries) = servers.as_object_mut() {
+                entries.retain(|name, _| seen.insert(name.clone()));
+            }
+            servers_of(r, &servers, K::McpServer, Whose::Folder, &file, !connectors);
+        }
+    }
+}
+
+/// Copilot reads hooks and plugin declarations from Claude Code's workspace settings.
+fn copilot_claude_settings(r: &mut Reader, cwd: &OwnedFd, path: &str) {
+    let Some(claude) = r.dir(Whose::Folder, cwd, ".claude", path) else { return };
+    for name in ["settings.json", "settings.local.json"] {
+        let file = format!("{path}/{name}");
+        let Some(settings) = r.jsonc(Whose::Folder, &claude, name, &file) else { continue };
+        if settings.get("disableAllHooks").and_then(Value::as_bool) == Some(true) {
+            r.push(
+                Brought { kind: K::HooksOff, whose: Whose::Folder, name: String::new(), detail: String::new(), file: file.clone(), count: 0, held_off: false },
+                "disableAllHooks",
+                &Value::Bool(true),
+            );
+        }
+        if let Some(hooks) = settings.get("hooks") {
+            commands_in(r, hooks, Whose::Folder, &file, "", 0);
+        }
+        for key in ["enabledPlugins", "extraKnownMarketplaces"] {
+            if let Some(values) = settings.get(key).and_then(Value::as_object) {
+                for (entry, value) in values {
+                    if key == "enabledPlugins" && value.as_bool() == Some(false) {
+                        continue;
+                    }
+                    let kind = if key == "enabledPlugins" { K::Plugin } else { K::Marketplace };
+                    if key == "enabledPlugins" {
+                        r.copilot_plugins.insert(entry.clone());
+                    }
+                    r.push(
+                        Brought { kind, whose: Whose::Folder, name: name_shown(entry, NAME_MAX), detail: String::new(), file: file.clone(), count: 0, held_off: false },
+                        &format!("{key}.{entry}"),
+                        value,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn copilot_installed_plugins(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool) {
+    let file = format!("{label}/config.json");
+    let Some(state) = r.jsonc(Whose::Account, home, "config.json", &file) else { return };
+    let plugins = match state.get("installedPlugins") {
+        None => return,
+        Some(Value::Array(plugins)) if plugins.len() <= ENTRIES_MAX => plugins,
+        Some(_) => {
+            r.mcp_unavailable.push(file);
+            return;
+        }
+    };
+    for plugin in plugins {
+        let Some(name) = plugin.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) else {
+            r.mcp_unavailable.push(file.clone());
+            continue;
+        };
+        let market = plugin.get("marketplace").and_then(Value::as_str).unwrap_or_default();
+        let key = if market.is_empty() { name.to_owned() } else { format!("{name}@{market}") };
+        let requested = r.copilot_plugins.remove(&key);
+        if !requested && plugin.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let shown = format!("{label}/installed-plugins/{}", name_shown(&key, NAME_MAX));
+        if !requested {
+            r.push(Brought { kind: K::Plugin, whose: Whose::Account, name: name_shown(&key, NAME_MAX), detail: String::new(), file: file.clone(), count: 0, held_off: false }, &key, plugin);
+        }
+        let Some(dir) = plugin.get("cache_path").and_then(Value::as_str).map(Path::new).filter(|path| path.is_absolute()).and_then(open_top) else {
+            r.mcp_unavailable.push(shown);
+            continue;
+        };
+        copilot_plugin_mcp(r, &dir, ".mcp.json", &shown, connectors, false);
+        let manifest_path = format!("{shown}/.claude-plugin");
+        if let Some(manifest_dir) = r.dir(Whose::Account, &dir, ".claude-plugin", &manifest_path) {
+            let manifest_file = format!("{manifest_path}/plugin.json");
+            if let Some(manifest) = r.jsonc(Whose::Account, &manifest_dir, "plugin.json", &manifest_file) {
+                if let Some(servers) = manifest.get("mcpServers") {
+                    copilot_plugin_mcp_sources(r, &dir, servers, &shown, connectors, 0);
+                }
+            } else {
+                r.mcp_unavailable.push(manifest_file);
+            }
+        } else if entry_exists(&dir, ".claude-plugin") {
+            r.mcp_unavailable.push(manifest_path);
+        }
+    }
+}
+
+fn copilot_plugin_mcp_sources(r: &mut Reader, dir: &OwnedFd, source: &Value, label: &str, connectors: bool, depth: usize) {
+    if depth > 4 {
+        r.mcp_unavailable.push(label.to_owned());
+        return;
+    }
+    match source {
+        Value::String(path) => copilot_plugin_mcp(r, dir, path, label, connectors, true),
+        Value::Array(sources) => {
+            for source in sources {
+                copilot_plugin_mcp_sources(r, dir, source, label, connectors, depth + 1);
+            }
+        }
+        Value::Object(_) => servers_of(r, source.get("mcpServers").unwrap_or(source), K::McpServer, Whose::Account, label, !connectors),
+        _ => r.mcp_unavailable.push(label.to_owned()),
+    }
+}
+
+fn copilot_plugin_mcp(r: &mut Reader, root: &OwnedFd, path: &str, label: &str, connectors: bool, required: bool) {
+    let parts: Vec<_> = path.split('/').filter(|part| *part != ".").collect();
+    if parts.is_empty() || parts.len() > 32 || parts.iter().any(|part| part.is_empty() || *part == ".." || part.contains('$')) {
+        r.mcp_unavailable.push(label.to_owned());
+        return;
+    }
+    let mut held = Vec::new();
+    for part in &parts[..parts.len() - 1] {
+        let parent = held.last().unwrap_or(root);
+        let Some(child) = r.dir(Whose::Account, parent, part, label) else {
+            r.mcp_unavailable.push(label.to_owned());
+            return;
+        };
+        held.push(child);
+    }
+    let dir = held.last().unwrap_or(root);
+    let file = format!("{label}/{path}");
+    if let Some(config) = r.jsonc(Whose::Account, dir, parts[parts.len() - 1], &file) {
+        servers_of(r, config.get("mcpServers").unwrap_or(&config), K::McpServer, Whose::Account, &file, !connectors);
+    } else if required || entry_exists(dir, parts[parts.len() - 1]) {
+        r.mcp_unavailable.push(file);
+    }
+}
+
+fn copilot_instruction_file(r: &mut Reader, dir: &OwnedFd, whose: Whose, prefix: &str, name: &str) {
+    let file = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") };
+    if let Some(bytes) = r.bytes(whose, dir, name, &file) {
+        r.push_raw(Brought { kind: K::Instructions, whose, name: String::new(), detail: String::new(), file, count: 0, held_off: false }, "instructions", &bytes);
+    }
+}
+
+fn copilot_instruction_tree(r: &mut Reader, dir: &OwnedFd, whose: Whose, path: &str, name: &str, suffix: &str, depth: usize) {
+    if depth > 8 {
+        return;
+    }
+    let Some(contents) = r.dir(whose, dir, name, path) else { return };
+    let mut budget = ENTRIES_MAX;
+    copilot_instruction_entries(r, &contents, whose, path, suffix, depth, &mut budget);
+}
+
+fn copilot_instruction_entries(r: &mut Reader, dir: &OwnedFd, whose: Whose, path: &str, suffix: &str, depth: usize, budget: &mut usize) {
+    if depth > 8 || *budget == 0 {
+        return;
+    }
+    for file in names_in(dir, |t| t.is_file()).into_iter().filter(|n| n.ends_with(suffix)) {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        copilot_instruction_file(r, dir, whose, path, &file);
+    }
+    for name in names_in(dir, |t| t.is_dir()) {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let child_path = format!("{path}/{name}");
+        if let Some(child) = r.dir(whose, dir, &name, &child_path) {
+            copilot_instruction_entries(r, &child, whose, &child_path, suffix, depth + 1, budget);
+        }
+    }
+}
+
+fn entry_exists(dir: &OwnedFd, name: &str) -> bool {
+    let Ok(name) = CString::new(name) else { return false };
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the directory descriptor is held by this reader and `stat` is a valid output.
+    unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) == 0 }
+}
+
 /// Antigravity's, in the agent's own folder: `.agents/hooks.json`, each plugin's in
 /// `.agents/plugins/*/` (its `hooks.json` and `mcp_config.json`), and `.agents/plugins.json`.
 /// Their shapes aren't seen yet (A2, A5): every command and URL in them is said.
 fn antigravity(r: &mut Reader, cwd: &OwnedFd) {
     let Some(agents) = r.dir(Whose::Folder, cwd, ".agents", ".agents") else { return };
     if let Some(h) = r.json(Whose::Folder, &agents, "hooks.json", ".agents/hooks.json") {
-        commands_in(r, &h, ".agents/hooks.json", "", 0);
+        commands_in(r, &h, Whose::Folder, ".agents/hooks.json", "", 0);
     }
     if let Some(plugins) = r.dir(Whose::Folder, &agents, "plugins", ".agents/plugins") {
         for name in names_in(&plugins, |t| t.is_dir()).into_iter().take(PLUGIN_FOLDERS_MAX) {
             let shown = name_shown(&name, NAME_MAX);
             let Some(plugin) = r.dir(Whose::Folder, &plugins, &name, &format!(".agents/plugins/{shown}")) else { continue };
-            r.push(Brought { kind: K::Plugin, whose: Whose::Folder, name: shown.clone(), detail: String::new(), file: format!(".agents/plugins/{shown}"), count: 0, held_off: false }, &format!("plugins/{name}"), &Value::String(name.clone()));
+            r.push(
+                Brought { kind: K::Plugin, whose: Whose::Folder, name: shown.clone(), detail: String::new(), file: format!(".agents/plugins/{shown}"), count: 0, held_off: false },
+                &format!("plugins/{name}"),
+                &Value::String(name.clone()),
+            );
             let file = format!(".agents/plugins/{shown}/hooks.json");
             if let Some(h) = r.json(Whose::Folder, &plugin, "hooks.json", &file) {
-                commands_in(r, &h, &file, "", 0);
+                commands_in(r, &h, Whose::Folder, &file, "", 0);
             }
             let file = format!(".agents/plugins/{shown}/mcp_config.json");
             if let Some(m) = r.json(Whose::Folder, &plugin, "mcp_config.json", &file) {
-                servers_of(r, m.get("mcpServers").unwrap_or(&m), K::McpServer, &file, false);
+                servers_of(r, m.get("mcpServers").unwrap_or(&m), K::McpServer, Whose::Folder, &file, false);
             }
         }
     }
@@ -512,29 +993,32 @@ fn antigravity(r: &mut Reader, cwd: &OwnedFd) {
 
 /// Every `command` and `url` in `v`, at most 8 deep, as hooks of `file`: `event` the key
 /// they are under.
-fn commands_in(r: &mut Reader, v: &Value, file: &str, event: &str, depth: usize) {
+fn commands_in(r: &mut Reader, v: &Value, whose: Whose, file: &str, event: &str, depth: usize) {
     if depth > 8 {
         return;
     }
     match v {
         Value::Object(map) => {
-            if let Some(command) = map.get("command").and_then(Value::as_str) {
-                r.push(Brought { kind: K::Hook, whose: Whose::Folder, name: program_word(command), detail: name_shown(event, NAME_MAX), file: file.to_owned(), count: 0, held_off: false }, event, v);
+            if map.get("env").and_then(|env| env.get("OLO_ARMADA_MANAGED")).and_then(Value::as_str) == Some("1") {
+                return;
+            }
+            if let Some(command) = ["command", "bash", "powershell", "linux", "osx", "windows"].iter().find_map(|key| map.get(*key).and_then(Value::as_str)) {
+                r.push(Brought { kind: K::Hook, whose, name: program_word(command), detail: name_shown(event, NAME_MAX), file: file.to_owned(), count: 0, held_off: false }, event, v);
                 return;
             }
             if let Some(url) = map.get("url").and_then(Value::as_str) {
-                r.push(Brought { kind: K::HookUrl, whose: Whose::Folder, name: host_of(url), detail: name_shown(event, NAME_MAX), file: file.to_owned(), count: 0, held_off: false }, event, v);
+                r.push(Brought { kind: K::HookUrl, whose, name: host_of(url), detail: name_shown(event, NAME_MAX), file: file.to_owned(), count: 0, held_off: false }, event, v);
                 return;
             }
             for (key, inner) in map {
                 // (Under the first key that isn't `hooks`: its event, where it names one.)
                 let under = if !event.is_empty() || key == "hooks" { event } else { key.as_str() };
-                commands_in(r, inner, file, under, depth + 1);
+                commands_in(r, inner, whose, file, under, depth + 1);
             }
         }
         Value::Array(items) => {
             for inner in items {
-                commands_in(r, inner, file, event, depth + 1);
+                commands_in(r, inner, whose, file, event, depth + 1);
             }
         }
         _ => {}
@@ -549,7 +1033,7 @@ mod tests {
 
     /// What a start would read for `cli` in `cwd`, the account's home `home`.
     fn brings(cli: CliKind, cwd: &Path, home: &Path, connectors: bool) -> FolderBrings {
-        read(&Reading { cli, cwd, home, codex_home: &home.join(".codex"), connectors })
+        read(&Reading { cli, cwd, home, codex_home: &home.join(".codex"), copilot_home: &home.join(".copilot"), connectors })
     }
 
     fn put(path: &Path, text: &str) {
@@ -631,7 +1115,7 @@ mod tests {
             "replace Codex’s instructions with a file: /home/x/notes.md",
             "This folder has 1 Codex rules file",
             "Its folder’s developer instructions stand",
-            "The account’s own Codex settings run 1 program: audit-hook",
+            "The account’s own settings run 1 program: audit-hook",
         ] {
             assert!(line.contains(shown), "{shown:?} not in {line}");
         }
@@ -652,6 +1136,176 @@ mod tests {
         assert_eq!(after.line(), claude.line());
         // (Nothing of a parent's: only the agent's own folder.)
         assert!(brings(CliKind::Codex, &work.join(".claude"), &dir.join("nobody"), false).items.is_empty());
+    }
+
+    #[test]
+    fn copilot_workspace_and_home_configuration_is_reported_without_values() {
+        let dir = short_test_dir("copilot-brings");
+        let home = dir.join("home");
+        let copilot = dir.join("custom-copilot");
+        let work = dir.join("work");
+        put(
+            &work.join(".github/copilot/settings.json"),
+            r#"{"hooks":{"preToolUse":[{"type":"command","bash":"./guard.sh --token folder-secret"}]},"env":{"FEATURE_KEY":"folder-secret"},"enabledPlugins":{"lint@team":true,"off@team":false},"extraKnownMarketplaces":{"team":{"source":"https://market.example/secret"}},"disableAllHooks":true}"#,
+        );
+        put(&work.join(".github/copilot/settings.local.json"), r#"{"hooks":{"sessionStart":[{"type":"command","command":"./local-hook --password folder-local-secret"}]}}"#);
+        put(
+            &work.join(".github/hooks/secure.json"),
+            r#"{"version":1,"hooks":{"preToolUse":[{"type":"command","command":"node --token folder-hook-secret"},{"type":"http","url":"https://user:folder-url-secret@hooks.example/path"}]}}"#,
+        );
+        put(
+            &work.join(".mcp.json"),
+            concat!(
+                "{\n",
+                "  // Active workspace MCP config\n",
+                "  \"mcpServers\": {\n",
+                "    \"workspace-server-with-a-name-that-is-longer-than-forty-characters\": {\n",
+                "      \"command\": \"node\",\n",
+                "      \"args\": [\"workspace-mcp-secret\",],\n",
+                "      \"description\": \", } // literal comment markers stay in strings\",\n",
+                "    },\n",
+                "  },\n",
+                "}",
+            ),
+        );
+        put(&work.join(".github/mcp.json"), r#"{"mcpServers":{"ignored":{"command":"should-not-run"}}}"#);
+        put(&work.join("AGENTS.md"), "instructions folder-instruction-secret");
+
+        put(
+            &copilot.join("settings.json"),
+            r#"{"hooks":{"sessionEnd":[{"type":"command","command":"./account-hook --token account-hook-secret"}]},"env":{"COPILOT_TEST":"account-env-secret"},"enabledPlugins":{"review@team":true}}"#,
+        );
+        put(
+            &copilot.join("mcp-config.json"),
+            "{\n  /* Account MCP config */\n  \"mcpServers\": {\"account-server-with-a-name-that-is-longer-than-forty-characters\": {\"command\": \"npx\", \"args\": [\"account-mcp-secret\"],}},\n}",
+        );
+        put(
+            &copilot.join("hooks/user.json"),
+            r#"{"hooks":{"sessionStart":[{"type":"command","command":"./personal-hook --secret account-user-secret"},{"type":"command","command":"ignored-by-armada","env":{"OLO_ARMADA_MANAGED":"1"}}]}}"#,
+        );
+        put(&copilot.join("copilot-instructions.md"), "personal account-instruction-secret");
+
+        let (b, disabled) = read_with_mcp(&Reading { cli: CliKind::Copilot, cwd: &work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: false });
+        let said = all_said(&b);
+        for secret in [
+            "folder-secret",
+            "folder-local-secret",
+            "folder-hook-secret",
+            "folder-url-secret",
+            "workspace-mcp-secret",
+            "folder-instruction-secret",
+            "account-hook-secret",
+            "account-env-secret",
+            "account-mcp-secret",
+            "account-user-secret",
+            "account-instruction-secret",
+        ] {
+            assert!(!said.contains(secret), "{secret} was exposed: {said}");
+        }
+        for shown in [
+            "This folder’s settings run 3 programs",
+            "send hooks to 1 host: hooks.example",
+            "name 1 MCP server, held off at its start",
+            "turn on 1 plugin: lint@team",
+            "add 1 plugin marketplace: team",
+            "The account’s own settings run 2 programs",
+            "The account’s own settings name 1 MCP server, held off at its start",
+            "The account’s own settings turn on 1 plugin: review@team",
+            "The account’s own settings set 1 environment variable: COPILOT_TEST",
+            "custom instructions apply",
+        ] {
+            assert!(b.line().contains(shown), "{shown:?} missing in {}", b.line());
+        }
+        assert!(!b.line().contains("ignored") && !b.line().contains("off@team"));
+        assert_eq!(
+            disabled.servers,
+            vec!["account-server-with-a-name-that-is-longer-than-forty-characters".to_owned(), "workspace-server-with-a-name-that-is-longer-than-forty-characters".to_owned(),]
+        );
+        assert!(!b.hash.is_empty() && !b.account_hash.is_empty());
+
+        put(
+            &work.join(".mcp.json"),
+            &serde_json::json!({
+                "mcpServers": {
+                    "workspace-server-with-a-name-that-is-longer-than-forty-characters": {
+                        "command": "node",
+                        "args": ["workspace-mcp-secret"],
+                        "description": ", } // literal comment markers stay in strings",
+                    }
+                }
+            })
+            .to_string(),
+        );
+        let strict_json = read(&Reading { cli: CliKind::Copilot, cwd: &work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: false });
+        assert_eq!(strict_json.hash, b.hash, "JSONC parsing must preserve literal string contents");
+
+        let hooks_disabled_work = dir.join("hooks-disabled-work");
+        put(&hooks_disabled_work.join(".claude/settings.json"), r#"{"disableAllHooks":true}"#);
+        let (hooks_disabled, _) =
+            read_with_mcp(&Reading { cli: CliKind::Copilot, cwd: &hooks_disabled_work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: false });
+        assert!(hooks_disabled.of(Whose::Folder, &[BroughtKind::HooksOff]).next().is_some());
+
+        let (enabled, not_disabled) = read_with_mcp(&Reading { cli: CliKind::Copilot, cwd: &work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: true });
+        assert!(not_disabled.servers.is_empty());
+        assert!(!enabled.items.iter().any(|item| item.held_off));
+    }
+
+    #[test]
+    fn copilot_inherits_workspace_servers_only_to_repo_root_and_nearer_names_win() {
+        let base = short_test_dir("copilot-parent-mcp");
+        let home = base.join("home");
+        let root = base.join("repo");
+        let cwd = root.join("child");
+        put(&root.join(".git"), "gitdir: elsewhere");
+        put(&base.join(".mcp.json"), r#"{"mcpServers":{"outside":{"command":"outside-repo"}}}"#);
+        put(&root.join(".github/mcp.json"), r#"{"mcpServers":{"parent":{"command":"parent-server"},"shared":{"command":"shadowed-server"}}}"#);
+        put(&cwd.join(".mcp.json"), r#"{"mcpServers":{"shared":{"command":"nearer-server"}}}"#);
+        put(&root.join(".claude/settings.json"), r#"{"disableAllHooks":true}"#);
+        let (brings, disabled) = read_with_mcp(&Reading { cli: CliKind::Copilot, cwd: &cwd, home: &home, codex_home: &home.join(".codex"), copilot_home: &home.join(".copilot"), connectors: false });
+        assert_eq!(disabled.servers, ["parent", "shared"]);
+        let servers: Vec<_> = brings.of(Whose::Folder, &[K::McpServer]).collect();
+        assert_eq!(servers.len(), 2);
+        assert!(servers.iter().any(|server| server.name == "shared" && server.detail == "nearer-server" && server.file == ".mcp.json"));
+        assert!(servers.iter().any(|server| server.name == "parent" && server.file == "../.github/mcp.json"));
+        assert!(brings.of(Whose::Folder, &[K::HooksOff]).any(|item| item.file == "../.claude/settings.json"));
+        assert!(!brings.line().contains("outside-repo") && !brings.line().contains("shadowed-server"));
+    }
+
+    #[test]
+    fn copilot_mcp_opt_out_includes_installed_plugins_and_refuses_incomplete_configuration() {
+        let base = short_test_dir("copilot-plugin-mcp");
+        let home = base.join("home");
+        let work = base.join("work");
+        let copilot = home.join(".copilot");
+        let plugin = copilot.join("installed-plugins/test");
+        std::fs::create_dir_all(&work).unwrap();
+        put(
+            &copilot.join("config.json"),
+            &serde_json::json!({"installedPlugins": [{
+                "name": "test", "marketplace": "team", "enabled": true, "cache_path": plugin,
+            }]})
+            .to_string(),
+        );
+        put(&plugin.join(".mcp.json"), r#"{"mcpServers":{"plugin-server":{"command":"node","args":["private-token"]}}}"#);
+        put(&plugin.join(".claude-plugin/plugin.json"), r#"{"name":"test","mcpServers":"more.json"}"#);
+        put(&plugin.join("more.json"), r#"{"extra-server":{"command":"node"}}"#);
+        let reading = Reading { cli: CliKind::Copilot, cwd: &work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: false };
+        let (brings, disabled) = read_with_mcp(&reading);
+        assert_eq!(disabled.servers, ["extra-server", "plugin-server"]);
+        assert!(disabled.unavailable.is_empty());
+        assert!(!all_said(&brings).contains("private-token"));
+        put(&plugin.join("more.json"), "{not JSON");
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|file| file.ends_with("/more.json")));
+        std::fs::remove_file(plugin.join("more.json")).unwrap();
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|file| file.ends_with("/more.json")), "a declared missing config cannot be treated as disabled");
+        put(&plugin.join("more.json"), "{}");
+        put(&plugin.join(".claude-plugin/plugin.json"), "{not JSON");
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|file| file.ends_with("/plugin.json")));
+        put(&plugin.join(".claude-plugin/plugin.json"), r#"{"name":"test"}"#);
+        put(&plugin.join(".mcp.json"), "{not JSON");
+        assert!(!read_with_mcp(&reading).1.unavailable.is_empty(), "unread servers must never be treated as disabled");
+        put(&work.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"missing@team":true}}"#);
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|name| name == "plugin missing@team"));
     }
 
     /// What can't hold a start or show what isn't there: a FIFO is not read (the start goes

@@ -5,14 +5,15 @@
 //! host, theirs (`olo-screens`, `apps/screen/SKILL.md`, which Armada's sends agents to).
 //!
 //! - **Where.** Claude Code reads `CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`;
-//!   Codex, Antigravity and Pi read `~/.agents/skills`, one folder for the three (AGENT-NOTES,
+//!   GitHub Copilot reads `COPILOT_HOME/skills`, else `~/.copilot/skills`; Codex,
+//!   Antigravity and Pi read `~/.agents/skills`, one folder for the three (AGENT-NOTES,
 //!   "Where each coding agent reads a skill"), so they stand and change together. The home
 //!   is the one the agent is started with, the daemon's: the start gives every agent that
-//!   `HOME`, whatever its manifest says. A `CLAUDE_CONFIG_DIR` or `CODEX_HOME` its manifest
-//!   gives reaches it as given, and its folder is used where it is a whole path (one that
-//!   isn't is read under the agent's own working folder, not the daemon's: skipped, and said
-//!   in the start's notice). A Codex agent given a `CODEX_HOME` of its own has them in its
-//!   `skills` too: Codex reads that folder (its strings: the `codex-home-skills` root,
+//!   `HOME`, whatever its manifest says. A `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `COPILOT_HOME`
+//!   its manifest gives reaches it as given, and its folder is used where it is a whole path
+//!   (one that isn't is read under the agent's own working folder, not the daemon's: skipped,
+//!   and said in the start's notice). A Codex agent given a `CODEX_HOME` of its own has them
+//!   in its `skills` too: Codex reads that folder (its strings: the `codex-home-skills` root,
 //!   "discoverable skills in `$CODEX_HOME/skills`"), and whether its `.agents/skills` is the
 //!   home's then isn't known.
 //! - **Whose.** Each carries Olo's marker line ([`MARKER`], the words an Olo session's skills
@@ -74,6 +75,7 @@ pub fn carried_for(home: &Path) -> Vec<Skill> {
 pub fn folder(cli: CliKind, home: &Path, claude_config: Option<&Path>) -> Option<PathBuf> {
     match cli {
         CliKind::Claude => Some(claude_config.map(Path::to_path_buf).unwrap_or_else(|| home.join(".claude")).join("skills")),
+        CliKind::Copilot => Some(home.join(".copilot/skills")),
         CliKind::Codex | CliKind::Antigravity | CliKind::Pi => Some(home.join(".agents/skills")),
         CliKind::Command => None,
     }
@@ -88,9 +90,17 @@ pub fn folder(cli: CliKind, home: &Path, claude_config: Option<&Path>) -> Option
 pub fn folders(cli: CliKind, home: &Path, given: impl Fn(&str) -> Option<PathBuf>) -> (Vec<PathBuf>, Vec<&'static str>) {
     let mut skipped = Vec::new();
     let mut all = Vec::new();
-    match given("CLAUDE_CONFIG_DIR") {
-        Some(own) if cli == CliKind::Claude && !own.is_absolute() => skipped.push("CLAUDE_CONFIG_DIR"),
-        own => all.extend(folder(cli, home, own.as_deref())),
+    if cli == CliKind::Copilot {
+        match given("COPILOT_HOME") {
+            Some(own) if !own.is_absolute() => skipped.push("COPILOT_HOME"),
+            Some(own) => all.push(own.join("skills")),
+            None => all.extend(folder(cli, home, None)),
+        }
+    } else {
+        match given("CLAUDE_CONFIG_DIR") {
+            Some(own) if cli == CliKind::Claude && !own.is_absolute() => skipped.push("CLAUDE_CONFIG_DIR"),
+            own => all.extend(folder(cli, home, own.as_deref())),
+        }
     }
     if cli == CliKind::Codex
         && let Some(own) = given("CODEX_HOME")
@@ -193,6 +203,9 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let skills = carried(true);
         assert!(skills.iter().all(|s| s.text.contains(MARKER)), "a carried skill lacks Olo's marker");
+        let copilot_home = root.join("copilot-home");
+        let copilot_folders = folders(CliKind::Copilot, &root.join("home"), |key| (key == "COPILOT_HOME").then(|| copilot_home.clone()));
+        assert_eq!(copilot_folders, (vec![copilot_home.join("skills")], Vec::new()));
 
         // (None there: installed, then current.)
         let fresh = root.join("fresh/skills");
