@@ -309,13 +309,13 @@ fn agent_command(settings: &olo_protocol::ClaudeCode) -> Result<std::path::PathB
     if !configured.trim().is_empty() {
         return find(configured.trim()).ok_or_else(|| format!("The agent executable '{}' wasn't found or isn't executable. Choose its path in Preferences ▸ AI.", configured.trim()));
     }
-    ["claude", "copilot"].into_iter().find_map(find).ok_or_else(|| "No Claude Code or GitHub Copilot executable was found. Install one on PATH, or enter its full path in Preferences ▸ AI.".into())
+    ["claude", "copilot", "copilot-cli"].into_iter().find_map(find).ok_or_else(|| "No Claude Code or GitHub Copilot executable was found. Install one on PATH, or enter its full path in Preferences ▸ AI.".into())
 }
 
 /// Native arguments for the selected agent; Claude's model preferences
 /// never become Copilot model identifiers.
 fn agent_args(prompt: &str, settings: &olo_protocol::ClaudeCode, command: &std::path::Path, access: &[std::path::PathBuf]) -> Vec<String> {
-    if command.file_name().is_some_and(|n| n == "copilot") {
+    if command.file_name().is_some_and(|n| n == "copilot" || n == "copilot-cli") {
         let mut args = vec![command.to_string_lossy().into_owned(), "--allow-tool".into(), "shell(olo-screen:*)".into(), "--allow-tool".into(), format!("shell({DONE}:*)")];
         for path in access {
             args.extend(["--add-dir".into(), path.to_string_lossy().into_owned()]);
@@ -425,6 +425,33 @@ mod tests {
         assert_eq!(args[args.len() - 1], "do it", "the prompt last");
         assert!(args.windows(2).any(|w| w[0] == "--allowedTools" && w[1] == "Bash(olo-screen *),Bash(olo-preferences --google-setup-done *)"));
         assert!(args.contains(&"--no-chrome".to_owned()) && args.iter().any(|a| a.ends_with("/olo-screens")));
+    }
+
+    #[test]
+    fn copilot_setup_launches_both_executable_names_with_its_task() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::path::PathBuf::from(format!("/var/tmp/olo-google-command-{:016x}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let prompt = "Connect this Google account";
+        let mut outputs = Vec::new();
+        for name in ["copilot", "copilot-cli"] {
+            let cli = dir.join(name);
+            std::fs::write(
+                &cli,
+                "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n case \"$1\" in\n --allow-tool|--add-dir) shift 2 ;;\n --interactive) printf '%s\\n' \"$2\"; exit 0 ;;\n *) printf 'Unexpected argument: %s\\n' \"$1\" >&2; exit 2 ;;\n esac\ndone\nexit 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let settings = olo_protocol::ClaudeCode { command: cli.to_string_lossy().into_owned(), ..Default::default() };
+            let command = agent_command(&settings).unwrap();
+            let args = agent_args(prompt, &settings, &command, std::slice::from_ref(&dir));
+            outputs.push(Command::new(command).args(&args[1..]).output().unwrap());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        for output in outputs {
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{prompt}\n"));
+        }
     }
 
     #[ignore = "live: installed GitHub Copilot's command-line parser"]

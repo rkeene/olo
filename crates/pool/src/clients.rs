@@ -917,7 +917,14 @@ fn agy_sh_text(env: &str) -> String {
 }
 
 fn shell_sh_text(program: &str, env: &str) -> String {
+    shell_sh_text_with_fallback(program, env, None)
+}
+
+fn shell_sh_text_with_fallback(program: &str, env: &str, fallback: Option<&str>) -> String {
     let env_q = sh_single_quote(env);
+    let unsets = fallback.map_or_else(|| program.to_owned(), |fallback| format!("{program} {fallback}"));
+    let run = fallback.map_or_else(|| format!("exec {program} \"$@\""), |fallback| format!("if command -v {program} >/dev/null 2>&1; then\nexec {program} \"$@\"\nelse\nexec {fallback} \"$@\"\nfi"));
+    let direct = if fallback.is_some() { format!("(\nunset -f {unsets}\n{run}\n)") } else { format!("command {program} \"$@\"") };
     format!(
         "# {MANAGED_TAG} — routes only `{program}` through the pool proxy.\n\
          {program}() {{\n\
@@ -926,11 +933,11 @@ fn shell_sh_text(program: &str, env: &str) -> String {
                      set -a\n\
                      . {env_q}\n\
                      set +a\n\
-                     unset -f {program}\n\
-                     exec {program} \"$@\"\n\
+                     unset -f {unsets}\n\
+                     {run}\n\
                  )\n\
              else\n\
-                 command {program} \"$@\"\n\
+                 {direct}\n\
              fi\n\
          }}\n"
     )
@@ -950,7 +957,16 @@ fn agy_fish_text(env: &str) -> String {
 }
 
 fn shell_fish_text(program: &str, env: &str) -> String {
+    shell_fish_text_with_fallback(program, env, None)
+}
+
+fn shell_fish_text_with_fallback(program: &str, env: &str, fallback: Option<&str>) -> String {
     let env_q = fish_single_quote(env);
+    let find = match fallback {
+        Some(fallback) => format!("set -l bin (command -s {program})\nif test -z \"$bin\"\nset bin (command -s {fallback})\nend"),
+        None => format!("set -l bin (command -s {program})"),
+    };
+    let direct = if fallback.is_some() { format!("{find}\nif test -n \"$bin\"\ncommand $bin $argv\nelse\ncommand {program} $argv\nend") } else { format!("command {program} $argv") };
     format!(
         "# {MANAGED_TAG} — routes only `{program}` through the pool proxy.\n\
          function {program} --wraps {program}\n\
@@ -972,14 +988,14 @@ fn shell_fish_text(program: &str, env: &str) -> String {
                          set -a args \"$kv[1]=$val\"\n\
                      end\n\
                  end\n\
-                 set -l bin (command -s {program})\n\
+                 {find}\n\
                  if test -n \"$bin\"\n\
                      env $args $bin $argv\n\
                  else\n\
                      command {program} $argv\n\
                  end\n\
              else\n\
-                 command {program} $argv\n\
+                 {direct}\n\
              end\n\
          end\n"
     )
@@ -1081,9 +1097,36 @@ fn copilot_files(paths: &Paths, port: u16) -> [(PathBuf, String); 3] {
     let text = format!("# {MANAGED_TAG}\nHTTPS_PROXY={}\nNODE_EXTRA_CA_CERTS={}\nNO_PROXY={NO_PROXY}\n", sh_single_quote(&crate::intercept::url(port)), sh_single_quote(&cert.display().to_string()));
     [
         (env.clone(), text),
-        (sh, shell_sh_text("copilot", &env.display().to_string())),
-        (paths.agy_fish_dir().join("conf.d/olo-pool-copilot.fish"), shell_fish_text("copilot", &env.display().to_string())),
+        (
+            sh,
+            ["copilot", "copilot-cli"]
+                .into_iter()
+                .map(|program| shell_sh_text_with_fallback(program, &env.display().to_string(), Some(if program == "copilot" { "copilot-cli" } else { "copilot" })))
+                .collect(),
+        ),
+        (
+            paths.agy_fish_dir().join("conf.d/olo-pool-copilot.fish"),
+            ["copilot", "copilot-cli"]
+                .into_iter()
+                .map(|program| shell_fish_text_with_fallback(program, &env.display().to_string(), Some(if program == "copilot" { "copilot-cli" } else { "copilot" })))
+                .collect(),
+        ),
     ]
+}
+
+fn legacy_copilot_files(paths: &Paths, port: u16) -> [(PathBuf, String); 3] {
+    let mut files = copilot_files(paths, port);
+    let env = paths.olo_config.join("pool-copilot.env").display().to_string();
+    files[1].1 = shell_sh_text("copilot", &env);
+    files[2].1 = shell_fish_text("copilot", &env);
+    files
+}
+
+fn check_copilot_files(paths: &Paths, port: u16) -> Result<(), String> {
+    for ((path, expected), (_, legacy)) in copilot_files(paths, port).into_iter().zip(legacy_copilot_files(paths, port)) {
+        check_managed_file(&path, |text| text == expected || text == legacy)?;
+    }
+    Ok(())
 }
 
 fn copilot_block(paths: &Paths) -> String {
@@ -1094,9 +1137,7 @@ fn copilot_block(paths: &Paths) -> String {
 fn copilot_on_in(paths: &Paths, manifest: &mut Manifest, port: u16) -> Result<(), String> {
     let prev = manifest.copilot.clone().unwrap_or_default();
     let want_fish = paths.agy_fish_dir().is_dir();
-    for (path, expected) in copilot_files(paths, prev.port) {
-        check_managed_file(&path, |text| text == expected)?;
-    }
+    check_copilot_files(paths, prev.port)?;
     let block = copilot_block(paths);
     let mut changes = Vec::new();
     let mut state = prev.shell;
@@ -1158,9 +1199,7 @@ fn copilot_off_in(paths: &Paths, manifest: &mut Manifest) -> Result<(), String> 
         changes.push((path, if text.is_empty() && !prior.existed { None } else { Some(text) }));
     }
     let files = copilot_files(paths, state.port);
-    for (path, expected) in &files {
-        check_managed_file(path, |text| text == expected)?;
-    }
+    check_copilot_files(paths, state.port)?;
     for (path, text) in changes {
         match text {
             Some(text) => write_file(&path, text.as_bytes())?,
@@ -1545,40 +1584,107 @@ mod tests {
     #[test]
     fn copilot_setup_routes_only_copilot_and_restores_shell_files() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::Builder::new().prefix("olo-copilot-settings-").tempdir_in("/var/tmp").unwrap();
-        let p = test_paths(dir.path());
-        std::fs::create_dir_all(&p.home).unwrap();
-        std::fs::create_dir_all(p.agy_fish_dir()).unwrap();
-        let before = "export A=1";
-        std::fs::write(p.home.join(".bashrc"), before).unwrap();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let cli = bin.join("copilot");
-        std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$HTTPS_PROXY\" \"$NODE_EXTRA_CA_CERTS\"\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        set_in(&p, Provider::Copilot, true, 4123).unwrap();
-        assert!(enabled_in(&p, Provider::Copilot, 4123));
-        let output = std::process::Command::new("bash")
-            .args(["--noprofile", "--norc", "-c", ". \"$1\"; copilot; printf 'outer=%s\\n' \"$HTTPS_PROXY\"", "--"])
-            .arg(p.home.join(".bashrc"))
-            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
-            .env("HTTPS_PROXY", "http://original:99")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), format!("http://127.0.0.1:4123\n{}/pool-copilot-ca.pem\nouter=http://original:99\n", p.olo_config.display()));
-        set_in(&p, Provider::Copilot, false, 4123).unwrap();
-        assert!(paused_in(&p, Provider::Copilot) && !enabled_in(&p, Provider::Copilot, 4123));
-        set_in(&p, Provider::Copilot, true, 4223).unwrap();
-        assert!(enabled_in(&p, Provider::Copilot, 4223));
-        std::fs::remove_file(p.olo_config.join("pool-copilot.sh")).unwrap();
-        assert!(!pointed_in(&p, Provider::Copilot, 4223), "a missing shell function must be repaired");
-        set_in(&p, Provider::Copilot, true, 4223).unwrap();
-        assert!(pointed_in(&p, Provider::Copilot, 4223));
-        put_back_in(&p, Provider::Copilot).unwrap();
-        assert_eq!(std::fs::read_to_string(p.home.join(".bashrc")).unwrap(), before);
-        assert!(!p.olo_config.join("pool-copilot.sh").exists());
-        assert!(!p.agy_fish_dir().join("conf.d/olo-pool-copilot.fish").exists());
+        for installed in ["copilot", "copilot-cli"] {
+            let dir = tempfile::Builder::new().prefix("olo-copilot-settings-").tempdir_in("/var/tmp").unwrap();
+            let p = test_paths(dir.path());
+            std::fs::create_dir_all(&p.home).unwrap();
+            std::fs::create_dir_all(p.agy_fish_dir()).unwrap();
+            let before = "export A=1";
+            std::fs::write(p.home.join(".bashrc"), before).unwrap();
+            std::fs::write(p.home.join(".zshrc"), before).unwrap();
+            let bin = dir.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let cli = bin.join(installed);
+            std::fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$HTTPS_PROXY\" \"$NODE_EXTRA_CA_CERTS\"\n").unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::os::unix::fs::symlink("/usr/bin/env", bin.join("env")).unwrap();
+            for shell in ["bash", "zsh", "fish"] {
+                if let Some(path) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|dir| dir.join(shell)).find(|path| path.is_file()) {
+                    std::os::unix::fs::symlink(path, bin.join(shell)).unwrap();
+                }
+            }
+            set_in(&p, Provider::Copilot, true, 4123).unwrap();
+            assert!(enabled_in(&p, Provider::Copilot, 4123));
+            for routed in [true, false] {
+                if !routed {
+                    std::fs::remove_file(p.olo_config.join("pool-copilot.env")).unwrap();
+                }
+                let expected =
+                    if routed { format!("http://127.0.0.1:4123\n{}/pool-copilot-ca.pem\n", p.olo_config.display()) } else { "http://original:99\n\n".into() }.repeat(2) + "outer=http://original:99\n";
+                for shell in ["bash", "zsh", "fish"] {
+                    let mut command = std::process::Command::new(shell);
+                    match shell {
+                        "fish" => {
+                            command
+                                .args(["--no-config", "-c", "source \"$argv[1]\"; copilot; or exit; copilot-cli; or exit; printf 'outer=%s\\n' \"$HTTPS_PROXY\""])
+                                .arg(p.agy_fish_dir().join("conf.d/olo-pool-copilot.fish"));
+                        }
+                        _ => {
+                            command.args(["-f", "-c", ". \"$1\"; copilot || exit; copilot-cli || exit; printf 'outer=%s\\n' \"$HTTPS_PROXY\"", "--"]).arg(p.home.join(if shell == "bash" {
+                                ".bashrc"
+                            } else {
+                                ".zshrc"
+                            }));
+                        }
+                    }
+                    let output =
+                        command.env("PATH", &bin).env("HOME", &p.home).env("XDG_CONFIG_HOME", &p.xdg_config).env("HTTPS_PROXY", "http://original:99").env_remove("NODE_EXTRA_CA_CERTS").output();
+                    let output = match output {
+                        Err(e) if shell != "bash" && e.kind() == std::io::ErrorKind::NotFound => continue,
+                        result => result.unwrap(),
+                    };
+                    assert!(output.status.success(), "{shell}, {installed}: {}", String::from_utf8_lossy(&output.stderr));
+                    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected, "{shell}, {installed}");
+                }
+            }
+            set_in(&p, Provider::Copilot, true, 4123).unwrap();
+            set_in(&p, Provider::Copilot, false, 4123).unwrap();
+            assert!(paused_in(&p, Provider::Copilot) && !enabled_in(&p, Provider::Copilot, 4123));
+            set_in(&p, Provider::Copilot, true, 4223).unwrap();
+            assert!(enabled_in(&p, Provider::Copilot, 4223));
+            std::fs::remove_file(p.olo_config.join("pool-copilot.sh")).unwrap();
+            assert!(!pointed_in(&p, Provider::Copilot, 4223), "a missing shell function must be repaired");
+            set_in(&p, Provider::Copilot, true, 4223).unwrap();
+            assert!(pointed_in(&p, Provider::Copilot, 4223));
+            put_back_in(&p, Provider::Copilot).unwrap();
+            for rc in [".bashrc", ".zshrc"] {
+                assert_eq!(std::fs::read_to_string(p.home.join(rc)).unwrap(), before);
+            }
+            assert!(!p.olo_config.join("pool-copilot.sh").exists());
+            assert!(!p.agy_fish_dir().join("conf.d/olo-pool-copilot.fish").exists());
+        }
+    }
+
+    #[test]
+    fn copilot_legacy_shell_settings_can_be_upgraded_or_restored() {
+        for upgrade in [false, true] {
+            let dir = tempfile::Builder::new().prefix("olo-copilot-upgrade-").tempdir_in("/var/tmp").unwrap();
+            let p = test_paths(dir.path());
+            std::fs::create_dir_all(p.agy_fish_dir()).unwrap();
+            std::fs::create_dir_all(&p.home).unwrap();
+            let before = "export A=1";
+            std::fs::write(p.home.join(".bashrc"), before).unwrap();
+            set_in(&p, Provider::Copilot, true, 4123).unwrap();
+            for (path, text) in legacy_copilot_files(&p, 4123) {
+                std::fs::write(path, text).unwrap();
+            }
+            assert!(!pointed_in(&p, Provider::Copilot, 4123), "the old wrapper must be migrated");
+            if upgrade {
+                set_in(&p, Provider::Copilot, true, 4223).unwrap();
+                assert!(enabled_in(&p, Provider::Copilot, 4223));
+                let script = p.olo_config.join("pool-copilot.sh");
+                let mut edited = std::fs::read_to_string(&script).unwrap();
+                edited.push_str("# a person's edit\n");
+                std::fs::write(&script, &edited).unwrap();
+                assert!(put_back_in(&p, Provider::Copilot).is_err());
+                assert_eq!(std::fs::read_to_string(&script).unwrap(), edited);
+                std::fs::write(&script, &copilot_files(&p, 4223)[1].1).unwrap();
+            }
+            put_back_in(&p, Provider::Copilot).unwrap();
+            assert_eq!(std::fs::read_to_string(p.home.join(".bashrc")).unwrap(), before);
+            assert!(!p.olo_config.join("pool-copilot.sh").exists());
+            assert!(!p.agy_fish_dir().join("conf.d/olo-pool-copilot.fish").exists());
+        }
     }
 
     /// What a pool of Olo's put in a client's settings is never kept as

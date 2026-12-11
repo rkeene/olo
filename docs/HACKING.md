@@ -30291,14 +30291,20 @@ client again and import that sign-in.
 
 The switch installs a reversible, client-scoped function in Bash/Zsh
 startup files and Fish's `conf.d`. Open a new terminal shell after
-enabling it. Only `copilot` receives `HTTPS_PROXY` and
+enabling it. Both `copilot` and `copilot-cli` receive `HTTPS_PROXY` and
 `NODE_EXTRA_CA_CERTS`; commands launched by another program or by an
 absolute executable path need those variables explicitly. Copilot's
+shell functions use the other executable name where only that is
+installed. Earlier single-name shell settings can be upgraded or put
+back without changing the person's own shell commands. Copilot's
 `settings.json.env` applies to its children, not its own HTTP client,
 so it cannot configure this proxy. The dedicated `pool-copilot-ca.pem`
 does not replace the certificates trusted by Claude Code or Codex.
 `olo-pool --put-back copilot` restores the shell files. Turning the
 switch off instead passes requests through without interrupting them.
+The client-settings tests run both command names with an installation
+containing only one executable, check Bash/Zsh and Fish when installed,
+and cover upgrading old shell files and refusing to overwrite edits.
 
 Model requests (`/v1/messages`, `/v1/messages/count_tokens`,
 `/chat/completions`, `/responses`) use the selected pool token.
@@ -30340,10 +30346,10 @@ The existing `ai.claude_code` settings key is kept for compatibility.
 Model and thinking settings apply to Claude only; Copilot uses its own
 model settings. `OLO_GOOGLE_AGENT_COMMAND` overrides discovery for tests.
 The executable is checked before starting a screen or sharing a login.
-An executable named `copilot` gets Copilot's native arguments; other
-names keep Claude's launch protocol, including custom Claude wrappers.
-The screen-files and Downloads directories exist before being passed
-with `--add-dir`. The opted-in `a_configured_copilot_accepts_the_setup_task`
+An executable named `copilot` or `copilot-cli` gets Copilot's native
+arguments; other names keep Claude's launch protocol, including custom
+Claude wrappers. The screen-files and Downloads directories exist before
+being passed with `--add-dir`. The opted-in `a_configured_copilot_accepts_the_setup_task`
 test runs the installed Copilot's argument parser without starting a task.
 
 (Its window is on olo-kit. What outlives it is a `Hub` on the app's
