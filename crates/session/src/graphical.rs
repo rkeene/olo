@@ -108,12 +108,7 @@ fn portal_drop_in(runtime: &Path) -> PathBuf {
 
 /// Olo's backend (olo-portal, which olo-session runs), for
 /// xdg-desktop-portal to find.
-const OLO_PORTAL: &str = "\
-# Written by olo-session: Olo's portal backend (olo-portal).
-[portal]
-DBusName=org.freedesktop.impl.portal.desktop.olo
-Interfaces=org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.RemoteDesktop;org.freedesktop.impl.portal.Inhibit;org.freedesktop.impl.portal.Screenshot;org.freedesktop.impl.portal.Access;org.freedesktop.impl.portal.Account;org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.AppChooser;org.freedesktop.impl.portal.Background;org.freedesktop.impl.portal.Email;org.freedesktop.impl.portal.Wallpaper;org.freedesktop.impl.portal.GlobalShortcuts;org.freedesktop.impl.portal.Print;org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.Notification;
-";
+const OLO_PORTAL: &str = include_str!("../../../data/session/olo.portal");
 
 /// The keyring's portal backend: whoever answers for the keyring
 /// (`org.freedesktop.secrets`): olo-secrets.

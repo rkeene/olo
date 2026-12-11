@@ -13,6 +13,15 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **Register portal backends through NixOS's `xdg.portal.extraPortals`.**
+  Its portal frontend uses `NIX_XDG_DESKTOP_PORTAL_DIR`, so the descriptor
+  `olo-session` writes in the user's data directory is not enough.
+  `nix/olo/craft-apps.nix` installs Olo's shared descriptor and selects it
+  for the Olo desktop. When testing on an Agent Screen, its private bus
+  may also need the Nix package's `libexec/xdg-desktop-portal` started
+  explicitly, with that descriptor directory; the own-bus service
+  discovery currently searches FHS paths. Start it only through that
+  screen, never on the person's session bus.
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run

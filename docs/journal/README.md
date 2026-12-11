@@ -24,6 +24,18 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Armada: message bar history](2026-12-10/194527-armada-message-bar-history.png)
 
+### DeckCraft packaged for Olo on NixOS
+
+*19:17* — DeckCraft 0.20.0 opens presentations on Wayland, with Olo file panels and its command-line tools. Its palette button selects light or dark appearance.
+
+![DeckCraft packaged for Olo on NixOS](2026-12-10/191744-deckcraft-packaged-for-olo-on-nixos.png)
+
+### WordCraft packaged for Olo on NixOS
+
+*19:17* — WordCraft 0.21.0 runs on Wayland, with Olo file panels and its command-line tools. The package preserves its upstream UI, icons and file types.
+
+![WordCraft packaged for Olo on NixOS](2026-12-10/191744-wordcraft-packaged-for-olo-on-nixos.png)
+
 ### Dragging a window shows a bottom-right key guide instead of screen hotspots
 
 *19:11* — Dragging a window by its tab keeps the window at its own size under the pointer and drops it where let go. A small panel in the bottom right of the display's tiling area shows the nine placement keys (Q W E, A S D, Z X C) on a mini-screen, with swap keys for other windows on the display and U to unlock a locked auto-tiled window listed below. Pressing a key places or swaps the window immediately; Escape puts it back. 2×, light, with Deskbar at the right (request 103).
