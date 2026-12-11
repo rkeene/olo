@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-11
 
+### Choose Terminal’s font in Preferences
+
+*07:19* — Terminal Appearance lists installed font families. A choice applies to every open terminal, including cached static output, without changing its rows and columns. Reset restores the default monospaced font.
+
+![Choose Terminal’s font in Preferences](2026-12-11/071956-choose-terminal-s-font-in-preferences.png)
+
 ### Armada: live terminals show a green dot and running status
 
 *00:17* — Personal terminals now show a green dot while live in the sidebar, header, and Fleet, while active agents keep the turning ring. The sub-line reads running in the project's root folder (term-1) and running in docs when opened in a subfolder (term-docs). Requests 146 and 147.

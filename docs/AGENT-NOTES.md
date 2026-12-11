@@ -13,6 +13,13 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **Check fitted panes at quarter scales live too.** The panel lint
+  checks 1×, 1.5× and 2×, not 1.25× or 1.75×. Terminal's new Appearance
+  content needed 530 points, but its window kept reporting `settling`
+  at 1.25× when the nominal height was 530 (662.5 device pixels).
+  A 532-point design height fits the content and lands on whole device
+  pixels at every quarter scale. The live font review checked all five
+  scales, changing scale without restarting Preferences.
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run

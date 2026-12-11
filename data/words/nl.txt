@@ -23766,3 +23766,18 @@ Kies een app met ↑↓.
 
 ✓ {}: told {}
 ✓ {}: doorgegeven aan {}
+
+Font:
+Lettertype:
+
+Loading installed fonts…
+Geïnstalleerde lettertypen laden…
+
+Couldn’t load installed fonts: {}
+Geïnstalleerde lettertypen konden niet worden geladen: {}
+
+The selected font is not installed. Terminal uses its default font.
+Het gekozen lettertype is niet geïnstalleerd. Terminal gebruikt zijn standaardlettertype.
+
+Choose a monospaced font. All open terminals follow this setting.
+Kies een lettertype met vaste tekenbreedte. Deze instelling geldt voor alle geopende terminals.

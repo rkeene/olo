@@ -22174,7 +22174,18 @@ the difference.
 
 **Its settings are its pane's** (Preferences ▸ Terminal: General,
 Appearance, Coding Agents, GitHub; "Preferences: panels and the apps'
-panes"). The look (the text's size, light or dark, each mode's colours,
+panes"). Appearance ▸ Font selects an installed family for every open
+terminal. The first choice keeps Olo's default monospaced font. Choose
+a monospaced family: the emulator keeps a fixed-width cell grid.
+Unavailable families are shown in Preferences; Terminal logs the
+missing font and uses its default. The choice is saved in
+`settings.terminal.font_family` and copied to `terminal.json`.
+Font enumeration and face loading run on workers. A live font change
+remeasures cells, keeps the visible windows' rows and columns, and
+invalidates both row images and cached ASCII glyphs, including when
+the two families have equal cell dimensions.
+
+The look (the text's size, light or dark, each mode's colours,
 where the tabs are: `olo_protocol::TermLook`, `settings.terminal.look`)
 and sudo's window (`sudo_window`) were a Settings menu and
 `terminal.json` until 2026-12-01. Terminal follows the desktop's

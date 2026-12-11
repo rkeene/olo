@@ -23532,3 +23532,18 @@ other: … 以及另外 {n} 行
 
 ✓ {}: told {}
 ✓ {}：已告知 {}
+
+Font:
+字体：
+
+Loading installed fonts…
+正在加载已安装的字体…
+
+Couldn’t load installed fonts: {}
+无法加载已安装的字体：{}
+
+The selected font is not installed. Terminal uses its default font.
+所选字体未安装。终端将使用默认字体。
+
+Choose a monospaced font. All open terminals follow this setting.
+请选择等宽字体。此设置应用于所有已打开的终端。

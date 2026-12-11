@@ -23532,3 +23532,18 @@ other: … 외 {n}줄
 
 ✓ {}: told {}
 ✓ {}: {}에게 알렸습니다
+
+Font:
+글꼴:
+
+Loading installed fonts…
+설치된 글꼴을 불러오는 중…
+
+Couldn’t load installed fonts: {}
+설치된 글꼴을 불러올 수 없습니다: {}
+
+The selected font is not installed. Terminal uses its default font.
+선택한 글꼴이 설치되어 있지 않습니다. Terminal은 기본 글꼴을 사용합니다.
+
+Choose a monospaced font. All open terminals follow this setting.
+고정폭 글꼴을 선택하세요. 이 설정은 열려 있는 모든 터미널에 적용됩니다.

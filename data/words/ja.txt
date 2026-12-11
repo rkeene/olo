@@ -23532,3 +23532,18 @@ other: … ほか {n} 行
 
 ✓ {}: told {}
 ✓ {}：{}に伝えました
+
+Font:
+フォント:
+
+Loading installed fonts…
+インストール済みフォントを読み込み中…
+
+Couldn’t load installed fonts: {}
+インストール済みフォントを読み込めませんでした: {}
+
+The selected font is not installed. Terminal uses its default font.
+選択したフォントはインストールされていません。Terminalは標準フォントを使用します。
+
+Choose a monospaced font. All open terminals follow this setting.
+等幅フォントを選択してください。この設定はすべての開いているターミナルに適用されます。

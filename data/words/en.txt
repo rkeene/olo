@@ -7843,3 +7843,8 @@ your own picture
 ↑↓ choose an app.
 ⌘ Command (the Super key)
 ✓ {}: told {}
+Font:
+Loading installed fonts…
+Couldn’t load installed fonts: {}
+The selected font is not installed. Terminal uses its default font.
+Choose a monospaced font. All open terminals follow this setting.

@@ -23766,3 +23766,18 @@ other: … und {n} weitere Zeilen
 
 ✓ {}: told {}
 ✓ {}: {} benachrichtigt
+
+Font:
+Schrift:
+
+Loading installed fonts…
+Installierte Schriften werden geladen…
+
+Couldn’t load installed fonts: {}
+Installierte Schriften konnten nicht geladen werden: {}
+
+The selected font is not installed. Terminal uses its default font.
+Die ausgewählte Schrift ist nicht installiert. Terminal verwendet seine Standardschrift.
+
+Choose a monospaced font. All open terminals follow this setting.
+Wählen Sie eine Schrift mit fester Zeichenbreite. Die Einstellung gilt für alle geöffneten Terminals.

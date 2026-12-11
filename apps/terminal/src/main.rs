@@ -43,7 +43,7 @@ use std::{
 };
 
 use alacritty_terminal::grid::Dimensions;
-use olo_kit::{Menu, menu, widgets};
+use olo_kit::{FontWeight, Menu, menu, style, widgets};
 use olo_kit_base::{
     instance::{self, Launch},
     metrics as m,
@@ -179,6 +179,8 @@ enum SchemeChoice {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Settings {
     text_size: f32,
+    #[serde(default)]
+    font_family: String,
     scheme: SchemeChoice,
     cols: usize,
     rows: usize,
@@ -223,6 +225,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             text_size: DEFAULT_TEXT_SIZE,
+            font_family: String::new(),
             scheme: SchemeChoice::Auto,
             cols: DEFAULT_SIZE.0,
             rows: DEFAULT_SIZE.1,
@@ -856,6 +859,7 @@ pub(crate) struct Terminal {
     /// A Redo moving a tab into a window of its own: its step's purpose.
     detaching_as: Option<olo_kit::undo::Purpose>,
     settings: Settings,
+    font: olo_kit::Font,
     metrics: Option<Metrics>,
     /// The desktop's palette now (its look, its mode).
     look: Arc<Palette>,
@@ -911,7 +915,7 @@ pub(crate) struct Terminal {
 
 /// Preferences ▸ Terminal's Appearance and its sudo window, as the
 /// desktop's settings have them now (`Terminal::follow_look`).
-struct LookSaid(olo_protocol::TermLook, bool);
+struct LookSaid(olo_protocol::TermLook, bool, String, olo_kit::Font);
 
 /// Preferences ▸ Terminal's coding agent settings, as they change: told
 /// about their tab's group (agent_context.rs), keeping their tab's title
@@ -1536,6 +1540,17 @@ impl Terminal {
                 t.snap_to = cx.is_shown(*id).then(|| t.grid());
                 cx.redraw(*id);
             }
+        }
+    }
+
+    fn set_font(&mut self, cx: &mut Cx, family: String, font: olo_kit::Font) {
+        let changed = self.settings.font_family != family;
+        self.settings.font_family = family;
+        if self.font != font {
+            self.font = font;
+            self.set_text_size(cx, self.settings.text_size);
+        } else if changed {
+            self.settings.save();
         }
     }
 
@@ -3253,7 +3268,10 @@ impl Terminal {
             Err(m) => m,
         };
         let message = match message.downcast::<LookSaid>() {
-            Ok(said) => return self.follow_look(cx, said.0, said.1),
+            Ok(said) => {
+                self.set_font(cx, said.2, said.3);
+                return self.follow_look(cx, said.0, said.1);
+            }
             Err(m) => m,
         };
         let message = match message.downcast::<KeepGoingSays>() {
@@ -3816,6 +3834,7 @@ fn main() {
             closing_as: HashMap::new(),
             detaching_as: None,
             settings: Settings::load(),
+            font: style::mono_font(FontWeight::NORMAL),
             metrics: None,
             look: look.clone(),
             search: find::Search::default(),
@@ -3880,11 +3899,37 @@ fn main() {
             let (Some(window), Some(onto)) = (ui::window_of(window), ui::window_of(onto)) else { return };
             terminal().window_dropped(&mut Cx, window, onto, Some(place));
         });
+        let font_cache = std::cell::RefCell::new((String::new(), style::mono_font(FontWeight::NORMAL)));
+        let font_names = std::cell::RefCell::new(None::<Vec<String>>);
         olo_kit_base::settings::watch(move |s| {
+            let family = s.terminal.font_family.trim().to_owned();
+            let mut cached = font_cache.borrow_mut();
+            if cached.0 != family {
+                let mut font = style::mono_font(FontWeight::NORMAL);
+                if !family.is_empty() {
+                    font.family = family.clone().into();
+                    let text = olo_kit::text_system();
+                    let mut names = font_names.borrow_mut();
+                    let names = names.get_or_insert_with(|| text.all_font_names());
+                    if !names.contains(&family) {
+                        tracing::warn!("Terminal font '{family}' is not installed; using {}", style::MONO_FONT);
+                        font = style::mono_font(FontWeight::NORMAL);
+                    }
+                    for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
+                        for style in [olo_kit::FontStyle::Normal, olo_kit::FontStyle::Italic] {
+                            let mut face = font.clone();
+                            face.weight = weight;
+                            face.style = style;
+                            text.resolve_font(&face);
+                        }
+                    }
+                }
+                *cached = (family.clone(), font);
+            }
             proxy.send(AgentContext { groups: s.terminal.agent_context, titles: s.terminal.agent_titles, screens: s.terminal.agent_screens });
             proxy.send(KeepGoingSays(s.terminal.keep_going_says().to_owned()));
             proxy.send(repos::WorktreesAt(s.terminal.worktrees));
-            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window));
+            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window, family, cached.1.clone()));
         });
     });
 }

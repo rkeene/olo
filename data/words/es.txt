@@ -23766,3 +23766,18 @@ other: … y {n} líneas más
 
 ✓ {}: told {}
 ✓ {}: se avisó a {}
+
+Font:
+Fuente:
+
+Loading installed fonts…
+Cargando fuentes instaladas…
+
+Couldn’t load installed fonts: {}
+No se pudieron cargar las fuentes instaladas: {}
+
+The selected font is not installed. Terminal uses its default font.
+La fuente seleccionada no está instalada. Terminal usa su fuente predeterminada.
+
+Choose a monospaced font. All open terminals follow this setting.
+Elija una fuente monoespaciada. La configuración se aplica a todos los terminales abiertos.

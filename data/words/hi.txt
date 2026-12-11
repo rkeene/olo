@@ -23766,3 +23766,18 @@ other: … और {n} पंक्तियाँ
 
 ✓ {}: told {}
 ✓ {}: {} को बताया गया
+
+Font:
+फ़ॉन्ट:
+
+Loading installed fonts…
+स्थापित फ़ॉन्ट लोड हो रहे हैं…
+
+Couldn’t load installed fonts: {}
+स्थापित फ़ॉन्ट लोड नहीं हो सके: {}
+
+The selected font is not installed. Terminal uses its default font.
+चुना गया फ़ॉन्ट स्थापित नहीं है। Terminal अपना डिफ़ॉल्ट फ़ॉन्ट इस्तेमाल करता है।
+
+Choose a monospaced font. All open terminals follow this setting.
+समान चौड़ाई वाला फ़ॉन्ट चुनें। यह सेटिंग सभी खुले टर्मिनलों पर लागू होती है।
