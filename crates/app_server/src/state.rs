@@ -138,6 +138,11 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     /// or back, changes it, and windows arranged in it follow
     /// (`deskbar_drew`).
     pub usable_was: std::collections::HashMap<String, Rectangle<i32, Logical>>,
+    /// Each display's last active unfolded Deskbar spot (`usable_maybe_changed`):
+    /// when Deskbar moves to a new spot (or first appears on a display), floating
+    /// windows covered by it move clear once, while folds, restarts at the same
+    /// spot, and windows dragged under it afterwards never shove windows aside.
+    pub deskbar_spot_was: std::collections::HashMap<String, olo_protocol::deskbar::Spot>,
     /// Where windows go on each display, as last told
     /// (`Event::UsableAreasChanged`, `tell_usable_areas`).
     pub usable_told: Vec<olo_protocol::UsableArea>,
@@ -1319,6 +1324,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             space: Space::default(),
             popups: PopupManager::default(),
             usable_was: Default::default(),
+            deskbar_spot_was: Default::default(),
             usable_told: Vec::new(),
             menus: Default::default(),
             popup_grab: None,

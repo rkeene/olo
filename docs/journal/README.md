@@ -6,6 +6,48 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-10
 
+### Deskbar in any corner, or as a row along the top or bottom edge
+
+*21:50* — Preferences ▸ Deskbar ▸ Place moves Deskbar to any corner (Top Right, Top Left, Bottom Right, Bottom Left) or into a full-width row along the top or bottom edge. In a corner, windows stop beside the column and bottom corners stack upward; along an edge, the row reserves that edge and lays out the tile, active workspace applications, tray well, and clock in one strip. Folding stays at the top right, where the folded button covers no window. Desktop icons, Trash, notification banners, and the window drag guide follow Deskbar's place. 2×, light.
+
+![Deskbar in any corner, or as a row along the top or bottom edge](2026-12-10/215052-deskbar-in-any-corner-or-as-a-row-along-the-top-.png)
+
+### About Olo: release summaries, Deskbar opens Software Update, and fork monitoring
+
+*19:57* — Clicking Deskbar's upgrade icon opens About Olo with Software Update in view and starts no install. Software Update shows the 1 to 3 sentence release summary under the available release, shows the chosen release's summary under Release when different, and includes the summary in Install and Go Back alerts. A new Get releases from a fork check box lets users monitor a GitHub fork and switch back to official releases at any time. Requests 106, 107 and 108.
+
+![About Olo: release summaries, Deskbar opens Software Update, and fork monitoring](2026-12-10/195750-about-olo-release-summaries-deskbar-opens-softwa.png)
+
+### Armada: message bar history
+
+*19:45* — Earlier and later arrow buttons step through messages this person sent from each bar (Agent, Status, and Agent Pins), with Option+Up/Down and Edit menu commands, restoring any unsent draft at the newest end and noting when a recalled message had files attached.
+
+![Armada: message bar history](2026-12-10/194527-armada-message-bar-history.png)
+
+### DeckCraft packaged for Olo on NixOS
+
+*19:17* — DeckCraft 0.20.0 opens presentations on Wayland, with Olo file panels and its command-line tools. Its palette button selects light or dark appearance.
+
+![DeckCraft packaged for Olo on NixOS](2026-12-10/191744-deckcraft-packaged-for-olo-on-nixos.png)
+
+### WordCraft packaged for Olo on NixOS
+
+*19:17* — WordCraft 0.21.0 runs on Wayland, with Olo file panels and its command-line tools. The package preserves its upstream UI, icons and file types.
+
+![WordCraft packaged for Olo on NixOS](2026-12-10/191744-wordcraft-packaged-for-olo-on-nixos.png)
+
+### Dragging a window shows a bottom-right key guide instead of screen hotspots
+
+*19:11* — Dragging a window by its tab keeps the window at its own size under the pointer and drops it where let go. A small panel in the bottom right of the display's tiling area shows the nine placement keys (Q W E, A S D, Z X C) on a mini-screen, with swap keys for other windows on the display and U to unlock a locked auto-tiled window listed below. Pressing a key places or swaps the window immediately; Escape puts it back. 2×, light, with Deskbar at the right (request 103).
+
+![Dragging a window shows a bottom-right key guide instead of screen hotspots](2026-12-10/191138-dragging-a-window-shows-a-bottom-right-key-guide.png)
+
+### Use packaged Chrome on NixOS
+
+*17:38* — On NixOS, Olo launches the packaged Google Chrome and leaves updates to Nix. If the package is missing, it explains how to add it instead of downloading an RPM. Reviewed on an Agent Screen in light, dark and night modes at 1x, 1.5x and 2x.
+
+![Use packaged Chrome on NixOS](2026-12-10/173856-use-packaged-chrome-on-nixos.png)
+
 ### Choose the task agent executable
 
 *16:10* — Preferences AI accepts a Claude Code or GitHub Copilot executable outside PATH. Model and thinking choices apply to Claude Code. Built-in AI features use either Codex or Copilot accounts through the same desktop endpoint.
@@ -23,30 +65,6 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *14:41* — Personal GitHub.com Copilot sign-ins can be imported from the login keyring. The monthly premium meter shows used allowance; the Service tab has a separate Copilot switch.
 
 ![GitHub Copilot in Token Pool](2026-12-10/144100-github-copilot-in-token-pool.png)
-
-### About Olo: release summaries, Deskbar opens Software Update, and fork monitoring
-
-*19:57* — Clicking Deskbar's upgrade icon opens About Olo with Software Update in view and starts no install. Software Update shows the 1 to 3 sentence release summary under the available release, shows the chosen release's summary under Release when different, and includes the summary in Install and Go Back alerts. A new Get releases from a fork check box lets users monitor a GitHub fork and switch back to official releases at any time. Requests 106, 107 and 108.
-
-![About Olo: release summaries, Deskbar opens Software Update, and fork monitoring](2026-12-10/195750-about-olo-release-summaries-deskbar-opens-softwa.png)
-
-### Armada: message bar history
-
-*19:45* — Earlier and later arrow buttons step through messages this person sent from each bar (Agent, Status, and Agent Pins), with Option+Up/Down and Edit menu commands, restoring any unsent draft at the newest end and noting when a recalled message had files attached.
-
-![Armada: message bar history](2026-12-10/194527-armada-message-bar-history.png)
-
-### Dragging a window shows a bottom-right key guide instead of screen hotspots
-
-*19:11* — Dragging a window by its tab keeps the window at its own size under the pointer and drops it where let go. A small panel in the bottom right of the display's tiling area shows the nine placement keys (Q W E, A S D, Z X C) on a mini-screen, with swap keys for other windows on the display and U to unlock a locked auto-tiled window listed below. Pressing a key places or swaps the window immediately; Escape puts it back. 2×, light, with Deskbar at the right (request 103).
-
-![Dragging a window shows a bottom-right key guide instead of screen hotspots](2026-12-10/191138-dragging-a-window-shows-a-bottom-right-key-guide.png)
-
-### Use packaged Chrome on NixOS
-
-*17:38* — On NixOS, Olo launches the packaged Google Chrome and leaves updates to Nix. If the package is missing, it explains how to add it instead of downloading an RPM. Reviewed on an Agent Screen in light, dark and night modes at 1x, 1.5x and 2x.
-
-![Use packaged Chrome on NixOS](2026-12-10/173856-use-packaged-chrome-on-nixos.png)
 
 ### Armada: a press is answered at its control
 

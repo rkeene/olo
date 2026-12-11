@@ -73,6 +73,8 @@ pub enum ToHub {
     Changed(Vec<watch::Change>),
     /// Preferences ▸ Tracker changed (or was first read).
     Settings(olo_protocol::TrackerSettings),
+    /// Deskbar moved (Preferences ▸ Deskbar ▸ Place): redraw any open desktop window.
+    Deskbar(olo_protocol::deskbar::Spot),
     /// A picture is ready: a thumbnail, an AppImage's icon.
     Thumb,
     /// DiskBackup's service said which of a folder's files are backed up
@@ -943,6 +945,15 @@ impl Hub {
                     self.refresh();
                 }
             }
+            ToHub::Deskbar(spot) => {
+                if desktop::set_deskbar_spot(spot) {
+                    for s in &self.windows {
+                        if let Win::Desktop(d) = &s.win {
+                            d.messenger().send(DesktopMsg::Refresh);
+                        }
+                    }
+                }
+            }
             ToHub::Thumb | ToHub::Asked(FolderAsk::Refresh) => self.refresh(),
             ToHub::JobSlow(id) => {
                 if self.jobs.iter().any(|(j, _)| j.id == id) && self.status.as_ref().is_none_or(|w| !w.is_open()) {
@@ -1174,13 +1185,17 @@ fn main() {
             if let Ok(mut u) = fs::UNGROUPED.lock() {
                 *u = s.tiling.ungrouped_apps.clone();
             }
+            to_hub(ToHub::Deskbar(s.deskbar.spot()));
             to_hub(ToHub::Settings(s.tracker))
         });
         let desktop = args.iter().any(|a| a == "--desktop");
         let file_manager = desktop || args.iter().any(|a| a == FILE_MANAGER_ARG);
         // Folders opened at startup can't wait for the watcher's first
-        // read: how they show, whether Navigator shows, and how wide their columns are.
-        let settings = olo_kit_base::settings::current().map(|s| s.tracker).unwrap_or_default();
+        // read: how they show, whether Navigator shows, how wide their columns
+        // are, and where Deskbar sits.
+        let current = olo_kit_base::settings::current().unwrap_or_default();
+        desktop::set_deskbar_spot(current.deskbar.spot());
+        let settings = current.tracker;
         shared().show_navigator.store(settings.show_navigator, Ordering::Relaxed);
         columns::follow_settings(&settings);
         let mut hub = Hub {

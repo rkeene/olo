@@ -1971,6 +1971,7 @@ pub struct Settings {
     pub security: SecuritySettings,
     pub ai: AiSettings,
     /// Deskbar's live widgets (Preferences ▸ Deskbar).
+    #[serde(default = "deskbar::DeskbarSettings::deserialized_omitted")]
     pub deskbar: deskbar::DeskbarSettings,
 }
 

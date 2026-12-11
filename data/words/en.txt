@@ -427,6 +427,7 @@ Allow {} to move “{}” to the Archive?
 Allow {} to sign in to your hosts with your SSH keys?
 Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you take it back (File ▸ Apps Allowed…).
 Allowed with {}
+Along the Bottom
 Along the Top
 Along the top of the window
 Already clean
@@ -817,7 +818,9 @@ Both hosts must be connected in Olo Rex Client to move an account.
 Both hosts must be in Olo Rex Client to go back.
 Both hosts must be in Olo Rex Client to move an account.
 Bottom Half
+Bottom Left
 Bottom Left Quarter
+Bottom Right
 Bottom Right Quarter
 Bottom Two Thirds
 Bottom half
@@ -1529,7 +1532,9 @@ Deselect All Screens
 DeskCalc
 Deskbar
 Deskbar clock
+Deskbar folds only at the top right, where it covers no window.
 Deskbar shows: {}
+Deskbar:
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Desktop
 Desktop (Preferences)
@@ -2350,6 +2355,7 @@ In Google Cloud, signed in as the account, make its app, “Olo (its address)”
 In HDR on a display whose HDR is on: its lights shine brighter than the rest.
 In Use
 In Use for Internet Traffic
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
 In a row, at most:
 In a session, at most:
 In an Hour
@@ -5773,7 +5779,9 @@ Took
 Tool
 Tools
 Top Half
+Top Left
 Top Left Quarter
+Top Right
 Top Right Quarter
 Top Two Thirds
 Top half

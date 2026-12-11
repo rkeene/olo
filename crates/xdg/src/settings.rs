@@ -101,6 +101,7 @@ pub const PREFERENCE_SETTINGS: &[Setting] = &[
     Setting { panel: "default-apps", tab: "Open With", group: "Open With Offers", name: "Move Down", role: "Button" },
     Setting { panel: "default-apps", tab: "Open With", group: "Open With Offers", name: "Remove", role: "Button" },
     Setting { panel: "default-apps", tab: "Open With", group: "", name: "Olo's Choice", role: "Button" },
+    Setting { panel: "deskbar", tab: "", group: "Place", name: "Deskbar", role: "ComboBox" },
     Setting { panel: "deskbar", tab: "", group: "Widgets", name: "Add", role: "Button" },
     Setting { panel: "deskbar", tab: "", group: "Widgets", name: "Remove", role: "Button" },
     Setting { panel: "deskbar", tab: "", group: "Widgets", name: "Move Up", role: "Button" },

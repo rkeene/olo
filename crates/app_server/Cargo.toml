@@ -89,3 +89,4 @@ mlua = { version = "0.10", features = ["lua54", "vendored"] }
 # examples/color_probe: a client tagging its window's colours.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

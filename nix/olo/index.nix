@@ -1,4 +1,5 @@
-# Copy this file to /etc/nixos/olo/index.nix, then add to configuration.nix:
+# Keep this module in its checkout (with craft-apps.nix and its assets).
+# /etc/nixos/olo/index.nix can be a symlink to this file. In configuration.nix:
 #
 #   imports = [ ./olo/index.nix ];
 #   services.olo.enable = true;
@@ -202,6 +203,8 @@ let
     };
 in
 {
+  imports = [ ./craft-apps.nix ];
+
   options.services.olo = {
     enable = lib.mkEnableOption "Olo desktop session";
 

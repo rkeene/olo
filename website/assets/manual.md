@@ -104,7 +104,7 @@ This chapter covers the basics of Olo’s desktop: window tabs and menu bars, **
 
 The desktop itself belongs to Tracker, holding your disks, your Home folder and any files you keep within reach.
 
-At the top right of every display sits Deskbar: the **Olo** menu (your apps and any AppImages in `~/AppImages`), a clock showing upcoming Calendar events, a tray for network, battery, volume, notifications, upgrades and **Olo Doctor**, optional live system meters and App Glances, and each workspace’s open windows. Need full width? Press ⌃⌘D to fold Deskbar into its corner, and again whenever you want it back.
+At the top right of every display sits Deskbar: the **Olo** menu (your apps and any AppImages in `~/AppImages`), a clock showing upcoming Calendar events, a tray for network, battery, volume, notifications, upgrades and **Olo Doctor**, optional live system meters and App Glances, and each workspace’s open windows. Need full width? Press ⌃⌘D to fold it away (at the top right, where it covers no window), and again whenever you want it back. **Preferences ▸ Deskbar ▸ Place** puts it in another corner, or as a row along the top or bottom edge.
 
 ![Full Olo desktop shown reduced with coding agents running beside Tracker previewing a picture, Calendar in Month view, desktop icons and Deskbar with live meters at the top right.](img/desktop-1920.webp)
 *Figure 1-1. The Olo desktop at work, shown reduced, with numbered callouts to its main landmarks*

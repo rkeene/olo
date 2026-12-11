@@ -10,7 +10,9 @@
 #   - Official AppImage static Type-2 runtime (`runtime-x86_64`) found at:
 #       1) $APPIMAGE_RUNTIME (if set)
 #       2) /usr/local/share/appimage/runtime-<arch>
-#       3) /var/tmp/olo-appimage-cache/runtime-<arch> (auto-downloaded via curl)
+#       3) /var/tmp/olo-appimage-cache/runtime-<arch> (fetched if needed)
+#   Every runtime must match the pin in tools/release-image/pinned-download.sh.
+#   Exit 4 if the pinned runtime could not be fetched or verified.
 set -euo pipefail
 
 BIN=${1:?usage: tools/package-armada-appimage.sh <olo-armada-bin> <output.AppImage>}
@@ -37,25 +39,27 @@ if ! command -v mksquashfs >/dev/null 2>&1; then
     exit 1
 fi
 
+WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/olo-armada-appimage.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
 RUNTIME="${APPIMAGE_RUNTIME:-}"
-if [ -z "$RUNTIME" ] && [ -s "/usr/local/share/appimage/runtime-$ARCH" ]; then
+DOWNLOAD="$REPO/tools/release-image/pinned-download.sh"
+if [ -z "$RUNTIME" ] && [ -e "/usr/local/share/appimage/runtime-$ARCH" ]; then
     RUNTIME="/usr/local/share/appimage/runtime-$ARCH"
 fi
 if [ -z "$RUNTIME" ]; then
     CACHE_DIR="${OLO_APPIMAGE_CACHE:-/var/tmp/olo-appimage-cache}"
     mkdir -p "$CACHE_DIR"
     RUNTIME="$CACHE_DIR/runtime-$ARCH"
-    if [ ! -s "$RUNTIME" ]; then
-        URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$ARCH"
-        echo "Downloading AppImage Type-2 runtime ($ARCH) from $URL..." >&2
-        curl -fsSL "$URL" -o "$RUNTIME.tmp"
-        mv -f "$RUNTIME.tmp" "$RUNTIME"
-        chmod +x "$RUNTIME"
+    if [ ! -f "$RUNTIME" ] || ! sh "$DOWNLOAD" check "runtime-$ARCH" "$RUNTIME"; then
+        echo "Fetching pinned AppImage Type-2 runtime ($ARCH)..." >&2
+        sh "$DOWNLOAD" fetch "runtime-$ARCH" "$RUNTIME" || exit 4
     fi
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/olo-armada-appimage.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+# Verify the private copy that will be appended to the AppImage.
+cp -- "$RUNTIME" "$WORK/runtime" || exit 4
+sh "$DOWNLOAD" check "runtime-$ARCH" "$WORK/runtime" || exit 4
 
 APPDIR="$WORK/OloAgentArmada.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
@@ -111,7 +115,7 @@ SQUASH="$WORK/app.squashfs"
 # Use gzip compression for maximum compatibility with every AppImage type-2 runtime build.
 mksquashfs "$APPDIR" "$SQUASH" -root-owned -noappend -comp gzip -no-progress >/dev/null
 
-cat "$RUNTIME" "$SQUASH" > "$OUT.tmp"
+cat "$WORK/runtime" "$SQUASH" > "$OUT.tmp"
 chmod 755 "$OUT.tmp"
 mv -f "$OUT.tmp" "$OUT"
 echo "Packaged AppImage: $OUT ($(du -h "$OUT" | cut -f1))"

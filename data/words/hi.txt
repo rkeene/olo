@@ -1291,6 +1291,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 {} से अनुमति मिली
 
+Along the Bottom
+निचले किनारे पर
+
 Along the Top
 ऊपरी किनारे पर
 
@@ -2468,8 +2471,14 @@ Both hosts must be in Olo Rex Client to move an account.
 Bottom Half
 निचला आधा
 
+Bottom Left
+नीचे बाएँ
+
 Bottom Left Quarter
 नीचे बायाँ चौथाई
+
+Bottom Right
+नीचे दाएँ
 
 Bottom Right Quarter
 नीचे दायाँ चौथाई
@@ -4617,8 +4626,14 @@ Deskbar
 Deskbar clock
 Deskbar की घड़ी
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbar केवल ऊपर दाईं ओर ही सिमटता है, जहाँ वह किसी विंडो को नहीं ढकता।
+
 Deskbar shows: {}
 Deskbar पर: {}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar: {} विजेट “{}” मापता था, जो इस कंप्यूटर पर उपलब्ध नहीं है। अब यह {} मापता है।
@@ -7092,6 +7107,9 @@ In Use
 
 In Use for Internet Traffic
 इंटरनेट ट्रैफ़िक के लिए इस्तेमाल हो रहा है
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+कोने में होने पर विंडो उसके बगल में रुकती हैं। ऊपर या नीचे के किनारे पर होने पर वह उस किनारे को विंडो से खाली रखता है।
 
 In a row, at most:
 लगातार, अधिकतम:
@@ -17394,8 +17412,14 @@ Tools
 Top Half
 ऊपरी आधा
 
+Top Left
+ऊपर बाएँ
+
 Top Left Quarter
 ऊपर बायाँ चौथाई
+
+Top Right
+ऊपर दाएँ
 
 Top Right Quarter
 ऊपर दायाँ चौथाई

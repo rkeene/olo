@@ -302,6 +302,16 @@ pub fn fixed() -> Vec<Item> {
     items
 }
 
+/// Title, subtitle, and enabled state for Command Palette's `ToggleDeskbar`
+/// entry: enabled only at the top right, where folding covers no window.
+fn deskbar_fold_item(spot: olo_protocol::deskbar::Spot, folded: bool, group: &str) -> (&'static str, String, bool) {
+    if spot.can_fold() {
+        (if folded { "Show Deskbar" } else { "Hide Deskbar" }, group.to_owned(), true)
+    } else {
+        ("Hide Deskbar", olo_kit::words::tr("Deskbar folds only at the top right, where it covers no window.").to_owned(), false)
+    }
+}
+
 /// The windows, and app_server's shortcuts with their keys now.
 pub fn context() -> (Option<WindowInfo>, Vec<Item>) {
     let mut items = Vec::new();
@@ -310,20 +320,20 @@ pub fn context() -> (Option<WindowInfo>, Vec<Item>) {
         Ok(Reply::Windows { windows }) => windows,
         _ => Vec::new(),
     };
-    let (profile, folded) = match client.request(&Request::GetSettings) {
-        Ok(Reply::Settings { settings }) => (settings.keyboard.profile, settings.deskbar.folded),
+    let (profile, deskbar_spot, folded) = match client.request(&Request::GetSettings) {
+        Ok(Reply::Settings { settings }) => (settings.keyboard.profile, settings.deskbar.spot(), settings.deskbar.is_folded()),
         _ => Default::default(),
     };
     let front = windows.iter().find(|w| w.focused).cloned();
     for info in shortcuts::SHORTCUTS.iter().filter(|i| i.action != olo_protocol::Shortcut::Palette) {
         let keys = shortcuts::keys_for(info, &profile);
-        // (Deskbar's fold said as it stands: Hide Deskbar, Show Deskbar.)
-        let title = match info.action {
-            olo_protocol::Shortcut::ToggleDeskbar if folded => "Show Deskbar",
-            olo_protocol::Shortcut::ToggleDeskbar => "Hide Deskbar",
-            _ => info.title,
+        // (Deskbar's fold said as it stands: Hide Deskbar, Show Deskbar; off
+        // everywhere but the top right, saying why.)
+        let (title, subtitle, fold_enabled) = match info.action {
+            olo_protocol::Shortcut::ToggleDeskbar => deskbar_fold_item(deskbar_spot, folded, info.group),
+            _ => (info.title, info.group.to_owned(), true),
         };
-        let mut item = Item::new(Kind::Shortcut, title, Action::Shortcut(info.id.into())).subtitle(info.group).icon(shortcut_icon(info.group)).keywords(format!(
+        let mut item = Item::new(Kind::Shortcut, title, Action::Shortcut(info.id.into())).subtitle(subtitle).icon(shortcut_icon(info.group)).keywords(format!(
             "{} {}{}",
             info.id.replace('-', " "),
             info.group,
@@ -353,8 +363,8 @@ pub fn context() -> (Option<WindowInfo>, Vec<Item>) {
             }
         ));
         item.keys = keys.first().map(|c| c.label(profile.platform));
-        // Window shortcuts need a window to act on.
-        item.enabled = front.is_some() || info.group != shortcuts::WINDOWS;
+        // Window shortcuts need a window to act on; Deskbar fold needs TopRight.
+        item.enabled = fold_enabled && (front.is_some() || info.group != shortcuts::WINDOWS);
         items.push(item);
     }
     items.extend(text_items(profile.platform, front.is_some()));
@@ -1302,5 +1312,18 @@ mod tests {
     fn recents_keys() {
         assert_eq!(Action::Shortcut("tile-left".into()).key().as_deref(), Some("shortcut:tile-left"));
         assert!(Action::Activate(3).key().is_none());
+    }
+
+    #[test]
+    fn deskbar_fold_entry_enabled_only_at_top_right() {
+        use olo_protocol::deskbar::Spot;
+        assert_eq!(deskbar_fold_item(Spot::TopRight, false, "Desktop"), ("Hide Deskbar", "Desktop".to_owned(), true));
+        assert_eq!(deskbar_fold_item(Spot::TopRight, true, "Desktop"), ("Show Deskbar", "Desktop".to_owned(), true));
+        for spot in [Spot::TopLeft, Spot::BottomRight, Spot::BottomLeft, Spot::Top, Spot::Bottom] {
+            let (title, sub, enabled) = deskbar_fold_item(spot, false, "Desktop");
+            assert_eq!(title, "Hide Deskbar");
+            assert_eq!(sub, "Deskbar folds only at the top right, where it covers no window.");
+            assert!(!enabled, "palette fold must be disabled for {spot:?}");
+        }
     }
 }

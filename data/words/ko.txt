@@ -1285,6 +1285,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 {} 인증으로 허용됨
 
+Along the Bottom
+아래쪽 가장자리에
+
 Along the Top
 위쪽 가장자리에
 
@@ -2455,8 +2458,14 @@ Both hosts must be in Olo Rex Client to move an account.
 Bottom Half
 아래 절반
 
+Bottom Left
+왼쪽 아래
+
 Bottom Left Quarter
 왼쪽 아래 ¼
+
+Bottom Right
+오른쪽 아래
 
 Bottom Right Quarter
 오른쪽 아래 ¼
@@ -4588,8 +4597,14 @@ Deskbar
 Deskbar clock
 Deskbar 시계
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbar는 창을 가리지 않는 오른쪽 위에서만 접을 수 있습니다.
+
 Deskbar shows: {}
 Deskbar 표시: {}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar: {} 위젯의 ‘{}’ 측정값이 이 컴퓨터에 없어 대신 {} 값을 표시합니다.
@@ -7050,6 +7065,9 @@ In Use
 
 In Use for Internet Traffic
 인터넷 트래픽에 사용 중
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+모서리에 두면 창이 그 옆에서 멈춥니다. 위쪽이나 아래쪽 가장자리에 두면 그 가장자리를 창이 쓰지 않습니다.
 
 In a row, at most:
 연속 최대:
@@ -17317,8 +17335,14 @@ Tools
 Top Half
 위 절반
 
+Top Left
+왼쪽 위
+
 Top Left Quarter
 왼쪽 위 ¼
+
+Top Right
+오른쪽 위
 
 Top Right Quarter
 오른쪽 위 ¼

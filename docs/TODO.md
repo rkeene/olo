@@ -13,6 +13,131 @@ something nobody here has is in "Blocked", with what it waits for.
 
 ## Working on now
 
+### 00:45 UTC, 2026-12-11: the release image checks what it downloads
+
+- **Releases no longer run or ship a download unchecked** (`cf02828ba`,
+  Codex). Found in the review of pull request 7, whose new Ubuntu image
+  copied the pattern from ours.
+  - **The fault:** `tools/release-image/Dockerfile` piped
+    `https://sh.rustup.rs` into `sh`, and fetched the AppImage runtime
+    from the moving `continuous` release, checking neither. The
+    runtime's bytes become the start of every Olo Agent Armada AppImage
+    we publish. `tools/package-armada-appimage.sh` fetched the same
+    moving file into its cache.
+  - **The mend:**
+    - `tools/release-image/pinned-download.sh` holds each pin in one
+      place: rustup-init 1.28.2 for x86_64 and the AppImage Type-2
+      runtime of tag `20251108`, with their SHA-256 hashes. It fetches
+      over HTTPS only and checks the hash before a file is moved into
+      place. A mismatch names the file and both hashes, and leaves
+      nothing behind.
+    - The image runs rustup-init from that file with the same toolchain,
+      targets and components as before.
+    - The packager checks the exact runtime bytes it puts in the
+      AppImage, wherever they came from (the image's copy, a given file
+      or its cache). It fetches the pinned one again where the cache
+      doesn't match, and exits 4 if it can't. `tools/release.sh` stops
+      the release on that exit, as it does on the glibc floor's.
+    - HACKING says where a new hash comes from when a pin is moved.
+  - **Other downloads looked at:** the Fedora images and packages come
+    from Fedora's registry and keys. The release machine's image is
+    already checked against Fedora's signed sums. The nightly toolchain
+    comes through rustup's own manifests, and crates through
+    `Cargo.lock`'s checksums. None is fetched unchecked.
+  - **The builder's proof:**
+    - The image was built in the account's podman service, where `rustc
+      -V` said `1.102.0-nightly (5f4effd57 2026-11-13)`.
+    - An Olo Agent Armada AppImage was packed with it, and its runtime
+      answered `--appimage-version`.
+    - A wrong hash for either file stopped the image's build at that
+      step, naming the file.
+    - A runtime with three bytes added, given to the packager, left no
+      AppImage.
+  - **My run:**
+    - Both pins equal the hashes their makers publish: rust-lang's
+      `.sha256` for rustup-init 1.28.2, and GitHub's asset digests for
+      runtime tag `20251108`.
+    - The script fetched and checked both files.
+    - A file with a byte added failed `check` (exit 1). A pin changed by
+      one digit failed `fetch` (exit 1), and left neither the file nor
+      its part behind.
+  - Pull request 7's Ubuntu image takes the same script when it is
+    integrated.
+
+### 23:41 UTC, 2026-12-10: pull request 5 lands (Deskbar in any corner, or as a row along the top or bottom edge)
+
+- **Pull request 5 lands: Preferences ▸ Deskbar ▸ Place puts Deskbar in
+  any corner, or as a row along the top or bottom edge**, by the
+  `external-pr` skill (pr-agent, Antigravity). The contributor's commit
+  `d96204b6e` is kept as it is under the merge commit `e07622429`, with
+  two commits of ours on top, `3d88caac3` and `20b55afa8`.
+  - Top Right stays the default. In a corner, Deskbar is the column it
+    was, and windows stop beside it. At the bottom it stacks upward, the
+    Olo menu at the screen's edge. Along the top or the bottom it is one
+    row 30 points tall: the Olo menu, the applications as tabs, the tray
+    and the clock. It keeps its edge from windows (an exclusive zone),
+    so tiled and zoomed windows fit above or below it.
+  - Notification banners move to the top right while Deskbar is at the
+    bottom right. Tracker's desktop icons and Trash keep clear of
+    Deskbar wherever it is. The compositor moves a layer's anchor before
+    its new size, so Deskbar never flashes at the old edge.
+  - **Ours on top (`3d88caac3`):**
+    - The setting is `place` in Deskbar's settings, an option. Settings
+      sent without Deskbar's part (an older app's, or one that changes
+      something else) leave Deskbar where it is, never moving it back to
+      the top right. A settings file without it keeps Top Right, and an
+      older Olo reading a newer file ignores it. Defaults and Revert in
+      Preferences put it back too, and Settings search finds Place.
+    - Deskbar folds only at the top right, where its folded button sits
+      in the tab row's empty end and covers no window. Elsewhere the
+      fold button is gone. ⌃⌘D does nothing there, Command Palette shows
+      Hide Deskbar dimmed with why, and Preferences says so under Place.
+      A loaded settings file that has Deskbar folded where it can't fold
+      is read unfolded.
+    - The compositor keeps a row's stretched axes through an
+      asynchronous resize, and leaves rows and display-wide layers out
+      of a column's room, so a corner-to-row switch can't spoil the
+      display's width.
+    - The row's own layout (its tray, its clock, the applications that
+      fit), Deskbar's height after an in-place reload, and Tracker's
+      room for its icons beside a column at the left.
+  - **Found in my review and sent back (two rounds):**
+    - **Windows already open were left under Deskbar when it moved:**
+      the Preferences window that moved it first of all, its tab and its
+      Place field covered. Now (`20b55afa8`), when Deskbar comes to a
+      new spot on a display, each floating window it now covers moves
+      clear, beside the column or above or below the row, keeping its
+      size where the display has room and shrinking only where it
+      hasn't. Tiled and zoomed windows refit. A window Deskbar doesn't
+      touch stays exactly where it is. A window the person drags under
+      Deskbar afterwards stays there.
+    - The first version forgot Deskbar's spot whenever Deskbar folded or
+      restarted. Every unfold at the top right, or a restart of Deskbar,
+      would then have pushed windows aside. It now keeps the last spot
+      through both. Tested at the compositor with a stand-in Deskbar:
+      moves to Top Left, Along the Bottom and Top Right, a row taking
+      its edge for the first time, a fold and unfold, and Deskbar going
+      and coming back. Each test failed with its fault put back.
+    - Command Palette's picture didn't show the palette, and the bottom
+      corners had no pictures since the fold change. Both are pictured
+      now, light and dark at 1×, 1.5× and 2×.
+    - The website's manual (`manual.md` and `manual.html`, kept by hand
+      side by side) says that ⌃⌘D folds Deskbar only at the top right,
+      and names Place.
+  - The pull request's head was checked against the head reviewed
+    (`d96204b6e`) at its integration and again before landing. My own
+    run on exactly `20b55afa8`:
+    - test-changed over its ten packages passed;
+    - a red of my own: with the covered windows left where they were,
+      the three tests that move windows failed;
+    - clippy: the same warnings, file by file, as on main;
+    - stay-home: nothing of the pull request's writes outside its own
+      folders.
+  - **Noted for later:** `olo-interface`'s own tests write Mesa's shader
+    cache into the account's cache folder
+    (`XDG_CACHE_HOME/mesa_shader_cache`), on main as on the pull
+    request. `tools/dev/stay-home olo-interface` names it.
+
 ### 22:47 UTC, 2026-12-10: request 144 lands (Antigravity's survey answered Skip; a screen nobody knows that holds messages is told; Antigravity's box of background tasks is no longer read as a person's draft)
 
 - **Request 144 lands, asked by the shiftup lead for Ben: Armada answers

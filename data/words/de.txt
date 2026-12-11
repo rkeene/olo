@@ -1291,6 +1291,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 Erlaubt mit {}
 
+Along the Bottom
+Unten entlang
+
 Along the Top
 Oben entlang
 
@@ -2468,8 +2471,14 @@ Um ein Konto zu verschieben, müssen beide Hosts in Olo Rex Client sein.
 Bottom Half
 Untere Hälfte
 
+Bottom Left
+Unten links
+
 Bottom Left Quarter
 Unteres linkes Viertel
+
+Bottom Right
+Unten rechts
 
 Bottom Right Quarter
 Unteres rechtes Viertel
@@ -4617,8 +4626,14 @@ Deskbar
 Deskbar clock
 Deskbar-Uhr
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbar lässt sich nur oben rechts einklappen, wo sie kein Fenster verdeckt.
+
 Deskbar shows: {}
 Die Deskbar zeigt: {}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar: Ein {}-Widget hat „{}“ gemessen, das dieser Computer nicht hat; es misst stattdessen {}.
@@ -7092,6 +7107,9 @@ Belegt
 
 In Use for Internet Traffic
 Für Internetverkehr in Gebrauch
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+In einer Ecke halten Fenster daneben an. Oben oder unten entlang hält sie diesen Rand frei von Fenstern.
 
 In a row, at most:
 In Folge höchstens:
@@ -17394,8 +17412,14 @@ Werkzeuge
 Top Half
 Obere Hälfte
 
+Top Left
+Oben links
+
 Top Left Quarter
 Oberes linkes Viertel
+
+Top Right
+Oben rechts
 
 Top Right Quarter
 Oberes rechtes Viertel

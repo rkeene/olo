@@ -2452,6 +2452,14 @@ impl<'a> WindowCx<'a> {
         self.on_display(move |window| window.set_layer_margin(margin));
     }
 
+    /// A layer surface moved to other edges (top, bottom, left, right
+    /// anchored) and given another exclusive zone (the points it keeps
+    /// from windows along the edge it's on): Deskbar moved to another
+    /// corner or edge of its display, without being opened again.
+    pub fn set_layer_place(&self, anchor: (bool, bool, bool, bool), exclusive_zone: i32) {
+        self.on_display(move |window| window.set_layer_place(anchor, exclusive_zone));
+    }
+
     /// A layer surface takes the keyboard, or doesn't (a strip of
     /// banners takes it only while one has a field to type in).
     pub fn set_layer_keyboard(&self, keyboard: crate::LayerKeyboard) {

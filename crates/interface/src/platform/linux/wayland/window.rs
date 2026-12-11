@@ -2011,7 +2011,11 @@ impl PlatformWindow for WaylandWindow {
             .globals
             .executor
             .spawn(async move {
-                state_ptr.resize(size);
+                let target = {
+                    let st = state_ptr.state.borrow();
+                    keep_stretched_layer_axes(size, st.bounds.size, st.layer_shell.as_ref().map(|o| o.anchor))
+                };
+                state_ptr.resize(target);
                 // (A frame skipped for this resize (`Window::skip_present`)
                 // is drawn now, at the new size; one that didn't change it
                 // is shown as it was, so it's never left unshown.)
@@ -2114,6 +2118,20 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         if let Some(layer) = &state.layer_surface {
             layer.set_keyboard_interactivity(layer_keyboard(layer, keyboard));
+            state.surface.commit();
+        }
+    }
+
+    fn set_layer_place(&self, anchor: (bool, bool, bool, bool), exclusive_zone: i32) {
+        let mut state = self.borrow_mut();
+        let size = state.bounds.size;
+        let state = &mut *state;
+        if let (Some(layer), Some(options)) = (&state.layer_surface, state.layer_shell.as_mut()) {
+            if (options.anchor, options.exclusive_zone) == (anchor, exclusive_zone) {
+                return;
+            }
+            (options.anchor, options.exclusive_zone) = (anchor, exclusive_zone);
+            place_layer(layer, options, size);
             state.surface.commit();
         }
     }
@@ -2451,6 +2469,16 @@ pub enum PopupParent {
     Layer(zwlr_layer_surface_v1::ZwlrLayerSurfaceV1),
 }
 
+/// Keeps compositor-owned axes on stretched layer surfaces so an async client
+/// `resize_window` (for example changing height while transitioning into a
+/// full-width row) cannot overwrite a dimension the compositor just configured.
+fn keep_stretched_layer_axes(requested: Size<Pixels>, current: Size<Pixels>, anchor: Option<(bool, bool, bool, bool)>) -> Size<Pixels> {
+    match anchor {
+        Some((top, bottom, left, right)) => size(if left && right { current.width } else { requested.width }, if top && bottom { current.height } else { requested.height }),
+        None => requested,
+    }
+}
+
 /// Asks for a layer surface's place: its anchors, exclusive zone,
 /// margins, and its size (`size`, but none along an axis anchored at both
 /// ends: the output's).
@@ -2724,5 +2752,21 @@ mod held_tests {
         assert_eq!(held_after(floating, tiled, true), (floating, false), "held for the next frame: nothing yet");
         assert_eq!(held_after(floating, tiled, false), (tiled, true), "done: taken, and told");
         assert_eq!(held_after(tiled, tiled, false), (tiled, false), "the same: nothing told");
+    }
+
+    #[test]
+    fn stretched_layer_resize_keeps_compositor_owned_axis() {
+        use super::keep_stretched_layer_axes;
+        use crate::{px, size};
+        // Full-width row (left+right anchored): compositor already configured 1280x30,
+        // stale client resize (172x30) must keep 1280 width.
+        let got = keep_stretched_layer_axes(size(px(172.0), px(30.0)), size(px(1280.0), px(30.0)), Some((false, true, true, true)));
+        assert_eq!(got, size(px(1280.0), px(30.0)));
+        // Corner column (top+right): client owns both axes, resize shrinks 1280x30 -> 172x110.
+        let corner = keep_stretched_layer_axes(size(px(172.0), px(110.0)), size(px(1280.0), px(30.0)), Some((true, false, false, true)));
+        assert_eq!(corner, size(px(172.0), px(110.0)));
+        // Vertically stretched layer (top+bottom): compositor owns height, client owns width.
+        let vert = keep_stretched_layer_axes(size(px(200.0), px(110.0)), size(px(172.0), px(800.0)), Some((true, true, true, false)));
+        assert_eq!(vert, size(px(200.0), px(800.0)));
     }
 }

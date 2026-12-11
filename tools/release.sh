@@ -134,7 +134,7 @@ if [ -x target/release/olo-armada ] && [ -f target/release/olo-armada ]; then
     bash tools/package-armada-appimage.sh target/release/olo-armada "$OUT/$APPIMG" || rc=$?
     if [ "$rc" -eq 0 ]; then
         (cd "$OUT" && sha256sum "$APPIMG" > "$APPIMG.sha256" && sha512sum "$APPIMG" > "$APPIMG.sha512")
-    elif [ "$rc" -eq 3 ]; then
+    elif [ "$rc" -eq 3 ] || [ "$rc" -eq 4 ]; then
         exit 1
     fi
 fi

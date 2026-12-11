@@ -1291,6 +1291,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 Permitido con {}
 
+Along the Bottom
+Abajo
+
 Along the Top
 Arriba
 
@@ -2468,8 +2471,14 @@ Para mover una cuenta, ambos hosts deben estar en Olo Rex Client.
 Bottom Half
 Mitad inferior
 
+Bottom Left
+Abajo a la izquierda
+
 Bottom Left Quarter
 Cuarto inferior izquierdo
+
+Bottom Right
+Abajo a la derecha
 
 Bottom Right Quarter
 Cuarto inferior derecho
@@ -4617,8 +4626,14 @@ Deskbar
 Deskbar clock
 Reloj de la Deskbar
 
+Deskbar folds only at the top right, where it covers no window.
+La Deskbar solo se pliega arriba a la derecha, donde no tapa ninguna ventana.
+
 Deskbar shows: {}
 La Deskbar muestra: {}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar: un widget {} medía «{}», que este ordenador no tiene; mide {} en su lugar.
@@ -7092,6 +7107,9 @@ En uso
 
 In Use for Internet Traffic
 En uso para el tráfico de internet
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+En una esquina, las ventanas se detienen a su lado. Arriba o abajo, mantiene ese borde libre de ventanas.
 
 In a row, at most:
 Seguidas, como máximo:
@@ -17394,8 +17412,14 @@ Herramientas
 Top Half
 Mitad superior
 
+Top Left
+Arriba a la izquierda
+
 Top Left Quarter
 Cuarto superior izquierdo
+
+Top Right
+Arriba a la derecha
 
 Top Right Quarter
 Cuarto superior derecho

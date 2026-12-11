@@ -1285,6 +1285,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 {}で許可済み
 
+Along the Bottom
+下端に横置き
+
 Along the Top
 上端に横置き
 
@@ -2455,8 +2458,14 @@ Both hosts must be in Olo Rex Client to move an account.
 Bottom Half
 下半分
 
+Bottom Left
+左下
+
 Bottom Left Quarter
 左下4分の1
+
+Bottom Right
+右下
 
 Bottom Right Quarter
 右下4分の1
@@ -4588,8 +4597,14 @@ Deskbar
 Deskbar clock
 Deskbarの時計
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbarを折りたためるのは、ウインドウを隠さない右上だけです。
+
 Deskbar shows: {}
 Deskbarの表示：{}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbarの{}ウィジェットで計測していた「{}」がこのコンピューターにないため、代わりに{}を計測します。
@@ -7050,6 +7065,9 @@ In Use
 
 In Use for Internet Traffic
 インターネット通信に使用中
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+隅に置くと、ウインドウはその横で止まります。上端か下端に置くと、その端をウインドウに使わせません。
 
 In a row, at most:
 連続の上限:
@@ -17317,8 +17335,14 @@ Tools
 Top Half
 上半分
 
+Top Left
+左上
+
 Top Left Quarter
 左上4分の1
+
+Top Right
+右上
 
 Top Right Quarter
 右上4分の1

@@ -300,6 +300,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// `LayerShellOptions::keyboard`), changed after it opened.
     fn set_layer_keyboard(&self, _keyboard: LayerKeyboard) {}
     fn set_layer_margin(&self, _margin: (i32, i32, i32, i32)) {}
+    /// Olo: a layer surface's anchors (top, bottom, left, right) and
+    /// exclusive zone, changed after it opened.
+    fn set_layer_place(&self, _anchor: (bool, bool, bool, bool), _exclusive_zone: i32) {}
     /// Olo: where the window takes what's dragged over it now (None:
     /// nowhere), as its last frame found.
     fn set_drop_accept(&self, _accept: Option<DropAccept>) {}

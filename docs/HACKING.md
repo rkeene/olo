@@ -1418,6 +1418,16 @@ after a burst it says a change).
 | `tools/` | `install-session.sh` (release build → `~/.local`, session entry → `/usr/share/wayland-sessions`, an atomic system's `/usr/local/share/wayland-sessions`), `dev/tsession` (headless UI testing), `genicon.py`/`genicons.sh`/`mkicons.py`/`iconsheet.py` (icons, see [ICONS.md](ICONS.md)), `mkbrand.py` (the brand's pictures, see [BRAND.md](BRAND.md)), `dev/readme-shots` (the README's and website's 4K screenshots, on an Agent Screen). |
 
 Build: `jato build -p olo-<app>` (plus `jato build --bin olo-app-server` once, for headless testing; use `jato` for every `build`, `check`, `test`, `clippy`, `bench`, `run`, `dev`, and `cargo` subcommand, and `jato rust-analyzer shim install` once per user/PATH — verified with `jato rust-analyzer shim status` — to share a cache-backed `rust-analyzer` across worktrees; falls back to bare `cargo` only when `jato` is not installed). Between small edits, when the installed `jato` supports semantic queries (`jato diag --help`), prefer the instant CLI semantic queries backed by that warm `jato rust-analyzer` daemon: `jato diag <FILE>` instead of repeated `jato check`/`cargo check`, and `jato def <FILE:LINE:COL>`, `jato refs <FILE:LINE:COL>`, `jato hover <FILE:LINE:COL>`, and `jato symbols <FILE>` for fast semantic navigation (otherwise fall back to `jato check -p olo-<app>`). For full `rustc` borrowck/macro checks of one package (or when an open editor holds an unsaved buffer), run `jato check -p olo-<app>` (add `--tests` when editing test targets or `--all-targets` for all package targets; `jato diag --check` runs a workspace-wide `jato check --workspace --all-targets --message-format=json`), and keep `jato check -p`, `jato test -p`, and `jato clippy -p` for final gates.
+
+WordCraft and DeckCraft's NixOS packages and module are in `nix/olo`
+([configuration and checks](../nix/olo/README.md)). They retain the
+upstream desktop entries, icons and MIME registrations, so Deskbar,
+the palette and Tracker discover them without an Olo-specific registry.
+The GUI launchers select Wayland; the CLI tools are packaged too.
+These external apps keep their own UI, rather than using Olo's kit.
+The module registers `data/session/olo.portal` with NixOS's portal
+frontend; `olo-session` embeds that same descriptor for other systems.
+
 How long a release build takes after a change (ThinkPad, 16 threads,
 2026-11-05, the whole workspace): the kit (then olo-ui) 92 s, app_server 47
 s, a leaf app 2.8 s. A kit change is bound by CPU, not by any one step:
@@ -19455,6 +19465,10 @@ names it `vYYYY.MM.DD`, "Olo YYYY.MM.DD" (a second on a day
 `.2`, "(update 2)"); publishes it at HEAD's full hash as the latest,
 VERSION in the notes put in as the release's own; sends again what
 didn't go up whole (three tries) and checks GitHub's size of each.
+To update the pins in `tools/release-image/pinned-download.sh`, take
+rustup-init's SHA-256 from its Rust release archive's `.sha256` file
+and each AppImage runtime's SHA-256 from the asset digest of its tagged
+GitHub release.
 Where its containers run is chosen by trying, each try a real run of
 the image the release is built on (`tools/release-image`'s `FROM`)
 with a time limit of its own (`OLO_RELEASE_TRY_LIMIT`, 600 s: a pull on
@@ -27279,8 +27293,68 @@ journal and highlights every line in it.
 ## Deskbar (apps/deskbar)
 
 The Olo menu, the tray and the running applications, in the top-right
-corner of every display (a layer surface each, namespace `deskbar`, no
-keyboard: its menus take the keys as they open), on olo-kit. One
+corner of every display unless it's put elsewhere (a layer surface
+each, namespace `deskbar`, no keyboard: its menus take the keys as they
+open), on olo-kit.
+
+**Where it is** (`deskbar.place`, a `deskbar::Spot`; Preferences ▸
+Deskbar ▸ Place, shown first in that pane): a column in any corner, or
+a row along the top or the bottom, as BeOS's could be put. `open_bar`
+reads the saved spot from `olo_kit::settings::current()` and opens rows
+at `BAR_ROW` (`initial_bar_height`). Moving Deskbar reuses the same
+layer surface (`set_layer_place`: anchors from `Spot::anchor`, exclusive
+zone `metrics::DESKBAR_ROW_HEIGHT` for a row), and `WaylandWindow::resize`
+preserves compositor-owned axes on stretched layer surfaces
+(`keep_stretched_layer_axes`) so an async resize during reload or a
+corner-to-row switch cannot clobber the display width.
+- *A column* stops windows beside it (`usable_area_with_deskbar`, which
+  ignores any layer surface with `ExclusiveZone::Exclusive(_)` so rows
+  never trim horizontal width at fractional scales or on transition
+  frames). When Deskbar moves to a new spot on a display or a row first
+  takes its edge (`deskbar_spot_was`, `clear_floating_of_deskbar`), any
+  floating window whose frame Deskbar now covers moves clear beside the
+  column or above/below the row (shrinking to fit the usable area only
+  when the display lacks room), while untouched windows stay put, folds
+  and Deskbar restarts at the same spot keep the last known spot without
+  moving windows, and windows dragged under Deskbar afterwards are left
+  where the person put them; tiled and zoomed windows refit via
+  `tiling_space_changed`. Its
+  edge line sits on the side facing the desktop. Deskbar
+  folds only at the top right (`Spot::can_fold`), where its folded
+  button sits in the tab row's empty end and covers no window: elsewhere
+  the tile omits the `>>` fold button (`fold_button_rect`), `⌃⌘D` does
+  nothing (`toggle_deskbar_folded`), Command Palette disables `Hide
+  Deskbar` with that reason (`deskbar_fold_item`), Preferences ▸ Deskbar
+  ▸ Place shows that note, and `normalize_folded` clears `folded` on
+  load or when moving a folded Deskbar off the top right. At the bottom
+  it stacks upward as BeOS's did: the foot widgets, the applications and
+  the tray's widgets, then the tray, then the tile in the corner. Where
+  the tray and the tile go hangs on the height of what's over them, so
+  `draw_bar` places them by what the last frame measured (`over_tray`)
+  and redraws in the same frame when that changed. Widget hover cards
+  open toward the desktop from each spot (`widget_card_place`: left on
+  right corners, right on left corners, below on a top row, above-end on
+  a bottom row).
+- *A row* (`BAR_ROW` tall, as wide as its display) has the tile at its
+  left, the active workspace's applications as buttons sharing the
+  middle (`row_team_rects`, separated by `metrics::TIGHT`, clamped on
+  narrow frames, up to `ROW_BUTTON_MAX`), and the tray's icons in a
+  20 pt well (`ROW_WELL_H`) before a `WIDTH`-wide clock (`ROW_CLOCK_W`)
+  so `show_seconds` and localized dates fit without clipping. A row
+  does not fold and shows no widgets or other workspaces.
+- `place` is an `Option`: `DeskbarSettings::default()` sets
+  `Some(Spot::TopRight)` so Preferences' Defaults and Revert reset it,
+  while JSON omitting `"place"` (or `"deskbar"`) deserializes as `None`
+  so `keep_omitted_rex_settings` keeps app_server's current place for
+  older clients and `load_settings` normalizes saved files on load
+  (`normalize_loaded_settings`). Notifications move to the top right
+  while Deskbar is in the bottom right (`follow_deskbar`, through
+  `olo_kit_base::settings::watch`). Tracker routes Deskbar moves from
+  its `settings::watch` through `Hub` (`ToHub::Deskbar`,
+  `desktop::set_deskbar_spot`) so recreated desktop windows update too;
+  the grid avoids `desktop::room`, and the Trash stays in the screen's
+  bottom-right corner (`trash_cell`) except when Deskbar occupies that
+  corner (`BottomRight` or `Bottom`). One
 model (`Deskbar`: app_server's windows, workspaces and displays as
 events say, the tray's status, other programs' tray items and launcher
 badges) behind a lock (`Model`), kept by the app's looper (`Hub`:

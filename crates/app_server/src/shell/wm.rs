@@ -411,24 +411,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let geo = self.space.output_geometry(output)?;
         let map = layer_map_for_output(output);
         let zone = map.non_exclusive_zone();
-        let mut area = Rectangle::new(geo.loc + zone.loc, zone.size);
-        // Stop beside Deskbar, as BeOS does (it sits in a corner and
-        // reserves no edge, so the zone above doesn't leave it out).
-        // (One that is there: drawn, so with a size. And not folded away:
-        // then it is only its button, in the row of the windows' tabs,
-        // and the windows have its room.)
-        let bar = map.layers().filter(|l| l.namespace() == "deskbar").filter_map(|l| map.layer_geometry(l)).find(|g| g.size.w > DESKBAR_FOLDED && g.size.h > 0);
-        if let Some(bar) = bar.map(|b| Rectangle::new(geo.loc + b.loc, b.size)) {
-            if bar.loc.x + bar.size.w / 2 >= area.loc.x + area.size.w / 2 {
-                let right = bar.loc.x - DESKBAR_GAP;
-                area.size.w = area.size.w.min(right - area.loc.x);
-            } else {
-                let left = bar.loc.x + bar.size.w + DESKBAR_GAP;
-                area.size.w -= (left - area.loc.x).max(0);
-                area.loc.x = area.loc.x.max(left);
-            }
-        }
-        Some(area)
+        let deskbars = map.layers().filter(|l| l.namespace() == "deskbar").filter_map(|l| Some((map.layer_geometry(l)?, l.cached_state().exclusive_zone)));
+        Some(usable_area_with_deskbar(geo, zone, deskbars))
     }
 
     /// A layer surface drew. If it is a Deskbar and the room beside it
@@ -454,24 +438,88 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
     /// The room for windows on `outputs` may be another (a layer surface
     /// drew, changed its zone or went): windows arranged in it take their
-    /// places again, and those who asked are told (`tell_usable_areas`).
+    /// places again, floating windows newly covered by Deskbar move clear
+    /// once, and those who asked are told (`tell_usable_areas`).
     /// A few rectangles compared at a layer's commit.
     pub fn usable_maybe_changed(&mut self, outputs: &[smithay::output::Output]) {
         let mut moved = false;
         let mut new = false;
+        let mut deskbar_moved = Vec::new();
         for output in outputs {
+            let Some(geo) = self.space.output_geometry(output) else { continue };
             let Some(area) = self.usable_area(output) else { continue };
             let was = self.usable_was.insert(output.name(), area);
-            moved |= was.is_some_and(|w| w != area);
+            moved |= was.map_or(area != geo, |w| w != area);
             new |= was != Some(area);
+            if let Some((spot, bar)) = self.update_deskbar_spot(output, geo) {
+                deskbar_moved.push((output.clone(), spot, bar, area));
+            }
         }
         if moved {
             self.tiling_space_changed();
+        }
+        for (output, spot, bar, area) in deskbar_moved {
+            self.clear_floating_of_deskbar(&output, spot, bar, area);
         }
         // (Windows sized to what they show fit the room as it is now,
         // Deskbar folded or not.)
         if new {
             self.tell_usable_areas();
+        }
+    }
+
+    /// Updates `deskbar_spot_was` for `output` and returns `Some((spot, bar))`
+    /// only when Deskbar arrives at a spot different from the last one known on
+    /// `output` (or appears on `output` for the first time). Folds and restarts
+    /// (`Absent`) keep the last known spot so unfolding or restarting at the
+    /// same spot never moves windows the person left there.
+    fn update_deskbar_spot(&mut self, output: &smithay::output::Output, geo: Rectangle<i32, Logical>) -> Option<(olo_protocol::deskbar::Spot, Rectangle<i32, Logical>)> {
+        let map = layer_map_for_output(output);
+        let zone = map.non_exclusive_zone();
+        let layers = map.layers().filter(|l| l.namespace() == "deskbar").map(|l| {
+            let st = l.cached_state();
+            (map.layer_geometry(l), st.anchor, st.exclusive_zone)
+        });
+        match deskbar_presence(geo, zone, layers) {
+            DeskbarPresence::Absent | DeskbarPresence::Transition => None,
+            DeskbarPresence::At(spot, bar) => {
+                let prev = self.deskbar_spot_was.insert(output.name(), spot);
+                (prev != Some(spot)).then_some((spot, bar))
+            }
+        }
+    }
+
+    /// Moves floating windows on `output` whose frame Deskbar now covers clear
+    /// of `bar` inside `usable`, shrinking only when `usable` lacks room.
+    /// Untouched windows stay where they are; tiled and zoomed windows are
+    /// handled by `tiling_space_changed`.
+    fn clear_floating_of_deskbar(&mut self, output: &smithay::output::Output, spot: olo_protocol::deskbar::Spot, bar: Rectangle<i32, Logical>, usable: Rectangle<i32, Logical>) {
+        let all: Vec<WindowElement> = self.space.elements().filter(|w| !self.behind_in_group(w)).cloned().collect();
+        for w in all {
+            if w.meta().fullscreen.get()
+                || self.is_zoomed(&w)
+                || Self::tiled(&w).is_some()
+                || Self::zoomed_axis(&w).is_some()
+                || Self::zoomed_to_part(&w)
+                || self.auto_tiled(&w)
+                || self.window_output(&w).as_ref() != Some(output)
+            {
+                continue;
+            }
+            let Some(frame) = self.space.element_geometry(&w) else { continue };
+            let check = if w.rolled() {
+                Rectangle::new(frame.loc, smithay::utils::Size::from((frame.size.w, olo_theme::deco::TAB_HEIGHT.min(frame.size.h))))
+            } else {
+                frame
+            };
+            let Some(next) = frame_clear_of_deskbar(check, bar, usable, spot) else { continue };
+            self.glide_stop(&w);
+            if w.rolled() || next.size == frame.size {
+                self.unfollow(&w);
+                self.space.relocate_element(&w, next.loc);
+            } else {
+                self.set_frame(&w, next, false);
+            }
         }
     }
 
@@ -722,6 +770,142 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for TabSlideGrab
     fn unset(&mut self, _data: &mut AnvilState<BackendData>) {}
 }
 
+/// Settled placement state of Deskbar on one output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeskbarPresence {
+    /// No Deskbar surface on this output, or Deskbar is folded away.
+    Absent,
+    /// Deskbar is mid-transition between row and corner sizes/zones.
+    Transition,
+    /// Active unfolded Deskbar at `Spot` covering global rectangle `bar`.
+    At(olo_protocol::deskbar::Spot, Rectangle<i32, Logical>),
+}
+
+/// Classifies the Deskbar layer surface(s) on an output into a settled
+/// [`DeskbarPresence`] with global coordinates.
+fn deskbar_presence(
+    geo: Rectangle<i32, Logical>,
+    zone: Rectangle<i32, Logical>,
+    deskbars: impl IntoIterator<Item = (Option<Rectangle<i32, Logical>>, smithay::wayland::shell::wlr_layer::Anchor, smithay::wayland::shell::wlr_layer::ExclusiveZone)>,
+) -> DeskbarPresence {
+    use olo_protocol::deskbar::Spot;
+    use smithay::wayland::shell::wlr_layer::{Anchor, ExclusiveZone};
+
+    let mut saw_transition = false;
+    for (geom, anchor, ez) in deskbars {
+        if let ExclusiveZone::Exclusive(px) = ez
+            && px > 0
+        {
+            if anchor.contains(Anchor::TOP) && !anchor.contains(Anchor::BOTTOM) {
+                if zone.loc.y > 0 {
+                    return DeskbarPresence::At(Spot::Top, Rectangle::new(geo.loc, (geo.size.w, zone.loc.y).into()));
+                }
+                saw_transition = true;
+                continue;
+            }
+            if anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP) {
+                let bot = geo.size.h - (zone.loc.y + zone.size.h);
+                if bot > 0 {
+                    return DeskbarPresence::At(Spot::Bottom, Rectangle::new((geo.loc.x, geo.loc.y + zone.loc.y + zone.size.h).into(), (geo.size.w, bot).into()));
+                }
+                saw_transition = true;
+                continue;
+            }
+        }
+        let Some(g) = geom else {
+            saw_transition = true;
+            continue;
+        };
+        if g.size.w <= 0 || g.size.h <= 0 {
+            saw_transition = true;
+            continue;
+        }
+        if g.size.w <= DESKBAR_FOLDED {
+            return DeskbarPresence::Absent;
+        }
+        if g.size.w >= geo.size.w {
+            // Corner anchor still carrying a row-width transition buffer.
+            saw_transition = true;
+            continue;
+        }
+        let bottom = anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP);
+        let left = anchor.contains(Anchor::LEFT) && !anchor.contains(Anchor::RIGHT);
+        let spot = match (bottom, left) {
+            (false, false) => Spot::TopRight,
+            (false, true) => Spot::TopLeft,
+            (true, false) => Spot::BottomRight,
+            (true, true) => Spot::BottomLeft,
+        };
+        return DeskbarPresence::At(spot, Rectangle::new(geo.loc + g.loc, g.size));
+    }
+    if saw_transition { DeskbarPresence::Transition } else { DeskbarPresence::Absent }
+}
+
+/// If floating window `frame` overlaps `bar` (Deskbar's rect in global
+/// coordinates), returns a new frame clear of Deskbar inside `usable`:
+/// shifted beside the column or above/below the row while keeping its size
+/// when `usable` has room, or shrunk along that axis to fit `usable`.
+/// Returns `None` when `frame` does not touch `bar`.
+fn frame_clear_of_deskbar(frame: Rectangle<i32, Logical>, bar: Rectangle<i32, Logical>, usable: Rectangle<i32, Logical>, spot: olo_protocol::deskbar::Spot) -> Option<Rectangle<i32, Logical>> {
+    use olo_protocol::deskbar::Spot;
+    let overlaps =
+        frame.loc.x < bar.loc.x + bar.size.w && bar.loc.x < frame.loc.x + frame.size.w && frame.loc.y < bar.loc.y + bar.size.h && bar.loc.y < frame.loc.y + frame.size.h;
+    if !overlaps || usable.size.w <= 0 || usable.size.h <= 0 {
+        return None;
+    }
+    let mut next = frame;
+    match spot {
+        Spot::TopLeft | Spot::BottomLeft => {
+            next.size.w = frame.size.w.min(usable.size.w).max(1);
+            next.loc.x = usable.loc.x;
+        }
+        Spot::TopRight | Spot::BottomRight => {
+            next.size.w = frame.size.w.min(usable.size.w).max(1);
+            next.loc.x = (usable.loc.x + usable.size.w - next.size.w).max(usable.loc.x);
+        }
+        Spot::Top => {
+            next.size.h = frame.size.h.min(usable.size.h).max(1);
+            next.loc.y = usable.loc.y;
+        }
+        Spot::Bottom => {
+            next.size.h = frame.size.h.min(usable.size.h).max(1);
+            next.loc.y = (usable.loc.y + usable.size.h - next.size.h).max(usable.loc.y);
+        }
+    }
+    (next != frame).then_some(next)
+}
+
+/// Computes the usable window area on an output from its geometry, its
+/// non-exclusive layer zone, and any Deskbar layer surfaces.
+///
+/// Corner Deskbars reserve no edge (`ExclusiveZone::Neutral`), so windows stop
+/// beside them; folded Deskbars and exclusive-zone row Deskbars do not
+/// side-trim the area even if a row's width rounds 1 pt under `geo.size.w` at
+/// fractional scale or during a transition frame.
+fn usable_area_with_deskbar(
+    geo: Rectangle<i32, Logical>,
+    zone: Rectangle<i32, Logical>,
+    deskbars: impl IntoIterator<Item = (Rectangle<i32, Logical>, smithay::wayland::shell::wlr_layer::ExclusiveZone)>,
+) -> Rectangle<i32, Logical> {
+    use smithay::wayland::shell::wlr_layer::ExclusiveZone;
+    let mut area = Rectangle::new(geo.loc + zone.loc, zone.size);
+    let bar = deskbars.into_iter().find_map(|(g, ez)| {
+        let exclusive = matches!(ez, ExclusiveZone::Exclusive(_));
+        (!exclusive && g.size.w > DESKBAR_FOLDED && g.size.h > 0 && g.size.w < geo.size.w).then_some(g)
+    });
+    if let Some(bar) = bar.map(|b| Rectangle::new(geo.loc + b.loc, b.size)) {
+        if bar.loc.x + bar.size.w / 2 >= area.loc.x + area.size.w / 2 {
+            let right = bar.loc.x - DESKBAR_GAP;
+            area.size.w = area.size.w.min((right - area.loc.x).max(0));
+        } else {
+            let left = bar.loc.x + bar.size.w + DESKBAR_GAP;
+            area.size.w = (area.size.w - (left - area.loc.x).max(0)).max(0);
+            area.loc.x = area.loc.x.max(left);
+        }
+    }
+    area
+}
+
 /// Whether `window`'s client is still there. A client that disconnects
 /// has its windows destroyed one by one; while that goes on its other
 /// windows are still in the space, and an event naming one (the keyboard
@@ -732,4 +916,97 @@ impl<BackendData: Backend> PointerGrab<AnvilState<BackendData>> for TabSlideGrab
 pub fn live(window: &WindowElement) -> bool {
     use smithay::reexports::wayland_server::Resource;
     window.wl_surface().is_some_and(|s| s.is_alive() && s.client().is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DESKBAR_FOLDED, DESKBAR_GAP, DeskbarPresence, deskbar_presence, frame_clear_of_deskbar, usable_area_with_deskbar};
+    use olo_protocol::deskbar::Spot;
+    use smithay::{
+        utils::{Logical, Rectangle},
+        wayland::shell::wlr_layer::{Anchor, ExclusiveZone},
+    };
+
+    fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn usable_area_trims_corner_deskbar_and_leaves_exclusive_row_alone() {
+        let geo = r(0, 0, 1280, 800);
+        let full_zone = r(0, 0, 1280, 800);
+
+        // Top-right and bottom-right corner columns stop windows on the right.
+        let right_bar = (r(1280 - 172, 0, 172, 220), ExclusiveZone::Neutral);
+        assert_eq!(usable_area_with_deskbar(geo, full_zone, [right_bar]), r(0, 0, 1280 - 172 - DESKBAR_GAP, 800));
+
+        // Top-left and bottom-left corner columns stop windows on the left.
+        let left_bar = (r(0, 580, 172, 220), ExclusiveZone::Neutral);
+        assert_eq!(usable_area_with_deskbar(geo, full_zone, [left_bar]), r(172 + DESKBAR_GAP, 0, 1280 - 172 - DESKBAR_GAP, 800));
+
+        // Folded Deskbar leaves the full width to windows.
+        let folded = (r(1280 - DESKBAR_FOLDED, 0, DESKBAR_FOLDED, 28), ExclusiveZone::Neutral);
+        assert_eq!(usable_area_with_deskbar(geo, full_zone, [folded]), geo);
+
+        // Top row reserving 30 pt: never side-trimmed even if fractional-scale
+        // rounding reports 1279 pt wide or a transition frame still has 172 pt.
+        let top_zone = r(0, 30, 1280, 770);
+        assert_eq!(usable_area_with_deskbar(geo, top_zone, [(r(0, 0, 1279, 30), ExclusiveZone::Exclusive(30))]), r(0, 30, 1280, 770));
+        assert_eq!(usable_area_with_deskbar(geo, top_zone, [(r(0, 0, 172, 30), ExclusiveZone::Exclusive(30))]), r(0, 30, 1280, 770));
+
+        // Second display offset at x = 1280 with left column and bottom row.
+        let geo2 = r(1280, 0, 1280, 800);
+        assert_eq!(usable_area_with_deskbar(geo2, full_zone, [(r(0, 0, 172, 200), ExclusiveZone::Neutral)]), r(1280 + 172 + DESKBAR_GAP, 0, 1280 - 172 - DESKBAR_GAP, 800));
+        let bottom_zone = r(0, 0, 1280, 770);
+        assert_eq!(usable_area_with_deskbar(geo2, bottom_zone, [(r(0, 770, 1279, 30), ExclusiveZone::Exclusive(30))]), r(1280, 0, 1280, 770));
+    }
+
+    #[test]
+    fn floating_frames_move_or_shrink_clear_only_when_deskbar_covers_them() {
+        let geo = r(0, 0, 1280, 800);
+        let left_bar = r(0, 0, 172, 180);
+        let left_usable = r(176, 0, 1104, 800);
+        // Covered by TopLeft: moves right keeping size when display has room.
+        assert_eq!(frame_clear_of_deskbar(r(28, 36, 760, 706), left_bar, left_usable, Spot::TopLeft), Some(r(176, 36, 760, 706)));
+        // Wider than usable: shrinks width to usable width.
+        assert_eq!(frame_clear_of_deskbar(r(20, 36, 1200, 500), left_bar, left_usable, Spot::TopLeft), Some(r(176, 36, 1104, 500)));
+        // Untouched by TopLeft: stays exactly where it is.
+        assert_eq!(frame_clear_of_deskbar(r(400, 36, 500, 400), left_bar, left_usable, Spot::TopLeft), None);
+        assert_eq!(frame_clear_of_deskbar(r(20, 300, 400, 300), left_bar, left_usable, Spot::TopLeft), None);
+
+        // Along the Bottom: window whose foot touches the bottom moves up keeping size;
+        // taller-than-usable window shrinks height to usable height.
+        let bot_bar = r(0, 770, 1280, 30);
+        let bot_usable = r(0, 0, 1280, 770);
+        assert_eq!(frame_clear_of_deskbar(r(40, 100, 760, 700), bot_bar, bot_usable, Spot::Bottom), Some(r(40, 70, 760, 700)));
+        assert_eq!(frame_clear_of_deskbar(r(40, 10, 760, 790), bot_bar, bot_usable, Spot::Bottom), Some(r(40, 0, 760, 770)));
+        assert_eq!(frame_clear_of_deskbar(r(40, 40, 500, 400), bot_bar, bot_usable, Spot::Bottom), None);
+
+        // Along the Top: window under top edge moves down keeping size.
+        let top_bar = r(0, 0, 1280, 30);
+        let top_usable = r(0, 30, 1280, 770);
+        assert_eq!(frame_clear_of_deskbar(r(40, 8, 600, 500), top_bar, top_usable, Spot::Top), Some(r(40, 30, 600, 500)));
+        assert_eq!(frame_clear_of_deskbar(r(40, 40, 600, 500), top_bar, top_usable, Spot::Top), None);
+
+        // TopRight: covered window shifts left, untouched window stays put.
+        let right_bar = r(1108, 0, 172, 180);
+        let right_usable = r(0, 0, 1104, 800);
+        assert_eq!(frame_clear_of_deskbar(r(700, 40, 500, 400), right_bar, right_usable, Spot::TopRight), Some(r(604, 40, 500, 400)));
+        assert_eq!(frame_clear_of_deskbar(r(100, 40, 500, 400), right_bar, right_usable, Spot::TopRight), None);
+
+        // Presence classification: rows use full edge strip, folded is Absent,
+        // row-width buffer on corner anchor is Transition.
+        assert_eq!(
+            deskbar_presence(geo, r(0, 0, 1280, 770), [(Some(r(0, 770, 172, 30)), Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, ExclusiveZone::Exclusive(30))]),
+            DeskbarPresence::At(Spot::Bottom, r(0, 770, 1280, 30))
+        );
+        assert_eq!(
+            deskbar_presence(geo, geo, [(Some(r(1280 - DESKBAR_FOLDED, 0, DESKBAR_FOLDED, 26)), Anchor::TOP | Anchor::RIGHT, ExclusiveZone::Neutral)]),
+            DeskbarPresence::Absent
+        );
+        assert_eq!(
+            deskbar_presence(geo, geo, [(Some(r(0, 0, 1280, 30)), Anchor::TOP | Anchor::LEFT, ExclusiveZone::Neutral)]),
+            DeskbarPresence::Transition
+        );
+    }
 }

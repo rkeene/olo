@@ -1285,6 +1285,9 @@ Allow “{}” to use {}{}? Always lets it have it whenever it asks, until you t
 Allowed with {}
 已透過{}授權
 
+Along the Bottom
+沿底部排列
+
 Along the Top
 沿頂部排列
 
@@ -2455,8 +2458,14 @@ Both hosts must be in Olo Rex Client to move an account.
 Bottom Half
 下半部分
 
+Bottom Left
+左下角
+
 Bottom Left Quarter
 左下四分之一區域
+
+Bottom Right
+右下角
 
 Bottom Right Quarter
 右下四分之一區域
@@ -4588,8 +4597,14 @@ Deskbar
 Deskbar clock
 Deskbar 時鐘
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbar 只能在右上角摺疊，那裡不會遮擋視窗。
+
 Deskbar shows: {}
 Deskbar 顯示：{}
+
+Deskbar:
+Deskbar：
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar：{} 小工具原本測量「{}」，此電腦沒有這一項，已改為測量「{}」。
@@ -7050,6 +7065,9 @@ In Use
 
 In Use for Internet Traffic
 用於網際網路流量
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+放在角落時，視窗停在它旁邊。沿頂部或底部排列時，它為自己留出那條邊，視窗不會佔用。
 
 In a row, at most:
 連續最多：
@@ -17317,8 +17335,14 @@ Tools
 Top Half
 上半部分
 
+Top Left
+左上角
+
 Top Left Quarter
 左上四分之一區域
+
+Top Right
+右上角
 
 Top Right Quarter
 右上四分之一區域

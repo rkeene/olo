@@ -49,15 +49,118 @@ pub struct DeskbarSettings {
     /// a given display is the one expanded by default"). Its key is the
     /// one the other displays' rows had: a box ticked stays ticked.
     pub others_collapsed: bool,
+    /// Where it is on each display ([`Spot`]); `None` from a client
+    /// built before it could move (app_server keeps the place it has),
+    /// and read as the top right.
+    #[serde(default = "omitted_place", skip_serializing_if = "Option::is_none")]
+    pub place: Option<Spot>,
+}
+
+fn omitted_place() -> Option<Spot> {
+    None
 }
 
 impl Default for DeskbarSettings {
     fn default() -> Self {
-        DeskbarSettings { widgets: Vec::new(), unread_dots: true, folded: false, others_collapsed: false }
+        DeskbarSettings { widgets: Vec::new(), unread_dots: true, folded: false, others_collapsed: false, place: Some(Spot::TopRight) }
+    }
+}
+
+/// Where Deskbar is on a display (Preferences ▸ Deskbar), as BeOS's
+/// could be put: a column in any corner, or a row along the top or the
+/// bottom edge. A column keeps no edge from the windows, which stop
+/// beside it; a row keeps its edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Spot {
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+    /// A row along the top edge.
+    Top,
+    /// A row along the bottom edge.
+    Bottom,
+}
+
+impl Spot {
+    pub const ALL: [Spot; 6] = [Spot::TopRight, Spot::TopLeft, Spot::BottomRight, Spot::BottomLeft, Spot::Top, Spot::Bottom];
+
+    /// Its name where it's chosen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Spot::TopRight => "Top Right",
+            Spot::TopLeft => "Top Left",
+            Spot::BottomRight => "Bottom Right",
+            Spot::BottomLeft => "Bottom Left",
+            Spot::Top => "Along the Top",
+            Spot::Bottom => "Along the Bottom",
+        }
+    }
+
+    /// A row along an edge, not a column in a corner.
+    pub fn is_row(self) -> bool {
+        matches!(self, Spot::Top | Spot::Bottom)
+    }
+
+    /// At the bottom of the display.
+    pub fn is_bottom(self) -> bool {
+        matches!(self, Spot::BottomRight | Spot::BottomLeft | Spot::Bottom)
+    }
+
+    /// A column on the left of the display.
+    pub fn is_left(self) -> bool {
+        matches!(self, Spot::TopLeft | Spot::BottomLeft)
+    }
+
+    /// Whether Deskbar can fold away at this spot: only at the top right,
+    /// where its folded button sits in the tab row's empty end and covers
+    /// no window.
+    pub fn can_fold(self) -> bool {
+        self == Spot::TopRight
+    }
+
+    /// The edges its layer surface is anchored to: top, bottom, left,
+    /// right (a row both left and right, as wide as the display).
+    pub fn anchor(self) -> (bool, bool, bool, bool) {
+        match self {
+            Spot::TopRight => (true, false, false, true),
+            Spot::TopLeft => (true, false, true, false),
+            Spot::BottomRight => (false, true, false, true),
+            Spot::BottomLeft => (false, true, true, false),
+            Spot::Top => (true, false, true, true),
+            Spot::Bottom => (false, true, true, true),
+        }
     }
 }
 
 impl DeskbarSettings {
+    /// Deserializing a `Settings` JSON that omitted the `deskbar` field
+    /// altogether leaves `place` as `None` so app_server preserves its current
+    /// placement.
+    pub(crate) fn deserialized_omitted() -> Self {
+        Self { place: None, ..Self::default() }
+    }
+
+    /// Where it is: [`Self::place`], the top right if unsaid.
+    pub fn spot(&self) -> Spot {
+        self.place.unwrap_or_default()
+    }
+
+    /// Whether Deskbar is folded: `false` everywhere except [`Spot::TopRight`].
+    pub fn is_folded(&self) -> bool {
+        self.folded && self.spot().can_fold()
+    }
+
+    /// Clears `folded` whenever Deskbar is not at [`Spot::TopRight`], so
+    /// saved and loaded settings never keep `folded = true` where folding is off.
+    pub fn normalize_folded(&mut self) {
+        if !self.spot().can_fold() {
+            self.folded = false;
+        }
+    }
+
     /// An id no widget has.
     pub fn next_id(&self) -> u32 {
         self.widgets.iter().map(|w| w.id).max().map_or(1, |m| m + 1)

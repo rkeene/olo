@@ -625,9 +625,8 @@ impl Panel {
             // (As tall as its tallest tab, Open With, at every scale: it
             // said 662, and an app's pane grew four points for it.)
             Panel::DefaultApps => (496, 666),
-            // The widgets beside the chosen one's settings. (It said 470
-            // from before the dots' box under the widgets.)
-            Panel::Deskbar => (760, 642),
+            // Place, the widgets, and Applications beside the chosen widget's settings.
+            Panel::Deskbar => (760, 684),
             // With its panel beside it: what it is, how Olo draws for it
             // and why. As tall as the display's rows (`Fit`): at 520 at
             // least, a display with fewer rows than the lint's left 30

@@ -17,6 +17,9 @@ pub const STACK: f32 = 10.0;
 pub const SECTION: f32 = 2.0 * SPACING;
 /// The vertical Deskbar's width; notification banners share its column.
 pub const DESKBAR_WIDTH: f32 = 172.0;
+/// Deskbar as a row along the top or bottom of a display: its height,
+/// the Olo tile's, and the edge it keeps from windows.
+pub const DESKBAR_ROW_HEIGHT: f32 = 30.0;
 /// Between closely related items (a note under the control it's about,
 /// a toolbar's controls and its edges).
 pub const TIGHT: f32 = 6.0;

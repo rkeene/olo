@@ -438,11 +438,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 }
             }
             // Deskbar folded away or back, as its button does it (every
-            // display's; saved, so it stays so).
+            // display's; saved, so it stays so). Only at the top right.
             S::ToggleDeskbar => {
                 let mut settings = self.settings.clone();
-                settings.deskbar.folded = !settings.deskbar.folded;
-                self.set_settings(settings);
+                if toggle_deskbar_folded(&mut settings.deskbar) {
+                    self.set_settings(settings);
+                }
             }
             S::Caffeinate => {
                 let on = !self.power.caffeinated();
@@ -2721,9 +2722,33 @@ fn deliverable(event: &olo_protocol::SyntheticEvent, there: impl Fn(olo_protocol
     }
 }
 
+/// Toggles Deskbar's folded state when it sits at the top right; does nothing
+/// at any other corner or along the top or bottom edge.
+fn toggle_deskbar_folded(deskbar: &mut olo_protocol::deskbar::DeskbarSettings) -> bool {
+    if !deskbar.spot().can_fold() {
+        return false;
+    }
+    deskbar.folded = !deskbar.folded;
+    true
+}
+
 #[cfg(test)]
 mod deliverable_tests {
-    use olo_protocol::{SyntheticEvent as S, TouchPhase as P};
+    use olo_protocol::{SyntheticEvent as S, TouchPhase as P, deskbar::{DeskbarSettings, Spot}};
+
+    #[test]
+    fn toggle_deskbar_only_folds_at_top_right() {
+        for off in [Spot::TopLeft, Spot::BottomRight, Spot::BottomLeft, Spot::Top, Spot::Bottom] {
+            let mut d = DeskbarSettings { place: Some(off), folded: false, ..Default::default() };
+            assert!(!super::toggle_deskbar_folded(&mut d), "{off:?} must not fold");
+            assert!(!d.folded);
+        }
+        let mut d = DeskbarSettings { place: Some(Spot::TopRight), folded: false, ..Default::default() };
+        assert!(super::toggle_deskbar_folded(&mut d));
+        assert!(d.folded);
+        assert!(super::toggle_deskbar_folded(&mut d));
+        assert!(!d.folded);
+    }
 
     /// A finger put down or moved by a window that has gone isn't made (and
     /// so isn't kept as down); one lifted is, by its slot, gone or not

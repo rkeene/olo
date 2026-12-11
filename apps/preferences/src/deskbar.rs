@@ -19,6 +19,7 @@ use olo_kit::{
     px,
     widgets::{BBox, Button, Column, ColumnListView, ListModel, MenuField},
 };
+use olo_protocol::deskbar::Spot;
 use olo_protocol::{
     deskbar::{Look, Measure, Place, PoolView, Size, Widget},
     pool,
@@ -154,6 +155,17 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     let selected = st.list.state().single().filter(|i| *i < widgets.len());
     let list_model = st.list.clone();
     let left = ui.collect(|ui| {
+        // Where it is on each display, as BeOS's Deskbar could be put:
+        // a column in a corner, or a row along the top or the bottom.
+        let spot = ui.s.deskbar.spot();
+        ui.bbox("Place", |ui| {
+            let choices: Vec<(Spot, &str)> = Spot::ALL.iter().map(|&s| (s, s.name())).collect();
+            ui.choose("deskbar-place", &choices, &spot, |f| f.label("Deskbar:"), |s, v| s.deskbar.place = Some(v));
+            ui.note("In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.");
+            if !spot.can_fold() {
+                ui.note("Deskbar folds only at the top right, where it covers no window.");
+            }
+        });
         let rows: Vec<String> = widgets.iter().enumerate().map(|(i, w)| summary(w, shares(&widgets, i), &sources)).collect();
         let n = rows.len();
         let list = ColumnListView::new(ui.cx, "deskbar-widgets", &list_model, vec![Column::new("Widget", 290.0)], n, move |_: &PanelView, cell, g| cell.text(g, rows[cell.row].clone()))
@@ -202,7 +214,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         let count = widgets.len();
         ui.add(
             BBox::new("Widgets")
-                .child(div().h(px(220.0)).child(list))
+                .child(div().h(px(116.0)).child(list))
                 .child(div().flex().flex_row().gap(px(m::SPACING)).child(MenuField::new("deskbar-add-kind", kinds, add_kind).width(140.0).on_change(pick)).child(Button::new("Add").on_click(
                     move |window, cx| {
                         add(window, cx);

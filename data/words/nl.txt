@@ -1291,6 +1291,9 @@ Mag ‘{}’ {}{} gebruiken? Met Altijd geeft u bij elk verzoek toegang, totdat 
 Allowed with {}
 Toegestaan met {}
 
+Along the Bottom
+Langs de onderkant
+
 Along the Top
 Langs de bovenkant
 
@@ -2468,8 +2471,14 @@ Om een account te verplaatsen, moeten beide hosts in Olo Rex Client staan.
 Bottom Half
 Onderste helft
 
+Bottom Left
+Linksonder
+
 Bottom Left Quarter
 Kwart linksonder
+
+Bottom Right
+Rechtsonder
 
 Bottom Right Quarter
 Kwart rechtsonder
@@ -4617,8 +4626,14 @@ Deskbar
 Deskbar clock
 Deskbar-klok
 
+Deskbar folds only at the top right, where it covers no window.
+Deskbar kan alleen rechtsboven inklappen, waar hij geen venster bedekt.
+
 Deskbar shows: {}
 Deskbar toont: {}
+
+Deskbar:
+Deskbar:
 
 Deskbar: a {} widget measured “{}”, which this computer hasn't; it measures {} instead.
 Deskbar: een widget voor {} mat ‘{}’. Deze computer heeft dat niet. De widget meet nu {}.
@@ -7092,6 +7107,9 @@ In gebruik
 
 In Use for Internet Traffic
 In gebruik voor internetverkeer
+
+In a corner, windows stop beside it. Along the top or the bottom, it keeps that edge from windows.
+In een hoek stoppen vensters ernaast. Langs de boven- of onderkant houdt hij die rand vrij van vensters.
 
 In a row, at most:
 Achter elkaar, hoogstens:
@@ -17394,8 +17412,14 @@ Hulpmiddelen
 Top Half
 Bovenste helft
 
+Top Left
+Linksboven
+
 Top Left Quarter
 Kwart linksboven
+
+Top Right
+Rechtsboven
 
 Top Right Quarter
 Kwart rechtsboven

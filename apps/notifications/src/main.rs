@@ -69,6 +69,8 @@ const TOKEN_WAIT: Duration = Duration::from_millis(500);
 
 enum Msg {
     In(In),
+    /// Deskbar moved (`follow_deskbar`): the banners leave its corner.
+    Deskbar(olo_protocol::deskbar::Spot),
     Attention(Vec<olo_protocol::notifications::Attention>),
     /// The person has been at a window of this app for a moment
     /// (`follow_visits`).
@@ -138,6 +140,9 @@ pub struct Notifications {
     dirty: bool,
     /// The banners' layer surface.
     win: Option<WindowHandle<banners::Banners>>,
+    /// Where Deskbar is: the banners take the bottom right, or the top
+    /// right while Deskbar is in the bottom right corner.
+    deskbar: olo_protocol::deskbar::Spot,
     /// Waits for the screen to show the banners as they are now (two
     /// frames: `banners::Told::Shown`) under way, by tag: when each began,
     /// and the put-away's asker that waits on it, if one does. One for
@@ -662,8 +667,12 @@ impl Notifications {
             return;
         }
         let Some(shared) = self.me.upgrade() else { return };
-        let options = WindowOptions::new("Notifications", WIDTH, 1.0).layer("notifications", LayerShellLayer::Top, (false, true, false, true)).layer_options(|l| {
-            l.margin = (0, GAP as i32, GAP as i32, 0);
+        // (The bottom right, out of Deskbar's way: the top right while
+        // Deskbar is in the bottom right corner.)
+        let up = self.deskbar == olo_protocol::deskbar::Spot::BottomRight;
+        let anchor = if up { (true, false, false, true) } else { (false, true, false, true) };
+        let options = WindowOptions::new("Notifications", WIDTH, 1.0).layer("notifications", LayerShellLayer::Top, anchor).layer_options(move |l| {
+            l.margin = if up { (GAP as i32, GAP as i32, 0, 0) } else { (0, GAP as i32, GAP as i32, 0) };
             l.keyboard = LayerKeyboard::None;
         });
         self.win = Some(olo_kit::open_window(options.no_panel(), move |cx| banners::Banners::new(shared, cx)));
@@ -1598,6 +1607,16 @@ impl Notifications {
                 }
             }
             Msg::Left => self.in_front = None,
+            Msg::Deskbar(spot) => {
+                if spot != self.deskbar {
+                    self.deskbar = spot;
+                    // (Opened again in their new corner, if showing.)
+                    if self.win.as_ref().is_some_and(|w| w.is_open()) {
+                        self.close_banners();
+                        self.open_banners();
+                    }
+                }
+            }
             Msg::Visited(app_id) => {
                 self.in_front = Some(app_id.clone());
                 let read = self.history.visited_app(&app_id);
@@ -1954,6 +1973,12 @@ fn follow_visits(proxy: olo_kit::Proxy) {
     });
 }
 
+/// Where Deskbar is, as app_server's settings say and as they change
+/// (`Msg::Deskbar`).
+fn follow_deskbar(proxy: olo_kit::Proxy) {
+    olo_kit_base::settings::watch(move |settings| proxy.send(Msg::Deskbar(settings.deskbar.spot())));
+}
+
 /// Bring forward a window of the app with this desktop entry or name (a
 /// click on a note with no default action), off the UI thread.
 pub fn raise_app(desktop_entry: Option<&str>, app_name: &str) {
@@ -2245,6 +2270,7 @@ fn main() -> std::process::ExitCode {
         watches.extend(olo_kit_base::watch::watch([path], move |_| attention()));
         initial();
         follow_visits(proxy.clone());
+        follow_deskbar(proxy.clone());
         let ticker = proxy.clone();
         watches.extend(olo_kit_base::watch::watch([NotificationSettings::path()], move |_| ticker.send(Msg::Tick)));
         // (A share or a recording begun or ended: read on the watcher's
@@ -2278,6 +2304,7 @@ fn main() -> std::process::ExitCode {
                 proxy: proxy.clone(),
                 settings: NotificationSettings::default(),
                 settings_read: None,
+                deskbar: Default::default(),
                 history,
                 waiting: waiting::WaitingApps::load(Some(waiting::WaitingApps::path())),
                 senders: HashMap::new(),
