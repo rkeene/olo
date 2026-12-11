@@ -23806,8 +23806,8 @@ Carregando fontes instaladas…
 Couldn’t load installed fonts: {}
 Não foi possível carregar as fontes instaladas: {}
 
-The selected font is not installed. Terminal uses its default font.
-A fonte selecionada não está instalada. O Terminal usa a fonte padrão.
+This font is missing or not monospaced. Choose another font.
+Esta fonte não está instalada ou não é monoespaçada. Escolha outra fonte.
 
 Choose a monospaced font. All open terminals follow this setting.
 Escolha uma fonte monoespaçada. Esta configuração se aplica a todos os terminais abertos.

@@ -23806,8 +23806,8 @@ Geïnstalleerde lettertypen laden…
 Couldn’t load installed fonts: {}
 Geïnstalleerde lettertypen konden niet worden geladen: {}
 
-The selected font is not installed. Terminal uses its default font.
-Het gekozen lettertype is niet geïnstalleerd. Terminal gebruikt zijn standaardlettertype.
+This font is missing or not monospaced. Choose another font.
+Dit lettertype ontbreekt of heeft geen vaste tekenbreedte. Kies een ander lettertype.
 
 Choose a monospaced font. All open terminals follow this setting.
 Kies een lettertype met vaste tekenbreedte. Deze instelling geldt voor alle geopende terminals.

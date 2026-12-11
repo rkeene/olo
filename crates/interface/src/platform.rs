@@ -707,6 +707,7 @@ pub(crate) trait PlatformTextSystem: Send + Sync {
     /// face only the system has doesn't wait for it.
     fn preload_system_fonts(&self) {}
     fn all_font_names(&self) -> Vec<String>;
+    fn monospaced_font_names(&self) -> Vec<String>;
     fn font_id(&self, descriptor: &Font) -> Result<FontId>;
     fn font_metrics(&self, font_id: FontId) -> FontMetrics;
     fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>>;
@@ -747,6 +748,10 @@ impl PlatformTextSystem for NoopTextSystem {
     }
 
     fn all_font_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn monospaced_font_names(&self) -> Vec<String> {
         Vec::new()
     }
 

@@ -23806,8 +23806,8 @@ Caricamento dei caratteri installati…
 Couldn’t load installed fonts: {}
 Impossibile caricare i caratteri installati: {}
 
-The selected font is not installed. Terminal uses its default font.
-Il carattere selezionato non è installato. Terminal usa il carattere predefinito.
+This font is missing or not monospaced. Choose another font.
+Questo carattere manca o non è monospaziato. Scegli un altro carattere.
 
 Choose a monospaced font. All open terminals follow this setting.
 Scegli un carattere monospaziato. L’impostazione vale per tutti i terminali aperti.

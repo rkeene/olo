@@ -82,7 +82,7 @@ fn font(ui: &mut Ui, divider: f32) {
             let proxy = olo_kit::proxy();
             let fonts_proxy = proxy.clone();
             if let Err(error) = std::thread::Builder::new().name("font-families".into()).spawn(move || {
-                let names = olo_kit::text_system().all_font_names();
+                let names = olo_kit::text_system().monospaced_font_names();
                 fonts_proxy.send(crate::FontFamilies(Ok(names.into())));
             }) {
                 tracing::warn!("couldn't load installed fonts: {error}");
@@ -96,19 +96,21 @@ fn font(ui: &mut Ui, divider: f32) {
     if let Some(Ok(names)) = &fonts {
         families.extend(names.iter().cloned());
     }
-    if !families.contains(&family) {
-        families.push(family.clone());
-    }
-    let at = families.iter().position(|f| f == &family).unwrap_or(0);
+    let at = families.iter().position(|f| f == &family).unwrap_or(usize::MAX);
     let mut names: Vec<olo_kit::SharedString> = families.iter().map(|s| s.clone().into()).collect();
     names[0] = olo_kit::tr!("{} (as it comes)", olo_kit::style::MONO_FONT).to_string().into();
+    let current = family.clone();
     ui.menu(
         "terminal-font-family",
         names,
         at,
-        |f| f.label("Font:").divider(divider).width(480.0),
+        |f| f.label("Font:").divider(divider).width(480.0).empty(family.clone()),
         move |s, i| {
-            if let Some(family) = families.get(i) {
+            if i == usize::MAX {
+                // The form probes the saved value to find what Reset
+                // changes, including a selection absent from the menu.
+                s.terminal.font_family.clone_from(&current);
+            } else if let Some(family) = families.get(i) {
                 s.terminal.font_family.clone_from(family);
             }
         },
@@ -116,7 +118,7 @@ fn font(ui: &mut Ui, divider: f32) {
     match fonts {
         None => ui.note("Loading installed fonts…"),
         Some(Err(error)) => ui.note(olo_kit::tr!("Couldn’t load installed fonts: {}", error)),
-        Some(Ok(names)) if !family.is_empty() && !names.contains(&family) => ui.note("The selected font is not installed. Terminal uses its default font."),
+        Some(Ok(names)) if !family.is_empty() && !names.contains(&family) => ui.note("This font is missing or not monospaced. Choose another font."),
         Some(Ok(_)) => ui.note("Choose a monospaced font. All open terminals follow this setting."),
     }
 }

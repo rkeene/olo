@@ -23572,8 +23572,8 @@ Loading installed fonts…
 Couldn’t load installed fonts: {}
 无法加载已安装的字体：{}
 
-The selected font is not installed. Terminal uses its default font.
-所选字体未安装。终端将使用默认字体。
+This font is missing or not monospaced. Choose another font.
+此字体未安装或不是等宽字体。请选择其他字体。
 
 Choose a monospaced font. All open terminals follow this setting.
 请选择等宽字体。此设置应用于所有已打开的终端。

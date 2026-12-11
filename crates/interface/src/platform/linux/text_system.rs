@@ -16,7 +16,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, anyhow};
 use parking_lot::RwLock;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{Location, Size as Ppem},
@@ -191,6 +191,58 @@ impl PlatformTextSystem for OloTextSystem {
         let mut names: Vec<String> = state.own.faces().chain(state.system.iter().flat_map(|db| db.faces())).filter_map(|face| face.families.first().map(|f| f.0.clone())).collect();
         names.sort();
         names.dedup();
+        names
+    }
+
+    fn monospaced_font_names(&self) -> Vec<String> {
+        self.preload_system_fonts();
+        // Clone metadata, not font bytes: inspecting files must not hold
+        // up the text system's rendering and glyph-cache writes.
+        let databases: Vec<_> = {
+            let state = self.0.read();
+            std::iter::once(state.own.clone()).chain(state.system.iter().cloned()).collect()
+        };
+        let mut faces: Vec<_> = databases.iter().enumerate().flat_map(|(i, db)| db.faces().map(move |face| (i, face))).collect();
+        faces.sort_by_key(|(i, face)| (*i, face.style != fontdb::Style::Normal, face.weight.0.abs_diff(400)));
+        let mut seen = FxHashSet::default();
+        let mut names = Vec::new();
+        for (i, face) in faces {
+            let Some((family, _)) = face.families.first() else {
+                continue;
+            };
+            // Choose the regular face before filtering. A fixed-width
+            // bold or italic face must not qualify a proportional family.
+            if !seen.insert(family) || face.style != fontdb::Style::Normal {
+                continue;
+            }
+            let checked = databases[i].with_face_data(face.id, |data, index| -> Result<bool> {
+                let font = FontRef::from_index(data, index).context("font tables")?;
+                let location = font.axes().location([(WGHT, 400.0)]);
+                let metrics = GlyphMetrics::new(&font, Ppem::unscaled(), &location);
+                let charmap = font.charmap();
+                // Noto Sans Mono leaves post's fixed-pitch flag unset.
+                // Actual advances must decide, even when the flag is set.
+                let mut advance: Option<f32> = None;
+                for ch in ' '..='~' {
+                    let width = match charmap.map(ch).and_then(|glyph| metrics.advance_width(glyph)) {
+                        Some(width) if width.is_finite() && width > 0.0 => width,
+                        _ => return Ok(false),
+                    };
+                    if advance.is_some_and(|first| (first - width).abs() > 0.01) {
+                        return Ok(false);
+                    }
+                    advance = Some(width);
+                }
+                Ok(true)
+            });
+            match checked {
+                Some(Ok(true)) => names.push(family.clone()),
+                Some(Ok(false)) => {}
+                Some(Err(error)) => tracing::warn!("couldn't inspect font {family}: {error}"),
+                None => tracing::warn!("couldn't read font {family}"),
+            }
+        }
+        names.sort();
         names
     }
 
@@ -1069,6 +1121,35 @@ impl OutlinePen for Pen<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn font_catalog(fonts: Vec<Vec<u8>>) -> OloTextSystem {
+        let system = OloTextSystem::new();
+        {
+            let mut state = system.0.write();
+            state.own = fontdb::Database::new();
+            state.system = Some(fontdb::Database::new());
+        }
+        system.add_fonts(fonts.into_iter().map(Cow::Owned).collect()).unwrap();
+        system
+    }
+
+    #[test]
+    fn monospaced_catalog_excludes_proportional_faces() {
+        let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+        let proportional = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans[wght].ttf")).unwrap();
+        let system = font_catalog(vec![mono, proportional]);
+        assert_eq!(system.monospaced_font_names(), ["Noto Sans Mono"]);
+    }
+
+    #[test]
+    fn monospaced_catalog_checks_widths_despite_a_fixed_pitch_flag() {
+        let mut data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans[wght].ttf")).unwrap();
+        let table = data[12..].chunks_exact(16).find(|table| &table[..4] == b"post").unwrap();
+        let post = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize;
+        data[post + 12..post + 16].copy_from_slice(&1u32.to_be_bytes());
+        let system = font_catalog(vec![data]);
+        assert!(system.monospaced_font_names().is_empty(), "a proportional face must not qualify by its post flag alone");
+    }
 
     /// A word joiner (U+2060) inside a word takes no room and draws
     /// nothing: "Air⁠Pods" (joined so Chrome lists Olo's sources by their

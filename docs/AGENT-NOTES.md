@@ -43,6 +43,12 @@ Each note: what to do, then why (what happened), then how to apply it.
   explicitly, with that descriptor directory; the own-bus service
   discovery currently searches FHS paths. Start it only through that
   screen, never on the person's session bus.
+- **The bundled Noto Sans Mono leaves `post.isFixedPitch` unset.** Its
+  printable ASCII glyphs have equal advances, while some other glyphs
+  occupy zero or several cells. Terminal's font catalog checks the
+  regular face's actual advances in Rust. Requiring the flag would hide
+  Olo's own monospaced family; trusting it alone would admit a
+  proportional face with bad metadata.
 - **Check fitted panes at quarter scales live too.** The panel lint
   checks 1×, 1.5× and 2×, not 1.25× or 1.75×. Terminal's new Appearance
   content needed 530 points, but its window kept reporting `settling`

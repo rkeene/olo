@@ -166,7 +166,7 @@ fn ui_lint_every_panel() {
 fn ui_lint_terminal_appearance() {
     let mut lint = Lint::new();
     let mut settings = Settings::default();
-    let names = olo_kit::text_system().all_font_names();
+    let names = olo_kit::text_system().monospaced_font_names();
     settings.terminal.font_family = names.iter().max_by_key(|name| name.len()).cloned().unwrap_or_default();
     settings.terminal.look.text_size = 18.0;
     crate::set_for_tests(Prefs { settings: Some(settings.clone()), fonts: Some(Ok(names.into())), ..fresh_prefs() });

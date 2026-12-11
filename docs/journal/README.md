@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-11
 
+### Terminal offers only fixed-width fonts
+
+*09:02* — Preferences checks the regular face’s printable character widths in Rust, without fontconfig tools. Saved missing or proportional choices remain visible with guidance and can be reset. Agent Screens also retains menu items when fractional pixel rounding changes a popup’s reported size by one point.
+
+![Terminal offers only fixed-width fonts](2026-12-11/090249-terminal-offers-only-fixed-width-fonts.png)
+
 ### Choose Terminal’s font in Preferences
 
 *07:19* — Terminal Appearance lists installed font families. A choice applies to every open terminal, including cached static output, without changing its rows and columns. Reset restores the default monospaced font.

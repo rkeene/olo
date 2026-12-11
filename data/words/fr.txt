@@ -23806,8 +23806,8 @@ Chargement des polices installées…
 Couldn’t load installed fonts: {}
 Impossible de charger les polices installées : {}
 
-The selected font is not installed. Terminal uses its default font.
-La police choisie n’est pas installée. Terminal utilise sa police par défaut.
+This font is missing or not monospaced. Choose another font.
+Cette police manque ou n’est pas à chasse fixe. Choisissez une autre police.
 
 Choose a monospaced font. All open terminals follow this setting.
 Choisissez une police à chasse fixe. Ce réglage s’applique à tous les terminaux ouverts.

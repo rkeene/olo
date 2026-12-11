@@ -23572,8 +23572,8 @@ Loading installed fonts…
 Couldn’t load installed fonts: {}
 無法載入已安裝的字型：{}
 
-The selected font is not installed. Terminal uses its default font.
-所選字型未安裝。終端機將使用預設字型。
+This font is missing or not monospaced. Choose another font.
+此字型未安裝或不是等寬字型。請選擇其他字型。
 
 Choose a monospaced font. All open terminals follow this setting.
 請選擇等寬字型。此設定套用至所有已開啟的終端機。

@@ -139,6 +139,12 @@ impl TextSystem {
         names
     }
 
+    /// Families whose regular face has equal printable ASCII advances.
+    /// Reads font files; call on a worker.
+    pub fn monospaced_font_names(&self) -> Vec<String> {
+        self.platform_text_system.monospaced_font_names()
+    }
+
     /// Add a font's data to the text system.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.platform_text_system.add_fonts(fonts)

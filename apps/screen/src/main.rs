@@ -2529,8 +2529,14 @@ fn with_popups(nodes: &mut Vec<commands::UiNode>, popups: &[Frame], rest: &mut V
     let root = nodes.first().map(|n| n.id);
     let mut shown = Vec::new();
     for p in popups {
-        let fits = |t: &commands::WindowTree| t.layer.is_none() && t.width as i32 == p.width && t.height as i32 == p.height && (t.title.is_empty() || !windows.contains(&t.title));
-        let Some(i) = rest.iter().position(fits) else { continue };
+        // Fractional pixel rounding can make these logical extents
+        // differ by one point. Prefer an exact match.
+        let distance = |t: &commands::WindowTree| {
+            let w = i64::from(t.width).abs_diff(i64::from(p.width));
+            let h = i64::from(t.height).abs_diff(i64::from(p.height));
+            (t.layer.is_none() && w <= 1 && h <= 1 && (t.title.is_empty() || !windows.contains(&t.title))).then_some(w + h)
+        };
+        let Some(i) = rest.iter().enumerate().filter_map(|(i, t)| distance(t).map(|d| (d, i))).min().map(|(_, i)| i) else { continue };
         let menu = rest.remove(i);
         let after = nodes.iter().map(|n| n.id).max().map_or(0, |m| m + 1);
         for mut n in menu.nodes {
@@ -3366,7 +3372,9 @@ mod tests {
             // (A submenu: titled by its item.)
             tree("Paste", 120, 40, vec![node(0, None, "Window", Some("Paste"), 0.0, 0.0), node(1, Some(0), "MenuItem", Some("As Plain Text"), 4.0, 4.0)]),
         ];
-        let popups = [Frame { x: 400, y: 300, width: 200, height: 60 }, Frame { x: 0, y: 0, width: 77, height: 77 }, Frame { x: 598, y: 320, width: 120, height: 40 }];
+        // At fractional scales the tree and compositor can disagree by
+        // one logical point, as Terminal's font popup did at 1.25×.
+        let popups = [Frame { x: 400, y: 300, width: 200, height: 61 }, Frame { x: 0, y: 0, width: 77, height: 77 }, Frame { x: 598, y: 320, width: 121, height: 40 }];
         let shown = with_popups(&mut nodes, &popups, &mut rest, &["Notes".to_owned(), "Letter".to_owned()]);
         assert_eq!(shown, vec![popups[0], popups[2]]);
         assert_eq!(rest.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["", "Letter"], "the tree no popup fits stays, and another window's");

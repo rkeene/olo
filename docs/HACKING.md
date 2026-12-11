@@ -22194,11 +22194,18 @@ the difference.
 
 **Its settings are its pane's** (Preferences ▸ Terminal: General,
 Appearance, Coding Agents, GitHub; "Preferences: panels and the apps'
-panes"). Appearance ▸ Font selects an installed family for every open
-terminal. The first choice keeps Olo's default monospaced font. Choose
-a monospaced family: the emulator keeps a fixed-width cell grid.
-Unavailable families are shown in Preferences; Terminal logs the
-missing font and uses its default. The choice is saved in
+panes"). Appearance ▸ Font selects an installed monospaced family for
+every open terminal. The first choice keeps Olo's default monospaced
+font. `TextSystem::monospaced_font_names()` checks the regular face's
+printable ASCII advances at regular weight, in Rust. It uses actual
+widths rather than trusting names or `post`'s fixed-pitch flag: Olo's
+Noto Sans Mono leaves that flag unset. It snapshots font metadata before
+reading files, without holding the rendering lock or calling fontconfig
+tools.
+Unavailable or proportional saved choices remain visible in the closed
+field, with guidance, but are not offered in its menu. An unavailable
+family makes Terminal log the missing font and use its default; an
+existing proportional setting is kept until changed. The choice is saved in
 `settings.terminal.font_family` and copied to `terminal.json`.
 Font enumeration and face loading run on workers. A live font change
 remeasures cells, keeps the visible windows' rows and columns, and

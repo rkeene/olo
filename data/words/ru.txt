@@ -24274,8 +24274,8 @@ Loading installed fonts…
 Couldn’t load installed fonts: {}
 Не удалось загрузить установленные шрифты: {}
 
-The selected font is not installed. Terminal uses its default font.
-Выбранный шрифт не установлен. Terminal использует шрифт по умолчанию.
+This font is missing or not monospaced. Choose another font.
+Этот шрифт отсутствует или не является моноширинным. Выберите другой шрифт.
 
 Choose a monospaced font. All open terminals follow this setting.
 Выберите моноширинный шрифт. Настройка применяется ко всем открытым терминалам.

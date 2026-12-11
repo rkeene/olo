@@ -7856,5 +7856,5 @@ Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your N
 Font:
 Loading installed fonts…
 Couldn’t load installed fonts: {}
-The selected font is not installed. Terminal uses its default font.
+This font is missing or not monospaced. Choose another font.
 Choose a monospaced font. All open terminals follow this setting.
