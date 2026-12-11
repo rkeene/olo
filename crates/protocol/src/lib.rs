@@ -2795,6 +2795,8 @@ pub struct TerminalSettings {
     /// How its windows look: the text and its colours, where a window's
     /// tabs are (Preferences ▸ Terminal ▸ Appearance).
     pub look: TermLook,
+    /// Terminal's font family; empty selects Olo's default monospaced face.
+    pub font_family: String,
     /// sudo typed at a shell asks for its password in a window too (a
     /// command with no terminal, as an agent's, always does).
     pub sudo_window: bool,
@@ -2821,6 +2823,7 @@ impl Default for TerminalSettings {
             agent_screens: false,
             keep_going_says: Self::KEEP_GOING_SAYS.into(),
             look: TermLook::default(),
+            font_family: String::new(),
             sudo_window: true,
         }
     }
@@ -4357,5 +4360,16 @@ mod tests {
         assert_eq!(s.workspace_count, 8);
         assert!(s.touchpad.tap_to_click);
         assert_eq!(s.display.scale_for("eDP-1", "eDP-1"), 2.0);
+    }
+
+    #[test]
+    fn terminal_font_survives_settings_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"terminal":{"look":{"text_size":14}}}"#).unwrap();
+        assert!(old.terminal.font_family.is_empty());
+        let mut chosen = old;
+        chosen.terminal.font_family = "DejaVu Sans Mono".into();
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(restored.terminal.font_family, "DejaVu Sans Mono");
+        assert_eq!(restored.terminal.look.text_size, 14.0);
     }
 }

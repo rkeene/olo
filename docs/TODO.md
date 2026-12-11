@@ -13,6 +13,240 @@ something nobody here has is in "Blocked", with what it waits for.
 
 ## Working on now
 
+### 02:30 UTC, 2026-12-11: everything Armada puts on a host follows its daemon's release, and the main window says when an update waits (request 142)
+
+- **Request 142, Ben's "make sure that this gets upgraded anytime armada
+  is upgraded/updated, and make sure we have a button somewhere obvious
+  on the screen when there's an available pending upgrade to click it
+  and get the upgrade flow"** (`e57e62c69`, builder-14, Antigravity).
+  "This" was Agent Screens' Olo under the agents' account, found at
+  v2026.12.07 under a v2026.12.10.3 daemon.
+  - **The daemon keeps its host's pieces at its own release.** A release
+    daemon brings Agent Screens' Olo, the host helper, the Token Pool
+    and Olo's skills to its exact release as it starts and after each
+    update (`crates/armada-core/src/host_sync.rs`).
+    - Agent Screens are never replaced while a screen runs: the update
+      waits for those named and goes on as the last stops.
+    - A failed update stays failed, said in Activity, until a person
+      asks again; it never loops.
+    - A dev build follows nothing.
+    - `oa status --json` and the app read each piece's state
+      (`host_pieces`, `pending_updates`).
+  - **The main window's Update bar,** under the menu bar (inside it in a
+    short tile), names each piece behind, from → to, by release name,
+    never by hash:
+    - Update… opens Set Up Again;
+    - Update alone where only Agent Screens lag;
+    - View Screens where running screens hold it.
+
+    On an Olo desktop whose session has heard of a newer Olo, it says
+    "Olo Y is available: update this computer first" and opens Software
+    Update…. The Agent Screens tab shows the same update with what holds
+    it.
+  - **Never an older release onto a newer host.** Releases are compared
+    by number. An app older than its host says "This host runs Olo vY,
+    newer than this app (vX)", with Software Update… only where the
+    desktop can give one. Set Up Again never takes the helper, the Token
+    Pool or Agent Screens back, and its Confirm page warns before it
+    would put an older daemon in.
+  - **Set Up Again** updates the helper, the Token Pool and Agent
+    Screens. The pool is handed over in place: requests under way
+    finish, accounts and sign-ins stay, and a failed handover puts the
+    old one back and never stops it. Agent Screens' Olo is fetched at
+    exact tags, never "latest".
+  - `tools/dev/host-upgrade` does the same, and fails loudly where the
+    new pool doesn't answer.
+- **Tests** with forced reds, on scratch daemons and made-up homes:
+  - each piece brought to the release, and held by a running screen;
+  - a failed install that waits for a person's retry, through real
+    screen starts and stops;
+  - the boundaries: an app older than its host, the same, and newer,
+    plus dev builds;
+  - the pool's handover and its failures;
+  - the bar's words and buttons.
+
+  The real `olo-screen`'s isolation is tested in its own package. Waits
+  are named 60 s hang guards.
+- **Found on the way** (an item of its own): a running Agent Screen that
+  can't be reached is called "screen NAME stopped" in its Live pane.
+- **My run:** the changed packages' tests whole, on the commit.
+
+### 01:59 UTC, 2026-12-11: typing in a remote terminal keeps up, and a live terminal shows it runs (requests 146, 147)
+
+- **Request 146, Ben's "typing doesn't work, like a new letter appears
+  about once every 10s"** (`3e6489587`, builder-11, Antigravity).
+  Reproduced over a slow link first; four causes, each mended:
+  - **Every agent's terminal output went to every app, shown or not.**
+    An app now says it takes only the terminals it shows
+    (`Presenting::scoped_pty`) and attaches the one in front. The daemon
+    sends a channel nothing else, and sends its bytes as base64, not a
+    JSON list of numbers. An older app or daemon gets what it got
+    before.
+    - Attach and detach carry the window's own view number. A late
+      detach or attach is ignored, so walking the tree quickly never
+      leaves the terminal shown without its output.
+  - **Over SSH, up to 2 MB waited ahead of the keys.** The SSH window
+    now follows the link's measured rate and round trip, as Rex's does
+    (16 KiB to 2 MiB). A far host (connect round trip of 20 ms or more)
+    starts at 64 KiB with zlib.
+  - **Each key waited for the last one's answer** (10 s when one was
+    late). Keys now go one after another on one ordered stream, over
+    QUIC, SSH and this computer alike.
+    - A stream that breaks, or doesn't answer its oldest key in
+      `clamp(max(6 × round trip, 4 × round trip + 1 s), 2 s, 10 s)` (4 s
+      at least while a new bridge opens), is opened again and everything
+      unanswered is sent again in order.
+    - The daemon writes each numbered key once, so a key sent again is
+      never typed twice.
+  - **A slow connection could stop getting updates for good.** A
+    presence channel whose queue fills is now closed outside every lock,
+    with its socket shut, and the app reconnects and draws the screen
+    whole.
+- **Request 147, Ben's "the terminal constantly just has a spinner in
+  the project tree. it should be a green dot when active/alive"** (same
+  commit). A live terminal has a green dot and says "running", or
+  "running in FOLDER" when not in the project's folder. It is grey once
+  ended and red when it failed. Fleet's list of agents at work leaves
+  terminals out. Searching the sidebar for "running" finds them.
+- **Tests** with forced reds, on in-process QUIC, SSH and socket servers
+  with throwaway keys:
+  - keys pipelined on one stream before any answer;
+  - a break mid-stream and a stream gone silent, each recovering with
+    nothing typed twice;
+  - unshown agents' output never sent to a scoped channel;
+  - a late detach after a later attach;
+  - a full queue's channel closed, and a reconnect drawn whole;
+  - every field of the compact push read back;
+  - the SSH window's sizes;
+  - 147's words and marks.
+
+  Waits are named 60 s hang guards; nothing is judged by time.
+- **My run:** armada-core's, armada-proto's, armadad's and the app's
+  unit tests whole, on the commit.
+
+### 01:21 UTC, 2026-12-11: the project tree and Agent Screens are filtered, folded and show what runs (requests 104, 110, 120, 136)
+
+- **Requests 104, 110, 120 and 136, Ben's words of Dec 10** (the sidebar
+  searched and filtered; the tree's nodes folding; stopped agents and
+  terminals hidden as it comes; Agent Screens filtered with stopped
+  screens hidden) (`490583a8d`, builder-13, Antigravity).
+  - **One filter row** over the project tree and over Agent Screens'
+    list: a search field and a Filter menu. It is built over one
+    projection of the tree's rows, so request 143's screens under their
+    agents join it without a second road.
+    - Searching takes words, `"quoted phrases"`, `-exclusions`, and
+      `state:`, `harness:` and `tag:` (tags where there are any).
+    - A row that matches keeps its parents, and folds open while a
+      search is typed.
+  - **Stopped rows are hidden as it comes:** an agent or terminal that
+    isn't live, and a screen that isn't running and isn't controlled.
+    How many are hidden is always said. Show Stopped, in each Filter
+    menu, is kept with the window.
+    - A search that names a stopped state shows them anyway.
+    - The row chosen stays chosen while it shows; folded away, its
+      nearest folded parent is chosen.
+  - **Folding:**
+    - a latch on each parent row;
+    - Option-click folds a whole subtree;
+    - Left and Right move through the tree as in Tracker's lists;
+    - View ▸ Collapse All and Expand All.
+
+    A folded row shows the worst mark of what it hides (a warning, an
+    error) and a one-line count of it. Folds are kept with the window.
+  - **Edit ▸ Find** (⌘F) goes to the tab's own search (Jobs, Agent
+    Screens) where it has one, else the sidebar's.
+    - While any search field has the keyboard, Copy, Paste and Select
+      All act on that field, from the menu and by their keys alike, and
+      are enabled by its own text and selection.
+    - Nothing typed there reaches the agent's terminal.
+    - Select All in Agent Screens' search selects its text, not every
+      screen.
+  - **Tests** with forced reds: the projection (hiding, ancestors kept,
+    folds opened by a search, the selection kept), and the Edit keys and
+    menu on each of the three search fields with a shell's terminal
+    shown, on Mac's and Windows' keys, sending it no bytes.
+  - **My run:** the app's sidebar, filter and command-keys tests and the
+    kit's search tests, on the commit.
+
+### 01:10 UTC, 2026-12-11: Activity shows each item whole beside its list (request 98)
+
+- **Request 98, Ben's "similar to the status list we need split pane
+  with preview in the activity tab list"** (`9d89c20f2`, `fb484f085`,
+  builder-12, Antigravity).
+  - **The pane:** Activity has Status's split under its list, with the
+    same divider, keys and give-way in a short window. Its height and
+    folding are kept apart from Status's, and View ▸ Hide Preview acts
+    on whichever tab shows one.
+  - **The preview, by the item's kind, whole and scrolling:**
+    - a file sent: a picture at its own size (a click opens it whole),
+      text and code in a reader under the sender's note, other files in
+      a card;
+    - a pin's change or press: the pin as Agent Pins draws it now, or
+      Pin Removed;
+    - an approval, a question or a decision: its whole words, its tool,
+      the answer first, then its choices, who answered and when;
+    - a job: how it ended and its last lines, with Show in Jobs;
+    - an agent held behind a screen nobody knows (request 144's item):
+      how many messages wait, the oldest one's words and the screen's
+      last lines, these two for the tree's lead and the agents above it
+      alone.
+  - **The daemon sends facts, not sentences:** `Request::ActivityDetail`
+    answers in typed values (the tool, the answer, who answered, the
+    notes, a pin press, a held screen), and the app says each in the
+    person's language. Auto Approve and an allow rule each have whole
+    sentences of their own in all 13 catalogs, so German quotes the
+    feature's name as the rest of its catalog does.
+  - A pin press's fields aren't copied into the event log: they are read
+    from the owner's message when asked for.
+  - **Tests** with forced reds: the typed detail with no host sentence
+    in it; a held screen's words narrowed for the agent itself and
+    refused to a sibling; the German words for Auto Approve, an allow
+    rule, a decision moved and a held screen.
+  - **My run:** Activity's tests in armada-core and the app, on the
+    commit.
+
+### 01:05 UTC, 2026-12-11: a Claude Code agent's messages stay in its own conversation, never its subagents'
+
+- **Messages are no longer lost to a lead's subagents** (`17b66c891`,
+  Codex). Reported by another project's lead on this host: while its
+  read-only subagent ran in the background, six of the lead's messages
+  were handed to the subagent, a person's standing reminder among them.
+  The daemon marked each one as given, and the lead never saw them.
+  - **The fault:** Claude Code runs a subagent's tools with the agent's
+    own hooks. Its report says whose tool it was (`agent_id`), but
+    Armada's tool-end road (`PostToolUse`) never looked: it handed
+    whatever was kept to any tool's end. The conversation tracking
+    already ignored such reports; the delivery didn't.
+  - **The mend:**
+    - A report with a non-null `agent_id` hands nothing. The messages
+      stay kept for the agent's own next tool end, its turn's end, or
+      its prompt, and the inbox entry says why it waited (`kept_because:
+      subagent_hook`). The `message_given` event that finally gives it
+      names the message and that reason (`deferred`).
+    - A subagent's `Stop`, `UserPromptSubmit`, `SessionStart` and
+      `StopFailure` act for nothing: they can't hand messages, count a
+      stop, put the agent at rest or end its turn. Claude Code gives a
+      subagent's own turn `SubagentStop`, which Armada doesn't take.
+    - A subagent's boxes stay the run's: `PermissionRequest`,
+      `PermissionDenied` and a question's `PreToolUse` are answered as
+      before, by a person, Auto Approve or an allow rule. A box is never
+      left unanswerable.
+    - Codex's hooks are unchanged.
+    - Every agent is told at its start, and the skill says, that a
+      subagent shares its `oa`: `oa wait`, `oa inbox` and a lead's loop
+      stay in its own conversation.
+  - **Tests,** each seen failing on the code before:
+    - a subagent's tool end hands nothing, and the agent's next one
+      hands the same message once;
+    - the inbox says why it waited, and the event that gives it keeps
+      the reason;
+    - a subagent's `Stop`, `UserPromptSubmit`, `SessionStart` and
+      `StopFailure` leave the agent's messages and turn alone.
+  - **My run:** armada-core's and armada-proto's unit tests whole on the
+    commit.
+  - It reaches a host with the next release; the other project's lead is
+    told then.
+
 ### 00:45 UTC, 2026-12-11: the release image checks what it downloads
 
 - **Releases no longer run or ship a download unchecked** (`cf02828ba`,

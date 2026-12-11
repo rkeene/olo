@@ -4,7 +4,39 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-11
+
+### Choose Terminal’s font in Preferences
+
+*07:19* — Terminal Appearance lists installed font families. A choice applies to every open terminal, including cached static output, without changing its rows and columns. Reset restores the default monospaced font.
+
+![Choose Terminal’s font in Preferences](2026-12-11/071956-choose-terminal-s-font-in-preferences.png)
+
+### Armada: live terminals show a green dot and running status
+
+*00:17* — Personal terminals now show a green dot while live in the sidebar, header, and Fleet, while active agents keep the turning ring. The sub-line reads running in the project's root folder (term-1) and running in docs when opened in a subfolder (term-docs). Requests 146 and 147.
+
+![Armada: live terminals show a green dot and running status](2026-12-11/001724-armada-live-terminals-show-a-green-dot-and-runni.png)
+
 ## 2026-12-10
+
+### Olo Agent Armada: project sidebar filter, tree folding, and stopped-row hiding
+
+*23:40* — The project sidebar adds a compact filter field and Filter menu above the tree, hides stopped agents by default with a hidden-count strip below the list, and lets parents fold with disclosure latches while hoisting warning and error marks from hidden descendants. Agent Screens uses the same filter control and hides stopped screens by default.
+
+![Olo Agent Armada: project sidebar filter, tree folding, and stopped-row hiding](2026-12-10/234029-olo-agent-armada-project-sidebar-filter-tree-fol.png)
+
+### Armada: Activity tab split pane with item previews
+
+*23:33* — The Activity tab now shares Status's resizable split pane and divider, with its own saved height and collapsed state and automatic give-way in short windows. Selecting an item previews it whole by kind: pictures fit 1:1 to the room left by their full note, code and text files show the note in the body face above a scrollable reader, non-text files show a single sunken card, pins draw live as in Agent Pins, jobs show their ended status and ANSI-stripped tail with Show in Jobs, and questions, approvals, decisions, and person actions show their full words and localized responses (request 98).
+
+![Armada: Activity tab split pane with item previews](2026-12-10/233332-armada-activity-tab-split-pane-with-item-preview.png)
+
+### Armada: host pieces follow the daemon release
+
+*23:30* — Main-window Update bar under the menu bar listing host pieces behind the daemon release (Agent Screens and Token Pool, from and to) with an Update button that opens Set Up Again. On short tiles the bar moves into the menu bar's right side; when every piece matches the app release it hides unless the Olo session reports a newer desktop release.
+
+![Armada: host pieces follow the daemon release](2026-12-10/233048-armada-host-pieces-follow-the-daemon-release.png)
 
 ### Deskbar in any corner, or as a row along the top or bottom edge
 

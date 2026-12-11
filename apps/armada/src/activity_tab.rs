@@ -136,11 +136,18 @@ pub struct ActivityPane {
     /// the keyboard is on, else the first selected), asked for till it is listed and shown
     /// then; none, the list shown from its top.
     pub resort: Option<Option<u64>>,
+    /// The split pane under the list showing the selected item's preview, kept apart from
+    /// Status's reader split.
+    pub split: olo_kit::widgets::Split,
+    /// Preview pane views and bounded caches for files, details and job output.
+    pub preview: crate::activity_preview::ActivityPreview,
 }
 
 impl ActivityPane {
     /// Its pane, keeping where it saved each item in `saved_at`.
-    pub fn new(saved_at: PathBuf, sort: Option<ActivitySort>) -> Self {
+    pub fn new(saved_at: PathBuf, sort: Option<ActivitySort>, split_kept: Option<(f32, bool)>, cx: &mut Cx<ArmadaApp>) -> Self {
+        let split = olo_kit::widgets::Split::new(crate::activity_preview::PREVIEW_HEIGHT, crate::activity_preview::PREVIEW_LEAST)
+            .restored(split_kept.map(|(h, _)| h), split_kept.is_some_and(|(_, away)| away));
         ActivityPane {
             tree_id: None,
             host: String::new(),
@@ -169,6 +176,8 @@ impl ActivityPane {
             sort,
             columns: Vec::new(),
             resort: None,
+            split,
+            preview: crate::activity_preview::ActivityPreview::new(cx),
         }
     }
 }
@@ -232,6 +241,10 @@ pub enum ActivityMsg {
     SavingEnded(Option<String>, bool),
     /// The host's answer to an archive or a removal, and what to say of it.
     Done(Result<(), String>, String),
+    /// The preview split divider was dragged or double-clicked.
+    SplitMoved,
+    /// An async preview load finished or a picture preview was clicked.
+    Preview(crate::activity_preview::PreviewMsg),
 }
 
 /// Where this app saved the files of each tree on each host: this computer's own.
@@ -303,6 +316,7 @@ impl ArmadaApp {
         self.activity.selected.clear();
         self.activity.fresh.clear();
         self.activity.confirm = None;
+        self.activity.preview.clear();
         self.activity_sync_rows();
         self.activity_ask(false, cx);
     }
@@ -698,9 +712,13 @@ impl ArmadaApp {
     }
 
     /// Where this computer saved file `item_id`, while it is there.
-    fn activity_saved(&self, item_id: &str) -> Option<PathBuf> {
+    pub(crate) fn activity_saved_path(&self, item_id: &str) -> Option<PathBuf> {
         let tree = self.activity.tree_id.as_deref()?;
         self.activity.saved.get(&self.activity.host, tree, item_id).filter(|p| p.is_file()).cloned()
+    }
+
+    fn activity_saved(&self, item_id: &str) -> Option<PathBuf> {
+        self.activity_saved_path(item_id)
     }
 
     /// The host's name, as what is saved from it is filed under.
@@ -709,6 +727,10 @@ impl ArmadaApp {
     }
 
     /// Where pressing `item` goes: its file saved or opened; the rest shown where it is.
+    pub(crate) fn activity_show_item(&mut self, item: ActivityItem, cx: &mut Cx<Self>) {
+        self.activity_show(item, cx);
+    }
+
     fn activity_show(&mut self, item: ActivityItem, cx: &mut Cx<Self>) {
         let show_agent = |this: &mut Self, handle: String, cx: &mut Cx<Self>| {
             this.choose_agent(handle);
@@ -748,6 +770,13 @@ impl ArmadaApp {
                 self.open_advanced(cx);
                 if let Some(agent) = self.current_agent().filter(|a| a.handle == handle) {
                     self.tell_advanced(&agent.tree_id, &agent.handle, crate::advanced::AdvancedMsg::Conversation(crate::advanced::ConversationMsg::Show));
+                }
+            }
+            ActivityTarget::HostUpdate => {
+                if let Some(action) = self.host_update_banner().and_then(|b| b.action) {
+                    self.message(Msg::RunUpdateAction(action), cx);
+                } else {
+                    self.message(Msg::SelectTab(MainTab::Screens.index()), cx);
                 }
             }
             ActivityTarget::Unknown => {}
@@ -913,6 +942,8 @@ impl ArmadaApp {
                 }
             }
             ActivityMsg::Done(Err(why), _) => say(self, why, true, cx),
+            ActivityMsg::SplitMoved => cx.invalidate(),
+            ActivityMsg::Preview(pmsg) => self.activity_preview_message(pmsg, cx),
         }
     }
 
@@ -1094,17 +1125,26 @@ impl ArmadaApp {
         let table = if self.activity.confirm.is_none() { table.on_open(cx.msg_with(|row: &usize| Msg::Activity(ActivityMsg::Opened(*row)))) } else { table };
         let table = if sorts { table.on_sort(cx.msg(Msg::Activity(ActivityMsg::Sorted))) } else { table };
 
+        let show_split = rows > 0 && self.activity.reading.is_none() && (self.conn.is_none() || self.activity.listed);
+        let chrome_h = 2.0 * (m::CONTROL_HEIGHT + m::STACK)
+            + if self.activity.older { 2.0 * m::LABEL_ROW + m::STACK } else { 0.0 }
+            + if self.activity.saving.is_some() { m::CONTROL_HEIGHT + 16.0 + m::STACK } else { 0.0 }
+            + if self.activity.confirm.is_some() { 116.0 + m::STACK } else { 0.0 };
+        let middle_h = (avail_h - chrome_h).max(0.0);
+        let rest = olo_kit::widgets::list_height(3, m::LIST_ROW, true);
+        let (pane_h, list_h) = if show_split { crate::board::split_heights(&self.activity.split, middle_h, rest) } else { (0.0, middle_h) };
+
         let list: Element = if let Some(reading) = self.activity.reading.filter(|_| self.conn.is_some()) {
             let said = olo_kit::tr!("The host reads its history once after an update, to list it here: {}% read.", reading.percent());
-            crate::armada_empty_well_for("notifications", "Reading Activity…", said, avail_h)
+            crate::armada_empty_well_for("notifications", "Reading Activity…", said, list_h)
         } else if self.conn.is_some() && !self.activity.listed {
-            crate::armada_empty_well_for("notifications", "Reading Activity…", "", avail_h)
+            crate::armada_empty_well_for("notifications", "Reading Activity…", "", list_h)
         } else if rows == 0 && archived {
-            crate::armada_empty_well_for("archive", "Nothing Archived", "An item archived leaves the list and the tab’s count, and is kept here till you bring it back.", avail_h)
+            crate::armada_empty_well_for("archive", "Nothing Archived", "An item archived leaves the list and the tab’s count, and is kept here till you bring it back.", list_h)
         } else if rows == 0 && self.activity.filter != Filter::All {
-            crate::armada_empty_well_for("notifications", "Nothing Here", "Nothing of this kind has happened in this tree yet.", avail_h)
+            crate::armada_empty_well_for("notifications", "Nothing Here", "Nothing of this kind has happened in this tree yet.", list_h)
         } else if rows == 0 {
-            crate::armada_empty_well_for("notifications", "Nothing Yet", "Files your agents send, pins they make, and what they need from you appear here.", avail_h)
+            crate::armada_empty_well_for("notifications", "Nothing Yet", "Files your agents send, pins they make, and what they need from you appear here.", list_h)
         } else {
             table.into_element()
         };
@@ -1113,20 +1153,26 @@ impl ArmadaApp {
             self.activity_ask(true, cx);
         }
 
-        let mut page = div().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(div().flex_1().min_h_0().w_full().child(list));
+        let chosen: Vec<ActivityItem> = self.activity_chosen().into_iter().cloned().collect();
+        let middle = if show_split {
+            let split = self.activity.split.clone();
+            let on_change = cx.msg(Msg::Activity(ActivityMsg::SplitMoved));
+            crate::board::split_under(&split, pane_h, "Activity Preview", on_change, list, |h| self.build_activity_preview(cx, &chosen, inner_w, h))
+        } else {
+            div().flex_1().min_h_0().w_full().child(list).into_element()
+        };
+
+        let mut page = div().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(middle);
         if self.activity.older {
             page = page.child(
-                StringView::new(olo_kit::tr!("This host’s Olo Agent Armada is older: only files are shown. To update it, choose {}.", olo_kit::words::menu_path(&["Armada", "Set Up This Host Again…"])))
-                    .small(true)
-                    .dim(true)
-                    .wrap(true),
+                StringView::new(olo_kit::tr!(
+                    "This host’s Olo Agent Armada is older: only files are shown. To update it, choose {}.",
+                    olo_kit::words::menu_path(&["Armada", "Set Up This Host Again…"])
+                ))
+                .small(true)
+                .dim(true)
+                .wrap(true),
             );
-        }
-
-        // What is selected: one, said whole; several, how many.
-        let chosen: Vec<ActivityItem> = self.activity_chosen().into_iter().cloned().collect();
-        if !chosen.is_empty() && avail_h >= 300.0 {
-            page = page.child(self.activity_details(&chosen));
         }
         if let Some(saving) = &self.activity.saving {
             let pr = &saving.progress;
@@ -1232,56 +1278,6 @@ impl ArmadaApp {
         }
         page.child(footer).into_element()
     }
-
-    /// Under the list: the item selected, whole (its line, by whom, when; a file's size,
-    /// its note, where it was saved); or how many are selected.
-    fn activity_details(&self, chosen: &[ActivityItem]) -> Element {
-        let mut col = div().flex().flex_col().gap(px(2.0)).w_full().flex_shrink_0();
-        match chosen {
-            [item] => {
-                // (In the Deskbar clock's hours, the day in the person's words.)
-                let h24 = olo_kit::when::twenty_four_hour();
-                let now = olo_kit::when::now();
-                let when = olo_kit::when::day_at(item.at_ms / 1000, now, h24);
-                // (Its parts alone, the line the host's: no words of the app's to translate. A
-                // file's note is said below it, whole, so not in it too.)
-                let line = item
-                    .file
-                    .as_ref()
-                    .filter(|f| !f.note.trim().is_empty())
-                    .and_then(|f| {
-                        let size = format!(" ({})", size_said(f.size));
-                        item.line.find(&format!("{size}: ")).map(|at| &item.line[..at + size.len()])
-                    })
-                    .unwrap_or(&item.line);
-                // (Who, where the line doesn't begin by saying it: a job's.)
-                let by = who_of(item).filter(|b| !line.starts_with(*b)).map(|b| format!(" · {b}")).unwrap_or_default();
-                col = col.child(StringView::new(format!("{line}{by} · {when}")).small(true).cut(true).height(m::LABEL_ROW));
-                if item.count > 1 && item.since_ms != item.at_ms {
-                    let since = olo_kit::when::day_at(item.since_ms / 1000, now, h24);
-                    let changes = olo_kit::words::count(u64::from(item.count), "{n} change", "{n} changes");
-                    col = col.child(StringView::new(olo_kit::tr!("{} since {}", changes, since)).small(true).dim(true).height(m::LABEL_ROW));
-                }
-                if let Some(file) = &item.file {
-                    if !file.note.is_empty() {
-                        col = col.child(StringView::new(note_shown(&file.note)).small(true).dim(true).wrap(true));
-                    }
-                    let saved = match self.activity_saved(&file.item_id) {
-                        Some(path) => olo_kit::tr!("Saved as {}", path.display()),
-                        None => olo_kit::tr!("Not saved on this computer").to_owned(),
-                    };
-                    col = col.child(StringView::new(saved).small(true).dim(true).cut(true).height(m::LABEL_ROW));
-                }
-            }
-            many => {
-                let files = many.iter().filter(|i| i.file.is_some()).count() as u64;
-                let n = olo_kit::words::count(many.len() as u64, "1 item", "{n} items");
-                let said = if files > 0 { olo_kit::tr!("{} selected, {}", n, olo_kit::words::count(files, "1 file", "{n} files")) } else { olo_kit::tr!("{} selected", n) };
-                col = col.child(StringView::new(said).small(true).dim(true).height(m::LABEL_ROW));
-            }
-        }
-        col.into_element()
-    }
 }
 
 /// The neutral ink of what is new: slate, never a status colour.
@@ -1316,20 +1312,6 @@ fn is_persons(item: &ActivityItem) -> bool {
 /// The room a person's mark takes under Who, before their name: the mark, inset as the
 /// name is.
 const WHO_MARK_ROOM: f32 = m::CELL_INSET + olo_kit::person::MARK_ROW;
-
-/// A note as the details show it: its first three lines, at most 240 characters.
-fn note_shown(note: &str) -> String {
-    let lines: Vec<&str> = note.lines().filter(|l| !l.trim().is_empty()).collect();
-    let mut shown: String = lines.iter().take(3).copied().collect::<Vec<_>>().join("\n");
-    let cut = lines.len() > 3 || shown.chars().count() > 240;
-    if shown.chars().count() > 240 {
-        shown = shown.chars().take(239).collect();
-    }
-    if cut {
-        shown.push('…');
-    }
-    shown
-}
 
 /// A host's files as items, where its daemon has no Activity: newest first, each seen
 /// (the host keeps no marks to say otherwise), under All and Files alone.
@@ -1763,6 +1745,940 @@ mod tests {
         });
         let (folded, unfolded) = folded_and_not(&window, |nodes| !footer(nodes).is_empty());
         assert_eq!(names(&footer(&folded)), names(&footer(&unfolded)), "the footer folded, and unfolded in a page as wide");
+        window.close();
+    }
+
+    /// Tiny test server speaking JSON-RPC, `FILES_HEADER` (file downloads), and `JOB_LOG_HEADER`
+    /// (job output tails) over one Unix socket, just like `olo-armadad`.
+    fn serve_activity_host(
+        sock: &Path,
+        rpc: impl Fn(&Request) -> Result<ResponseData, String> + Send + Sync + 'static,
+        files: std::collections::HashMap<String, Vec<u8>>,
+        job_logs: std::collections::HashMap<String, (olo_armada_proto::JobRecord, u64, Vec<u8>)>,
+    ) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::os::unix::net::UnixListener;
+        let _ = std::fs::remove_file(sock);
+        let listener = UnixListener::bind(sock).expect("bind test socket");
+        let rpc = Arc::new(rpc);
+        let files = Arc::new(files);
+        let job_logs = Arc::new(job_logs);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (rpc, files, job_logs) = (rpc.clone(), files.clone(), job_logs.clone());
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut writer = stream;
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(rest) = line.strip_prefix(&format!("{} ", olo_armada_proto::files::FILES_HEADER)) {
+                        let hdr: olo_armada_proto::files::FileHeader = serde_json::from_str(rest).unwrap();
+                        if let olo_armada_proto::files::FileAsk::Get { item_id, .. } = hdr.ask
+                            && let Some(bytes) = files.get(&item_id)
+                        {
+                            use sha2::Digest as _;
+                            let sha: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+                            let ans = serde_json::json!({ "ok": true, "size": bytes.len(), "sha256": sha });
+                            let _ = writeln!(writer, "{ans}");
+                            let _ = writer.write_all(bytes);
+                        } else {
+                            let _ = writeln!(writer, "{}", serde_json::json!({ "ok": false, "error": "not found" }));
+                        }
+                        return;
+                    }
+                    if let Some(rest) = line.strip_prefix(&format!("{} ", olo_armada_proto::job_log::JOB_LOG_HEADER)) {
+                        let ask: olo_armada_proto::job_log::JobLogAsk = serde_json::from_str(rest).unwrap();
+                        if let Some((job, from, bytes)) = job_logs.get(&ask.job_id) {
+                            let said = olo_armada_proto::job_log::JobLogSaid { job: Some(job.clone()), refused: None, from: *from };
+                            let _ = writeln!(writer, "{}", serde_json::to_string(&said).unwrap());
+                            let _ = writer.write_all(bytes);
+                        } else {
+                            let said = olo_armada_proto::job_log::JobLogSaid { job: None, refused: Some("no log".into()), from: 0 };
+                            let _ = writeln!(writer, "{}", serde_json::to_string(&said).unwrap());
+                        }
+                        return;
+                    }
+                    loop {
+                        if let Ok(env) = serde_json::from_str::<olo_armada_proto::RpcEnvelope>(&line) {
+                            let reply = match rpc(&env.request) {
+                                Ok(data) => olo_armada_proto::RpcReply::ok(env.id, data),
+                                Err(err) => olo_armada_proto::RpcReply::err(env.id, "err", err),
+                            };
+                            let _ = writeln!(writer, "{}", serde_json::to_string(&reply).unwrap());
+                        }
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn make_test_png(w: u32, h: u32) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 7) as u8, (y * 11) as u8, 200, 255]));
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+        buf
+    }
+
+    /// Activity's preview pane renders each item kind whole instead of repeating the row:
+    /// empty well when nothing is selected; a sent PNG drawn as an Image with full >240-char
+    /// note; a sent text file shown whole; a non-text archive showing its name, size, kind and
+    /// full >240-char note; a live pin drawn as Agent Pins draws it and a removed pin marked
+    /// removed; an approval and a question with full words and answers; a failed job with how
+    /// it ended, its last ANSI-stripped lines, and `Show in Jobs` jumping to Status ▸ Jobs;
+    /// a person's action whole; and several selected showing the count and file count.
+    #[test]
+    fn preview_shows_each_kind_whole_and_jumps_to_jobs() {
+        use crate::projects::test_host::{WAIT, ask};
+        use olo_armada_proto::activity::{ActivityDetail, DetailAnswer, DetailAnsweredBy, DetailTool};
+        use sha2::Digest as _;
+
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("activity-preview-kinds");
+        let sock = dir.join("d.sock");
+
+        let png_bytes = make_test_png(32, 20);
+        let png_sha: String = sha2::Sha256::digest(&png_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let rs_text = format!("// Full source preview past 240 characters\npub fn check_refund() -> bool {{\n    let note = \"{}\";\n    !note.is_empty()\n}}\n", "verified-chunk-".repeat(20));
+        assert!(rs_text.len() > 260);
+        let rs_sha: String = sha2::Sha256::digest(rs_text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let long_note = format!("Full delivery note that must never be cut at 240 characters: {}TAIL_NOTE_MARKER", "alpha beta gamma delta ".repeat(12));
+        assert!(long_note.len() > 260);
+        let long_question = format!("Which deployment window should we lock for billing? {}TAIL_QUESTION_MARKER", "Compare traffic dips across regions. ".repeat(8));
+        let long_answer = format!("Use Sunday 03:00 UTC after canary checks clear. {}TAIL_ANSWER_MARKER", "Notify ops 30 minutes prior. ".repeat(8));
+        let long_person = format!("Please double check the migration rollback script before tagging: {}TAIL_PERSON_MARKER", "Ensure idempotent down migrations. ".repeat(8));
+
+        let mut files = std::collections::HashMap::new();
+        files.insert("f-pic".into(), png_bytes.clone());
+        files.insert("f-txt".into(), rs_text.as_bytes().to_vec());
+
+        let failed_job: olo_armada_proto::JobRecord = serde_json::from_value(serde_json::json!({
+            "job_id": "j-1", "tree_id": "t", "name": "verify", "command": ["jato", "test", "-p", "olo-armada"],
+            "cwd": "/srv/t", "status": "failed", "exit_code": 2, "requested_by": "b-1",
+            "created_at": 1_700_000_000_000_i64, "started_at": 1_700_000_001_000_i64, "finished_at": 1_700_000_009_000_i64
+        }))
+        .unwrap();
+
+        let mut job_logs = std::collections::HashMap::new();
+        job_logs.insert("j-1".into(), (failed_job.clone(), 64, b"\x1b[31merror[E0425]\x1b[0m: cannot find value `x`\nfinal failed job line\n".to_vec()));
+
+        let detail_q = ActivityDetail {
+            body: long_question.clone(),
+            choices: vec!["Sunday 03:00 UTC".into(), "Monday 05:00 UTC".into()],
+            answer: Some(DetailAnswer::Text { text: long_answer.clone() }),
+            answered_by: Some(DetailAnsweredBy::Person { name: "sam".into(), known_by: None }),
+            answered_at_ms: Some(1_700_000_100_000),
+            ..Default::default()
+        };
+        let detail_ap = ActivityDetail {
+            body: "Run database schema verification".into(),
+            tool: Some(DetailTool::Named { name: "Bash".into() }),
+            command: Some("jato test -p olo-armada-core -- activity_detail".into()),
+            choices: vec!["1. Yes".into(), "2. No".into()],
+            answer: Some(DetailAnswer::Yes),
+            answered_by: Some(DetailAnsweredBy::AutoApprove),
+            ..Default::default()
+        };
+        let detail_people = ActivityDetail { body: long_person.clone(), ..Default::default() };
+
+        serve_activity_host(
+            &sock,
+            move |req| match req {
+                Request::ActivityDetail { seq: 5, .. } => Ok(ResponseData::ActivityDetail(detail_q.clone())),
+                Request::ActivityDetail { seq: 4, .. } => Ok(ResponseData::ActivityDetail(detail_ap.clone())),
+                Request::ActivityDetail { seq: 2, .. } => Ok(ResponseData::ActivityDetail(detail_people.clone())),
+                Request::ActivityDetail { .. } => Ok(ResponseData::ActivityDetail(ActivityDetail::default())),
+                _ => Ok(ResponseData::Ok),
+            },
+            files,
+            job_logs,
+        );
+
+        let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: "dana".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+        let status: olo_armada_proto::DaemonStatus = serde_json::from_value(serde_json::json!({
+            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "dana", "home": "/home/dana",
+            "uptime_secs": 1, "trees": 1, "live_agents": 1, "connected_users": 1, "activity": true, "activity_sort": true, "activity_detail": true
+        }))
+        .unwrap();
+
+        let mk_delivery = |id: &str, name: &str, size: u64, sha: &str, pixels: Option<(u32, u32)>| Delivery {
+            item_id: id.into(),
+            tree_id: "t".into(),
+            from_agent_id: Some("a-b1".into()),
+            from_handle: "b-1".into(),
+            owner: olo_armada_proto::files::DeliveryOwner::Sent,
+            kind: DeliveryKind::File,
+            name: name.into(),
+            size,
+            sha256: sha.into(),
+            note: long_note.clone(),
+            at_ms: 1_700_000_000_000,
+            pixels,
+        };
+
+        let items = vec![
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent shot.png".into(),
+                target: ActivityTarget::File { item_id: "f-pic".into() },
+                file: Some(mk_delivery("f-pic", "shot.png", png_bytes.len() as u64, &png_sha, Some((32, 20)))),
+                seen: true,
+                ..item(9)
+            },
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent report.rs".into(),
+                target: ActivityTarget::File { item_id: "f-txt".into() },
+                file: Some(mk_delivery("f-txt", "report.rs", rs_text.len() as u64, &rs_sha, None)),
+                seen: true,
+                ..item(8)
+            },
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent bundle.zip".into(),
+                target: ActivityTarget::File { item_id: "f-zip".into() },
+                file: Some(mk_delivery("f-zip", "bundle.zip", 4096, "", None)),
+                seen: true,
+                ..item(7)
+            },
+            ActivityItem {
+                kind: ActivityKind::Pin, by: Some("b-1".into()), line: "b-1 pinned “Build Status”".into(), target: ActivityTarget::Pin { name: "build-pin".into() }, seen: true, ..item(6)
+            },
+            ActivityItem {
+                kind: ActivityKind::WantsYou,
+                by: Some("c-1".into()),
+                line: "c-1 asks: Which deployment window?".into(),
+                target: ActivityTarget::Question { handle: "c-1".into(), question_id: "q-1".into() },
+                state: ActivityState::Answered,
+                seen: true,
+                ..item(5)
+            },
+            ActivityItem {
+                kind: ActivityKind::WantsYou,
+                by: Some("b-1".into()),
+                line: "b-1 asks approval".into(),
+                target: ActivityTarget::Approval { handle: "b-1".into(), approval_id: "ap-1".into() },
+                state: ActivityState::Answered,
+                seen: true,
+                ..item(4)
+            },
+            ActivityItem { kind: ActivityKind::Job, by: Some("b-1".into()), line: "job verify failed (exit 2)".into(), target: ActivityTarget::Job { job_id: "j-1".into() }, seen: true, ..item(3) },
+            ActivityItem {
+                kind: ActivityKind::People,
+                person: Some("sam".into()),
+                line: "sam told b-1: Please double check...".into(),
+                target: ActivityTarget::Agent { handle: "b-1".into() },
+                seen: true,
+                ..item(2)
+            },
+            ActivityItem {
+                kind: ActivityKind::Pin,
+                by: Some("b-1".into()),
+                line: "b-1 removed the pin “Old Notes”".into(),
+                target: ActivityTarget::Pin { name: "gone-pin".into() },
+                state: ActivityState::Removed,
+                seen: true,
+                ..item(1)
+            },
+        ];
+
+        let live_pin: olo_armada_proto::PinInfo = serde_json::from_value(serde_json::json!({
+            "tree_id": "t", "name": "build-pin", "title": "Build Status", "owner": "b-1",
+            "view": { "type": "column", "children": [{ "type": "stat", "label": "Passing Suites", "value": "{{passing}}" }] },
+            "data": { "passing": "18 of 18" },
+            "created_at": 1_700_000_000_000_i64, "updated_at": 1_700_000_000_000_i64, "data_updated_at": 1_700_000_000_000_i64
+        }))
+        .unwrap();
+
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 960.0, 700.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, move |app, cx| {
+            (app.connecting, app.conn, app.status) = (false, Some(conn), Some(status));
+            (app.active_tree, app.activity.tree_id, app.tab) = (Some("t".into()), Some("t".into()), MainTab::Activity);
+            app.activity.preview.rest = Duration::from_millis(1);
+            app.pins = vec![live_pin];
+            app.jobs = vec![failed_job];
+            app.activity.items = items;
+            app.activity.listed = true;
+            app.activity_sync_rows();
+            cx.invalidate();
+        });
+
+        let wait_nodes = |pred: &dyn Fn(&[olo_kit_base::commands::UiNode]) -> bool, what: &str| {
+            let until = std::time::Instant::now() + WAIT;
+            loop {
+                ask(&window, |_, _| ());
+                let nodes = olo_kit::lint::nodes(&window);
+                if pred(&nodes) {
+                    return nodes;
+                }
+                assert!(std::time::Instant::now() < until, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let has_label = |nodes: &[olo_kit_base::commands::UiNode], needle: &str| nodes.iter().any(|n| n.name.as_deref().is_some_and(|s| s.contains(needle)));
+        let has_doc = |nodes: &[olo_kit_base::commands::UiNode], needle: &str| nodes.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|s| s.contains(needle)));
+        let pick_seqs = |seqs: &[u64]| {
+            let set: BTreeSet<u64> = seqs.iter().copied().collect();
+            ask(&window, move |app, cx| {
+                app.activity.selected = set;
+                app.activity_sync_rows();
+                cx.invalidate();
+            });
+        };
+
+        // 0. Nothing selected -> "No Item Selected" empty well + Splitter present.
+        let nodes = wait_nodes(&|ns| has_label(ns, "No Item Selected"), "empty preview well");
+        assert!(nodes.iter().any(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview")));
+
+        // 1. Picture file -> rendered as Image node with full >240-char note.
+        pick_seqs(&[9]);
+        let nodes = wait_nodes(&|ns| ns.iter().any(|n| n.role == "Image" && n.name.as_deref() == Some("shot.png") && n.clickable), "rendered picture preview");
+        assert!(has_label(&nodes, "TAIL_NOTE_MARKER"), "picture file note was cut");
+
+        // 2. Text file -> note rendered above in body face, file text alone in mono Document.
+        pick_seqs(&[8]);
+        let nodes = wait_nodes(&|ns| has_doc(ns, "pub fn check_refund()"), "text file preview");
+        assert!(has_label(&nodes, "TAIL_NOTE_MARKER"), "text file note missing above reader");
+        assert!(!has_doc(&nodes, "TAIL_NOTE_MARKER"), "code file note must stay out of mono reader");
+        assert!(has_doc(&nodes, "!note.is_empty()"), "text file body was cut");
+
+        // 3. Archive/other file -> name, size, kind, saved status, and full >240-char note.
+        pick_seqs(&[7]);
+        let nodes = wait_nodes(&|ns| has_label(ns, "bundle.zip") && has_label(ns, "TAIL_NOTE_MARKER"), "other file card preview");
+        assert!(has_label(&nodes, &size_said(4096)), "missing file size");
+        assert!(has_label(&nodes, olo_kit::files::kind_for_name("bundle.zip", false, 0).name()), "missing file kind");
+
+        // 4. Live pin -> rendered via Agent Pins box ("Build Status", "18 of 18") + jump button.
+        pick_seqs(&[6]);
+        let nodes = wait_nodes(&|ns| has_label(ns, "18 of 18") && has_label(ns, "Passing Suites"), "live pin preview");
+        assert!(nodes.iter().any(|n| n.role == "Button" && n.name.as_deref() == Some("Show in Agent Pins")));
+
+        // 5. Removed pin -> removed notice.
+        pick_seqs(&[1]);
+        wait_nodes(&|ns| has_label(ns, "Pin Removed") || has_label(ns, "gone-pin"), "removed pin preview");
+
+        // 6. Answered question -> full >240-char question + options + full answer whole.
+        pick_seqs(&[5]);
+        let nodes = wait_nodes(&|ns| has_doc(ns, "TAIL_QUESTION_MARKER") && has_doc(ns, "TAIL_ANSWER_MARKER"), "question preview");
+        assert!(has_doc(&nodes, "Sunday 03:00 UTC"), "question options missing");
+
+        // 7. Approval -> tool, command, choices, and Auto Approve answer.
+        pick_seqs(&[4]);
+        let nodes = wait_nodes(&|ns| has_doc(ns, "jato test -p olo-armada-core") && has_doc(ns, "Auto Approve"), "approval preview");
+        assert!(has_doc(&nodes, "1. Yes"), "approval choices missing");
+
+        // 8. Person's action -> full >240-char message whole.
+        pick_seqs(&[2]);
+        wait_nodes(&|ns| has_doc(ns, "TAIL_PERSON_MARKER"), "person action full words");
+
+        // 9. Several selected -> count + file count.
+        pick_seqs(&[9, 7, 2]);
+        let nodes = wait_nodes(&|ns| has_label(ns, "3 Items Selected"), "multi-selection count");
+        assert!(has_label(&nodes, "2 files"), "multi-selection file count missing");
+
+        // 10. Job -> ended status, ANSI-stripped last lines, and clicking Show in Jobs jumps to Status ▸ Jobs.
+        pick_seqs(&[3]);
+        let nodes = wait_nodes(&|ns| has_doc(ns, "error[E0425]: cannot find value") && has_doc(ns, "final failed job line"), "job log preview");
+        assert!(has_label(&nodes, "exit 2") || has_label(&nodes, "Failed"), "job ended status missing");
+        let btn = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some("Show in Jobs")).expect("Show in Jobs button");
+        let at = olo_kit::point(px(btn.x + btn.width / 2.0), px(btn.y + btn.height / 2.0));
+        ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())).recv_timeout(WAIT).unwrap();
+        ask(&window, move |_, cx| cx.headless_button(at, olo_kit::MouseButton::Left, true)).recv_timeout(WAIT).unwrap();
+        ask(&window, move |_, cx| cx.headless_button(at, olo_kit::MouseButton::Left, false)).recv_timeout(WAIT).unwrap();
+        let (tab, view) = ask(&window, |app, _| (app.tab, app.board_pane.view));
+        assert_eq!((tab, view), (MainTab::Board, crate::board::BoardView::Jobs), "Show in Jobs didn't jump to Status ▸ Jobs");
+        window.close();
+    }
+
+    /// Activity's split height and collapsed state save and restore independently from Status's
+    /// split, and View ▸ Hide/Show Preview toggles only the active tab's split.
+    #[test]
+    fn preview_split_height_and_collapse_save_apart_from_status() {
+        use crate::projects::test_host::{ask, drawn_sized};
+        let _lint = olo_kit::lint::Lint::new();
+        let open = |saved: Option<crate::SavedWindowState>| {
+            let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+            let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 900.0, 680.0), move |cx| ArmadaApp::with_config(saved, config, cx));
+            ask(&window, |app, cx| {
+                app.connecting = true;
+                app.active_tree = Some("t".into());
+                app.tab = MainTab::Activity;
+                app.activity.items = vec![ActivityItem { line: "b-1 stopped".into(), seen: true, ..item(1) }];
+                app.activity.listed = true;
+                app.activity_sync_rows();
+                cx.invalidate();
+            });
+            window
+        };
+
+        let window = open(None);
+        let (nodes, _) = drawn_sized(&window, 900.0, 680.0, |ns| ns.iter().any(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview")));
+        assert_eq!(nodes.iter().find(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview")).and_then(|n| n.value.as_deref()), Some("220"));
+
+        // Resize Activity split to 275 and collapse it via View ▸ Hide Preview; leave Status open at default height.
+        let saved_json = ask(&window, |app, cx| {
+            app.activity.split = olo_kit::widgets::Split::new(crate::activity_preview::PREVIEW_HEIGHT, crate::activity_preview::PREVIEW_LEAST).restored(Some(275.0), false);
+            assert!(app.command("preview", cx), "View ▸ Hide Preview failed");
+            assert!(app.activity.split.collapsed(), "Activity split didn't collapse");
+            assert!(!app.status_split.collapsed(), "Status split collapsed when Activity's was toggled");
+            app.save_state(cx).expect("save_state")
+        });
+        window.close();
+
+        // Reopen: Activity is still 275 & collapsed, while Status is still open at its own default height.
+        let saved: crate::SavedWindowState = serde_json::from_str(&saved_json).unwrap();
+        let window = open(Some(saved));
+        let (act_h, act_c, st_h, st_c) = ask(&window, |app, _| (app.activity.split.height(), app.activity.split.collapsed(), app.status_split.height(), app.status_split.collapsed()));
+        assert_eq!((act_h, act_c), (275.0, true), "Activity split wasn't restored");
+        assert_eq!((st_h, st_c), (crate::board::READER_HEIGHT, false), "Status split wasn't kept apart from Activity's");
+        let (nodes, _) = drawn_sized(&window, 900.0, 680.0, |ns| ns.iter().any(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview")));
+        assert_eq!(nodes.iter().find(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview")).and_then(|n| n.value.as_deref()), Some("hidden"));
+        window.close();
+    }
+
+    /// Activity's preview split gives way cleanly in a short window (horizontal third) so the
+    /// list keeps its rows, and returns automatically when the window grows taller again.
+    #[test]
+    fn preview_split_gives_way_in_a_short_window_and_returns() {
+        use crate::projects::test_host::{ask, drawn_sized};
+        let _lint = olo_kit::lint::Lint::new();
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 900.0, 680.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, |app, cx| {
+            app.connecting = true;
+            app.active_tree = Some("t".into());
+            app.tab = MainTab::Activity;
+            app.activity.items = (1..=4).map(|seq| ActivityItem { line: format!("Event {seq}"), seen: true, ..item(seq) }).collect();
+            app.activity.listed = true;
+            app.activity_sync_rows();
+            cx.invalidate();
+        });
+        let has_split = |ns: &[olo_kit_base::commands::UiNode]| ns.iter().any(|n| n.role == "Splitter" && n.name.as_deref() == Some("Activity Preview"));
+        let (tall, _) = drawn_sized(&window, 900.0, 680.0, has_split);
+        assert!(has_split(&tall) && !ask(&window, |app, _| app.activity.split.gave_way()));
+
+        // Short window (horizontal third): preview gives way, divider is absent, rows stay visible.
+        let (short, _) = drawn_sized(&window, 900.0, 240.0, |ns| !has_split(ns) && ns.iter().any(|n| n.role == "Row"));
+        assert!(!has_split(&short), "Splitter stayed in a short window");
+        assert!(ask(&window, |app, _| app.activity.split.gave_way()), "gave_way wasn't set");
+        assert!(!short.iter().any(|n| n.name.as_deref() == Some("No Item Selected")), "preview still rendered when gave_way");
+
+        // Tall again: preview and divider return as before.
+        let (back, _) = drawn_sized(&window, 900.0, 680.0, has_split);
+        assert!(has_split(&back) && !ask(&window, |app, _| app.activity.split.gave_way()));
+        window.close();
+    }
+
+    /// Moving selection with keyboard Up/Down moves the preview pane, and sorting the list
+    /// through a column header keeps the preview locked onto the selected item at its new row.
+    #[test]
+    fn keyboard_selection_and_sorting_move_the_preview() {
+        use crate::projects::test_host::{WAIT, ask};
+        use olo_armada_proto::activity::ActivityDetail;
+        use olo_kit::{MouseButton, point, px};
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("activity-preview-keys-sort");
+        let sock = dir.join("d.sock");
+
+        let items = vec![
+            ActivityItem { kind: ActivityKind::People, person: Some("zoe".into()), line: "zoe told b-1: first".into(), seen: true, ..item(3) },
+            ActivityItem { kind: ActivityKind::People, person: Some("ana".into()), line: "ana told b-1: second".into(), seen: true, ..item(2) },
+            ActivityItem { kind: ActivityKind::People, person: Some("kim".into()), line: "kim told b-1: third".into(), seen: true, ..item(1) },
+        ];
+        let items_srv = items.clone();
+        serve_activity_host(
+            &sock,
+            move |req| match req {
+                Request::ActivityList { sort, skip, .. } => {
+                    let mut listed = items_srv.clone();
+                    if let Some(sort) = sort {
+                        listed.sort_by(|a, b| sort.cmp(a, b));
+                    }
+                    Ok(ResponseData::Activity(ActivityPage { total: 3, items: listed.into_iter().skip(*skip as usize).collect(), marked: true, ..ActivityPage::default() }))
+                }
+                Request::ActivityDetail { seq, .. } => {
+                    let body = match seq {
+                        3 => "PREVIEW_BODY_ZOE_3",
+                        2 => "PREVIEW_BODY_ANA_2",
+                        _ => "PREVIEW_BODY_KIM_1",
+                    };
+                    Ok(ResponseData::ActivityDetail(ActivityDetail { body: body.into(), ..Default::default() }))
+                }
+                _ => Ok(ResponseData::Ok),
+            },
+            Default::default(),
+            Default::default(),
+        );
+
+        let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: "dana".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+        let status: olo_armada_proto::DaemonStatus = serde_json::from_value(serde_json::json!({
+            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "dana", "home": "/home/dana",
+            "uptime_secs": 1, "trees": 1, "live_agents": 0, "connected_users": 1, "activity": true, "activity_sort": true, "activity_detail": true
+        }))
+        .unwrap();
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 900.0, 680.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, move |app, cx| {
+            (app.connecting, app.conn, app.status) = (false, Some(conn), Some(status));
+            (app.active_tree, app.activity.tree_id, app.tab) = (Some("t".into()), Some("t".into()), MainTab::Activity);
+            app.activity_ask(false, cx);
+        });
+
+        let wait_doc = |needle: &str| {
+            let until = std::time::Instant::now() + WAIT;
+            loop {
+                ask(&window, |_, _| ());
+                let nodes = olo_kit::lint::nodes(&window);
+                if nodes.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|v| v.contains(needle))) {
+                    return nodes;
+                }
+                assert!(std::time::Instant::now() < until, "preview never showed {needle}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let click = |at| {
+            ask(&window, move |_, cx| cx.headless_move(at, None, Default::default())).recv_timeout(WAIT).unwrap();
+            ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, true)).recv_timeout(WAIT).unwrap();
+            ask(&window, move |_, cx| cx.headless_button(at, MouseButton::Left, false)).recv_timeout(WAIT).unwrap();
+        };
+
+        // Wait for rows, then click the first row (zoe, seq 3) to focus the list and select it.
+        let until = std::time::Instant::now() + WAIT;
+        let first_row = loop {
+            ask(&window, |_, _| ());
+            if let Some(row) = olo_kit::lint::nodes(&window).into_iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|s| s.contains("zoe"))) {
+                break row;
+            }
+            assert!(std::time::Instant::now() < until, "rows never appeared");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        click(point(px(first_row.x + 40.0), px(first_row.y + first_row.height / 2.0)));
+        wait_doc("PREVIEW_BODY_ZOE_3");
+
+        // Down arrow moves selection to row 1 (ana, seq 2) and updates preview.
+        ask(&window, |_, cx| cx.headless_key("down")).recv_timeout(WAIT).unwrap();
+        wait_doc("PREVIEW_BODY_ANA_2");
+
+        // Down arrow again moves selection to row 2 (kim, seq 1) and updates preview.
+        ask(&window, |_, cx| cx.headless_key("down")).recv_timeout(WAIT).unwrap();
+        wait_doc("PREVIEW_BODY_KIM_1");
+
+        // Up arrow moves back to row 1 (ana, seq 2) and updates preview.
+        ask(&window, |_, cx| cx.headless_key("up")).recv_timeout(WAIT).unwrap();
+        let nodes = wait_doc("PREVIEW_BODY_ANA_2");
+
+        // Sort by Who ascending: ana (seq 2) moves from row 1 to row 0, and preview stays on ana.
+        let who = nodes.iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some("Who")).expect("Who header");
+        click(point(px(who.x + who.width / 2.0), px(who.y + who.height / 2.0)));
+        let until = std::time::Instant::now() + WAIT;
+        while ask(&window, |app, _| app.activity.items.iter().map(|i| i.seq).collect::<Vec<u64>>()) != [2, 1, 3] {
+            assert!(std::time::Instant::now() < until, "list never sorted by Who");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_doc("PREVIEW_BODY_ANA_2");
+        let sel: Vec<u64> = ask(&window, |app, _| app.activity.selected.iter().copied().collect());
+        assert_eq!(sel, vec![2], "selection didn't stay on ana through sort");
+        window.close();
+    }
+
+    /// Activity's preview words typed `ActivityDetail` values through the language catalogs:
+    /// in German, an approval answered by Auto Approve uses the quoted whole sentence
+    /// ("Von „Automatisch genehmigen“ beantwortet" / "von „Automatisch genehmigen“ beantwortet"),
+    /// an allow rule uses its own sentence ("Durch eine Erlaubnisregel beantwortet"), a decision
+    /// moved to Next says "Nach „Als Nächstes“ verschoben", a pin press builds its heading in
+    /// German, and unknown-screen stalls word kept counts, headings, and blank screens in German.
+    #[test]
+    fn preview_words_auto_approve_and_board_decision_in_german() {
+        use crate::projects::test_host::{WAIT, alone_in, ask};
+        use olo_armada_proto::BoardSection;
+        use olo_armada_proto::activity::{ActivityDetail, DetailAnswer, DetailAnsweredBy, DetailNote, DetailPinPress, DetailTool, DetailUnknownScreen};
+        if !alone_in("de", "activity_tab::tests::preview_words_auto_approve_and_board_decision_in_german") {
+            return;
+        }
+        let _lint = olo_kit::lint::Lint::new();
+        assert_ne!(olo_kit::words::tr("Auto Approve"), "Auto Approve", "German catalog wasn't loaded");
+        let dir = crate::test_dir::TestDir::new("activity-preview-de");
+        let sock = dir.join("d.sock");
+
+        let d_ap = ActivityDetail {
+            body: "Trust /srv/shop?".into(),
+            tool: Some(DetailTool::FolderTrust),
+            answer: Some(DetailAnswer::Yes),
+            answered_by: Some(DetailAnsweredBy::AutoApprove),
+            answered_at_ms: Some(1_700_000_100_000),
+            notes: vec![DetailNote::BoxTaller, DetailNote::ReadFromScreen],
+            ..Default::default()
+        };
+        let d_rule = ActivityDetail {
+            body: "Run jato test".into(),
+            tool: Some(DetailTool::Named { name: "Bash".into() }),
+            answer: Some(DetailAnswer::Yes),
+            answered_by: Some(DetailAnsweredBy::AllowRule),
+            answered_at_ms: Some(1_700_000_150_000),
+            ..Default::default()
+        };
+        let d_dec = ActivityDetail {
+            body: "Choose EU billing window".into(),
+            answer: Some(DetailAnswer::MovedTo { section: BoardSection::Next }),
+            answered_by: Some(DetailAnsweredBy::Person { name: "sam".into(), known_by: None }),
+            answered_at_ms: Some(1_700_000_200_000),
+            notes: vec![DetailNote::BoardSection { section: BoardSection::Next }],
+            ..Default::default()
+        };
+        let d_press = ActivityDetail {
+            pin_press: Some(DetailPinPress { title: "Release Checks".into(), action: "deploy".into(), fields: vec![("env".into(), "staging".into())] }),
+            notes: vec![DetailNote::Agent { handle: "b-1".into() }],
+            ..Default::default()
+        };
+        let d_stall = ActivityDetail {
+            unknown_screen: Some(DetailUnknownScreen {
+                handle: "solo".into(),
+                kept: 2,
+                screen_tail: "Workspace sign-in required\nPress Esc to cancel".into(),
+                screen_blank: false,
+                first_words: "Check the staging rollout log".into(),
+            }),
+            ..Default::default()
+        };
+        let d_stall_blank = ActivityDetail {
+            unknown_screen: Some(DetailUnknownScreen { handle: "solo".into(), kept: 1, screen_tail: String::new(), screen_blank: true, first_words: String::new() }),
+            ..Default::default()
+        };
+
+        serve_activity_host(
+            &sock,
+            move |req| match req {
+                Request::ActivityDetail { seq: 6, .. } => Ok(ResponseData::ActivityDetail(d_stall_blank.clone())),
+                Request::ActivityDetail { seq: 5, .. } => Ok(ResponseData::ActivityDetail(d_stall.clone())),
+                Request::ActivityDetail { seq: 4, .. } => Ok(ResponseData::ActivityDetail(d_rule.clone())),
+                Request::ActivityDetail { seq: 3, .. } => Ok(ResponseData::ActivityDetail(d_ap.clone())),
+                Request::ActivityDetail { seq: 2, .. } => Ok(ResponseData::ActivityDetail(d_dec.clone())),
+                Request::ActivityDetail { seq: 1, .. } => Ok(ResponseData::ActivityDetail(d_press.clone())),
+                _ => Ok(ResponseData::Ok),
+            },
+            Default::default(),
+            Default::default(),
+        );
+
+        let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: "dana".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+        let status: olo_armada_proto::DaemonStatus = serde_json::from_value(serde_json::json!({
+            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "dana", "home": "/home/dana",
+            "uptime_secs": 1, "trees": 1, "live_agents": 1, "connected_users": 1, "activity": true, "activity_sort": true, "activity_detail": true
+        }))
+        .unwrap();
+        let items = vec![
+            ActivityItem {
+                kind: ActivityKind::Agent,
+                by: Some("solo".into()),
+                line: "solo: 1 message kept behind an unknown screen".into(),
+                target: ActivityTarget::Agent { handle: "solo".into() },
+                state: ActivityState::AsItStood,
+                seen: true,
+                ..item(6)
+            },
+            ActivityItem {
+                kind: ActivityKind::Agent,
+                by: Some("solo".into()),
+                line: "solo: 2 messages kept behind an unknown screen".into(),
+                target: ActivityTarget::Agent { handle: "solo".into() },
+                state: ActivityState::Open,
+                seen: true,
+                ..item(5)
+            },
+            ActivityItem {
+                kind: ActivityKind::WantsYou,
+                by: Some("b-1".into()),
+                line: "b-1 asks Bash".into(),
+                target: ActivityTarget::Approval { handle: "b-1".into(), approval_id: "ap-rule".into() },
+                state: ActivityState::Answered,
+                seen: true,
+                ..item(4)
+            },
+            ActivityItem {
+                kind: ActivityKind::WantsYou,
+                by: Some("b-1".into()),
+                line: "b-1 asks folder trust".into(),
+                target: ActivityTarget::Approval { handle: "b-1".into(), approval_id: "ap-de".into() },
+                state: ActivityState::Answered,
+                seen: true,
+                ..item(3)
+            },
+            ActivityItem {
+                kind: ActivityKind::WantsYou,
+                by: Some("b-1".into()),
+                line: "b-1 asks a decision".into(),
+                target: ActivityTarget::Decision { entry_id: "dec-de".into() },
+                state: ActivityState::Answered,
+                seen: true,
+                ..item(2)
+            },
+            ActivityItem {
+                kind: ActivityKind::People,
+                person: Some("sam".into()),
+                line: "sam pressed pin".into(),
+                target: ActivityTarget::Agent { handle: "b-1".into() },
+                seen: true,
+                ..item(1)
+            },
+        ];
+
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 960.0, 700.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, move |app, cx| {
+            (app.connecting, app.conn, app.status) = (false, Some(conn), Some(status));
+            (app.active_tree, app.activity.tree_id, app.tab) = (Some("t".into()), Some("t".into()), MainTab::Activity);
+            app.activity.items = items;
+            app.activity.listed = true;
+            app.activity_sync_rows();
+            cx.invalidate();
+        });
+
+        let wait_doc_text = |needle: &str| {
+            let until = std::time::Instant::now() + WAIT;
+            loop {
+                ask(&window, |_, _| ());
+                let nodes = olo_kit::lint::nodes(&window);
+                if let Some(val) = nodes.iter().find(|n| n.role == "Document" && n.value.as_deref().is_some_and(|v| v.contains(needle))).and_then(|n| n.value.clone()) {
+                    return (nodes, val);
+                }
+                assert!(std::time::Instant::now() < until, "timed out waiting for German preview containing {needle:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let pick = |seq: u64| {
+            ask(&window, move |app, cx| {
+                app.activity.selected = std::iter::once(seq).collect();
+                app.activity_sync_rows();
+                cx.invalidate();
+            });
+        };
+
+        // 1. Auto Approve approval in German uses the quoted whole-sentence catalog entries.
+        pick(3);
+        let (nodes, doc) = wait_doc_text("Automatisch genehmigen");
+        assert!(doc.contains("Ordnervertrauen"), "FolderTrust not translated: {doc}");
+        assert!(doc.contains("Ja"), "Yes answer not translated: {doc}");
+        assert!(doc.contains("Von „Automatisch genehmigen“ beantwortet"), "Auto Approve attribution didn't use quoted German sentence: {doc}");
+        assert!(!doc.contains("Beantwortet von Automatisch genehmigen"), "old unquoted Auto Approve wording leaked: {doc}");
+        assert!(doc.contains("Antwort"), "Response heading not translated: {doc}");
+        assert!(!doc.contains("Auto Approve") && !doc.contains("Folder trust") && !doc.contains("Answered by") && !doc.contains("Annehmen"), "English or phone-call wording leaked: {doc}");
+        assert!(
+            nodes.iter().any(|n| n.name.as_deref().is_some_and(|s| s.contains("von „Automatisch genehmigen“ beantwortet"))),
+            "header status didn't use quoted German Auto Approve sentence"
+        );
+        assert!(
+            !nodes.iter().any(|n| n.name.as_deref().is_some_and(|s| s.contains("beantwortet von Automatisch genehmigen"))),
+            "old unquoted German Auto Approve status leaked in header"
+        );
+
+        // 2. Allow rule approval in German uses its own whole-sentence catalog entries.
+        pick(4);
+        let (nodes, doc) = wait_doc_text("Erlaubnisregel");
+        assert!(doc.contains("Durch eine Erlaubnisregel beantwortet"), "AllowRule attribution didn't use whole German sentence: {doc}");
+        assert!(!doc.contains("Allow rule") && !doc.contains("Answered by"), "English allow-rule wording leaked: {doc}");
+        assert!(
+            nodes.iter().any(|n| n.name.as_deref().is_some_and(|s| s.contains("durch eine Erlaubnisregel beantwortet"))),
+            "header status didn't use whole German allow-rule sentence"
+        );
+
+        // 3. Decision moved to Next in German (uses Status's German section name "Als Nächstes").
+        pick(2);
+        let (_nodes, doc) = wait_doc_text("Als Nächstes");
+        assert!(doc.contains("Nach „Als Nächstes“ verschoben"), "MovedTo(Next) not translated: {doc}");
+        assert!(doc.contains("Bereich: Als Nächstes"), "BoardSection note not translated: {doc}");
+        assert!(doc.contains("Beantwortet von sam"), "person attribution not translated: {doc}");
+        assert!(!doc.contains("Moved to ") && !doc.contains("Section: ") && !doc.contains("Weiter"), "wrong section or English leaked: {doc}");
+
+        // 4. Pin press heading in German with fields from inbox.
+        pick(1);
+        let (_nodes, doc) = wait_doc_text("„deploy“ auf dem Pin „Release Checks“ gedrückt");
+        assert!(doc.contains("env: staging"), "pin press field missing: {doc}");
+        assert!(!doc.contains("Pressed “"), "English pin press heading leaked: {doc}");
+
+        // 5. Standing unknown-screen stall in German: kept count, oldest kept message, screen tail.
+        pick(5);
+        let (_nodes, doc) = wait_doc_text("unbekannten Bildschirm");
+        assert!(doc.contains("2 Nachrichten werden hinter einem unbekannten Bildschirm zurückgehalten."), "standing stall headline not translated: {doc}");
+        assert!(doc.contains("Älteste zurückgehaltene Nachricht"), "oldest kept message label not translated: {doc}");
+        assert!(doc.contains("Check the staging rollout log"), "oldest kept message missing: {doc}");
+        assert!(doc.contains("Letzte Zeilen auf dem Bildschirm"), "screen tail heading not translated: {doc}");
+        assert!(doc.contains("Workspace sign-in required"), "screen tail missing: {doc}");
+        assert!(!doc.contains("messages are held") && !doc.contains("Oldest kept message") && !doc.contains("Last lines on screen"), "English stall wording leaked: {doc}");
+
+        // 6. Cleared unknown-screen stall with blank screen in German.
+        pick(6);
+        let (_nodes, doc) = wait_doc_text("Der Bildschirm ist leer.");
+        assert!(doc.contains("1 Nachricht wurde hinter einem unbekannten Bildschirm zurückgehalten."), "past singular stall headline not translated: {doc}");
+        assert!(!doc.contains("Screen is blank") && !doc.contains("was held"), "English blank-screen wording leaked: {doc}");
+        window.close();
+    }
+
+    /// Picture previews fit the room left by a three-line note without clipping or vertical
+    /// scroll overflow at default split height; code file notes render in the body face above
+    /// the mono reader; non-text file cards state name/size/kind/saved once; and the job
+    /// preview cache is bounded to `JOBS_CACHE_MAX`.
+    #[test]
+    fn preview_picture_fits_three_line_note_code_note_outside_mono_card_once_and_jobs_bounded() {
+        use crate::projects::test_host::{WAIT, ask};
+        use sha2::Digest as _;
+
+        let _lint = olo_kit::lint::Lint::new();
+        let dir = crate::test_dir::TestDir::new("activity-preview-polish");
+        let sock = dir.join("d.sock");
+
+        let png_bytes = make_test_png(480, 260);
+        let png_sha: String = sha2::Sha256::digest(&png_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let three_line_note = "Visual diff of the EU checkout summary against last week's baseline after moving totals to currency minor units. Both VAT breakdown rows and promotional discounts line up to the pixel across 1x, 1.5x and 2x scales; the darker bars show this branch's latency distribution across six staging regions with zero regressions.";
+        let rs_text = "pub fn reconcile(cents: i64) -> i64 {\n    cents * 2\n}\n";
+        let rs_sha: String = sha2::Sha256::digest(rs_text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let rs_note = "Updated minor-unit reconciliation module ready for review.";
+
+        let mut files = std::collections::HashMap::new();
+        files.insert("f-pic".into(), png_bytes.clone());
+        files.insert("f-rs".into(), rs_text.as_bytes().to_vec());
+
+        serve_activity_host(&sock, |_| Ok(ResponseData::Ok), files, Default::default());
+
+        let user = olo_armada_proto::UserIdentity { handle: "dana".into(), email: String::new(), display_name: "dana".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
+        let conn = Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: crate::transport::ANSWER_WAIT });
+        let status: olo_armada_proto::DaemonStatus = serde_json::from_value(serde_json::json!({
+            "version": "test", "protocol_version": olo_armada_proto::PROTOCOL_VERSION, "pid": 1, "user": "dana", "home": "/home/dana",
+            "uptime_secs": 1, "trees": 1, "live_agents": 1, "connected_users": 1, "activity": true, "activity_sort": true, "activity_detail": true
+        }))
+        .unwrap();
+
+        let mk_delivery = |id: &str, name: &str, size: u64, sha: &str, note: &str, pixels: Option<(u32, u32)>| Delivery {
+            item_id: id.into(),
+            tree_id: "t".into(),
+            from_agent_id: Some("a-b1".into()),
+            from_handle: "b-1".into(),
+            owner: olo_armada_proto::files::DeliveryOwner::Sent,
+            kind: DeliveryKind::File,
+            name: name.into(),
+            size,
+            sha256: sha.into(),
+            note: note.into(),
+            at_ms: 1_700_000_000_000,
+            pixels,
+        };
+        let items = vec![
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent checkout-diff.png".into(),
+                target: ActivityTarget::File { item_id: "f-pic".into() },
+                file: Some(mk_delivery("f-pic", "checkout-diff.png", png_bytes.len() as u64, &png_sha, three_line_note, Some((480, 260)))),
+                seen: true,
+                ..item(3)
+            },
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent ledger.rs".into(),
+                target: ActivityTarget::File { item_id: "f-rs".into() },
+                file: Some(mk_delivery("f-rs", "ledger.rs", rs_text.len() as u64, &rs_sha, rs_note, None)),
+                seen: true,
+                ..item(2)
+            },
+            ActivityItem {
+                kind: ActivityKind::File,
+                by: Some("b-1".into()),
+                line: "b-1 sent billing-export.zip".into(),
+                target: ActivityTarget::File { item_id: "f-zip".into() },
+                file: Some(mk_delivery("f-zip", "billing-export.zip", 2048, "", "Export note", None)),
+                seen: true,
+                ..item(1)
+            },
+        ];
+
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 1088.0, 686.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        ask(&window, move |app, cx| {
+            (app.connecting, app.conn, app.status) = (false, Some(conn), Some(status));
+            (app.active_tree, app.activity.tree_id, app.tab) = (Some("t".into()), Some("t".into()), MainTab::Activity);
+            app.activity.preview.rest = Duration::from_millis(1);
+            app.activity.items = items;
+            app.activity.listed = true;
+            app.activity_sync_rows();
+            cx.invalidate();
+        });
+
+        let wait_nodes = |pred: &dyn Fn(&[olo_kit_base::commands::UiNode]) -> bool, what: &str| {
+            let until = std::time::Instant::now() + WAIT;
+            loop {
+                ask(&window, |_, _| ());
+                let nodes = olo_kit::lint::nodes(&window);
+                if pred(&nodes) {
+                    return nodes;
+                }
+                assert!(std::time::Instant::now() < until, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let pick = |seq: u64| {
+            ask(&window, move |app, cx| {
+                app.activity.selected = std::iter::once(seq).collect();
+                app.activity_sync_rows();
+                cx.invalidate();
+            });
+        };
+
+        // 1. Picture with three-line note at default split height: fits whole with no scroll overflow.
+        pick(3);
+        let nodes = wait_nodes(&|ns| ns.iter().any(|n| n.role == "Image" && n.name.as_deref() == Some("checkout-diff.png") && n.clickable), "picture with three-line note");
+        let img = nodes.iter().find(|n| n.role == "Image" && n.name.as_deref() == Some("checkout-diff.png")).unwrap();
+        let max_scroll = ask(&window, |app, _| f32::from(app.activity.preview.scroll.max_offset().height));
+        assert!(max_scroll <= 0.5, "picture preview overflowed and scrolled by {max_scroll:.1} pt (image height {:.1})", img.height);
+
+        // 2. Code file: note is a Label above the Document, never inside the mono Document.
+        pick(2);
+        let nodes = wait_nodes(&|ns| ns.iter().any(|n| n.role == "Document" && n.value.as_deref().is_some_and(|v| v.contains("pub fn reconcile"))), "code file preview");
+        let doc = nodes.iter().find(|n| n.role == "Document").unwrap();
+        let note_label = nodes.iter().find(|n| n.role != "Document" && n.name.as_deref().is_some_and(|s| s.contains(rs_note))).expect("body-face note label above mono reader");
+        assert!(note_label.y + note_label.height <= doc.y + 1.0, "note label should sit above mono reader");
+        assert!(!doc.value.as_deref().unwrap_or_default().contains(rs_note), "code note leaked into mono Document");
+
+        // 3. Other file card: name, size, kind and "Not saved on this computer" each appear once (not in head).
+        pick(1);
+        let nodes = wait_nodes(&|ns| ns.iter().any(|n| n.name.as_deref() == Some("billing-export.zip")), "zip card preview");
+        let preview_labels: Vec<&str> = nodes.iter().filter(|n| !matches!(n.role.as_str(), "Row" | "Button")).filter_map(|n| n.name.as_deref()).collect();
+        let size_str = size_said(2048);
+        for once in ["billing-export.zip", size_str.as_str(), "Not saved on this computer", "Archive"] {
+            let count = preview_labels.iter().filter(|s| s.contains(once)).count();
+            assert_eq!(count, 1, "expected {once:?} exactly once in preview labels, got {count}: {preview_labels:?}");
+        }
+
+        // 4. Jobs cache is bounded to JOBS_CACHE_MAX and evicts the oldest entries.
+        let (len, has_old, has_new) = ask(&window, |app, cx| {
+            let weak = Arc::downgrade(app.conn.as_ref().unwrap());
+            let total = crate::activity_preview::JOBS_CACHE_MAX + 6;
+            for i in 0..total {
+                let rec: olo_armada_proto::JobRecord = serde_json::from_value(serde_json::json!({
+                    "job_id": format!("job-{i}"), "tree_id": "t", "name": format!("j{i}"), "command": ["true"],
+                    "cwd": "/srv/t", "status": "succeeded", "exit_code": 0, "requested_by": "b-1",
+                    "created_at": 1_i64, "started_at": 2_i64, "finished_at": 3_i64
+                }))
+                .unwrap();
+                app.activity_preview_message(crate::activity_preview::PreviewMsg::JobFetched(weak.clone(), format!("job-{i}"), Ok(Box::new(rec))), cx);
+            }
+            let keys = app.activity.preview.job_cache_keys();
+            (keys.len(), keys.iter().any(|k| k == "job-0"), keys.iter().any(|k| k == &format!("job-{}", total - 1)))
+        });
+        assert_eq!(len, crate::activity_preview::JOBS_CACHE_MAX, "jobs cache exceeded bound");
+        assert!(!has_old, "oldest job wasn't evicted from jobs cache");
+        assert!(has_new, "newest job missing from jobs cache");
         window.close();
     }
 }

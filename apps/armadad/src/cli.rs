@@ -2368,8 +2368,34 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
             // (Asleep with no agent alive to watch: its heartbeat is as old as that, and
             // said so, not as a number that reads like a watch that stopped.)
             let monitor = if st.monitor_at_rest { "monitor at rest".to_owned() } else { format!("monitor_hb={hb_age_ms}ms ago") };
-            println!("olo-armadad {} (pid {}, user {}, uptime {}s, {monitor})", st.version, st.pid, st.user, st.uptime_secs);
+            let rel_label = match (&st.is_release, &st.release_tag) {
+                (true, Some(tag)) => format!(" release {tag}"),
+                (false, _) => " (dev build)".to_owned(),
+                _ => String::new(),
+            };
+            println!("olo-armadad {}{rel_label} (pid {}, user {}, uptime {}s, {monitor})", st.version, st.pid, st.user, st.uptime_secs);
             println!("  trees: {}, live agents: {}, connected users: {}", st.trees, st.live_agents, st.connected_users);
+            if let Some(hp) = &st.host_pieces {
+                let sc = if hp.screens.installed {
+                    hp.screens.release.as_deref().unwrap_or("installed")
+                } else {
+                    "not installed"
+                };
+                let pool = if hp.pool.installed {
+                    hp.pool.release.as_deref().unwrap_or("installed")
+                } else {
+                    "not installed"
+                };
+                println!("  agent screens: {sc}, token pool: {pool}");
+                for p in &hp.pending_updates {
+                    let span = match (&p.from, &p.to) {
+                        (Some(f), Some(t)) if f != t => format!(" {f} → {t}"),
+                        (None, Some(t)) => format!(" → {t}"),
+                        _ => String::new(),
+                    };
+                    println!("  pending update: {}{span} ({})", p.name, p.reason);
+                }
+            }
             if let Some(waits) = st.waits_held {
                 println!("  waits held: {waits} (oa wait)");
             }
@@ -2580,6 +2606,15 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
         ResponseData::Conversations(list) => print_conversations(list),
         ResponseData::Waited(waited) => crate::cli_wait::print_waited("TREE", waited),
         ResponseData::Last(h) => crate::cli_wait::print_happening("TREE", h),
+        ResponseData::HostPieces(hp) => {
+            if hp.pending_updates.is_empty() {
+                println!("host pieces current");
+            } else {
+                for p in &hp.pending_updates {
+                    println!("{}: {}", p.name, p.reason);
+                }
+            }
+        }
         ResponseData::ReadOutput { text, .. } => println!("{text}"),
         ResponseData::Receipts(rs) => {
             for r in rs {
@@ -2597,6 +2632,9 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
         ResponseData::Inbox(items) => {
             for it in items {
                 println!("{} {} {}", if it.pinned { "[REMINDER]" } else { "          " }, it.id, it.body);
+                if let Some(why) = it.kept_because {
+                    println!("           waited: {}", why.said());
+                }
                 // (What was selected where a person sent it from, as the agent was told it.)
                 if let Some(about) = &it.about {
                     println!("           {about}");
@@ -2619,6 +2657,9 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 (None, _) => "not given yet".to_owned(),
             };
             println!("{} · from {} · kept {} · {given}", it.id, olo_armada_proto::said_by(&it.envelope), ago(it.created_at));
+            if let Some(why) = it.kept_because {
+                println!("waited: {}", why.said());
+            }
             if let Some(about) = &it.about {
                 println!("{about}");
             }
@@ -2715,6 +2756,54 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
             };
             let unseen = if page.marked { format!(", {} not seen", page.unseen_here) } else { String::new() };
             println!("{} listed of {}{unseen}{more}", page.items.len(), page.total);
+        }
+        ResponseData::ActivityDetail(detail) => {
+            use olo_armada_proto::activity::{DetailAnswer, DetailAnsweredBy};
+            if let Some(press) = &detail.pin_press {
+                println!("pressed “{}” on pin “{}”", press.action, press.title);
+                for (k, v) in &press.fields {
+                    println!("{k}: {v}");
+                }
+            }
+            if let Some(stalled) = &detail.unknown_screen {
+                println!("{} kept behind an unknown screen", if stalled.kept == 1 { "1 message".into() } else { format!("{} messages", stalled.kept) });
+                if !stalled.first_words.is_empty() {
+                    println!("first kept message: {}", stalled.first_words);
+                }
+                if !stalled.screen_tail.is_empty() {
+                    println!("screen:\n{}", stalled.screen_tail);
+                } else if stalled.screen_blank {
+                    println!("screen: (blank)");
+                }
+            }
+            if !detail.body.is_empty() {
+                println!("{}", detail.body);
+            }
+            if let Some(cmd) = &detail.command {
+                println!("command: {cmd}");
+            }
+            if let Some(ans) = &detail.answer {
+                let said = match ans {
+                    DetailAnswer::Text { text } => text.clone(),
+                    DetailAnswer::Yes => "yes".into(),
+                    DetailAnswer::No => "no".into(),
+                    DetailAnswer::Choice { index } => format!("choice {index}"),
+                    DetailAnswer::Dismissed => "dismissed".into(),
+                    DetailAnswer::MovedTo { section } => format!("moved to {}", section.label()),
+                    DetailAnswer::PinPressed { action } => format!("pressed “{action}”"),
+                    DetailAnswer::GotIt => "got it".into(),
+                    DetailAnswer::ResumedConversation { conversation } => format!("resumed {conversation}"),
+                    DetailAnswer::NewConversation => "started a new conversation".into(),
+                    DetailAnswer::Unknown => "answered".into(),
+                };
+                match &detail.answered_by {
+                    Some(DetailAnsweredBy::Person { name, .. }) => println!("answer: {said} (by {name})"),
+                    Some(DetailAnsweredBy::Agent { handle }) => println!("answer: {said} (by {handle})"),
+                    Some(DetailAnsweredBy::AutoApprove) => println!("answer: {said} (by Auto Approve)"),
+                    Some(DetailAnsweredBy::AllowRule) => println!("answer: {said} (by Allow rule)"),
+                    _ => println!("answer: {said}"),
+                }
+            }
         }
         ResponseData::Deliveries(items) => {
             if items.is_empty() {

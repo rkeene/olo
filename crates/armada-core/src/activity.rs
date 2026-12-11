@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use olo_armada_proto::activity::{
-    ACTIVITY_PAGE_MAX, ACTIVITY_REACH, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivitySort, ActivitySortBy, ActivityState, ActivityTarget, NEWS_MAX, PersonNamed, act,
+    ACTIVITY_PAGE_MAX, ACTIVITY_REACH, ActivityDetail, ActivityItem, ActivityKind, ActivityPage, ActivityReading, ActivitySort, ActivitySortBy, ActivityState, ActivityTarget, DetailAnswer,
+    DetailAnsweredBy, DetailAttachedFile, DetailNote, DetailPinPress, DetailTool, DetailUnknownScreen, NEWS_MAX, PersonNamed, act,
 };
 use olo_armada_proto::{AgentState, ArmadaEvent, AuthLevel, CallerContext, EventKind, KnownBy, PEOPLE_ITEMS_WIRE, Request, ResponseData, ServerPush, WaitState, now_ms};
 use olo_sync::{Condvar, Mutex};
@@ -521,6 +522,7 @@ pub(crate) fn request(engine: &ArmadaEngine, who: &Who, caller: &CallerContext, 
             engine.pin_changes_marked(&tree_id, &person, &seqs, seen, archived);
             Ok(ResponseData::Ok)
         }
+        Request::ActivityDetail { tree_id, seq } => Ok(ResponseData::ActivityDetail(engine.activity_detail(who, caller, &tree_id, seq)?)),
         _ => Err(("bad_request".into(), "not an Activity request".into())),
     }
 }
@@ -586,6 +588,8 @@ struct Now {
     stall_cleared_seq: HashMap<String, u64>,
     /// Handles whose live PTY is currently at its harness's input prompt.
     at_prompt: HashSet<String>,
+    /// Current host pieces snapshot so resolved host-update items show as answered.
+    host_pieces: Option<olo_armada_proto::HostPiecesStatus>,
 }
 
 impl ArmadaEngine {
@@ -827,7 +831,9 @@ impl ArmadaEngine {
         // (What people did is listed, not counted, nor told as news: the tab's count and its
         // notes are what concerns the person, and a person's doings are said to them as they
         // look.)
-        let counted = |r: &&Row| r.kind != ActivityKind::People;
+        // (What people did and completed host-update summaries are listed quietly: not counted
+        // in unseen or popped as news.)
+        let counted = |r: &&Row| r.kind != ActivityKind::People && !r.key.as_deref().is_some_and(|k| k.starts_with("host_update:updated:"));
         let unseen = rows.iter().filter(counted).filter(|r| marked && !r.seen && !r.archived).count() as u32;
         // (What is new since the app last heard, whatever its filter: its notes.)
         let news: Vec<&Row> = match asked.news_after {
@@ -854,6 +860,7 @@ impl ArmadaEngine {
             moved_seq: HashMap::new(),
             stall_cleared_seq: HashMap::new(),
             at_prompt: HashSet::new(),
+            host_pieces: self.host_sync.snapshot(),
         };
         // (In the order a person chose, the whole list, and the page past the first `skip` of
         // it: by When, the list's own order, turned where up; by Who or What, every item said
@@ -992,6 +999,333 @@ impl ArmadaEngine {
             pins_new,
         })
     }
+
+    /// Full preview detail for one Activity item (`seq` of `tree`): what the list row leaves
+    /// out (the whole words of an approval, question, decision, person's action or agent
+    /// event, and what was answered). Held to the same visibility rules as [`Self::activity_page`].
+    fn activity_detail(&self, who: &Who, caller: &CallerContext, tree: &str, seq: u64) -> Result<ActivityDetail, (String, String)> {
+        let dbe = |e: crate::db::DbError| e.refusal();
+        let Some(ev) = self.db.events_by_seqs(tree, &[seq]).map_err(dbe)?.into_iter().next() else {
+            return Err(("not_found".into(), format!("no activity item `{seq}` in `{tree}`")));
+        };
+        let act_info = olo_armada_proto::activity::activity_of(ev.kind, ev.handle.as_deref(), &ev.payload);
+        if act_info.is_none() {
+            return Err(("not_found".into(), format!("event `{seq}` is not an activity item of `{tree}`")));
+        }
+        let is_people = matches!(act_info, Some((act::PEOPLE, _)));
+        if is_people && caller.wire.unwrap_or(0) < PEOPLE_ITEMS_WIRE {
+            return Err(("not_found".into(), format!("no activity item `{seq}` in `{tree}`")));
+        }
+        if let Who::Agent(me) = who
+            && self.tree_owner(tree).as_deref() != Some(me.manifest.handle.as_str())
+        {
+            let agents: HashMap<String, AgentNow> = self.db.agents_now(tree).map_err(dbe)?.into_iter().map(|a| (a.handle.clone(), a)).collect();
+            let mine = &me.manifest.handle;
+            let by = ev.handle.as_deref().filter(|h| !h.starts_with('@'));
+            if !by.is_some_and(|h| h == mine || is_below(&agents, h, mine)) {
+                return Err(("forbidden".into(), format!("`{mine}` may read only its own activity and that of agents below it")));
+            }
+        }
+
+        // Look up the newest People event about `key` written after `ev.seq`.
+        let person_answer = |key: &str| -> Result<Option<ArmadaEvent>, (String, String)> {
+            let rows = self.db.activity_by_keys(tree, "\u{0}", act::PEOPLE, &[key]).map_err(dbe)?;
+            let Some(row) = rows.into_iter().find(|r| r.seq > ev.seq) else { return Ok(None) };
+            Ok(self.db.events_by_seqs(tree, &[row.seq]).map_err(dbe)?.into_iter().next())
+        };
+        let fill_person = |detail: &mut ActivityDetail, res: &ArmadaEvent| {
+            detail.answered_at_ms = Some(res.ts);
+            if let Some(p) = person_named(res) {
+                detail.answered_by = Some(DetailAnsweredBy::Person { name: p.name, known_by: p.known_by });
+            }
+        };
+
+        let mut detail = ActivityDetail::default();
+        if is_people {
+            self.fill_people_detail(tree, &ev, &mut detail).map_err(dbe)?;
+            return Ok(detail);
+        }
+        match ev.kind {
+            EventKind::ApprovalNeeded => {
+                if let Ok(AgentState::WaitingApproval(b)) = serde_json::from_value::<AgentState>(ev.payload.clone()) {
+                    detail.tool = b.tool.as_deref().map(|t| if t == olo_armada_proto::FOLDER_TRUST_TOOL { DetailTool::FolderTrust } else { DetailTool::Named { name: t.to_owned() } });
+                    detail.body = if !b.summary.trim().is_empty() {
+                        b.summary.clone()
+                    } else if !b.raw_box.trim().is_empty() {
+                        b.raw_box.clone()
+                    } else {
+                        String::new()
+                    };
+                    detail.command = b.command.clone().filter(|c| !c.trim().is_empty());
+                    detail.choices = b.choices.iter().map(|c| format!("{}. {}", c.index, c.label)).collect();
+                    if b.unread {
+                        detail.notes.push(DetailNote::BoxTaller);
+                    }
+                    if b.words_from == "hook_silent" {
+                        detail.notes.push(DetailNote::ReadFromScreen);
+                    }
+                    let resolved = match person_answer(&b.approval_id)? {
+                        Some(res) => Some(res),
+                        None => self.db.approval_resolution(tree, ev.agent_id.as_deref(), ev.seq, &b.approval_id).map_err(dbe)?,
+                    };
+                    if let Some(res) = resolved {
+                        fill_person(&mut detail, &res);
+                        if detail.answered_by.is_none() {
+                            detail.answered_by = match res.payload.get("by").and_then(|v| v.as_str()) {
+                                Some("auto_approve") => Some(DetailAnsweredBy::AutoApprove),
+                                Some("policy_rule") => Some(DetailAnsweredBy::AllowRule),
+                                Some(other) if !other.is_empty() => Some(DetailAnsweredBy::Agent { handle: other.to_owned() }),
+                                _ => None,
+                            };
+                        }
+                        let choice_idx = res.payload.get("choice").and_then(|v| v.as_u64()).map(|n| n as usize);
+                        let label = text(&res, "label");
+                        let text_answer = |s: String| match s.as_str() {
+                            "Yes" => DetailAnswer::Yes,
+                            "No" => DetailAnswer::No,
+                            _ => DetailAnswer::Text { text: s },
+                        };
+                        detail.answer = if !label.is_empty() {
+                            Some(text_answer(label))
+                        } else if let Some(found) = choice_idx.and_then(|idx| b.choices.iter().find(|c| c.index == idx).map(|c| c.label.clone())) {
+                            Some(text_answer(found))
+                        } else {
+                            match (res.payload.get("answer").and_then(|v| v.as_str()), choice_idx) {
+                                (Some("yes"), _) => Some(DetailAnswer::Yes),
+                                (Some("no"), _) => Some(DetailAnswer::No),
+                                (Some(other), _) if !other.is_empty() => Some(DetailAnswer::Text { text: other.to_owned() }),
+                                (_, Some(idx)) => Some(DetailAnswer::Choice { index: idx }),
+                                _ => None,
+                            }
+                        };
+                    }
+                }
+            }
+            EventKind::QuestionNeeded => {
+                if let Ok(AgentState::WaitingQuestion(q) | AgentState::QueuedQuestion(q)) = serde_json::from_value::<AgentState>(ev.payload.clone()) {
+                    detail.body = q.prompt;
+                    detail.choices = q.options;
+                    if let Some(res) = person_answer(&q.question_id)? {
+                        fill_person(&mut detail, &res);
+                        let ans = text(&res, "answer");
+                        if !ans.is_empty() {
+                            detail.answer = Some(DetailAnswer::Text { text: ans });
+                        }
+                    }
+                }
+            }
+            EventKind::DecisionAsked => {
+                detail.body = text(&ev, "text");
+                let entry_id = text(&ev, "entry_id");
+                if !entry_id.is_empty()
+                    && let Some(res) = person_answer(&entry_id)?
+                {
+                    fill_person(&mut detail, &res);
+                    let removed = res.payload.get("removed").and_then(|v| v.as_bool()) == Some(true);
+                    let section = text(&res, "section");
+                    detail.answer = if removed { Some(DetailAnswer::Dismissed) } else { parse_board_section(&section).map(|section| DetailAnswer::MovedTo { section }) };
+                }
+            }
+            EventKind::PinAsked => {
+                detail.body = text(&ev, "why");
+                let ask_id = text(&ev, "ask_id");
+                if !ask_id.is_empty()
+                    && let Some(res) = person_answer(&format!("pin-ask:{ask_id}"))?
+                {
+                    fill_person(&mut detail, &res);
+                    let action = text(&res, "action");
+                    detail.answer = Some(if !action.is_empty() { DetailAnswer::PinPressed { action } } else { DetailAnswer::GotIt });
+                }
+            }
+            EventKind::DaemonNotice if ev.payload.get("conversation_to_choose").and_then(|v| v.as_bool()) == Some(true) => {
+                if let Some(handle) = ev.handle.as_deref()
+                    && let Some(res) = person_answer(&format!("conversation:{handle}"))?
+                {
+                    fill_person(&mut detail, &res);
+                    let to = text(&res, "to");
+                    detail.answer = Some(if !to.is_empty() { DetailAnswer::ResumedConversation { conversation: to } } else { DetailAnswer::NewConversation });
+                }
+            }
+            EventKind::DaemonNotice
+                if ev.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) == Some(true)
+                    && ev.payload.get("no_lead").and_then(|v| v.as_bool()) == Some(true) =>
+            {
+                let kept = ev.payload.get("messages_kept").and_then(|v| v.as_u64()).unwrap_or(1);
+                let raw_tail = text(&ev, "screen_tail");
+                let screen_blank = raw_tail == "(screen is blank)";
+                detail.unknown_screen = Some(DetailUnknownScreen {
+                    handle: ev.handle.clone().unwrap_or_default(),
+                    kept,
+                    screen_tail: if screen_blank { String::new() } else { raw_tail },
+                    screen_blank,
+                    first_words: text(&ev, "first_words"),
+                });
+            }
+            EventKind::AgentIdle => {
+                let msg = ev.last_message.clone().filter(|m| !m.trim().is_empty()).or_else(|| {
+                    let handle = ev.handle.as_deref()?;
+                    self.db.agents_now(tree).ok()?.into_iter().find(|a| a.handle == handle).and_then(|a| a.last_message)
+                });
+                detail.body = msg.unwrap_or_default();
+            }
+            EventKind::AgentExited => {
+                detail.body = ev.last_message.clone().filter(|m| !m.trim().is_empty()).unwrap_or_default();
+                if let Some(code) = ev.payload.get("code").and_then(|v| v.as_i64()) {
+                    detail.notes.push(DetailNote::ExitCode { code });
+                } else if ev.payload.get("reconciled_on_startup").and_then(|v| v.as_bool()) == Some(true) {
+                    detail.notes.push(DetailNote::LostOnRestart);
+                }
+            }
+            EventKind::StateChanged => {
+                detail.body = text(&ev, "detail");
+                let provider = text(&ev, "provider");
+                if !provider.is_empty() {
+                    detail.notes.push(DetailNote::Provider { provider });
+                }
+            }
+            EventKind::CutOff => {
+                detail.body = text(&ev, "why");
+            }
+            EventKind::PinSourceSet => {
+                let words: Vec<String> = ev.payload.get("command").and_then(|c| c.as_array()).map(|c| c.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                if !words.is_empty() {
+                    detail.command = Some(words.join(" "));
+                }
+                let cwd = text(&ev, "cwd");
+                if !cwd.is_empty() {
+                    detail.notes.push(DetailNote::Folder { path: cwd });
+                }
+                if let Some(every) = ev.payload.get("every_secs").and_then(|v| v.as_u64())
+                    && every > 0
+                {
+                    detail.notes.push(DetailNote::RunsEvery { secs: every });
+                }
+            }
+            _ => {}
+        }
+        Ok(detail)
+    }
+
+    /// Populate [`ActivityDetail`] for a [`ActivityKind::People`] event with its full verbatim
+    /// words and typed secondary facts (never host-made sentences).
+    fn fill_people_detail(&self, tree: &str, ev: &ArmadaEvent, detail: &mut ActivityDetail) -> Result<(), crate::db::DbError> {
+        let flag = |key: &str| ev.payload.get(key).and_then(|v| v.as_bool()) == Some(true);
+        match ev.kind {
+            EventKind::PeerMessage if ev.payload.get("pin").is_some() => {
+                let pin_name = text(ev, "pin");
+                let title = text(ev, "title");
+                let action = text(ev, "action");
+                let msg_id = text(ev, "msg_id");
+                let inbox = if !msg_id.is_empty() { self.db.list_inbox_ids(&[msg_id])?.into_iter().find(|i| i.tree_id == tree) } else { None };
+                let fields = inbox.as_ref().map(|item| parse_pin_press_fields(&item.body, &pin_name, &title, &action)).unwrap_or_default();
+                detail.pin_press = Some(DetailPinPress { title, action, fields });
+                if let Some(n) = ev.payload.get("files").and_then(|v| v.as_u64())
+                    && n > 0
+                {
+                    detail.notes.push(DetailNote::FilesAttached { count: n });
+                }
+                if let Some(handle) = ev.handle.as_deref() {
+                    detail.notes.push(DetailNote::Agent { handle: handle.to_owned() });
+                }
+            }
+            EventKind::PeerMessage => {
+                let msg_id = text(ev, "msg_id");
+                let inbox = if !msg_id.is_empty() { self.db.list_inbox_ids(&[msg_id])?.into_iter().find(|i| i.tree_id == tree) } else { None };
+                if let Some(item) = inbox {
+                    detail.body = item.body;
+                    if !item.files.is_empty() {
+                        let files = item.files.iter().map(|f| DetailAttachedFile { name: f.path.rsplit('/').next().unwrap_or(&f.path).to_owned(), size: f.size }).collect();
+                        detail.notes.push(DetailNote::AttachedFiles { files });
+                    }
+                } else {
+                    detail.body = ev
+                        .last_message
+                        .clone()
+                        .filter(|m| !m.is_empty())
+                        .or_else(|| {
+                            let t = text(ev, "text");
+                            (!t.is_empty()).then_some(t)
+                        })
+                        .unwrap_or_default();
+                }
+                if let Some(handle) = ev.handle.as_deref() {
+                    detail.notes.push(DetailNote::ToAgent { handle: handle.to_owned() });
+                }
+                if flag("as_command") {
+                    detail.notes.push(DetailNote::SentAsCommand);
+                }
+            }
+            EventKind::BoardUpdated => {
+                detail.body = text(ev, "text");
+                if let Some(section) = parse_board_section(&text(ev, "section")) {
+                    if flag("removed") {
+                        detail.notes.push(DetailNote::RemovedFromSection { section });
+                    } else {
+                        detail.notes.push(DetailNote::BoardSection { section });
+                    }
+                }
+                let owner = text(ev, "owner");
+                if !owner.is_empty() {
+                    detail.notes.push(DetailNote::Owner { owner });
+                }
+            }
+            EventKind::ApprovalResolved => {
+                detail.body = text(ev, "label");
+                if let Some(handle) = ev.handle.as_deref() {
+                    detail.notes.push(DetailNote::Agent { handle: handle.to_owned() });
+                }
+            }
+            EventKind::PersonActed => {
+                let did = text(ev, "did");
+                if matches!(did.as_str(), "reminder_add" | "reminder_edit" | "reminder_remove" | "reminder_given") {
+                    let item_id = text(ev, "item_id");
+                    let inbox = if !item_id.is_empty() { self.db.list_inbox_ids(&[item_id])?.into_iter().find(|i| i.tree_id == tree) } else { None };
+                    if let Some(item) = inbox {
+                        detail.body = item.body;
+                        if let Some(handle) = ev.handle.as_deref() {
+                            detail.notes.push(DetailNote::Agent { handle: handle.to_owned() });
+                        }
+                    }
+                } else if did == "answered" {
+                    let ans = text(ev, "answer");
+                    if !ans.is_empty() {
+                        detail.body = ans;
+                        if let Some(handle) = ev.handle.as_deref() {
+                            detail.notes.push(DetailNote::Agent { handle: handle.to_owned() });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Parse a board section stored in an event payload (`BoardSection::label()` or key).
+fn parse_board_section(s: &str) -> Option<olo_armada_proto::BoardSection> {
+    use olo_armada_proto::BoardSection;
+    BoardSection::parse(s).or_else(|| match s.trim().to_ascii_lowercase().as_str() {
+        "blocked on" => Some(BoardSection::BlockedOn),
+        "decisions for owner" => Some(BoardSection::DecisionsForOwner),
+        "up next" => Some(BoardSection::Next),
+        _ => None,
+    })
+}
+
+/// Extract typed pin-press field values from the owner's inbox message (never duplicated into
+/// the `peer_message` event payload). Uses streaming JSON decoding after the exact `PinAction`
+/// prefix so field values containing braces or daemon prose still parse cleanly.
+fn parse_pin_press_fields(body: &str, pin_name: &str, title: &str, action: &str) -> Vec<(String, String)> {
+    let head = format!("{}{}” ({pin_name}): “{action}” was pressed.", crate::db::PIN_PRESS_PREFIX, title);
+    let Some(after) = body.strip_prefix(&head).and_then(|rest| rest.strip_prefix(" Its fields: ")) else {
+        return Vec::new();
+    };
+    let mut stream = serde_json::Deserializer::from_str(after).into_iter::<serde_json::Value>();
+    let Some(Ok(serde_json::Value::Object(obj))) = stream.next() else {
+        return Vec::new();
+    };
+    obj.into_iter().map(|(k, v)| (k, v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))).collect()
 }
 
 /// The events rows `rows` are said from, each once: a row's own, and a run's first too.
@@ -1023,8 +1357,8 @@ fn take(rows: &mut Vec<Row>, keys: &mut HashSet<(String, String)>, r: ActRow) {
         _ => return,
     };
     let by = r.handle.filter(|h| !h.starts_with('@'));
-    // (What it asks, where it asks; the pin it is of, where it is one's; the job.)
-    let key = matches!(kind, ActivityKind::WantsYou | ActivityKind::Pin | ActivityKind::Job).then_some(r.key);
+    // (What it asks, where it asks; the pin it is of, where it is one's; the job; host updates.)
+    let key = (matches!(kind, ActivityKind::WantsYou | ActivityKind::Pin | ActivityKind::Job) || r.key.starts_with("host_update:")).then_some(r.key);
     rows.push(Row { seq: r.seq, kind, by, key, seen: r.seen, archived: r.archived, of: Of::Event });
 }
 
@@ -1380,6 +1714,31 @@ fn event_item(ev: &ArmadaEvent, now: &Now) -> Option<ActivityItem> {
                 state,
                 ..base(ev, ActivityKind::Agent)
             })
+        }
+        // (Host piece catch-up: held, failed, or missing helper asks the person; a completed
+        // upgrade is one quiet item naming every piece that moved.)
+        EventKind::DaemonNotice if ev.payload.get("host_update").and_then(|v| v.as_str()).is_some() => {
+            let kind = ev.payload.get("host_update").and_then(|v| v.as_str())?;
+            let target_rel = ev.payload.get("target").and_then(|v| v.as_str()).unwrap_or_default();
+            let line = ev.summary.clone();
+            match kind {
+                "updated" => Some(ActivityItem { line, target: ActivityTarget::HostUpdate, state: ActivityState::Answered, ..base(ev, ActivityKind::Agent) }),
+                "held" | "failed" | "needs_helper" => {
+                    let still_open = now.host_pieces.as_ref().is_some_and(|hp| {
+                        let same_target = target_rel.is_empty() || hp.daemon_release.as_deref() == Some(target_rel);
+                        same_target
+                            && match kind {
+                                "held" => matches!(hp.screens.sync, olo_armada_proto::PieceSyncState::Held { .. }),
+                                "failed" => matches!(hp.screens.sync, olo_armada_proto::PieceSyncState::Failed { .. }),
+                                "needs_helper" => matches!(hp.screens.sync, olo_armada_proto::PieceSyncState::NeedsHelper),
+                                _ => false,
+                            }
+                    });
+                    let state = if still_open { ActivityState::Open } else { ActivityState::Answered };
+                    Some(ActivityItem { line, target: ActivityTarget::HostUpdate, state, ..base(ev, ActivityKind::WantsYou) })
+                }
+                _ => None,
+            }
         }
         // (What an agent's folder's settings (or the account's own Codex settings) bring,
         // told as it started: an item of its agent's, which wants nobody, said as the event
@@ -2672,7 +3031,13 @@ mod tests {
         let seen_again = list(&again, &local("jo"), &[ActivityKind::Agent], false).items.into_iter().map(|i| (i.seq, i.seen)).collect::<Vec<_>>();
         assert_eq!(seen_again, vec![(second, false), (first, false)], "carried over again after a restart");
         // (What jo does is jo's, known by this computer.)
-        send(&again, &local("jo"), "b-1", "Look at the logs.", MessageEnvelope::Human { user: UserIdentity { handle: "jo".into(), email: String::new(), display_name: "jo".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } }, place: None });
+        send(
+            &again,
+            &local("jo"),
+            "b-1",
+            "Look at the logs.",
+            MessageEnvelope::Human { user: UserIdentity { handle: "jo".into(), email: String::new(), display_name: "jo".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } }, place: None },
+        );
         let item = list(&again, &local("jo"), &[ActivityKind::People], false).items.remove(0);
         assert_eq!((item.line.as_str(), item.person.as_deref(), item.known_by, item.seen), ("jo told b-1: Look at the logs.", Some("jo"), Some(KnownBy::ThisComputer), true));
         // (Two engines on one database: each ended whole before the other.)
@@ -2760,6 +3125,440 @@ mod tests {
         event(&eng, "solo", EventKind::AgentStarted, "solo started", serde_json::json!({}));
         eng.db.update_agent("site", "solo", |a| a.state = AgentState::Idle).unwrap();
         assert_eq!(stall_states(), vec![(s3, ActivityState::AsItStood), (s2, ActivityState::AsItStood), (s1, ActivityState::AsItStood)]);
+
+        super::super::tests::ended(eng);
+    }
+
+    /// `Request::ActivityDetail` returns full untruncated words and answers across item kinds
+    /// (open and person-answered questions/approvals/decisions, non-person Auto Approve
+    /// resolutions, >300-char person messages and reminders from inbox, and >300-char agent
+    /// events), refuses sibling agents, and clears `answered_known_by` for agents.
+    #[test]
+    fn activity_detail_returns_full_words_answers_and_enforces_access() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let (sam, ana) = (person_now("sam"), person_now("ana"));
+        let b1 = agent_caller(&eng, "site", "b-1");
+        let b2 = agent_caller(&eng, "site", "b-2");
+        let lead = CallerContext { wire: Some(olo_armada_proto::WIRE_LEVEL), ..agent_caller(&eng, "site", "lead") };
+        let detail = |caller: &CallerContext, seq: u64| match ask(&eng, caller, Request::ActivityDetail { tree_id: "site".into(), seq }) {
+            Ok(ResponseData::ActivityDetail(d)) => Ok(d),
+            Err(e) => Err(e),
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        // 1. Question: >300-char prompt and options, open then answered by sam with >260-char text.
+        let long_prompt = format!("Should we migrate the payment queue before Friday? {}", "Details about rollover window and fallback path. ".repeat(7));
+        assert!(long_prompt.len() > 300);
+        let long_answer = format!("Yes, run the migration at 02:00 UTC with shadow traffic enabled. {}", "Keep old consumers alive for 48 hours. ".repeat(6));
+        assert!(long_answer.len() > 260);
+        let q = QuestionBox {
+            question_id: "q-detail".into(),
+            prompt: long_prompt.clone(),
+            options: vec!["Migrate now".into(), "Wait for Monday".into()],
+            queued: false,
+            raised_at: now_ms(),
+            dialog: None,
+        };
+        state(&eng, "c-1", AgentState::WaitingQuestion(q.clone()));
+        let q_seq = event(&eng, "c-1", EventKind::QuestionNeeded, &format!("c-1 asks: {}", &long_prompt[..40]), serde_json::to_value(AgentState::WaitingQuestion(q)).unwrap());
+
+        let open_q = detail(&ana, q_seq).unwrap();
+        assert_eq!(open_q.body, long_prompt);
+        assert_eq!(open_q.choices, vec!["Migrate now", "Wait for Monday"]);
+        assert_eq!((open_q.answer, open_q.answered_by), (None, None));
+
+        ask(&eng, &sam, Request::AnswerQuestion { tree_id: "site".into(), handle: "c-1".into(), question_id: "q-detail".into(), answer: long_answer.clone() }).unwrap();
+        let ans_q = detail(&ana, q_seq).unwrap();
+        assert_eq!(ans_q.body, long_prompt);
+        assert_eq!(ans_q.answer, Some(DetailAnswer::Text { text: long_answer.clone() }));
+        assert_eq!(ans_q.answered_by, Some(DetailAnsweredBy::Person { name: "sam".into(), known_by: Some(KnownBy::OwnKey) }));
+        assert!(ans_q.answered_at_ms.is_some());
+
+        // Lead agent sees the answer and who answered, never known_by; sibling c-1 is
+        // outside b-2's scope and refused.
+        let lead_q = detail(&lead, q_seq).unwrap();
+        assert_eq!(lead_q.answer, Some(DetailAnswer::Text { text: long_answer.clone() }));
+        assert_eq!(lead_q.answered_by, Some(DetailAnsweredBy::Person { name: "sam".into(), known_by: None }));
+        assert!(detail(&b2, q_seq).unwrap_err().contains("forbidden"));
+
+        // 2. Approval resolved by Auto Approve (non-person ApprovalResolved via Db::approval_resolution).
+        let long_cmd = format!("cargo test --workspace -- {}", "--test-threads=1 ".repeat(22));
+        let ab = ApprovalBox {
+            approval_id: "ap-auto".into(),
+            tool: Some("Bash".into()),
+            command: Some(long_cmd.clone()),
+            summary: "Run workspace test suite".into(),
+            choices: vec![
+                olo_armada_proto::ApprovalChoice { index: 1, label: "Yes".into(), changes_mode: false, safe_once: true, is_reject: false },
+                olo_armada_proto::ApprovalChoice { index: 2, label: "No".into(), changes_mode: false, safe_once: false, is_reject: true },
+            ],
+            raw_box: String::new(),
+            raised_at: now_ms(),
+            reraise_count: 0,
+            screen_key: String::new(),
+            words_from: String::new(),
+            shown_whole: true,
+            unread: false,
+        };
+        let ap_seq = event(&eng, "b-1", EventKind::ApprovalNeeded, "b-1 asks approval", serde_json::to_value(AgentState::WaitingApproval(ab)).unwrap());
+        event(&eng, "b-1", EventKind::ApprovalResolved, "approved by Auto Approve", serde_json::json!({ "approval_id": "ap-auto", "choice": 1, "by": "auto_approve", "answer": "yes" }));
+        let ap_d = detail(&ana, ap_seq).unwrap();
+        assert_eq!(ap_d.tool, Some(DetailTool::Named { name: "Bash".into() }));
+        assert_eq!(ap_d.command.as_deref(), Some(long_cmd.as_str()));
+        assert_eq!(ap_d.choices, vec!["1. Yes", "2. No"]);
+        assert_eq!(ap_d.answer, Some(DetailAnswer::Yes));
+        assert_eq!(ap_d.answered_by, Some(DetailAnsweredBy::AutoApprove));
+
+        // 3. Decision: open, then moved by sam to Next (returned as BoardSection::Next).
+        let long_dec = format!("Choose rollout region for phase two: {}", "Evaluate latency and compliance across EU and US nodes. ".repeat(6));
+        assert!(long_dec.len() > 300);
+        let Ok(ResponseData::Board(b)) = ask(&eng, &b1, Request::BoardAdd { tree_id: "site".into(), section: BoardSection::DecisionsForOwner, text: long_dec.clone(), owner: Some("b-1".into()) })
+        else {
+            panic!("board add failed")
+        };
+        let dec_id = b[0].id.clone();
+        let dec_seq = list(&eng, &ana, &[ActivityKind::WantsYou], false).items.into_iter().find(|i| matches!(&i.target, ActivityTarget::Decision { entry_id } if entry_id == &dec_id)).unwrap().seq;
+        assert_eq!(detail(&ana, dec_seq).unwrap().body, long_dec);
+        ask(&eng, &sam, Request::BoardMove { tree_id: "site".into(), entry_id: dec_id.clone(), section: BoardSection::Next, owner: None }).unwrap();
+        let dec_moved = detail(&ana, dec_seq).unwrap();
+        assert_eq!(dec_moved.answer, Some(DetailAnswer::MovedTo { section: BoardSection::Next }));
+        assert_eq!(dec_moved.answered_by, Some(DetailAnsweredBy::Person { name: "sam".into(), known_by: Some(KnownBy::OwnKey) }));
+
+        // 4. People: >300-char message (resolved whole from inbox) and >300-char reminder.
+        let long_msg = format!("Please inspect the retry backoff before merging: {}", "Verify jitter bounds and deadline propagation across streams. ".repeat(6));
+        assert!(long_msg.len() > 300);
+        let claims_sam = MessageEnvelope::Human { user: sam.user.clone().unwrap(), place: None };
+        send(&eng, &sam, "b-1", &long_msg, claims_sam);
+        let long_rem = format!("Check migration checksums after rebase: {}", "Compare both SQLite schemas and WAL checkpoints carefully. ".repeat(6));
+        assert!(long_rem.len() > 300);
+        ask(&eng, &sam, Request::ReminderAdd { tree_id: "site".into(), handle: "b-1".into(), text: long_rem.clone(), give_now: false, place: None }).unwrap();
+
+        let people = list(&eng, &ana, &[ActivityKind::People], false).items;
+        let msg_item = people.iter().find(|i| i.line.starts_with("sam told b-1:")).unwrap();
+        assert!(msg_item.line.len() < long_msg.len(), "row line should stay compact");
+        let msg_detail = detail(&ana, msg_item.seq).unwrap();
+        assert_eq!(msg_detail.body, long_msg, "person message detail must return full untruncated inbox body");
+        assert_eq!(msg_detail.notes, vec![DetailNote::ToAgent { handle: "b-1".into() }]);
+
+        let rem_item = people.iter().find(|i| i.line.starts_with("sam added a reminder for b-1:")).unwrap();
+        assert!(rem_item.line.len() < long_rem.len(), "reminder row line should stay compact");
+        let rem_detail = detail(&ana, rem_item.seq).unwrap();
+        assert_eq!(rem_detail.body, long_rem, "reminder detail must return full untruncated inbox body");
+        assert_eq!(rem_detail.notes, vec![DetailNote::Agent { handle: "b-1".into() }]);
+
+        // 5. Agent event: AgentIdle with >300-char last_message.
+        let long_idle = format!("Finished refactoring the scheduler: {}", "All 42 unit tests and clippy checks passed cleanly. ".repeat(6));
+        assert!(long_idle.len() > 300);
+        let lead_id = eng.db.get_agent("site", "lead").unwrap().agent_id;
+        let idle_seq = eng.emit("site", Some(&lead_id), Some("lead"), EventKind::AgentIdle, "lead finished".into(), serde_json::json!({}), Some(long_idle.clone())).unwrap().seq;
+        let idle_detail = detail(&ana, idle_seq).unwrap();
+        assert_eq!(idle_detail.body, long_idle);
+    }
+
+    /// `Request::ActivityDetail` returns structured typed data (`DetailTool`, `DetailAnswer`,
+    /// `DetailAnsweredBy`, `DetailNote`) and never host-formatted English prose across every
+    /// item kind so the desktop app words every fact through its 13 language catalogs.
+    #[test]
+    fn activity_detail_carries_typed_data_without_host_sentences() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let (sam, ana) = (person_now("sam"), person_now("ana"));
+        let b1 = agent_caller(&eng, "site", "b-1");
+        let detail = |seq: u64| match ask(&eng, &ana, Request::ActivityDetail { tree_id: "site".into(), seq }) {
+            Ok(ResponseData::ActivityDetail(d)) => d,
+            other => panic!("unexpected: {other:?}"),
+        };
+        let assert_no_host_prose = |d: &ActivityDetail, label: &str| {
+            let wire = serde_json::to_string(d).unwrap();
+            for forbidden in [
+                "Folder trust",
+                "Auto Approve",
+                "Allow rule",
+                "Its box was taller",
+                "Read from the screen",
+                "Exit code ",
+                "Lost when the host",
+                "Provider: ",
+                "Folder: ",
+                "Runs every ",
+                "With 1 file",
+                "With 2 files",
+                "Attached files:",
+                "Sent as harness",
+                "Removed from ",
+                "Section: ",
+                "Owner: ",
+                "Agent: ",
+                "To b-1",
+                "Moved to ",
+                "Dismissed",
+                "Pressed “",
+                "Got It",
+                "Resumed conversation",
+                "Started a new conversation",
+                "Choice ",
+            ] {
+                assert!(!wire.contains(forbidden), "{label}: host-made English sentence {forbidden:?} leaked into ActivityDetail wire JSON: {wire}");
+            }
+        };
+
+        // FolderTrust approval, unread + hook_silent, resolved by policy_rule with choice index only.
+        let ab = ApprovalBox {
+            approval_id: "ap-trust".into(),
+            tool: Some(olo_armada_proto::FOLDER_TRUST_TOOL.into()),
+            command: None,
+            summary: "Trust /srv/shop?".into(),
+            choices: Vec::new(),
+            raw_box: String::new(),
+            raised_at: now_ms(),
+            reraise_count: 0,
+            screen_key: String::new(),
+            words_from: "hook_silent".into(),
+            shown_whole: false,
+            unread: true,
+        };
+        let ap_seq = event(&eng, "b-1", EventKind::ApprovalNeeded, "b-1 asks folder trust", serde_json::to_value(AgentState::WaitingApproval(ab)).unwrap());
+        event(&eng, "b-1", EventKind::ApprovalResolved, "auto-approved by rule", serde_json::json!({ "approval_id": "ap-trust", "choice": 3, "by": "policy_rule" }));
+        let d_ap = detail(ap_seq);
+        assert_eq!(d_ap.tool, Some(DetailTool::FolderTrust));
+        assert_eq!(d_ap.notes, vec![DetailNote::BoxTaller, DetailNote::ReadFromScreen]);
+        assert_eq!(d_ap.answered_by, Some(DetailAnsweredBy::AllowRule));
+        assert_eq!(d_ap.answer, Some(DetailAnswer::Choice { index: 3 }));
+        assert_no_host_prose(&d_ap, "folder_trust approval");
+
+        // Dismissed decision -> DetailAnswer::Dismissed, People BoardUpdated -> RemovedFromSection.
+        let Ok(ResponseData::Board(b)) = ask(&eng, &b1, Request::BoardAdd { tree_id: "site".into(), section: BoardSection::DecisionsForOwner, text: "Drop legacy API?".into(), owner: Some("b-1".into()) }) else {
+            panic!("board add failed");
+        };
+        let dec_id = b[0].id.clone();
+        let dec_seq = list(&eng, &ana, &[ActivityKind::WantsYou], false).items.into_iter().find(|i| matches!(&i.target, ActivityTarget::Decision { entry_id } if entry_id == &dec_id)).unwrap().seq;
+        ask(&eng, &sam, Request::BoardRemove { tree_id: "site".into(), entry_id: dec_id.clone() }).unwrap();
+        let d_dec = detail(dec_seq);
+        assert_eq!(d_dec.answer, Some(DetailAnswer::Dismissed));
+        assert_no_host_prose(&d_dec, "dismissed decision");
+
+        let board_rm_seq = list(&eng, &ana, &[ActivityKind::People], false).items.into_iter().find(|i| i.line.contains("Drop legacy API?")).unwrap().seq;
+        let d_board_rm = detail(board_rm_seq);
+        assert_eq!(d_board_rm.notes, vec![DetailNote::RemovedFromSection { section: BoardSection::DecisionsForOwner }, DetailNote::Owner { owner: "b-1".into() }]);
+        assert_no_host_prose(&d_board_rm, "people board remove");
+
+        // AgentExited with exit code, AgentExited reconciled_on_startup, QuotaExhausted with provider, PinSourceSet with cwd & every_secs.
+        let exit_seq = event(&eng, "b-1", EventKind::AgentExited, "b-1 exited (3)", serde_json::json!({ "code": 3 }));
+        let d_exit = detail(exit_seq);
+        assert!(d_exit.body.is_empty());
+        assert_eq!(d_exit.notes, vec![DetailNote::ExitCode { code: 3 }]);
+        assert_no_host_prose(&d_exit, "agent exited");
+
+        let lost_seq = event(&eng, "b-1", EventKind::AgentExited, "b-1 lost on restart", serde_json::json!({ "reconciled_on_startup": true }));
+        let d_lost = detail(lost_seq);
+        assert!(d_lost.body.is_empty());
+        assert_eq!(d_lost.notes, vec![DetailNote::LostOnRestart]);
+        assert_no_host_prose(&d_lost, "agent lost on restart");
+
+        let quota_seq = event(&eng, "b-1", EventKind::StateChanged, "b-1 out of quota", serde_json::json!({ "kind": "quota_exhausted", "detail": "Usage limit reached", "provider": "anthropic" }));
+        let d_quota = detail(quota_seq);
+        assert_eq!(d_quota.body, "Usage limit reached");
+        assert_eq!(d_quota.notes, vec![DetailNote::Provider { provider: "anthropic".into() }]);
+        assert_no_host_prose(&d_quota, "quota exhausted");
+
+        let src_seq = event(&eng, "b-1", EventKind::PinSourceSet, "b-1 set source on checks", serde_json::json!({ "name": "checks", "command": ["make", "check"], "cwd": "/srv/shop", "every_secs": 60 }));
+        let d_src = detail(src_seq);
+        assert!(d_src.body.is_empty());
+        assert_eq!(d_src.command.as_deref(), Some("make check"));
+        assert_eq!(d_src.notes, vec![DetailNote::Folder { path: "/srv/shop".into() }, DetailNote::RunsEvery { secs: 60 }]);
+        assert_no_host_prose(&d_src, "pin source set");
+
+        // Conversation prompt resolved by resuming & starting new.
+        let conv_seq = event(&eng, "b-1", EventKind::DaemonNotice, "b-1 conversation unsure", serde_json::json!({ "conversation_to_choose": true }));
+        let conv_ans = sam.user.as_ref().unwrap().handle.clone();
+        event(&eng, "b-1", EventKind::DaemonNotice, "sam chose conversation", serde_json::json!({ "by_person": conv_ans, "conversation_changed": true, "to": "sess-42" }));
+        let d_conv = detail(conv_seq);
+        assert!(d_conv.body.is_empty());
+        assert_eq!(d_conv.answer, Some(DetailAnswer::ResumedConversation { conversation: "sess-42".into() }));
+        assert_no_host_prose(&d_conv, "conversation resumed");
+
+        // PinAsked answered with Got It.
+        let ask_seq = event(&eng, "b-1", EventKind::PinAsked, "b-1 asks about pin", serde_json::json!({ "name": "release", "ask_id": "ask-1", "why": "Review checks" }));
+        event(&eng, "b-1", EventKind::PersonActed, "sam acknowledged pin", serde_json::json!({ "by_person": "sam", "about": "pin-ask:ask-1", "did": "pin_got_it" }));
+        let d_ask = detail(ask_seq);
+        assert_eq!(d_ask.body, "Review checks");
+        assert_eq!(d_ask.answer, Some(DetailAnswer::GotIt));
+        assert_no_host_prose(&d_ask, "pin ask got it");
+    }
+
+    /// `Request::PinAction` stores no second copy of typed field `values` in the `peer_message`
+    /// event payload (keeping only `msg_id`), while `Request::ActivityDetail` reads the owner's
+    /// inbox message by `msg_id` and returns structured `DetailPinPress` (title, action, fields)
+    /// without a host-made English heading.
+    #[test]
+    fn pin_action_event_keeps_no_values_copy_and_detail_reads_inbox() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let (sam, ana) = (person_now("sam"), person_now("ana"));
+        let lead = agent_caller(&eng, "site", "lead");
+
+        let view = serde_json::json!({
+            "type": "column",
+            "children": [
+                { "type": "field", "id": "token_hint", "label": "Token hint" },
+                { "type": "field", "id": "note", "label": "Note" },
+                { "type": "button", "label": "Deploy", "action": "deploy" }
+            ]
+        });
+        ask(&eng, &lead, Request::PinSet { tree_id: "site".into(), name: "release".into(), title: Some("Release Checks".into()), view: Some(view), data: None, owner: None, wide: None, pictures: None, look: false, kind: None }).unwrap();
+
+        let secret_note = "Rotate staging key (do not duplicate into event log); braces } ok";
+        let values = serde_json::json!({ "token_hint": "eu-west-2", "note": secret_note });
+        ask(
+            &eng,
+            &sam,
+            Request::PinAction { tree_id: "site".into(), name: "release".into(), action: "deploy".into(), values, attached: None, grid: None, ticked: None },
+        )
+        .unwrap();
+
+        let people = list(&eng, &ana, &[ActivityKind::People], false).items;
+        let press_item = people.iter().find(|i| i.line.contains("pressed “deploy” on the pin “Release Checks”")).expect("pin press item");
+        let ev = eng.db.events_by_seqs("site", &[press_item.seq]).unwrap().into_iter().next().expect("peer_message event");
+        assert!(ev.payload.get("values").is_none(), "PinAction must not store a second copy of values in the event payload: {}", ev.payload);
+        assert!(!ev.payload.to_string().contains(secret_note), "typed pin field text leaked into event payload: {}", ev.payload);
+        assert!(ev.payload.get("msg_id").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()), "event payload must keep msg_id");
+
+        let Ok(ResponseData::ActivityDetail(d)) = ask(&eng, &ana, Request::ActivityDetail { tree_id: "site".into(), seq: press_item.seq }) else {
+            panic!("ActivityDetail failed");
+        };
+        assert!(d.body.is_empty(), "pin press heading must be built in the app, not sent in detail.body: {:?}", d.body);
+        assert_eq!(
+            d.pin_press,
+            Some(DetailPinPress {
+                title: "Release Checks".into(),
+                action: "deploy".into(),
+                fields: vec![("token_hint".into(), "eu-west-2".into()), ("note".into(), secret_note.into())],
+            })
+        );
+        assert_eq!(d.notes, vec![DetailNote::Agent { handle: "lead".into() }]);
+    }
+
+    /// `unknown_screen:HANDLE` returns typed `DetailUnknownScreen` (no host-made English prose,
+    /// converting `"(screen is blank)"` to `screen_blank: true`), and narrows `screen_tail`,
+    /// `screen_blank`, and `first_words` identically to `unknown_screen_event_as_seen`: full to
+    /// people, the tree's lead, and agents strictly above the stalled agent; stripped for the
+    /// stalled agent itself; forbidden to siblings.
+    #[test]
+    fn unknown_screen_detail_is_typed_and_narrowed_like_events() {
+        let (eng, _dir) = test_engine();
+        site(&eng);
+        let solo_m = AgentManifest::minimal("site", "solo", CliKind::Antigravity, "/srv/site");
+        assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: solo_m, start_now: false }).is_ok());
+
+        let ana = person_now("ana");
+        let lead = agent_caller(&eng, "site", "lead");
+        let b1 = agent_caller(&eng, "site", "b-1");
+        let b2 = agent_caller(&eng, "site", "b-2");
+        let c1 = agent_caller(&eng, "site", "c-1");
+        let solo = agent_caller(&eng, "site", "solo");
+        let detail = |caller: &CallerContext, seq: u64| match ask(&eng, caller, Request::ActivityDetail { tree_id: "site".into(), seq }) {
+            Ok(ResponseData::ActivityDetail(d)) => Ok(d),
+            Err(e) => Err(e),
+            other => panic!("unexpected: {other:?}"),
+        };
+
+        let s1 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 2 messages kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({
+                "unknown_screen_hold": true,
+                "no_lead": true,
+                "messages_kept": 2,
+                "first_words": "Please check the staging rollout log",
+                "screen_tail": "Workspace sign-in required\nCode: 8421",
+            }),
+        );
+        let s2 = event(
+            &eng,
+            "solo",
+            EventKind::DaemonNotice,
+            "solo: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({
+                "unknown_screen_hold": true,
+                "no_lead": true,
+                "messages_kept": 1,
+                "first_words": "Wake up",
+                "screen_tail": "(screen is blank)",
+            }),
+        );
+        let s3 = event(
+            &eng,
+            "b-2",
+            EventKind::DaemonNotice,
+            "b-2: 1 message kept behind an unknown screen after 100 delivery tries",
+            serde_json::json!({
+                "unknown_screen_hold": true,
+                "no_lead": true,
+                "messages_kept": 1,
+                "first_words": "Run bench",
+                "screen_tail": "Unexpected modal",
+            }),
+        );
+
+        // 1. Person gets full typed detail with no host-made English prose.
+        let d_ana = detail(&ana, s1).unwrap();
+        assert!(d_ana.body.is_empty(), "unknown_screen detail must stay typed, not English prose: {:?}", d_ana.body);
+        assert_eq!(
+            d_ana.unknown_screen,
+            Some(DetailUnknownScreen {
+                handle: "solo".into(),
+                kept: 2,
+                screen_tail: "Workspace sign-in required\nCode: 8421".into(),
+                screen_blank: false,
+                first_words: "Please check the staging rollout log".into(),
+            })
+        );
+        let wire_s1 = serde_json::to_string(&d_ana).unwrap();
+        for forbidden in ["kept behind", "delivery tries", "Inspect with", "screen is blank"] {
+            assert!(!wire_s1.contains(forbidden), "host prose {forbidden:?} leaked into unknown_screen detail: {wire_s1}");
+        }
+
+        // 2. Tree's lead sees full tail and first_words; stalled agent itself sees kept count
+        //    alone (tail and first_words stripped, matching unknown_screen_event_as_seen);
+        //    sibling c-1 is refused.
+        let d_lead = detail(&lead, s1).unwrap();
+        assert_eq!(d_lead.unknown_screen, d_ana.unknown_screen);
+
+        let d_solo = detail(&solo, s1).unwrap();
+        assert_eq!(
+            d_solo.unknown_screen,
+            Some(DetailUnknownScreen { handle: "solo".into(), kept: 2, screen_tail: String::new(), screen_blank: false, first_words: String::new() })
+        );
+        assert!(detail(&c1, s1).unwrap_err().contains("forbidden"));
+
+        // 3. Blank screen placeholder becomes typed `screen_blank: true` for person/lead and is
+        //    cleared on narrowing for the stalled agent itself.
+        let d_blank_ana = detail(&ana, s2).unwrap();
+        assert_eq!(
+            d_blank_ana.unknown_screen,
+            Some(DetailUnknownScreen { handle: "solo".into(), kept: 1, screen_tail: String::new(), screen_blank: true, first_words: "Wake up".into() })
+        );
+        assert!(!serde_json::to_string(&d_blank_ana).unwrap().contains("screen is blank"));
+        let d_blank_solo = detail(&solo, s2).unwrap();
+        assert_eq!(
+            d_blank_solo.unknown_screen,
+            Some(DetailUnknownScreen { handle: "solo".into(), kept: 1, screen_tail: String::new(), screen_blank: false, first_words: String::new() })
+        );
+
+        // 4. Agent strictly above the stalled agent (`b-1` above `b-2`, not tree owner) sees
+        //    full tail and first_words; `b-2` itself has them stripped; sibling `c-1` is refused.
+        let d_above = detail(&b1, s3).unwrap();
+        assert_eq!(d_above.unknown_screen.as_ref().map(|u| u.screen_tail.as_str()), Some("Unexpected modal"));
+        assert_eq!(d_above.unknown_screen.as_ref().map(|u| u.first_words.as_str()), Some("Run bench"));
+        let d_self = detail(&b2, s3).unwrap();
+        assert_eq!(
+            d_self.unknown_screen,
+            Some(DetailUnknownScreen { handle: "b-2".into(), kept: 1, screen_tail: String::new(), screen_blank: false, first_words: String::new() })
+        );
+        assert!(detail(&c1, s3).unwrap_err().contains("forbidden"));
 
         super::super::tests::ended(eng);
     }

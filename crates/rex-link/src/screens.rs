@@ -1742,6 +1742,28 @@ fn fail(why: impl std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
+/// Release tag/version stamped into this `olo-rex-link` binary at build time
+/// (or a test override when `OLO_ALLOW_TEST_SCREEN_CAPS=1`).
+fn helper_release() -> Option<String> {
+    if std::env::var("OLO_ALLOW_TEST_SCREEN_CAPS").ok().as_deref() == Some("1")
+        && let Ok(v) = std::env::var("OLO_TEST_HELPER_RELEASE")
+    {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Some(tag) = option_env!("OLO_RELEASE_TAG").map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(tag.to_owned());
+    }
+    let ver = option_env!("OLO_RELEASE_VERSION").map(str::trim).filter(|s| !s.is_empty())?;
+    let base = match ver.rsplit_once('-') {
+        Some((head, tail)) if !head.is_empty() && tail.len() >= 6 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => head,
+        _ => ver,
+    };
+    Some(if base.starts_with('v') { base.to_owned() } else { format!("v{base}") })
+}
+
 pub fn run(args: Vec<String>) -> ! {
     match args.first().map(String::as_str) {
         None | Some("--help" | "-h" | "help") => {
@@ -1766,11 +1788,18 @@ pub fn run(args: Vec<String>) -> ! {
             if host_cli_honors_screens_state().is_ok_and(|yes| yes) {
                 caps.push("screens-state");
             }
-            say(json!({
+            let mut proto = json!({
                 "proto": PROTO,
                 "commands": ["follow", "stream", "history-stream", "export"],
                 "capabilities": caps,
-            }));
+            });
+            if let Some(rel) = helper_release() {
+                proto["release"] = json!(rel);
+            }
+            if let Some(ver) = option_env!("OLO_RELEASE_VERSION").map(str::trim).filter(|s| !s.is_empty()) {
+                proto["release_version"] = json!(ver);
+            }
+            say(proto);
             std::process::exit(0);
         }
         Some("install") => install(&args[1..]),
@@ -4633,7 +4662,7 @@ fn install(args: &[String]) -> ! {
     // all the same; an archive given is always put.
     let (here, _) = read_installed_meta(&prefix);
     let wanted = match (&ask.from, &ask.tag, args.iter().any(|a| a == "--again")) {
-        (None, Some(tag), false) => olo_release::by_tag(tag).ok().map(|r| r.version),
+        (None, Some(tag), false) => olo_release::by_tag_or_version(tag).ok().map(|r| r.version),
         (None, None, false) => olo_release::latest().ok().map(|r| r.version),
         _ => None,
     };
@@ -4919,13 +4948,24 @@ fn put_chrome(prefix: &Path, lacking: &[String]) -> Option<String> {
     }
 }
 
+pub(crate) fn read_installed_tag(prefix_dir: &Path) -> Option<String> {
+    if !prefix_dir.join("bin/olo-screen").is_file() {
+        return None;
+    }
+    let bytes = read_bounded_regular(&prefix_dir.join("share/olo/release.json"), 64 * 1024)?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v["tag"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 fn status() -> serde_json::Value {
     let prefix = prefix();
     let (installed, committed) = read_installed_meta(&prefix);
+    let installed_tag = read_installed_tag(&prefix);
     let readiness = host_readiness(&prefix, installed.as_deref());
     let chrome = std::fs::read_link(home().join(".local/share/olo/chrome/current")).ok().map(|p| p.to_string_lossy().into_owned());
     let mut v = json!({
         "installed": installed,
+        "installed_tag": installed_tag,
         "prefix": prefix,
         "programs": readiness.programs,
         // (All of it: Olo, the Chrome it runs and the font put with it.

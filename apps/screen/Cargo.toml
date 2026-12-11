@@ -25,3 +25,6 @@ png = "0.18"
 olo-video.workspace = true
 # Pictures out of videos (video-frame).
 olo-preview.workspace = true
+
+[dev-dependencies]
+olo-armada-core.workspace = true

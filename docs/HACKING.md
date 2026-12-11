@@ -5484,7 +5484,10 @@ it.
   where the column is too short for `rest` and `min` both (a
   horizontal third: "Tiling layouts"), `shown` is 0 and `gave_way()`
   true, and the view leaves the divider out; taller again, it is back
-  as it was. Agents read a Splitter (its height, or "hidden").
+  as it was. Agents read a Splitter (its height, or "hidden"). Armada
+  shares this pattern across two panes through `board::split_heights`
+  and `board::split_under`: Status's List/Board reader (`status_split`)
+  and Activity's preview pane (`activity_split`).
 - `widgets::light(Light)`, `light_of(light, across)`, `busy_of(across)`
   (`widgets/light.rs`): a status light before a line of words that
   says how a thing stands, 8 points across (`LIGHT`), in the look's
@@ -22191,7 +22194,18 @@ the difference.
 
 **Its settings are its pane's** (Preferences ▸ Terminal: General,
 Appearance, Coding Agents, GitHub; "Preferences: panels and the apps'
-panes"). The look (the text's size, light or dark, each mode's colours,
+panes"). Appearance ▸ Font selects an installed family for every open
+terminal. The first choice keeps Olo's default monospaced font. Choose
+a monospaced family: the emulator keeps a fixed-width cell grid.
+Unavailable families are shown in Preferences; Terminal logs the
+missing font and uses its default. The choice is saved in
+`settings.terminal.font_family` and copied to `terminal.json`.
+Font enumeration and face loading run on workers. A live font change
+remeasures cells, keeps the visible windows' rows and columns, and
+invalidates both row images and cached ASCII glyphs, including when
+the two families have equal cell dimensions.
+
+The look (the text's size, light or dark, each mode's colours,
 where the tabs are: `olo_protocol::TermLook`, `settings.terminal.look`)
 and sudo's window (`sudo_window`) were a Settings menu and
 `terminal.json` until 2026-12-01. Terminal follows the desktop's
@@ -40227,7 +40241,9 @@ typed road is what is left where none is open
     beside the agent's socket (`[ -e "${OLO_ARMADA_SOCK%/*}/m" ] ||
     exit 0; exec … hook claude`), made (`O_EXCL`, `O_NOFOLLOW`, 0600)
     while something is kept and taken away when nothing is: a tool call
-    with nothing kept costs one shell.
+    with nothing kept costs one shell. A report with a non-null
+    `agent_id` comes from a subagent or teammate. Its tool's end keeps
+    the messages queued for the agent's own conversation.
   - *Its turn's end*: `Stop` answers with the messages as its
     `additionalContext` (`{"hookSpecificOutput":{"hookEventName":
     "Stop","additionalContext":…}}`) and the turn goes on with them;
@@ -40236,6 +40252,11 @@ typed road is what is left where none is open
     `{"decision":"block"}`: it goes on too, but Claude Code draws it
     "Stop hook reported a problem" and gives it to the model as a
     blocking error (AGENT-NOTES).
+    Claude Code uses `SubagentStop` for a subagent's turn. Armada's
+    conversation hooks act only on reports from the agent itself.
+    Permission requests, refusals and questions from its subagents still
+    belong to the run, so the agent's usual approval rules and the
+    person's answers apply.
   - *At rest at its prompt*: the waiting hook, `oa hook claude-wait`
     (`asyncRewake`, a day's timeout, on `SessionStart` and `Stop`).
     The daemon holds it on its connection's own thread
@@ -40426,6 +40447,9 @@ typed road is what is left where none is open
   `queued_for_step` kept for its next tool's end or its turn's end;
   `stored_in_inbox` kept, and why.
   `not_submitted` is never said of a message.
+  If a subagent's tool ends while a message is queued, its inbox entry
+  records `kept_because: subagent_hook`. The eventual `message_given`
+  event keeps that reason with the affected message ID in `deferred`.
 - **One quiet line.** A message given is one event, `message_given`
   (`via`, `msg_ids`, `kinds`, `from`, `first_words`; "b-1 was given a
   message from sam, a person (and 2 more), at a tool's end: first
@@ -40725,13 +40749,35 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   activity_sort`, beside the Jobs view's) for every project and filter.
   The row the keyboard is on (else the first selected) stays selected
   through a sort: the list is asked on till it comes, and it is shown
-  there (`ActivityPane.resort`); with none selected the list shows from
-  its top; a
+  there (`ActivityPane.resort`), with the preview following it; with none
+  selected the list shows from its top; a
   `MenuField` filter (All, Files, Pins, Wants You, Agents & Jobs,
   People, Archived); the count right-aligned on the heading ("3 new ·
   41": unseen, or seen since the tab was shown; what people did is
   drawn new, never counted). An answered item says "answered by sam"
-  where a person answered. Its footer: Save, Save All, Open, Show in Folder
+  where a person answered. Under the list sits **a resizable preview
+  pane** (`apps/armada/src/activity_preview.rs`) using the same kit
+  `Split` and `split_divider` pattern as Status's reader
+  (`board::split_heights`, `board::split_under`), with its own height and
+  collapsed state kept in `SavedWindowState.activity_split` apart from
+  `status_split` and toggled by `View ▸ Hide Preview / Show Preview`. It
+  gives way in a short window (`gave_way()`, keeping at least three list
+  rows above it) and returns when the window grows taller. With nothing
+  selected it stays open (matching Status's reader) and shows the sunken
+  "No Item Selected" empty well; with several items selected it shows how
+  many items and files are selected while footer and context actions
+  apply to all. With one item selected it previews it by kind without
+  truncating notes at 240 characters: a sent file draws a picture
+  pixel-for-pixel (click opens full size in `PictureWindow`), shows UTF-8
+  text in a scrollable `TextView`, or displays a sunken card with its
+  kind icon, name, size, kind, saved status and full note; a pin draws
+  its live box through `preview_pin_box` (identical to Agent Pins) or a
+  removed notice; an approval, question, decision, person's action or
+  agent event fetches its full untruncated words and recorded answer via
+  `Request::ActivityDetail` (gated by `DaemonStatus.activity_detail`,
+  with live standing fallback for open boxes); a job shows its ended
+  status, ANSI-stripped last lines from `open_job_log`, and a "Show in
+  Jobs" button. Its footer: Save, Save All, Open, Show in Folder
   (files, saved in Downloads ▸ Olo Agent Armada ▸ HOST, checked
   against size and SHA-256, never runnable: `saving.rs`), Archive, and
   Remove File… (asked once for all), then "Checked HH:MM" (in the
@@ -45053,6 +45099,53 @@ in it is a fixture, a demo or a painted stand-in):
   from the foot always, an agent just started showed only empty rows
   under an alert). Scrolled back, no more rows are left out than there
   are lines above: the wheel reaches the oldest line.
+  **Pipelined terminal typing, scoped pushes and live terminal status**
+  (requests 146 and 147):
+  - `pty_writer` pipelines typed keys over a persistent full-duplex
+    `RpcPipe` (`ArmadaConn::open_rpc_pipe`: local Unix socket, persistent
+    QUIC bi-stream, or SSH `stdio-bridge` exec channel). Each `PtyInput`
+    carries a monotonic `seq` under the writer's id; replies acknowledge
+    `seq`s in order while unacknowledged `seq`s stay queued. When the
+    pipe breaks or the oldest unacknowledged reply exceeds the
+    RTT-derived wait (`clamp(max(6 * srtt, 4 * srtt + 1 s), 2 s, 10 s)`,
+    with a 4 s floor while the first reply on a newly opened remote
+    bridge is pending), `pty_writer` opens a fresh pipe and resends
+    every unacknowledged `seq` in order (the daemon drops duplicates by
+    `(writer, seq)`). `OrderedLink` also keeps one persistent QUIC RPC
+    stream and enforces its `wait` timeout on all three transports.
+  - `RemoteSshStdio` applies Rex's link settings: `TCP_NODELAY`, TCP
+    connect RTT measurement (`opened_in`), an adaptive SSH channel window
+    (`next_window`, 16 KiB to 2 MiB, starting at 64 KiB when RTT is at
+    least 20 ms), and zlib compression on far hosts.
+  - Apps set `Presenting::scoped_pty = true` on their presence channel.
+    For scoped channels, `Engine::to_agent_viewers` sends agent
+    `PtyOutput` and `PtyResized` only to channels attached to that agent
+    via `Request::PtyAttach { present: Some(conn), view_seq }` (detached
+    via `Request::PtyDetach { present, view_seq }` on agent switch or
+    disconnect). Each agent attach/detach increments the window's
+    monotonic `view_seq`, and `AgentViewers` ignores any request with
+    `view_seq <= last_seq` on that channel while moving the channel off
+    its previous agent on attach, so out-of-order RPCs across separate
+    connections cannot drop the currently shown terminal. `serve_presence`
+    encodes `ServerPush::PtyOutput::bytes` as base64
+    (`ServerPush::to_json_line(true)`, about 4/3 the byte count plus
+    fixed JSON framing). Older apps and raw `SUBSCRIBE_PUSH` still get
+    every agent's PTY pushes as JSON integer arrays.
+  - `PUSH_QUEUE_CAP` is 512. When a presence channel's push queue fills,
+    the sender collects the full channel under the push lock and evicts
+    it after releasing every lock, shutting down its socket so
+    `serve_presence` exits cleanly. The client sees EOF, reconnects,
+    re-attaches, and redraws from a fresh terminal snapshot.
+  - Live personal terminals (`role == TERMINAL_ROLE`) show a green dot
+    (`StatusMark::Healthy`) in the sidebar, agent header, and Fleet
+    while the daemon keeps its `AgentState` unchanged. Their sub-line
+    reads `"running"` in the project's root folder and
+    `"running in FOLDER"` (the folder's last component) in any other
+    folder, with `"running · "` as the typing prefix. Stopped, done,
+    exited-0, and `Unknown` terminals stay grey (`StatusMark::Off`),
+    non-zero exits and cut-off runs show red (`StatusMark::Error`), and
+    Fleet omits live terminals from its turning overlay list so live
+    terminals schedule no animation frames.
   **A person's "/" line is the harness's own command** (Ben,
   2026-12-08): one line beginning with "/" ("/compact", "/model
   sonnet") is given as typed, with no line before it, since a harness
@@ -45261,11 +45354,15 @@ in it is a fixture, a demo or a painted stand-in):
   is selected for the person: an entry gone is selected no more, and
   none is chosen in its place (what is selected is what a message is
   said to be about). Under the List and the Board, **the selected items
-  whole** in the kit's `Split` (its height and whether it's away kept
-  with the window, `status_split`): a read-only `TextView` to read,
+  whole** in the kit's `Split` (one shared pattern, `board::split_heights`
+  and `board::split_under`, used by both Status's reader `status_split`
+  and Activity's preview pane `activity_split`, each saved independently
+  in `SavedWindowState` and toggled by `View ▸ Hide Preview / Show
+  Preview`): a read-only `TextView` to read,
   select and copy (Tab reaches it), under a quiet line of where the item
   is, whose, and who changed it when; several, each under its own such
-  line, in the List's order; none, "Select an item to read it whole." It
+  line, in the List's order; none, "Select an item to read it whole."
+  Both splits stay open on empty selection until collapsed or too short. It
   gives way first: in a tile too short for the view's least (the List's
   heading and three rows, the Board's headings and a card) it isn't
   shown, and is back as the window grows. The person's row to add an
@@ -46048,6 +46145,56 @@ in it is a fixture, a demo or a painted stand-in):
     the last `PART_LEFT` (two minutes: a live transfer writes at least
     once a `STALL`) is taken, each file is checked against its row by
     id as it goes, and a database that can't be read sweeps nothing.
+- **Project sidebar search, filters, stopped-row hiding, and folding**
+  (`apps/armada/src/sidebar_filter.rs`, requests 104, 110, 120, and
+  136). Filtering, stopped-row hiding, ancestor keeping, and fold
+  summaries run over a row-kind abstraction (`RowKind`, `RowKey`,
+  `TreeRowInput`, `build_tree_view`) rather than `AgentView` alone, so
+  later row kinds (such as an agent's screens under request 143) join
+  the same filter and Show Stopped toggle without a second path.
+  `agent_matches_words` and `agent_matches_query` are exposed within the
+  crate for request 105's command palette.
+  - *Shared compact filter control (`filter_row`):* One 24 pt row
+    combining `olo_kit::search::SearchField` (`"Filter…"`) and a raised
+    Filter menu button (`ComboBox`) so it fits cleanly down to
+    `SIDEBAR_MIN` (204 pt) and Agent Screens' 216 pt column in all 13
+    languages. Uses the same `olo_kit::search` query language as Status
+    ▸ Jobs (`state:`, `harness:`, `tag:` when tags exist, `-exclusions`,
+    `"quoted phrases"`). `Edit ▸ Find…` (⌘F) focuses the active tab's
+    search field (Jobs, Agent Screens) when it has one, else the
+    sidebar's; `Edit ▸ Copy`, `Paste`, and `Select All` (and their
+    shortcut keys) act on the focused search field via `edit_field`,
+    enabled by its selection and text, and never send bytes to the
+    agent's terminal; `Down` in the field moves focus into the list once
+    suggestions are closed; `Escape` closes suggestions, then clears,
+    then blurs.
+  - *Stopped rows hidden by default:* `!agent.state.is_live()`
+    (`Stopped`, `Exited`, `Done`) for agents and terminals and
+    `state != Running && !controlled` for Agent Screens are hidden by
+    default (`sidebar_show_stopped`, `screens_show_stopped`, saved
+    independently in `SavedWindowState` across project switches and
+    restarts; search text resets on project switch). Idle agents count
+    as running. A running child keeps its stopped parent visible so the
+    tree stays connected; a shown agent or screen stays visible when it
+    stops until another is chosen. Hidden counts are always shown
+    (`"{n} stopped, hidden"` with `Show` under the tree, and in Agent
+    Screens' header and all-stopped empty state). `Select All` on Agent
+    Screens selects visible rows only. Tab badges always count the whole
+    project, never filtered rows.
+  - *Tree folding:* Parent rows with visible children draw
+    `style::latch` at row start (leaf rows have no latch and no gap).
+    Clicking the latch folds or expands without stealing selection or
+    terminal focus; Option-click folds or expands the entire subtree;
+    `Left`/`Right` fold, expand, or move between parent and child;
+    `View ▸ Collapse All` and `Expand All` act on the active project.
+    Folded parents summarize hidden descendants (`"{n} agents, {n}
+    working, {n} need you · {n} stopped, hidden"`) and hoist warning or
+    error marks from hidden descendants. Folding over the selected agent
+    keeps it shown in the Agent tab and lights its folded parent row;
+    jumping to a folded agent (`choose_agent`) unfolds its ancestors.
+    Active search queries temporarily open folded branches containing
+    matches and restore saved folds when cleared. Folds persist per
+    `(host, project)` in `SavedWindowState`.
 - **Agent Screens** (`screens_tab.rs`, `screens_host.rs`; the daemon's
   `screens.rs`). A host's screens are Olo's real Agent Screens. The app
   puts Olo's helper for hosts under the account (`crates/rex-link-carried`
@@ -46082,15 +46229,82 @@ in it is a fixture, a demo or a painted stand-in):
   `run_for`/`create_for`/`stop_for`/`paste_secret_for` refuse with a
   plain-words error naming the installed build. `olo-rex-link screen
   --protocol` advertises `"screens-state"` only when `bin/olo-screen`
-  carries `OLO_SCREENS_STATE`, `ScreensTab` shows **Set Up Again** and
-  a footer warning when `"screens-state"` is absent, `host_setup` plans
-  **Update Agent Screens** (`olo-rex-link screen install --no-chrome`,
-  run as the target account, never replacing `olo-app-server` while any
-  account or Armada agent screen is running under `run/r/*/olo-screens`)
-  only when the bundle is installed and stale, and
-  `list_for`/`run_for`/`helper_for` explicitly pass the agent's
-  `OLO_SCREENS_STATE` environment so runs handed over from older
-  daemons isolate too. The daemon lists each agent's screens with
+  carries `OLO_SCREENS_STATE`, and reports the helper's own release
+  (`release`, `release_version`). `ScreensTab` shows an update prompt
+  card (naming the installed Olo version, target release, and the
+  isolation reason in one sentence) when Agent Screens lack
+  `"screens-state"`, `can_control`, `stop_expected`, or lag the daemon's
+  release, naming any running screens that hold the update and never
+  offering to reload a running screen.
+  `list_for`/`run_for`/`helper_for`/`create_for`/`stop_for`/`paste_secret_for`
+  take one `AgentRunScreens<'a>` value built once in `engine.rs` and
+  explicitly pass the agent's `OLO_SCREENS_STATE` environment so runs
+  handed over from older daemons isolate too.
+- **Every piece on a host follows Armada's release `X` (`host_sync.rs`,
+  `update_bar.rs`, `host_setup.rs`, `tools/dev/host-upgrade`)** (Ben,
+  2026-12-10, request 142). Release builds stamp `OLO_RELEASE_TAG` and
+  `OLO_RELEASE_VERSION` at compile time (`crates/armada-proto/src/release.rs`);
+  dev builds set `is_release: false` in `DaemonStatus` so a dev or test
+  daemon downloads nothing and marks nothing pending for a release
+  mismatch. On every release upgrade of a host (Set Up Again…, daemon
+  start or `SIGURG` hot-upgrade, or `tools/dev/host-upgrade`), all six
+  host pieces follow release `X` (exact `--tag X` via
+  `olo_release::by_tag_or_version`, never falling back to `latest`):
+  daemon + `oa`, `olo-rex-link` helper, Token Pool (`olo-pool-host`),
+  Agent Screens (`~/.local/share/olo/desktop`), Olo-marked skills
+  (`~/.claude/skills` and `~/.agents/skills`, leaving user-authored
+  skills untouched), and host wiring.
+  - **Safe Token Pool handover (`apps/pool/src/remote.rs`,
+    `crates/pool/src/host.rs`, `tools/dev/host-upgrade`).** While
+    `olo-pool-host` runs (`own=1`), upgrading sends `{"do":"upgrade"}`
+    for in-place socket handover so running agent requests finish
+    without interruption and accounts/sign-ins stay untouched. On any
+    handover error or deferral (exit 6), the previous symlink is
+    restored and the upgrade exits non-zero without ever sending
+    `{"do":"stop"}` or running `systemctl --user restart`.
+    `tools/dev/host-upgrade` verifies the new pool answers status within
+    its 10 s guard and fails loudly if it does not.
+  - **Daemon catch-up worker (`crates/armada-core/src/host_sync.rs`).**
+    Starts on a background thread on the account's own daemon after
+    `armadad-accept` listens, cancels cleanly on stop or `SIGURG`, and
+    exposes `host_pieces` + `pending_updates` in `DaemonStatus`,
+    `ServerPush::HostPiecesUpdated`, and `oa status --json`. It
+    refreshes Olo-marked skills, selects only the helper whose `screen
+    --protocol` reports release `X` (never newest by mtime; with none
+    matching `X`, records `NeedsHelper`), and runs `<helper> screen
+    install --tag X --no-chrome` (never `--under-screens`). When any
+    screen runs (exit 4 / `"held"`), it records `Held { screens }`,
+    watches both agent runs and `$XDG_RUNTIME_DIR/olo-screens` via the
+    shared inotify descriptor (`Endpoints::watch_account_screens`),
+    parks on a condvar with zero timers, and retries automatically only
+    when the holding screens stop. A `Failed` install records one
+    `WantsYou` Activity item and never auto-retries until `X` changes
+    or an operator triggers `Request::HostSyncRetry`. Successful
+    catch-up emits one quiet `HostUpdate` Activity item naming every
+    piece that moved (excluded from `unseen` and `news`).
+  - **Main-window Update bar (`apps/armada/src/update_bar.rs`).**
+    Shown across the window directly under the menu bar (or in the menu
+    bar's right side on short tiles below `settings_notice::ROW_UNDER`)
+    whenever any installed piece lags this app's release `X`, naming
+    each behind piece `from → to` with human release names
+    (`v2026.12.10.3`), never raw hashes, and routing to Set Up Again…
+    (when Daemon, Helper, or Token Pool need updating) or directly to
+    Agent Screens (when only Agent Screens lag the host's daemon, or
+    **View Screens** when held by running screens). Comparisons use
+    numerical release ordering (`compare_release_tags`) whenever both
+    sides carry release names (falling back to build hashes only on dev
+    builds), so an older app never offers to downgrade a newer host:
+    when the host runs `Y > X`, the bar says `"This host runs Olo Y,
+    newer than this app (X)"` (with **Software Update…** only where a
+    `Heard` file exists), Set Up Again skips helper/pool/Agent Screens
+    downgrades, and Confirm warns if replacing a newer daemon. When the host matches `X` on an Olo
+    desktop and `olo-session`'s `Heard` file
+    (`$XDG_RUNTIME_DIR/olo/upgrade-releases-$WAYLAND_DISPLAY.json`,
+    watched via `olo_kit::watch::watch`, zero polling) reports a newer
+    `Y > X`, the bar says `"Olo Y is available: update this computer
+    first"` and opens About Olo's Software Update (`olo-preferences
+    about`); standalone desktops show nothing of `Y`. Hidden when
+    everything is current. The daemon lists each agent's screens with
   `olo-screen list`,
   watches each run's `olo-screens` folder (inotify, `IN_DONT_FOLLOW`) and
   pushes `ScreensUpdated`, which the app merges into the tab
@@ -46126,9 +46340,10 @@ in it is a fixture, a demo or a painted stand-in):
   (`ScreenSource::remedy`, `Remedy::SetUpAgentScreens`: "Set Up Agent
   Screens on “HOST” again to stop a screen from here."; Rex keeps
   "Update Olo …"). Take Control is off with that reason in its tip
-  while the host can't, and **Set Up Again** is in the foot when any of
-  `can_control`, `stop_expected` or `screens_state` is missing (not
-  while a set-up runs, nor with no connection). The app follows each running agent's screens
+  while the host can't, and the tab shows its **Update Agent Screens**
+  prompt card when any of `can_control`, `stop_expected`, or
+  `screens_state` is missing or the bundle lags the daemon's release
+  (not while a set-up runs, nor with no connection). The app follows each running agent's screens
   as it follows the account's (`screens_follow_agents`: one `screen
   follow` through the relay a run, stopped when the run is no longer
   listed), for what the daemon's listing doesn't say: when each was

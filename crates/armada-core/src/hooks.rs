@@ -88,6 +88,7 @@ pub fn agent_rules(state: &std::path::Path, agent_id: &str, lead: bool) -> Strin
          - Keep to your own folders: your working directory, what your task names, and your own folder in the daemon's state, {own}, where a message too long to give whole and the files people send you are put for you to read (in Claude Code, look there with Read, Glob and Grep, which the daemon allows at once; a shell command there can ask a person); and beside it {pins}, where the daemon puts the pictures of your pins that `oa pin` names, for you to Read. Never another agent's folder, nor anything else of the daemon's ({state}).\n\
          - Your temporary folder is $TMPDIR, your own in the account's ~/tmp: put temporary files there, never in /tmp (memory) or /var/tmp (every account's). What is unused there for 30 days is removed.\n\
          - When your harness refuses something you need, tell your lead with `oa tell` (none: the person you work for, in words): exactly what was refused and why you need it; then wait.\n\
+         - A subagent you start shares your `oa` connection, so keep `oa wait`, `oa inbox` and your lead loop in your own conversation.\n\
          - Never look for another way round a refusal: no other command, script, tool or agent to do what was refused.",
         own = super::files::files_dir_in(state, agent_id).display(),
         pins = super::files::pins_dir_in(state, agent_id).display(),
@@ -604,15 +605,22 @@ impl ArmadaEngine {
             return None;
         }
         let key = (me.manifest.tree_id.clone(), me.manifest.handle.clone());
+        let event = report.get("hook_event_name").and_then(Value::as_str).unwrap_or_default();
+        let subagent = !codex && report.get("agent_id").is_some_and(|id| !id.is_null());
+        // Subagent tools still have the run's permission and question boxes. Conversation
+        // reports speak only for the agent itself, including whether it is at its prompt.
+        if subagent && !matches!(event, "PostToolUse" | "PermissionRequest" | "PermissionDenied" | "PreToolUse") {
+            return None;
+        }
         // (By the engine's clock: a box is matched to its request by it, `match_box`.)
         let now = self.clock_at();
-        let event = report.get("hook_event_name").and_then(Value::as_str).unwrap_or_default();
         self.hooks.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().last_report = Some(now);
         // (A hook of this run answers: a fixed line may be typed for it again.)
-        let branch_held = self.with_run(&key, |m| {
-            m.hook_silent = false;
-            m.branch.is_some()
-        });
+        let branch_held = !subagent
+            && self.with_run(&key, |m| {
+                m.hook_silent = false;
+                m.branch.is_some()
+            });
         // (A `/branch`'s two halves are heard one after the other: any other report of its
         // harness's while one is held settles it, `follow`.)
         if branch_held && event != "SessionEnd" && !(event == "SessionStart" && report.get("source").and_then(Value::as_str) == Some("fork")) {
@@ -682,6 +690,12 @@ impl ArmadaEngine {
                 // being no sandbox. Both inside Claude Code's 10,000 characters: see
                 // `session_start_words`.)
                 Some(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": session_start_words(&me.manifest, &self.state_dir, &me.agent_id, self.is_handle_tree_lead(&me.manifest.tree_id, &me.manifest.handle)) } }).to_string())
+            }
+            "PostToolUse" if subagent => {
+                if let Err(error) = self.db.note_inbox_deferral(&key.0, &key.1, olo_armada_proto::KeptBecause::SubagentHook) {
+                    tracing::warn!(agent = %key.1, %error, "could not record why a subagent's hook left its inbox queued");
+                }
+                None
             }
             "PostToolUse" => self.tool_end_handed(me),
             "PermissionRequest" => {

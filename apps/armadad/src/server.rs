@@ -524,6 +524,9 @@ pub fn run_daemon(state_dir: PathBuf, sock_path: PathBuf) -> Result<(), String> 
     // (An older database's history read for Activity, once after an update: begun now that
     // the daemon answers, a step at a time.)
     engine.start_activity_read();
+    // (Keep installed host pieces in step with a release daemon on a background worker, after
+    // the daemon already answers connections.)
+    engine.start_host_sync();
 
     loop {
         engine.ptys.serve_spawns();
@@ -611,6 +614,8 @@ pub fn run_daemon(state_dir: PathBuf, sock_path: PathBuf) -> Result<(), String> 
                 let people_handed = people.file.filter(|_| handing).map(|file| (people.listener.as_raw_fd(), file));
                 let token = write_handoff_file(&handoff_path, &entries).and(jobs_written).and_then(|jobs| crate::handoff::write(&state_dir, &engine, &handoff_path, people_handed, jobs));
                 if let Ok(token) = token {
+                    // (Stop any background host-piece catch-up cleanly before exec.)
+                    engine.stop_host_sync();
                     // (The people's keys channels are opened again to the next build.)
                     engine.keys.close_all();
                     // (Pins' changes counted and not yet written, written now: nothing of

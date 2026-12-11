@@ -47,6 +47,40 @@ pub(crate) const READER_LEAST: f32 = 64.0;
 /// whether it was drawn dark. Read again where it is otherwise.
 pub(crate) type ReaderHolds = (Vec<(String, i64, String)>, bool);
 
+/// How tall a bottom split pane shows (`pane_h`) and how tall the view above it is
+/// (`body_h`) inside `middle_h` points, where the upper view needs at least `rest`.
+/// Shared by Status's reader and Activity's preview pane: one pattern, two users.
+pub(crate) fn split_heights(split: &olo_kit::widgets::Split, middle_h: f32, rest: f32) -> (f32, f32) {
+    let pane_h = split.shown((middle_h - m::STACK).max(0.0), rest);
+    let body_h = if !split.gave_way() { middle_h - m::STACK - pane_h } else { middle_h };
+    (pane_h, body_h)
+}
+
+/// Lay out `upper` over `split`'s resizable lower pane (`pane_h` tall), with the kit's
+/// `split_divider` in the gap between them (or at `upper`'s foot when collapsed, to drag it
+/// back open). When `split.gave_way()` is true, neither divider nor lower pane is added.
+pub(crate) fn split_under(
+    split: &olo_kit::widgets::Split,
+    pane_h: f32,
+    name: &'static str,
+    on_change: impl Fn(&(), &mut olo_kit::WindowCx) + 'static,
+    upper: Element,
+    lower: impl FnOnce(f32) -> Element,
+) -> Element {
+    let mut middle = div().flex_1().min_h_0().w_full().flex().flex_col().child(div().flex_1().min_h_0().w_full().child(upper));
+    if !split.gave_way() {
+        // (The divider in the gap over the pane, or at the view's foot where the pane is
+        // away, to bring it back from.)
+        let divider = olo_kit::widgets::split_divider(split, m::STACK, name, on_change);
+        let mut under = div().relative().w_full().flex_shrink_0().h(px(m::STACK + pane_h)).pt(px(m::STACK)).child(divider);
+        if pane_h > 0.0 {
+            under = under.child(lower(pane_h));
+        }
+        middle = middle.child(under);
+    }
+    middle.into_element()
+}
+
 /// How many of the Board's columns go across a page `page_w` wide (the width it is told less
 /// [`ArmadaApp::page_insets`]): four, two (two rows of two) where it is narrow, one where it
 /// is narrower still.
@@ -70,7 +104,7 @@ pub(crate) const SECTIONS: [BoardSection; 4] = [BoardSection::DecisionsForOwner,
 /// A section's name where there is little room (a column's heading, a table's cell), in the
 /// person's language. (What comes next is "Up Next": "Next" alone is the catalogs' button,
 /// "Weiter" in German, and the column read so.)
-fn short_label(section: BoardSection) -> &'static str {
+pub(crate) fn short_label(section: BoardSection) -> &'static str {
     match section {
         BoardSection::DecisionsForOwner => olo_kit::words::tr("Decisions"),
         BoardSection::BlockedOn => olo_kit::words::tr("Blocked"),
@@ -110,7 +144,7 @@ enum BoardLineWord {
 
 /// Whether `view` shows the board's items (the List and the Board): the tab's head says
 /// their count, and the message bar is kept for them.
-fn reading_view(view: BoardView) -> bool {
+pub(crate) fn reading_view(view: BoardView) -> bool {
     matches!(view, BoardView::List | BoardView::Board)
 }
 
@@ -478,8 +512,7 @@ impl ArmadaApp {
             BoardView::Board => m::LABEL_ROW + m::TIGHT + 62.0,
             _ => m::LABEL_ROW + m::TIGHT + olo_kit::widgets::list_height(3, m::LIST_ROW, true),
         };
-        let pane_h = if reading { self.status_split.shown((middle_h - m::STACK).max(0.0), rest) } else { 0.0 };
-        let body_h = if reading && !self.status_split.gave_way() { middle_h - m::STACK - pane_h } else { middle_h };
+        let (pane_h, body_h) = if reading { split_heights(&self.status_split, middle_h, rest) } else { (0.0, middle_h) };
         let body = match view {
             BoardView::List => self.build_board_list(cx, avail_w, body_h),
             BoardView::Board => self.build_board_columns(cx, avail_w),
@@ -490,17 +523,13 @@ impl ArmadaApp {
             self.jobs_pane.let_go();
         }
 
-        let mut middle = div().flex_1().min_h_0().w_full().flex().flex_col().child(div().flex_1().min_h_0().w_full().child(body));
-        if reading && !self.status_split.gave_way() {
-            // (The divider in the gap over the pane, or at the view's foot where the pane is
-            // away, to bring it back from.)
-            let divider = olo_kit::widgets::split_divider(&self.status_split, m::STACK, "Selected Items", cx.msg(Msg::Board(BoardMsg::Reader)));
-            let mut under = div().relative().w_full().flex_shrink_0().h(px(m::STACK + pane_h)).pt(px(m::STACK)).child(divider);
-            if pane_h > 0.0 {
-                under = under.child(self.build_status_reader(cx, pane_h));
-            }
-            middle = middle.child(under);
-        }
+        let middle = if reading {
+            let split = self.status_split.clone();
+            let on_change = cx.msg(Msg::Board(BoardMsg::Reader));
+            split_under(&split, pane_h, "Selected Items", on_change, body, |h| self.build_status_reader(cx, h))
+        } else {
+            div().flex_1().min_h_0().w_full().flex().flex_col().child(div().flex_1().min_h_0().w_full().child(body)).into_element()
+        };
         let mut page = div().relative().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(middle).children(footer).children(bar.map(|(bar, _)| bar));
         if let Some(confirm) = self.build_confirm_alert_for_tab(MainTab::Board, cx) {
             page = page.child(confirm);

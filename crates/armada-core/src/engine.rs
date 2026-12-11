@@ -76,13 +76,59 @@ use crate::redact::redact_text;
 use crate::screens::ScreenManager;
 use crate::vault::VaultCrypto;
 
-const PUSH_QUEUE_CAP: usize = 128;
+pub(crate) const PUSH_QUEUE_CAP: usize = 512;
+
+/// One push subscriber in [`PushSubs`].
+pub(crate) struct PushSub {
+    pub(crate) id: u64,
+    pub(crate) tx: mpsc::SyncSender<ServerPush>,
+    /// Presence channel id when this subscriber belongs to a presence channel (None for raw
+    /// `SUBSCRIBE_PUSH`).
+    pub(crate) present: Option<u64>,
+    /// Opt-in scoped agent PTY delivery: skips global agent PTY broadcasts and receives
+    /// only agents attached via `Request::PtyAttach { present: Some(conn) }`.
+    pub(crate) scoped_pty: bool,
+    /// Cloned presence socket shut down outside the `push_subs` lock if this subscriber
+    /// overflows its queue, so `serve_presence` exits cleanly instead of turning zombie.
+    pub(crate) on_full: Option<Arc<std::os::unix::net::UnixStream>>,
+}
 
 /// Who is told each push: each stream's sender, by a number of its own
 /// ([`push_sub_id`]), so a stream can be taken out the moment its peer goes
 /// ([`ArmadaEngine::unsubscribe_push`]). A sender whose queue is full is let go at a push:
-/// its stream then ends, and its app connects again.
-pub(crate) type PushSubs = Arc<Mutex<Vec<(u64, mpsc::SyncSender<ServerPush>)>>>;
+/// its socket is shut down outside the lock so its stream ends cleanly and its app reconnects.
+pub(crate) type PushSubs = Arc<Mutex<Vec<PushSub>>>;
+
+/// Sends `push` to every subscriber in `subs` matching `include`. Drops any subscriber whose
+/// queue is full or closed, shuts down any evicted presence sockets outside the `subs` lock,
+/// and returns the evicted presence channel ids for full registry/viewer cleanup.
+pub(crate) fn send_push_subs(subs: &PushSubs, push: &ServerPush, include: impl Fn(&PushSub) -> bool) -> Vec<u64> {
+    let mut evicted_conns = Vec::new();
+    let mut evicted_sockets = Vec::new();
+    {
+        let mut guard = subs.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|sub| {
+            if !include(sub) {
+                return true;
+            }
+            if sub.tx.try_send(push.clone()).is_ok() {
+                true
+            } else {
+                if let Some(conn) = sub.present {
+                    evicted_conns.push(conn);
+                }
+                if let Some(sock) = sub.on_full.clone() {
+                    evicted_sockets.push(sock);
+                }
+                false
+            }
+        });
+    }
+    for sock in evicted_sockets {
+        let _ = sock.shutdown(std::net::Shutdown::Both);
+    }
+    evicted_conns
+}
 
 /// The watch's tells of agents' ends under way, and whether an update holds them
 /// ([`ArmadaEngine::hold_end_tells`]). (An end being told as the exec came was neither told by
@@ -137,6 +183,78 @@ pub(crate) fn push_sub_id() -> u64 {
 /// The least time between two offers of a terminal's copies ([`ServerPush::PtyCopied`]).
 const OFFER_EVERY: Duration = Duration::from_secs(1);
 
+/// Scoped agent PTY subscriptions and per-channel monotonic view sequence numbers.
+/// Keeping both under one lock ensures out-of-order `PtyAttach` and `PtyDetach` RPCs across
+/// separate connections never drop a newly attached agent or resurrect a detached one.
+#[derive(Default)]
+struct AgentViewers {
+    /// Scoped presence channels currently attached to each `(tree_id, handle)`.
+    by_agent: HashMap<(String, String), Vec<u64>>,
+    /// Highest `view_seq` applied on each presence channel and the agent it currently shows.
+    by_channel: HashMap<u64, (u64, Option<(String, String)>)>,
+}
+
+impl AgentViewers {
+    fn attach(&mut self, conn: u64, key: (String, String), view_seq: Option<u64>) {
+        if let Some(seq) = view_seq {
+            if let Some((last_seq, prev)) = self.by_channel.get(&conn) {
+                if seq <= *last_seq {
+                    return;
+                }
+                if let Some(prev_key) = prev.clone()
+                    && prev_key != key
+                {
+                    self.remove_from_agent(&prev_key, conn);
+                }
+            }
+            self.by_channel.insert(conn, (seq, Some(key.clone())));
+        }
+        let conns = self.by_agent.entry(key).or_default();
+        if !conns.contains(&conn) {
+            conns.push(conn);
+        }
+    }
+
+    fn detach(&mut self, conn: u64, key: &(String, String), view_seq: Option<u64>) {
+        if let Some(seq) = view_seq {
+            if let Some((last_seq, _)) = self.by_channel.get(&conn)
+                && seq <= *last_seq
+            {
+                return;
+            }
+            let remaining = match self.by_channel.get(&conn).and_then(|(_, cur)| cur.as_ref()) {
+                Some(cur) if cur != key => Some(cur.clone()),
+                _ => None,
+            };
+            self.by_channel.insert(conn, (seq, remaining));
+        }
+        self.remove_from_agent(key, conn);
+    }
+
+    fn remove_from_agent(&mut self, key: &(String, String), conn: u64) {
+        if let Some(conns) = self.by_agent.get_mut(key) {
+            conns.retain(|c| *c != conn);
+            if conns.is_empty() {
+                self.by_agent.remove(key);
+            }
+        }
+    }
+
+    fn clear_many(&mut self, conns: &[u64]) {
+        for c in conns {
+            self.by_channel.remove(c);
+        }
+        self.by_agent.retain(|_, list| {
+            list.retain(|c| !conns.contains(c));
+            !list.is_empty()
+        });
+    }
+
+    fn viewers_of(&self, tree_id: &str, handle: &str) -> Vec<u64> {
+        self.by_agent.get(&(tree_id.to_owned(), handle.to_owned())).cloned().unwrap_or_default()
+    }
+}
+
 /// Live runtime engine behind `olo-armadad`.
 pub struct ArmadaEngine {
     pub db: Arc<Db>,
@@ -145,6 +263,9 @@ pub struct ArmadaEngine {
     /// The presence channels each job's terminal is attached to, by job id (`PtyAttach` with
     /// `present`): its output goes to them alone ([`Self::to_viewers`]).
     job_viewers: Mutex<HashMap<String, Vec<u64>>>,
+    /// The scoped presence channels each agent's terminal is attached to, ordered per channel
+    /// by `view_seq` ([`Self::to_agent_viewers`]).
+    agent_viewers: Mutex<AgentViewers>,
     /// What each person has typed at a job's terminal and isn't recorded yet, by job and
     /// person: one record a burst ([`Self::job_typing`]).
     job_bursts: Mutex<HashMap<(String, String), TypingBurst>>,
@@ -164,7 +285,10 @@ pub struct ArmadaEngine {
     pub temp: crate::temp::AccountTemp,
     /// Where it asks the Token Pool: the account's own daemon the account's pool, any other
     /// none ([`crate::pool::PoolAt`]).
-    pool: crate::pool::PoolAt,
+    pub(crate) pool: crate::pool::PoolAt,
+    /// Keeps host pieces (Agent Screens, Token Pool, Helper, Skills) inspected and in step
+    /// with a release daemon ([`crate::host_sync::HostSync`]).
+    pub host_sync: Arc<crate::host_sync::HostSync>,
     pub state_dir: PathBuf,
     pub socket_path: PathBuf,
     pub home_dir: PathBuf,
@@ -900,6 +1024,7 @@ impl Drop for ArmadaEngine {
     /// (The watch may be asleep with nothing to watch: woken, it finds the engine gone
     /// and ends.)
     fn drop(&mut self) {
+        self.host_sync.shutdown();
         self.ptys.wake_watchers();
     }
 }
@@ -956,6 +1081,7 @@ impl ArmadaEngine {
         let vault_crypto = Arc::new(VaultCrypto::open(&state_dir).map_err(std::io::Error::other)?);
         let endpoints = crate::endpoints::Endpoints::new(&agents, &state_dir);
         let people = presence::People::new(push_subs.clone());
+        let host_sync = Arc::new(crate::host_sync::HostSync::new(&home_dir, &state_dir));
 
         let engine = Arc::new(Self {
             db,
@@ -970,6 +1096,7 @@ impl ArmadaEngine {
             waits: Arc::new(waits::Waits::new()),
             temp,
             pool,
+            host_sync,
             state_dir,
             socket_path,
             home_dir,
@@ -998,6 +1125,7 @@ impl ArmadaEngine {
             pending_briefs: Mutex::new(HashMap::new()),
             self_weak: Mutex::new(Weak::new()),
             job_viewers: Mutex::new(HashMap::new()),
+            agent_viewers: Mutex::new(AgentViewers::default()),
             job_bursts: Mutex::new(HashMap::new()),
             agent_init: Mutex::new(None),
             hooks: Mutex::new(HashMap::new()),
@@ -1064,7 +1192,7 @@ impl ArmadaEngine {
                 Some(Box::new(move || engine.give_own_words(kept)) as crate::jobs::Give)
             }));
             // (A job's terminal's output to the channels attached to it alone.)
-            engine.jobs.terminal_events(engine.forwarder("jobs", Some(Arc::downgrade(&engine))));
+            engine.jobs.terminal_events(engine.forwarder("jobs", Arc::downgrade(&engine), true));
         }
         engine.vault_became_shared_once();
         engine.settle_old_terminals(true);
@@ -1115,26 +1243,28 @@ impl ArmadaEngine {
     /// made, taken or not. Asleep while nothing waits: it wakes for the next offer due, or
     /// the next copy to let go of, and for nothing else.
     fn pty_forwarder(&self, whose: &str) -> mpsc::Sender<PtyEvent> {
-        self.forwarder(whose, None)
+        let engine = self.self_weak.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.forwarder(whose, engine, false)
     }
 
-    /// [`Self::pty_forwarder`], or, given the engine (`viewers`), the jobs' terminals': each
-    /// push sent to the channels attached to its job alone ([`Self::to_viewers`]).
-    fn forwarder(&self, whose: &str, viewers: Option<Weak<Self>>) -> mpsc::Sender<PtyEvent> {
+    /// [`Self::pty_forwarder`] for agents (`is_job == false`, delivering to attached scoped
+    /// channels plus legacy subscribers), or for jobs (`is_job == true`, delivering to attached
+    /// job channels alone via [`Self::to_viewers`]).
+    fn forwarder(&self, whose: &str, engine_weak: Weak<Self>, is_job: bool) -> mpsc::Sender<PtyEvent> {
         let (pty_tx, pty_rx) = mpsc::channel::<PtyEvent>();
         let push_subs = self.push_subs.clone();
         std::thread::Builder::new()
             .name(format!("pty-fwd-{whose}"))
             .spawn(move || {
-                let send = |push: ServerPush| match &viewers {
-                    Some(engine) => {
-                        if let Some(engine) = engine.upgrade() {
+                let send = |push: ServerPush| {
+                    if let Some(engine) = engine_weak.upgrade() {
+                        if is_job {
                             engine.to_viewers(push);
+                        } else {
+                            engine.to_agent_viewers(push);
                         }
-                    }
-                    None => {
-                        let mut subs = push_subs.lock().unwrap_or_else(|e| e.into_inner());
-                        subs.retain(|(_, tx)| tx.try_send(push.clone()).is_ok());
+                    } else if !is_job {
+                        let _ = send_push_subs(&push_subs, &push, |sub| !sub.scoped_pty);
                     }
                 };
                 // Each terminal's (by its pty_id): when it last offered a copy, the newest
@@ -1203,7 +1333,7 @@ impl ArmadaEngine {
 
     /// A job's terminal's push (its output, its size, its end, a copy offered) sent to the presence
     /// channels attached to it alone; a channel that didn't take it (gone, or too far behind)
-    /// detached; none left once it has ended.
+    /// evicted cleanly outside all locks; none left once it has ended.
     fn to_viewers(&self, push: ServerPush) {
         let (handle, ended) = match &push {
             ServerPush::PtyOutput { handle, .. } | ServerPush::PtyResized { handle, .. } | ServerPush::PtyCopied { handle, .. } => (handle, false),
@@ -1211,11 +1341,74 @@ impl ArmadaEngine {
             _ => return,
         };
         let Some(job) = olo_armada_pty::job::job_of(handle) else { return };
-        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(conns) = viewers.get_mut(job) else { return };
-        conns.retain(|conn| self.people.send_to(*conn, push.clone()));
-        if ended || conns.is_empty() {
-            viewers.remove(job);
+        let conns = {
+            let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+            if ended { viewers.remove(job).unwrap_or_default() } else { viewers.get(job).cloned().unwrap_or_default() }
+        };
+        if conns.is_empty() {
+            return;
+        }
+        let failed = self.people.send_to_many(&conns, &push);
+        if !failed.is_empty() {
+            self.evict_present(&failed);
+        }
+    }
+
+    /// An agent's terminal's push: delivered to legacy (non-scoped) subscribers plus scoped
+    /// presence channels currently attached to `(tree_id, handle)`. Overflowing or dead presence
+    /// channels are collected under the send lock and evicted outside every lock.
+    fn to_agent_viewers(&self, push: ServerPush) {
+        let (tree_id, handle) = match &push {
+            ServerPush::PtyOutput { tree_id, handle, .. }
+            | ServerPush::PtyResized { tree_id, handle, .. }
+            | ServerPush::PtyCopied { tree_id, handle, .. }
+            | ServerPush::PtyExited { tree_id, handle, .. } => (tree_id.as_str(), handle.as_str()),
+            _ => return,
+        };
+        let mut evicted = send_push_subs(&self.push_subs, &push, |sub| !sub.scoped_pty);
+        let conns = {
+            let viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+            viewers.viewers_of(tree_id, handle)
+        };
+        if !conns.is_empty() {
+            evicted.extend(self.people.send_to_many(&conns, &push));
+        }
+        if !evicted.is_empty() {
+            self.evict_present(&evicted);
+        }
+    }
+
+    /// Evicts presence channels whose push queue overflowed or closed: shuts down their sockets
+    /// and removes them from `People`, `push_subs`, `agent_viewers`, and `job_viewers`, outside
+    /// every send lock.
+    pub(crate) fn evict_present(&self, conns: &[u64]) {
+        if conns.is_empty() {
+            return;
+        }
+        self.people.evict(conns);
+        self.clear_viewers_many(conns);
+    }
+
+    /// Removes presence channel `conn` from every agent and job viewer list.
+    pub(crate) fn clear_viewers(&self, conn: u64) {
+        self.clear_viewers_many(&[conn]);
+    }
+
+    /// Removes every presence channel in `conns` from agent and job viewer lists.
+    pub(crate) fn clear_viewers_many(&self, conns: &[u64]) {
+        if conns.is_empty() {
+            return;
+        }
+        {
+            let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+            viewers.clear_many(conns);
+        }
+        {
+            let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+            viewers.retain(|_, list| {
+                list.retain(|c| !conns.contains(c));
+                !list.is_empty()
+            });
         }
     }
 
@@ -1223,6 +1416,12 @@ impl ArmadaEngine {
     #[cfg(test)]
     pub(crate) fn viewers_of(&self, job_id: &str) -> Vec<u64> {
         self.job_viewers.lock().unwrap_or_else(|e| e.into_inner()).get(job_id).cloned().unwrap_or_default()
+    }
+
+    /// The scoped channels attached to agent `(tree_id, handle)`'s terminal (a test's look).
+    #[cfg(test)]
+    pub(crate) fn agent_viewers_of(&self, tree_id: &str, handle: &str) -> Vec<u64> {
+        self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner()).viewers_of(tree_id, handle)
     }
 
     /// What a `Pty*` request names: an agent's terminal, or a job's (`job:ID`, the one place
@@ -1333,13 +1532,13 @@ impl ArmadaEngine {
     fn push_stream(&self) -> (u64, mpsc::Receiver<ServerPush>) {
         let (tx, rx) = mpsc::sync_channel(PUSH_QUEUE_CAP);
         let id = push_sub_id();
-        self.push_subs.lock().unwrap_or_else(|e| e.into_inner()).push((id, tx));
+        self.push_subs.lock().unwrap_or_else(|e| e.into_inner()).push(PushSub { id, tx, present: None, scoped_pty: false, on_full: None });
         (id, rx)
     }
 
     /// Push subscription `id` let go: its stream, told nothing more, ends.
     pub(crate) fn unsubscribe_push(&self, id: u64) {
-        self.push_subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|(sub, _)| *sub != id);
+        self.push_subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|sub| sub.id != id);
     }
 
     /// A push stream on `out`: every push, a JSON line each, till its peer goes, and then at
@@ -1367,7 +1566,7 @@ impl ArmadaEngine {
                     }
                 }
                 drop(watched);
-                subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|(sub, _)| *sub != id);
+                subs.lock().unwrap_or_else(|e| e.into_inner()).retain(|sub| sub.id != id);
             });
         }
         while let Ok(push) = rx.recv() {
@@ -1382,9 +1581,11 @@ impl ArmadaEngine {
         self.unsubscribe_push(id);
     }
 
-    fn broadcast(&self, push: ServerPush) {
-        let mut subs = self.push_subs.lock().unwrap_or_else(|e| e.into_inner());
-        subs.retain(|(_, tx)| tx.try_send(push.clone()).is_ok());
+    pub(crate) fn broadcast(&self, push: ServerPush) {
+        let evicted = send_push_subs(&self.push_subs, &push, |_| true);
+        if !evicted.is_empty() {
+            self.evict_present(&evicted);
+        }
     }
 
     /// Saves what a look of the watch found of an agent (`look`) onto the agent as it is
@@ -2605,6 +2806,9 @@ impl ArmadaEngine {
                                     let silent = if asked.words_from == "hook_silent" { " (its hook said nothing of it: read from the screen)" } else { "" };
                                     format!("{} asks: {}{call}{silent}", stored.manifest.handle, hooks::one_line(&asked.summary, 200))
                                 }
+                                AgentState::WaitingQuestion(q) | AgentState::QueuedQuestion(q) => {
+                                    format!("{} asks: {}", stored.manifest.handle, hooks::one_line(&q.prompt, 200))
+                                }
                                 // (Out of quota, told once in its harness's words, bound as a
                                 // box's are; its menu gone, or come again, said so and no more.)
                                 AgentState::QuotaExhausted { detail, .. } => {
@@ -2777,7 +2981,7 @@ impl ArmadaEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn emit(
+    pub(crate) fn emit(
         &self,
         tree_id: &str,
         agent_id: Option<&str>,
@@ -2926,6 +3130,7 @@ impl ArmadaEngine {
                 | Request::PinLook { .. }
                 | Request::DeliveryList { .. }
                 | Request::ActivityList { .. }
+                | Request::ActivityDetail { .. }
                 | Request::ProfileGet { .. }
                 | Request::ProfileSave { .. }
                 | Request::PresenceUpdate { .. }
@@ -3002,7 +3207,7 @@ impl ArmadaEngine {
         // (What agents sent, beside `dispatch`, whose frame is at the stack's limit already.)
         let done = match request {
             req @ (Request::DeliveryList { .. } | Request::DeliveryRemove { .. } | Request::PastedList { .. } | Request::PastedRemove { .. }) => files::request(self, &env.caller, req),
-            req @ (Request::ActivityList { .. } | Request::ActivityMark { .. }) => activity::request(self, &who, &env.caller, req),
+            req @ (Request::ActivityList { .. } | Request::ActivityMark { .. } | Request::ActivityDetail { .. }) => activity::request(self, &who, &env.caller, req),
             request => self.dispatch(&env.caller, request),
         };
         match done {
@@ -3656,6 +3861,17 @@ impl ArmadaEngine {
                 Ok(ResponseData::DaemonStatus(self.daemon_status()))
             }
 
+            Request::HostSyncRetry => {
+                if let Some(agent) = self.resolve_caller_agent(caller)? {
+                    return Err(("forbidden".into(), format!("agent `{}` may not retry host updates", agent.manifest.handle)));
+                }
+                if let Some(engine) = self.self_weak.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+                    Ok(ResponseData::HostPieces(self.host_sync.retry(&engine)))
+                } else {
+                    Ok(ResponseData::HostPieces(self.host_sync.snapshot().unwrap_or_default()))
+                }
+            }
+
             Request::WhoAmI { .. } => {
                 let found = self.resolve_caller_agent(caller)?;
                 let (is_fork, read_only) = found.as_ref().map_or((false, false), |a| (a.lineage.is_fork, a.lineage.read_only_fork));
@@ -4240,9 +4456,10 @@ impl ArmadaEngine {
                 }
                 ag.state = AgentState::Working;
                 self.db.save_agent(&mut ag).map_err(dbe)?;
-                // (Its answer's words are the agent's to read, not Activity's: who answered.)
+                // (Who answered and what they answered, kept in the payload for Activity's
+                // preview pane while the list row stays concise.)
                 let by = self.acting(caller)?;
-                self.person_acted(&tree_id, &handle, &by, Some(&question_id), &format!("answered {handle}’s question"), serde_json::json!({ "did": "answered" }));
+                self.person_acted(&tree_id, &handle, &by, Some(&question_id), &format!("answered {handle}’s question"), serde_json::json!({ "did": "answered", "answer": answer }));
                 Ok(ResponseData::Agent(self.view_of(&ag)))
             }
 
@@ -4555,19 +4772,30 @@ impl ArmadaEngine {
             Request::NotificationsDrain { user_handle } => Ok(ResponseData::Notifications(self.db.drain_notifications(&user_handle).map_err(dbe)?)),
 
             // --- PTY Attach / Input / Resize ---
-            Request::PtyAttach { tree_id, handle, cols, rows, present } => {
+            Request::PtyAttach { tree_id, handle, cols, rows, present, view_seq } => {
                 let target = self.pty_target(caller, &tree_id, &handle)?;
                 // (A job's output goes to the channels attached to it alone: this one, the
-                // asking person's own.)
-                if let PtyTarget::Job(_, job) = &target {
-                    let mine = caller.user.as_ref().map(|u| u.handle.as_str());
-                    let conn = present.filter(|conn| self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)).ok_or_else(|| {
-                        ("no_channel".to_owned(), format!("job `{}`’s terminal is shown on the asking app’s own presence channel, which this request didn’t name: the app is older than jobs on a terminal, or its channel has closed", job.name))
-                    })?;
-                    let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                    let conns = viewers.entry(job.job_id.clone()).or_default();
-                    if !conns.contains(&conn) {
-                        conns.push(conn);
+                // asking person's own. A scoped agent channel attaches to the agent shown so
+                // unviewed agents' PTY output never crosses its link; `view_seq` keeps
+                // out-of-order attach/detach RPCs from clobbering the current view.)
+                match &target {
+                    PtyTarget::Job(_, job) => {
+                        let mine = caller.user.as_ref().map(|u| u.handle.as_str());
+                        let conn = present.filter(|conn| self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)).ok_or_else(|| {
+                            ("no_channel".to_owned(), format!("job `{}`’s terminal is shown on the asking app’s own presence channel, which this request didn’t name: the app is older than jobs on a terminal, or its channel has closed", job.name))
+                        })?;
+                        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                        let conns = viewers.entry(job.job_id.clone()).or_default();
+                        if !conns.contains(&conn) {
+                            conns.push(conn);
+                        }
+                    }
+                    PtyTarget::Agent(_) => {
+                        let mine = caller.user.as_ref().map(|u| u.handle.as_str());
+                        if let Some(conn) = present.filter(|conn| self.people.is_scoped_pty(*conn) && self.people.user_of(*conn).is_some_and(|whose| Some(whose.as_str()) == mine)) {
+                            let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                            viewers.attach(conn, (tree_id.clone(), handle.clone()), view_seq);
+                        }
                     }
                 }
                 let sess = target.sess();
@@ -4655,19 +4883,22 @@ impl ArmadaEngine {
                 Ok(ResponseData::Ok)
             }
 
-            // (A job's terminal no longer shown on that channel. An agent's has nothing to let go.)
-            Request::PtyDetach { tree_id: _, handle, present } => {
+            // (A terminal no longer shown on that presence channel: a job's, or a scoped agent's.)
+            Request::PtyDetach { tree_id, handle, present, view_seq } => {
                 // (Its own channel alone: another person's is theirs to let go.)
                 let mine = caller.user.as_ref().map(|u| u.handle.as_str());
-                if let Some(job_id) = olo_armada_pty::job::job_of(&handle)
-                    && self.people.user_of(present).is_none_or(|whose| Some(whose.as_str()) == mine)
-                {
-                    let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(conns) = viewers.get_mut(job_id) {
-                        conns.retain(|c| *c != present);
-                        if conns.is_empty() {
-                            viewers.remove(job_id);
+                if self.people.user_of(present).is_none_or(|whose| Some(whose.as_str()) == mine) {
+                    if let Some(job_id) = olo_armada_pty::job::job_of(&handle) {
+                        let mut viewers = self.job_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(conns) = viewers.get_mut(job_id) {
+                            conns.retain(|c| *c != present);
+                            if conns.is_empty() {
+                                viewers.remove(job_id);
+                            }
                         }
+                    } else {
+                        let mut viewers = self.agent_viewers.lock().unwrap_or_else(|e| e.into_inner());
+                        viewers.detach(present, &(tree_id, handle), view_seq);
                     }
                 }
                 Ok(ResponseData::Ok)
@@ -4778,7 +5009,7 @@ impl ArmadaEngine {
             Request::DeliveryList { .. } | Request::DeliveryRemove { .. } | Request::PastedList { .. } | Request::PastedRemove { .. } => {
                 Err(("bad_request".into(), "what was sent and pasted is answered by `files`".into()))
             }
-            Request::ActivityList { .. } | Request::ActivityMark { .. } => Err(("bad_request".into(), "Activity is answered by `activity`".into())),
+            Request::ActivityList { .. } | Request::ActivityMark { .. } | Request::ActivityDetail { .. } => Err(("bad_request".into(), "Activity is answered by `activity`".into())),
         }
     }
 
@@ -5322,7 +5553,7 @@ impl ArmadaEngine {
                     let of = crate::db::EntryOf { files: files.clone(), from_bar: Some(crate::db::PIN_PRESS_FROM_BAR.to_owned()), ..Default::default() };
                     let begun = self.deliver_begin(&owner, &text, &envelope, false, &of)?;
                     let receipt = self.deliver_finish(vec![begun]).remove(0);
-                    let mut said = serde_json::json!({ "envelope": envelope, "pin": name, "title": pin.title, "action": action });
+                    let mut said = serde_json::json!({ "envelope": envelope, "pin": name, "title": pin.title, "action": action, "msg_id": receipt.msg_id });
                     if !files.is_empty() {
                         said["files"] = serde_json::json!(files.len());
                     }
@@ -6112,16 +6343,15 @@ impl ArmadaEngine {
                         // (Its sockets where they fit, or it isn't opened, its agent running on.)
                         crate::screens::sockets_fit(&ep.run, &crate::screens::screen_name(&name)).map_err(|e| ("screen_error".to_owned(), e))?;
                         let agent = self.db.get_agent_by_id(&ep.agent_id).map_err(dbe)?;
-                        let sup = ep.supervisor.as_ref().ok_or_else(|| ("screen_error".to_owned(), format!("the run of `{}` has no helper for its screens (an older build started it, or its helper ended): start the agent again", ep.handle)))?;
-                        let screens_state = self.run_screens_state(&ep);
-                        let screens_env = self.run_screens_env(&ep);
-                        let running = self.screens.list_for(sup, &ep.run, &screens_state, &screens_env, &ep.handle).iter().filter(|s| s.running).count() as u32;
+                        let run = self.agent_screens_run(&ep)?;
+                        let ctx = run.as_ctx();
+                        let running = self.screens.list_for(&ctx).iter().filter(|s| s.running).count() as u32;
                         if running >= agent.manifest.policy.max_screens {
                             return Err(("max_screens_exceeded".into(), format!("agent `{}` is limited to {} Agent Screen(s)", ep.handle, agent.manifest.policy.max_screens)));
                         }
-                        let made = self.screens.create_for(sup, &ep.run, &screens_env, &name, width, height, initial_command).map_err(|e| ("screen_error".into(), e))?;
+                        let made = self.screens.create_for(&ctx, &name, width, height, initial_command).map_err(|e| ("screen_error".into(), e))?;
                         self.screens
-                            .list_for(sup, &ep.run, &screens_state, &screens_env, &ep.handle)
+                            .list_for(&ctx)
                             .into_iter()
                             .find(|s| s.screen_id.split('@').next() == Some(made.as_str()))
                             .ok_or_else(|| ("screen_error".to_owned(), format!("the screen `{made}` was started and isn’t listed")))?
@@ -6135,14 +6365,14 @@ impl ArmadaEngine {
                 let info = match screen_id.split_once('@') {
                     Some((name, _)) => {
                         let ep = self.screen_endpoint(&screen_id)?;
-                        let sup = ep.supervisor.as_ref().ok_or_else(|| ("screen_error".to_owned(), format!("the run of `{}` has no helper for its screens (an older build started it, or its helper ended): start the agent again", ep.handle)))?;
-                        let screens_env = self.run_screens_env(&ep);
-                        self.screens.stop_for(sup, &ep.run, &screens_env, name).map_err(|e| ("screen_error".into(), e))?;
+                        let run = self.agent_screens_run(&ep)?;
+                        self.screens.stop_for(&run.as_ctx(), name).map_err(|e| ("screen_error".into(), e))?;
                         self.all_screens().into_iter().find(|s| s.screen_id == screen_id).unwrap_or_default()
                     }
                     None => self.screens.stop(&screen_id).map_err(|e| ("screen_error".into(), e))?,
                 };
                 self.broadcast(ServerPush::ScreensUpdated(self.all_screens()));
+                self.host_sync.notify_screen_stopped();
                 Ok(ResponseData::Screen(info))
             }
 
@@ -7465,6 +7695,7 @@ impl ArmadaEngine {
         let hold_reason = self.db.get_meta("upgrade_hold_reason").ok().flatten();
         // (Read as asked: lingering turned off under a running daemon is said at the next.)
         let (sockets_in_logins, cut_off) = self.endpoints.standing();
+        let rel = self.host_sync.release();
         DaemonStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             protocol_version: PROTOCOL_VERSION,
@@ -7494,6 +7725,7 @@ impl ArmadaEngine {
             temp_clean_days: self.temp_clean_days(),
             activity: true,
             activity_sort: true,
+            activity_detail: true,
             message_files: true,
             sent_about: true,
             message_history: true,
@@ -7510,6 +7742,10 @@ impl ArmadaEngine {
             pin_kinds: 1,
             pin_attach: 1,
             job_archive: true,
+            is_release: rel.is_release,
+            release_tag: rel.display,
+            release_version: rel.version,
+            host_pieces: self.host_sync.snapshot(),
         }
     }
 
@@ -7789,11 +8025,39 @@ impl ArmadaEngine {
         }
     }
 
+    /// Start the background host-piece catch-up worker after the daemon begins accepting
+    /// connections (`apps/armadad/src/server.rs`).
+    pub fn start_host_sync(self: &Arc<Self>) {
+        self.host_sync.start(self);
+    }
+
+    /// Stop any background host-piece catch-up worker cleanly (on shutdown or `SIGURG`).
+    pub fn stop_host_sync(&self) {
+        self.host_sync.shutdown();
+    }
+
+    /// Build the [`crate::screens::AgentRunScreens`] context for a running agent endpoint once.
+    fn agent_screens_run<'a>(&self, ep: &'a crate::endpoints::Endpoint) -> Result<AgentRunScreensOwned<'a>, (String, String)> {
+        let supervisor = ep.supervisor.as_ref().ok_or_else(|| {
+            (
+                "screen_error".to_owned(),
+                format!("the run of `{}` has no helper for its screens (an older build started it, or its helper ended): start the agent again", ep.handle),
+            )
+        })?;
+        Ok(AgentRunScreensOwned {
+            supervisor,
+            run: &ep.run,
+            screens_state: self.run_screens_state(ep),
+            screens_env: self.run_screens_env(ep),
+            handle: &ep.handle,
+        })
+    }
+
     /// Every screen of the host: the account's own (in no agent's run, nobody's), and each
     /// running agent's (in its run). Each screen in the account's folder is listed once: if a
     /// person's terminal runs it, under that terminal as running; every other screen in the
     /// account's folder once, stopped, as no one's.
-    fn all_screens(&self) -> Vec<olo_armada_proto::RemoteScreenInfo> {
+    pub(crate) fn all_screens(&self) -> Vec<olo_armada_proto::RemoteScreenInfo> {
         let mut out: Vec<_> = self
             .screens
             .list()
@@ -7805,25 +8069,22 @@ impl ArmadaEngine {
             .collect();
         let account_state = self.account_screens_state();
         for ep in self.endpoints.all() {
-            if let Some(sup) = &ep.supervisor {
-                let screens_state = self.run_screens_state(&ep);
-                let screens_env = self.run_screens_env(&ep);
-                let shares_account_state = self.is_personal_run(&ep) || screens_state == account_state;
-                for mut s in self.screens.list_for(sup, &ep.run, &screens_state, &screens_env, &ep.handle) {
-                    if shares_account_state {
-                        // Never list the account's stopped screens under a terminal or an
-                        // agent; a screen running in that run replaces its stopped entry in
-                        // the account list so it is listed once.
-                        if !s.running {
-                            continue;
-                        }
-                        if let Some((base, _)) = s.screen_id.split_once('@') {
-                            out.retain(|existing| !(existing.assigned_agent.is_none() && !existing.running && existing.screen_id == base));
-                        }
+            let Ok(run) = self.agent_screens_run(&ep) else { continue };
+            let shares_account_state = self.is_personal_run(&ep) || run.screens_state == account_state;
+            for mut s in self.screens.list_for(&run.as_ctx()) {
+                if shares_account_state {
+                    // Never list the account's stopped screens under a terminal or an
+                    // agent; a screen running in that run replaces its stopped entry in
+                    // the account list so it is listed once.
+                    if !s.running {
+                        continue;
                     }
-                    s.tree_id = Some(ep.tree_id.clone());
-                    out.push(s);
+                    if let Some((base, _)) = s.screen_id.split_once('@') {
+                        out.retain(|existing| !(existing.assigned_agent.is_none() && !existing.running && existing.screen_id == base));
+                    }
                 }
+                s.tree_id = Some(ep.tree_id.clone());
+                out.push(s);
             }
         }
         out
@@ -7848,6 +8109,7 @@ impl ArmadaEngine {
     /// An agent's screens changed (one started or ended in its run): the people told.
     pub fn screens_changed(&self) {
         self.broadcast(ServerPush::ScreensUpdated(self.all_screens()));
+        self.host_sync.notify_screen_stopped();
     }
 
     /// Runs whose sockets' folder something befell (`runs`, as the watch saw it, or taken up
@@ -7917,11 +8179,8 @@ impl ArmadaEngine {
             let (Some(run), Some(helper), Some(args)) = (parts.next(), parts.next(), parts.next()) else { return Err("say RUN HELPER-ID ARGS".to_owned()) };
             let args: Vec<String> = serde_json::from_str(args).map_err(|e| format!("its arguments: {e}"))?;
             let ep = self.endpoints.of_run(run).ok_or("that agent isn’t running")?;
-            if ep.supervisor.is_none() {
-                return Err(format!("the run of `{}` has no helper for its screens (an older build started it, or its helper ended): start the agent again", ep.handle));
-            }
-            let screens_env = self.run_screens_env(&ep);
-            let (argv, env) = self.screens.helper_for(&ep.run, &self.home_dir, &screens_env, helper, &args)?;
+            let run = self.agent_screens_run(&ep).map_err(|(_, msg)| msg)?;
+            let (argv, env) = self.screens.helper_for(&run.as_ctx(), &self.home_dir, helper, &args)?;
             Ok((ep, argv, env))
         })();
         let (ep, argv, env) = match ready {
@@ -7972,12 +8231,32 @@ impl ArmadaEngine {
         match screen_id.split_once('@') {
             Some((name, _)) => {
                 let ep = self.screen_endpoint(screen_id)?;
-                let sup = ep.supervisor.as_ref().ok_or_else(|| ("screen_error".to_owned(), format!("the run of `{}` has no helper for its screens (an older build started it, or its helper ended): start the agent again", ep.handle)))?;
-                let screens_env = self.run_screens_env(&ep);
-                self.screens.paste_secret_for(sup, &ep.run, &screens_env, name, secret).map_err(|e| ("screen_error".to_owned(), e))?;
+                let run = self.agent_screens_run(&ep)?;
+                self.screens.paste_secret_for(&run.as_ctx(), name, secret).map_err(|e| ("screen_error".to_owned(), e))?;
                 Ok(format!("the focused field of {name}"))
             }
             None => self.screens.paste_secret(screen_id, secret).map_err(|e| ("screen_error".to_owned(), e)),
+        }
+    }
+}
+
+/// Owned backing fields for [`crate::screens::AgentRunScreens`], built once per endpoint call.
+struct AgentRunScreensOwned<'a> {
+    supervisor: &'a crate::endpoints::Supervisor,
+    run: &'a std::path::Path,
+    screens_state: PathBuf,
+    screens_env: Vec<(String, String)>,
+    handle: &'a str,
+}
+
+impl AgentRunScreensOwned<'_> {
+    fn as_ctx(&self) -> crate::screens::AgentRunScreens<'_> {
+        crate::screens::AgentRunScreens {
+            supervisor: self.supervisor,
+            run: self.run,
+            screens_state: &self.screens_state,
+            screens_env: &self.screens_env,
+            handle: self.handle,
         }
     }
 }
@@ -9355,13 +9634,22 @@ for i in range(0, len(args), 2):
             Present::open_with(eng, user, via, replaces, Vec::new())
         }
 
+        /// [`Self::open`], of an app that opts into scoped + compact PTY pushes (`scoped_pty: true`).
+        fn open_scoped(eng: &Arc<ArmadaEngine>, user: &UserIdentity, replaces: Option<u64>) -> Present {
+            Present::open_opts(eng, user, None, replaces, Vec::new(), true)
+        }
+
         /// [`Self::open`], of an app that says what it draws for agents (`draws`).
         fn open_with(eng: &Arc<ArmadaEngine>, user: &UserIdentity, via: Option<olo_armada_proto::presence::PresenceVia>, replaces: Option<u64>, draws: Vec<String>) -> Present {
+            Present::open_opts(eng, user, via, replaces, draws, false)
+        }
+
+        fn open_opts(eng: &Arc<ArmadaEngine>, user: &UserIdentity, via: Option<olo_armada_proto::presence::PresenceVia>, replaces: Option<u64>, draws: Vec<String>, scoped_pty: bool) -> Present {
             use std::io::Write as _;
             let (mut stream, served) = std::os::unix::net::UnixStream::pair().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let served = Serving::start(eng, served, olo_armada_proto::Principal::Operator, true);
-            let header = olo_armada_proto::presence::Presenting { user: Some(user.clone()), via, replaces, draws };
+            let header = olo_armada_proto::presence::Presenting { user: Some(user.clone()), via, replaces, draws, scoped_pty };
             stream.write_all(format!("PRESENT {}\n", serde_json::to_string(&header).unwrap()).as_bytes()).unwrap();
             let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
             let conn = match next_push(&mut reader) {
@@ -9369,6 +9657,16 @@ for i in range(0, len(args), 2):
                 other => panic!("a channel's first push: {other:?}"),
             };
             Present { stream, reader, conn, served }
+        }
+
+        fn next_raw_line(&mut self) -> std::io::Result<Option<String>> {
+            use std::io::BufRead as _;
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => Ok(None),
+                Ok(_) => Ok(Some(line)),
+                Err(e) => Err(e),
+            }
         }
 
         pub(super) fn says(&mut self, place: olo_armada_proto::presence::Place) {
@@ -9626,7 +9924,7 @@ for i in range(0, len(args), 2):
         let (mut agent, served) = std::os::unix::net::UnixStream::pair().unwrap();
         agent.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let serving = Serving::start(&eng, served, principal, false);
-        let header = serde_json::to_string(&olo_armada_proto::presence::Presenting { user: Some(sam.clone()), via: None, replaces: None, draws: Vec::new() }).unwrap();
+        let header = serde_json::to_string(&olo_armada_proto::presence::Presenting { user: Some(sam.clone()), via: None, replaces: None, draws: Vec::new(), scoped_pty: false }).unwrap();
         std::io::Write::write_all(&mut agent, format!("PRESENT {header}\n").as_bytes()).unwrap();
         let mut refused = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(agent.try_clone().unwrap()), &mut refused).unwrap();
@@ -9645,6 +9943,7 @@ for i in range(0, len(args), 2):
             via: None,
             replaces: None,
             draws: Vec::new(),
+            scoped_pty: false,
         })
         .unwrap();
         std::io::Write::write_all(&mut nameless, format!("PRESENT {header}\n").as_bytes()).unwrap();
@@ -10697,7 +10996,7 @@ for i in range(0, len(args), 2):
         let dana = person("dana");
         let channel = |who: &CallerContext| {
             let (tx, rx) = std::sync::mpsc::sync_channel(PUSH_QUEUE_CAP);
-            (eng.people.join(who.user.clone().unwrap(), Default::default(), None, false, tx), rx)
+            (eng.people.join(who.user.clone().unwrap(), Default::default(), None, false, false, tx, None), rx)
         };
         let ((shown, shown_rx), (other, other_rx), (sams, _sams_rx)) = (channel(&dana), channel(&dana), channel(&person("sam")));
         // (It reads a line it doesn't echo, says only how long it was, and asks again. It says
@@ -10710,7 +11009,7 @@ for i in range(0, len(args), 2):
         while eng.jobs.terminal(&job.job_id).is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let attach = |who: &CallerContext, present: Option<u64>| ask(&eng, who, Request::PtyAttach { tree_id: "t".into(), handle: handle.clone(), cols: 80, rows: 24, present });
+        let attach = |who: &CallerContext, present: Option<u64>| ask(&eng, who, Request::PtyAttach { tree_id: "t".into(), handle: handle.clone(), cols: 80, rows: 24, present, view_seq: None });
         for (who, present, what) in [(&dana, None, "no channel"), (&dana, Some(sams), "sam's channel")] {
             assert_eq!(attach(who, present).error_code.as_deref(), Some("no_channel"), "dana attached it on {what}");
         }
@@ -10745,7 +11044,7 @@ for i in range(0, len(args), 2):
             job_screen(rx, &handle, seen, 10, &|seen, _| seen.contains("took 15"));
             assert!(seen.contains("took 15"), "a window attached wasn't shown it: {seen:?}");
         }
-        assert!(ask(&eng, &dana, Request::PtyDetach { tree_id: "t".into(), handle: handle.clone(), present: other }).ok);
+        assert!(ask(&eng, &dana, Request::PtyDetach { tree_id: "t".into(), handle: handle.clone(), present: other, view_seq: None }).ok);
         let said = || eng.db.list_events_since("t", 0, &[EventKind::JobInput], 100).unwrap().into_iter().map(|e| e.summary).collect::<Vec<String>>();
         // (No Enter: recorded once it has been quiet a second.)
         typed(b"g");
@@ -16930,6 +17229,62 @@ exec cat"#;
         eng.db.list_undelivered_inbox("site", handle).unwrap().into_iter().map(|i| i.id).collect()
     }
 
+    #[test]
+    fn subagent_tool_end_leaves_the_message_for_its_parent() {
+        let (eng, dir) = test_engine();
+        with_fake_claude(&eng, &dir, "exec cat", Default::default(), Vec::new());
+        let sent = send_to(&eng, "b-1", "Check the test result.");
+        let child = hook(&eng, serde_json::json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": "worker-1", "agent_type": "Explore" }));
+        eng.request_answered(true);
+        assert_eq!(child, None, "the subagent received the parent's message");
+        assert_eq!(kept_ids(&eng, "b-1"), [sent.msg_id]);
+        assert!(events_of(&eng, EventKind::MessageGiven).is_empty());
+
+        let parent = hook(&eng, serde_json::json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": null, "agent_type": "reviewer" }));
+        assert!(parent.is_some_and(|answer| answer.contains("Check the test result.")));
+        eng.request_answered(true);
+        assert!(kept_ids(&eng, "b-1").is_empty());
+        assert_eq!(events_of(&eng, EventKind::MessageGiven).len(), 1);
+    }
+
+    #[test]
+    fn subagent_tool_end_deferral_is_in_the_inbox_and_delivery_trail() {
+        let (eng, dir) = test_engine();
+        with_fake_claude(&eng, &dir, "exec cat", Default::default(), Vec::new());
+        let sent = send_to(&eng, "b-1", "The guest is ready.");
+        let _ = hook(&eng, serde_json::json!({ "hook_event_name": "PostToolUse", "agent_id": "worker-1" }));
+        eng.request_answered(true);
+        let reply =
+            eng.handle(RpcEnvelope { id: 7, caller: agent_caller(&eng, "site", "b-1"), request: Request::InboxGet { tree_id: "site".into(), handle: "b-1".into(), item_id: sent.msg_id.clone() } });
+        let Some(ResponseData::InboxEntry(entry)) = reply.data else { panic!("{reply:?}") };
+        let entry = serde_json::to_value(entry).unwrap();
+        assert_eq!(entry["kept_because"], "subagent_hook", "the inbox omitted why the message waited");
+        assert_eq!(entry["delivered_at"], serde_json::Value::Null);
+
+        let _ = hook(&eng, serde_json::json!({ "hook_event_name": "PostToolUse" }));
+        eng.request_answered(true);
+        let events = events_of(&eng, EventKind::MessageGiven);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["deferred"], serde_json::json!([{ "msg_id": sent.msg_id, "kept_because": "subagent_hook" }]));
+    }
+
+    #[test]
+    fn subagent_conversation_hooks_leave_the_parent_inbox_alone() {
+        let mut affected = Vec::new();
+        for event in ["Stop", "UserPromptSubmit", "SessionStart", "StopFailure"] {
+            let (eng, dir) = test_engine();
+            with_fake_claude(&eng, &dir, "exec cat", Default::default(), Vec::new());
+            let sent = send_to(&eng, "b-1", "Please check the summary.");
+            let answer = hook(&eng, serde_json::json!({ "hook_event_name": event, "agent_id": "worker-1", "prompt": deliver::FIXED_LINE, "source": "startup", "error": "rate_limit" }));
+            eng.request_answered(true);
+            let failed_turn = events_of(&eng, EventKind::DaemonNotice).iter().any(|e| e.payload.get("stop_failure").is_some());
+            if answer.is_some() || kept_ids(&eng, "b-1") != [sent.msg_id] || failed_turn {
+                affected.push(event);
+            }
+        }
+        assert!(affected.is_empty(), "subagent events acted for the parent conversation: {affected:?}");
+    }
+
     /// Each hook road hands over everything kept, in the order put in (a person's message, a
     /// reminder, an agent's), each led by its own sender's line, never merged under one
     /// heading: the text exactly as `oa hook` prints it. What a hook's answer handed over is
@@ -21391,7 +21746,7 @@ exec cat > "$PWD/keys""#;
             })
         };
         assert!(ask(&eng, &CallerContext::operator(), Request::AgentStart { tree_id: "site".into(), handle: "words".into() }).ok);
-        let attach = || match ask(&eng, &CallerContext::operator(), Request::PtyAttach { tree_id: "site".into(), handle: "words".into(), cols: 0, rows: 0, present: None }).data {
+        let attach = || match ask(&eng, &CallerContext::operator(), Request::PtyAttach { tree_id: "site".into(), handle: "words".into(), cols: 0, rows: 0, present: None, view_seq: None }).data {
             Some(ResponseData::PtyAttached { snapshot, seq: Some(seq), cols, rows, .. }) => (snapshot, seq, cols, rows),
             other => panic!("no numbered snapshot: {other:?}"),
         };
@@ -22247,6 +22602,403 @@ while True:
         assert_eq!(held.kept_because, Some(olo_armada_proto::KeptBecause::PersonsDraft), "{held:?}");
         assert!(!std::fs::read_to_string(work.join("ag-task-typed")).unwrap_or_default().contains("must wait behind draft"));
 
+        drop(eng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hang guard shared by the scoped/compact PTY and eviction boundary tests: bounds a broken
+    /// build from hanging forever; no assertion depends on elapsed wall time.
+    const PTY_TEST_HANG_GUARD_SECS: u64 = 60;
+    const PTY_TEST_HANG_GUARD: Duration = Duration::from_secs(PTY_TEST_HANG_GUARD_SECS);
+
+    /// A `scoped_pty: true` presence channel receives `PtyOutput` only for the agent it
+    /// attached to (never unviewed noisy agents), encoded compactly as base64 (`<= 4N/3 +
+    /// fixed overhead`), and stops receiving after `PtyDetach`; a legacy `scoped_pty: false`
+    /// channel still receives every agent as a JSON byte array.
+    #[test]
+    fn scoped_agent_pty_pushes_are_scoped_and_compact_while_legacy_gets_all_as_array() {
+        let (eng, dir) = test_engine();
+        project(&eng, "site");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let cwd = work.to_string_lossy().into_owned();
+
+        let echo_cmd = vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "stty -echo 2>/dev/null; printf 'READY\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\"; done".to_owned(),
+        ];
+        for handle in ["term-1", "noisy-1", "noisy-2", "noisy-3"] {
+            let mut m = AgentManifest::minimal("site", handle, CliKind::Command, &cwd);
+            m.flags = echo_cmd.clone();
+            if handle == "term-1" {
+                m.role = Some(olo_armada_proto::TERMINAL_ROLE.into());
+            }
+            assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: m, start_now: true }).ok);
+        }
+        for handle in ["term-1", "noisy-1", "noisy-2", "noisy-3"] {
+            until(&format!("{handle} ready"), PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", handle).is_some_and(|s| s.active_bottom_text(20).contains("READY")));
+        }
+
+        let dana_caller = person("dana");
+        let dana = dana_caller.user.clone().unwrap();
+        let mut scoped = Present::open_scoped(&eng, &dana, None);
+        let mut legacy = Present::open(&eng, &dana, None, None);
+        scoped.stream.set_read_timeout(Some(PTY_TEST_HANG_GUARD)).unwrap();
+        legacy.stream.set_read_timeout(Some(PTY_TEST_HANG_GUARD)).unwrap();
+
+        let attached = ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "term-1".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(1) });
+        assert!(attached.ok, "{attached:?}");
+        assert_eq!(eng.agent_viewers_of("site", "term-1"), vec![scoped.conn]);
+
+        // Emit noisy traffic on the three unviewed agents, then a 600-byte line on term-1.
+        for noisy in ["noisy-1", "noisy-2", "noisy-3"] {
+            let line = format!("NOISY-{noisy}-{}\n", "z".repeat(120));
+            assert!(
+                ask(
+                    &eng,
+                    &dana_caller,
+                    Request::PtyInput { tree_id: "site".into(), handle: noisy.into(), bytes: line.into_bytes(), writer: None, seq: 0, typed: false, pty_id: None, keys: Vec::new() }
+                )
+                .ok
+            );
+        }
+        let payload = format!("TERM1-START-{}-TERM1-END", "AbCd0123+/".repeat(58));
+        assert!(payload.len() >= 600);
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput {
+                    tree_id: "site".into(),
+                    handle: "term-1".into(),
+                    bytes: format!("{payload}\n").into_bytes(),
+                    writer: None,
+                    seq: 0,
+                    typed: false,
+                    pty_id: None,
+                    keys: Vec::new(),
+                }
+            )
+            .ok
+        );
+
+        // Read raw lines from scoped channel until TERM1-END arrives.
+        let mut scoped_term_bytes = Vec::new();
+        let mut scoped_noisy_pushes = 0usize;
+        let mut scoped_wire_bytes = 0usize;
+        let mut scoped_chunk_count = 0usize;
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while !String::from_utf8_lossy(&scoped_term_bytes).contains("TERM1-END") {
+            assert!(Instant::now() < deadline, "scoped channel never got TERM1-END; got {:?}", String::from_utf8_lossy(&scoped_term_bytes));
+            let raw = scoped.next_raw_line().expect("scoped read error").expect("scoped channel closed early");
+            let val: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+            if val["push"] == "pty_output" {
+                let handle = val["data"]["handle"].as_str().unwrap_or("");
+                if handle != "term-1" {
+                    scoped_noisy_pushes += 1;
+                } else {
+                    assert!(val["data"]["bytes"].is_string(), "scoped PtyOutput must encode bytes as a base64 string, got: {raw}");
+                    let push: ServerPush = serde_json::from_str(raw.trim()).unwrap();
+                    let ServerPush::PtyOutput { bytes, .. } = push else { unreachable!() };
+                    // Each compact JSON line must stay within 4N/3 + fixed framing overhead.
+                    assert!(raw.len() <= (bytes.len() * 4) / 3 + 220, "compact line too large: {} bytes for {} raw bytes", raw.len(), bytes.len());
+                    scoped_wire_bytes += raw.len();
+                    scoped_chunk_count += 1;
+                    scoped_term_bytes.extend_from_slice(&bytes);
+                }
+            }
+        }
+        assert_eq!(scoped_noisy_pushes, 0, "scoped channel received unviewed noisy agents' PtyOutput");
+        assert!(String::from_utf8_lossy(&scoped_term_bytes).contains(&payload), "decoded base64 payload did not match");
+        assert!(
+            scoped_wire_bytes <= (scoped_term_bytes.len() * 4) / 3 + 220 * scoped_chunk_count,
+            "total scoped wire bytes {scoped_wire_bytes} exceeded 4N/3 + overhead for {} bytes across {scoped_chunk_count} chunks",
+            scoped_term_bytes.len()
+        );
+
+        // Legacy channel still receives unviewed noisy agents and term-1 as JSON integer arrays.
+        let mut legacy_saw_noisy = false;
+        let mut legacy_saw_term = false;
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while !(legacy_saw_noisy && legacy_saw_term) {
+            assert!(Instant::now() < deadline, "legacy channel did not receive both noisy ({legacy_saw_noisy}) and term-1 ({legacy_saw_term})");
+            let raw = legacy.next_raw_line().expect("legacy read error").expect("legacy channel closed early");
+            let val: serde_json::Value = serde_json::from_str(raw.trim()).unwrap();
+            if val["push"] == "pty_output" {
+                assert!(val["data"]["bytes"].is_array(), "legacy PtyOutput must stay a JSON byte array, got: {raw}");
+                match val["data"]["handle"].as_str() {
+                    Some("term-1") => legacy_saw_term = true,
+                    Some(h) if h.starts_with("noisy-") => legacy_saw_noisy = true,
+                    _ => {}
+                }
+            }
+        }
+
+        // After PtyDetach, scoped channel stops receiving term-1's output while legacy still gets it.
+        assert!(ask(&eng, &dana_caller, Request::PtyDetach { tree_id: "site".into(), handle: "term-1".into(), present: scoped.conn, view_seq: Some(2) }).ok);
+        assert!(eng.agent_viewers_of("site", "term-1").is_empty());
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput {
+                    tree_id: "site".into(),
+                    handle: "term-1".into(),
+                    bytes: b"AFTER-DETACH-MARKER\n".to_vec(),
+                    writer: None,
+                    seq: 0,
+                    typed: false,
+                    pty_id: None,
+                    keys: Vec::new(),
+                }
+            )
+            .ok
+        );
+        // Wait until legacy receives AFTER-DETACH-MARKER so we know pty_forwarder already processed it.
+        let mut legacy_after = Vec::new();
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while !String::from_utf8_lossy(&legacy_after).contains("AFTER-DETACH-MARKER") {
+            assert!(Instant::now() < deadline, "legacy never saw AFTER-DETACH-MARKER");
+            if let Some(ServerPush::PtyOutput { handle, bytes, .. }) = next_push(&mut legacy.reader)
+                && handle == "term-1"
+            {
+                legacy_after.extend_from_slice(&bytes);
+            }
+        }
+        // Broadcast a fence push so we can drain scoped up to the fence without sleeping.
+        eng.broadcast(ServerPush::SlotsChanged);
+        let mut scoped_after_detach = Vec::new();
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        loop {
+            assert!(Instant::now() < deadline, "scoped never saw fence");
+            match next_push(&mut scoped.reader) {
+                Some(ServerPush::SlotsChanged) => break,
+                Some(ServerPush::PtyOutput { handle, bytes, .. }) if handle == "term-1" => scoped_after_detach.extend_from_slice(&bytes),
+                Some(_) => {}
+                None => panic!("scoped channel closed unexpectedly"),
+            }
+        }
+        assert!(
+            !String::from_utf8_lossy(&scoped_after_detach).contains("AFTER-DETACH-MARKER"),
+            "scoped channel still got PtyOutput after PtyDetach: {:?}",
+            String::from_utf8_lossy(&scoped_after_detach)
+        );
+
+        scoped.close();
+        legacy.close();
+        drop(eng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Walking A -> B -> A quickly sends `PtyDetach` and `PtyAttach` on separate connections,
+    /// so an older detach for A (or attach/detach for B) can reach the daemon after the later
+    /// attach for A. Per-channel monotonic `view_seq` ignores the stale detach/attach so A's
+    /// live output keeps arriving on that channel while B's output stays filtered out.
+    #[test]
+    fn late_pty_detach_after_reattach_does_not_drop_agent_output() {
+        let (eng, dir) = test_engine();
+        project(&eng, "site");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let cwd = work.to_string_lossy().into_owned();
+
+        let echo_cmd = vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "stty -echo 2>/dev/null; printf 'READY\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\"; done".to_owned(),
+        ];
+        for handle in ["agent-a", "agent-b"] {
+            let mut m = AgentManifest::minimal("site", handle, CliKind::Command, &cwd);
+            m.flags = echo_cmd.clone();
+            m.role = Some(olo_armada_proto::TERMINAL_ROLE.into());
+            assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: m, start_now: true }).ok);
+        }
+        for handle in ["agent-a", "agent-b"] {
+            until(&format!("{handle} ready"), PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", handle).is_some_and(|s| s.active_bottom_text(20).contains("READY")));
+        }
+
+        let dana_caller = person("dana");
+        let dana = dana_caller.user.clone().unwrap();
+        let mut scoped = Present::open_scoped(&eng, &dana, None);
+        scoped.stream.set_read_timeout(Some(PTY_TEST_HANG_GUARD)).unwrap();
+
+        // Walk A (seq 1) -> B (detach A seq 2, attach B seq 3) -> A (detach B seq 4, attach A seq 5),
+        // delivered out of order: attach(A, 1), attach(B, 3), attach(A, 5), THEN late detach(A, 2),
+        // late detach(B, 4), and late attach(B, 3).
+        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "agent-a".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(1) }).ok);
+        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "agent-b".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(3) }).ok);
+        assert!(eng.agent_viewers_of("site", "agent-a").is_empty(), "attaching B must move the channel off A");
+        assert_eq!(eng.agent_viewers_of("site", "agent-b"), vec![scoped.conn]);
+
+        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "agent-a".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(5) }).ok);
+        // Late detach for A from the A -> B step arrives AFTER the re-attach to A.
+        assert!(ask(&eng, &dana_caller, Request::PtyDetach { tree_id: "site".into(), handle: "agent-a".into(), present: scoped.conn, view_seq: Some(2) }).ok);
+        // Late detach/attach for B arrive AFTER the re-attach to A.
+        assert!(ask(&eng, &dana_caller, Request::PtyDetach { tree_id: "site".into(), handle: "agent-b".into(), present: scoped.conn, view_seq: Some(4) }).ok);
+        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "agent-b".into(), cols: 80, rows: 24, present: Some(scoped.conn), view_seq: Some(3) }).ok);
+
+        assert_eq!(eng.agent_viewers_of("site", "agent-a"), vec![scoped.conn], "late detach(A, 2) must not drop A after attach(A, 5)");
+        assert!(eng.agent_viewers_of("site", "agent-b").is_empty(), "stale attach(B, 3) must not re-attach B after attach(A, 5)");
+
+        // Emit on both B and A: A's live output must still reach `scoped`, B's must not.
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput { tree_id: "site".into(), handle: "agent-b".into(), bytes: b"FROM-B-MUST-NOT-ARRIVE\n".to_vec(), writer: None, seq: 0, typed: false, pty_id: None, keys: Vec::new() }
+            )
+            .ok
+        );
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput { tree_id: "site".into(), handle: "agent-a".into(), bytes: b"A-STILL-ATTACHED\n".to_vec(), writer: None, seq: 0, typed: false, pty_id: None, keys: Vec::new() }
+            )
+            .ok
+        );
+        until("agent-b echoed", PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", "agent-b").is_some_and(|s| s.active_bottom_text(20).contains("FROM-B-MUST-NOT-ARRIVE")));
+        until("agent-a echoed", PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", "agent-a").is_some_and(|s| s.active_bottom_text(20).contains("A-STILL-ATTACHED")));
+
+        let mut seen_a = Vec::new();
+        let mut seen_b = Vec::new();
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while !String::from_utf8_lossy(&seen_a).contains("A-STILL-ATTACHED") {
+            assert!(Instant::now() < deadline, "agent-a output stopped reaching scoped channel after late detach; seen_a={:?}", String::from_utf8_lossy(&seen_a));
+            match next_push(&mut scoped.reader) {
+                Some(ServerPush::PtyOutput { handle, bytes, .. }) if handle == "agent-a" => seen_a.extend_from_slice(&bytes),
+                Some(ServerPush::PtyOutput { handle, bytes, .. }) if handle == "agent-b" => seen_b.extend_from_slice(&bytes),
+                Some(_) => {}
+                None => panic!("scoped channel closed early"),
+            }
+        }
+        assert!(seen_b.is_empty(), "scoped channel unexpectedly received agent-b output: {:?}", String::from_utf8_lossy(&seen_b));
+
+        scoped.close();
+        drop(eng);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When a viewed agent floods past `PUSH_QUEUE_CAP` and a slow presence channel stops
+    /// reading, the daemon evicts the channel cleanly outside every send lock (removing it
+    /// from `People` and `agent_viewers` and closing its socket so the client hits EOF rather
+    /// than sitting as a zombie). Reconnecting and re-attaching restores the full screen
+    /// matching the daemon's.
+    #[test]
+    fn overflowing_presence_channel_evicts_cleanly_and_reconnect_restores_full_screen() {
+        let (eng, dir) = test_engine();
+        project(&eng, "site");
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let cwd = work.to_string_lossy().into_owned();
+
+        let flood_py = r#"import sys
+sys.stdout.write("FLOOD-READY\r\n")
+sys.stdout.flush()
+for line in sys.stdin:
+    cmd = line.strip()
+    if cmd == "flood":
+        pad = "X" * 3800
+        for i in range(1400):
+            sys.stdout.write(f"FL-{i:04d}-{pad}\r\n")
+            sys.stdout.flush()
+        sys.stdout.write("FINAL-AFTER-FLOOD\r\n")
+        sys.stdout.flush()
+    elif cmd == "after":
+        sys.stdout.write("RECONNECTED-LIVE-LINE\r\n")
+        sys.stdout.flush()
+"#;
+        let mut m = AgentManifest::minimal("site", "flood", CliKind::Command, &cwd);
+        m.flags = vec!["python3".into(), "-u".into(), "-c".into(), flood_py.into()];
+        m.role = Some(olo_armada_proto::TERMINAL_ROLE.into());
+        assert!(ask(&eng, &CallerContext::operator(), Request::AgentUpsert { manifest: m, start_now: true }).ok);
+        until("flood ready", PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", "flood").is_some_and(|s| s.active_bottom_text(20).contains("FLOOD-READY")));
+
+        let dana_caller = person("dana");
+        let dana = dana_caller.user.clone().unwrap();
+        let mut slow = Present::open_scoped(&eng, &dana, None);
+        slow.stream.set_read_timeout(Some(PTY_TEST_HANG_GUARD)).unwrap();
+        let slow_conn = slow.conn;
+        assert!(ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "flood".into(), cols: 80, rows: 24, present: Some(slow_conn), view_seq: Some(1) }).ok);
+        assert_eq!(eng.agent_viewers_of("site", "flood"), vec![slow_conn]);
+
+        // Stop reading `slow` and trigger a ~5.3 MB flood from the viewed terminal itself.
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput { tree_id: "site".into(), handle: "flood".into(), bytes: b"flood\n".to_vec(), writer: None, seq: 0, typed: false, pty_id: None, keys: Vec::new() }
+            )
+            .ok
+        );
+
+        // Wait until the daemon evicts `slow_conn` from People and agent_viewers.
+        until("slow presence channel evicted on overflow", PTY_TEST_HANG_GUARD_SECS, &|| {
+            !eng.people.entries().iter().any(|p| p.places.iter().any(|pl| pl.conn == slow_conn))
+                && !eng.agent_viewers_of("site", "flood").contains(&slow_conn)
+        });
+        until("flood finished on daemon PTY", PTY_TEST_HANG_GUARD_SECS, &|| eng.ptys.get("site", "flood").is_some_and(|s| s.active_bottom_text(24).contains("FINAL-AFTER-FLOOD")));
+
+        // Draining `slow`'s socket must reach true EOF (never hang or mistake a timeout for EOF).
+        let mut eof = false;
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while Instant::now() < deadline {
+            match slow.next_raw_line() {
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    eof = true;
+                    break;
+                }
+                Err(e) => panic!("evicted presence channel read failed before EOF: {e}"),
+            }
+        }
+        assert!(eof, "evicted presence channel did not close its socket with EOF");
+        slow.close();
+
+        // Reconnect, re-attach, and verify snapshot + live output match the daemon's screen.
+        let mut fresh = Present::open_scoped(&eng, &dana, Some(slow_conn));
+        fresh.stream.set_read_timeout(Some(PTY_TEST_HANG_GUARD)).unwrap();
+        let reply = ask(&eng, &dana_caller, Request::PtyAttach { tree_id: "site".into(), handle: "flood".into(), cols: 80, rows: 24, present: Some(fresh.conn), view_seq: Some(2) });
+        let Some(ResponseData::PtyAttached { snapshot, cols: _, rows: _, seq: Some(at), .. }) = reply.data else {
+            panic!("re-attach failed: {reply:?}");
+        };
+        assert_eq!(eng.agent_viewers_of("site", "flood"), vec![fresh.conn]);
+
+        let (mut term, _) = olo_rex_vt::snapshot::SnapshotDecoder::decode_all(snapshot, false, None).expect("snapshot decodes");
+        let screen_of = |t: &olo_rex_vt::GhosttyTerminal| t.format(olo_rex_vt::FormatKind::Plain, false, true).unwrap_or_default();
+        assert!(
+            screen_of(&term).contains("FINAL-AFTER-FLOOD"),
+            "re-attached snapshot missed FINAL-AFTER-FLOOD: {:?}",
+            screen_of(&term)
+        );
+
+        assert!(
+            ask(
+                &eng,
+                &dana_caller,
+                Request::PtyInput { tree_id: "site".into(), handle: "flood".into(), bytes: b"after\n".to_vec(), writer: None, seq: 0, typed: false, pty_id: None, keys: Vec::new() }
+            )
+            .ok
+        );
+        let mut last_seq = at;
+        let deadline = Instant::now() + PTY_TEST_HANG_GUARD;
+        while !screen_of(&term).contains("RECONNECTED-LIVE-LINE") {
+            assert!(Instant::now() < deadline, "reconnected channel never received live output after snapshot");
+            if let Some(ServerPush::PtyOutput { handle, bytes, seq: Some(q), .. }) = next_push(&mut fresh.reader)
+                && handle == "flood"
+                && q > last_seq
+            {
+                assert_eq!(q, last_seq + 1, "missing seq between {last_seq} and {q}");
+                term.vt_write(&bytes);
+                last_seq = q;
+            }
+        }
+        let host_shot = eng.ptys.get("site", "flood").unwrap().snapshot(olo_armada_pty::SNAPSHOT_WAIT).unwrap();
+        let (host_term, _) = olo_rex_vt::snapshot::SnapshotDecoder::decode_all(host_shot.bytes, false, None).expect("host snapshot decodes");
+        assert_eq!(screen_of(&term), screen_of(&host_term), "reconnected terminal copy did not match daemon's screen");
+
+        fresh.close();
         drop(eng);
         let _ = std::fs::remove_dir_all(&dir);
     }

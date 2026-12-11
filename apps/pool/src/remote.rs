@@ -95,13 +95,41 @@ pub struct PoolStands {
     pub accounts: Option<usize>,
     /// Turned off there: its clients pass through.
     pub off: bool,
+    /// Human-readable Olo release name reported by the host's pool (`v2026.12.10.3`), if known.
+    pub release: Option<String>,
+    /// Target of the `olo-pool-host` symlink (`olo-pool-host-<ID>`), if known.
+    pub link: Option<String>,
+}
+
+/// Human-readable Olo release name stamped into this build (`v2026.12.10.3`), or `None` in dev builds.
+pub fn app_release() -> Option<String> {
+    olo_armada_proto::release::format_release_name(option_env!("OLO_RELEASE_TAG"), option_env!("OLO_RELEASE_VERSION"))
 }
 
 impl PoolStands {
     /// A newer program came with this Olo than the one there (`carried`: this Olo
-    /// carries the pool's program for hosts at all, [`carried`]).
+    /// carries the pool's program for hosts at all, [`carried`]). Never reports a host
+    /// running a newer release than `app_release` as behind; falls back to the build-ID
+    /// rule when either side has no release name (dev builds).
+    pub fn behind_for(&self, carried: bool, app_release: Option<&str>) -> bool {
+        if !self.installed || !carried {
+            return false;
+        }
+        let host_rel = self.release.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let app_rel = app_release.map(str::trim).filter(|s| !s.is_empty());
+        if let (Some(h), Some(a)) = (host_rel, app_rel) {
+            return match olo_armada_proto::release::compare_release_tags(h, a) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => !self.speaks,
+            };
+        }
+        !(self.current && self.speaks)
+    }
+
+    /// [`Self::behind_for`] using this build's stamped release identity.
     pub fn behind(&self, carried: bool) -> bool {
-        self.installed && carried && !(self.current && self.speaks)
+        self.behind_for(carried, app_release().as_deref())
     }
 }
 
@@ -121,7 +149,7 @@ pub fn carried() -> bool {
 }
 
 /// The carried program's name on a host: its build's own.
-fn program() -> String {
+pub fn program() -> String {
     format!("olo-pool-host-{}", host_builds::ID.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
 }
 
@@ -138,13 +166,24 @@ fn last(said: &str) -> String {
 /// What [`PROBE`] wrote, read.
 pub fn read_probe(said: &str) -> PoolStands {
     let mut stands = PoolStands::default();
+    let mut disk_release: Option<String> = None;
+    let mut live_release: Option<String> = None;
     for line in said.lines().map(str::trim) {
         if let Some(link) = line.strip_prefix("link ") {
             stands.installed = true;
-            stands.current = link.trim() == program();
+            let trimmed = link.trim();
+            if !trimmed.is_empty() {
+                stands.link = Some(trimmed.to_owned());
+            }
+            stands.current = trimmed == program();
         } else if let Some(version) = line.strip_prefix("version ") {
             stands.installed = true;
             stands.speaks = version.trim().strip_prefix("olo-pool-host ").and_then(|v| v.parse::<u32>().ok()) == Some(host::VERSION);
+        } else if let Some(release) = line.strip_prefix("release ") {
+            let trimmed = release.trim();
+            if !trimmed.is_empty() {
+                disk_release = Some(trimmed.to_owned());
+            }
         } else if let Some(status) = line.strip_prefix("status ") {
             stands.running = true;
             if let Ok(v) = serde_json::from_str::<Value>(status) {
@@ -152,16 +191,19 @@ pub fn read_probe(said: &str) -> PoolStands {
                 // pool's to count.)
                 stands.accounts = v["accounts"].as_array().map(|a| a.iter().filter(|a| a["provider"].as_str().and_then(Provider::parse).is_none_or(|p| p.is_served())).count());
                 stands.off = v["off"] == true;
+                live_release = v["release"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
             }
         }
     }
+    stands.release = live_release.or(disk_release);
     stands
 }
 
 /// Asks the host what it has of the pool: the program its folder links,
-/// what that program speaks, and whether its service answers (with how
-/// many accounts). One command, of what every version of the program has.
-const PROBE: &str = r#"d="$HOME"/.local/share/olo/pool; if [ ! -x "$d/olo-pool-host" ]; then echo none; exit 0; fi; echo "link $(readlink "$d/olo-pool-host" 2> /dev/null)"; echo "version $("$d/olo-pool-host" --version 2> /dev/null)"; if out=$(echo '{"do":"status"}' | "$d/olo-pool-host" ctl 2> /dev/null); then echo "status $out"; else echo stopped; fi"#;
+/// what that program speaks, its stamped release (where present), and
+/// whether its service answers (with how many accounts). One command, of
+/// what every version of the program tolerates.
+const PROBE: &str = r#"d="$HOME"/.local/share/olo/pool; if [ ! -x "$d/olo-pool-host" ]; then echo none; exit 0; fi; echo "link $(readlink "$d/olo-pool-host" 2> /dev/null)"; echo "version $("$d/olo-pool-host" --version 2> /dev/null)"; if rel=$("$d/olo-pool-host" --release 2> /dev/null) && [ -n "$rel" ]; then echo "release $rel"; fi; if out=$(echo '{"do":"status"}' | "$d/olo-pool-host" ctl 2> /dev/null); then echo "status $out"; else echo stopped; fi"#;
 
 pub async fn probe<R: Reach>(reach: &R) -> Result<PoolStands, String> {
     let (_, said) = run(reach, PROBE, None).await?;
@@ -218,10 +260,12 @@ pub async fn ask<R: Reach>(reach: &R, ask: &Ask) -> Result<Value, String> {
 
 /// The script that puts the program `name` in its place and its service to
 /// work: the account's own unit where it has systemd (kept running while
-/// it is signed out, where the host lets it), else started now. The
-/// program running there is asked first to hand over to the new one
-/// (`upgrade`): nothing under way is cut, and the service isn't restarted;
-/// one that doesn't (or none) is stopped and the service restarted.
+/// it is signed out, where the host lets it), else started now. When a
+/// pool is already running (`own=1`), it is asked to hand over in place
+/// (`{"do":"upgrade"}`): nothing under way is cut, and the service isn't
+/// restarted. If handover is deferred or fails for any reason while the
+/// pool is running, the previous symlink is restored and the running pool
+/// is left untouched — never stopped or restarted.
 ///
 /// Its ports are the pool's own (`gateway::PORT`, `intercept::PORT`) unless
 /// another account's pool on the same machine has them (a host shared by
@@ -229,11 +273,14 @@ pub async fn ask<R: Reach>(reach: &R, ask: &Ask) -> Result<Value, String> {
 /// pair free, noted beside the program (`ports`) and given to the service
 /// from then on. (Without it the second account's pool said "Can’t listen"
 /// and never started.)
-fn service_script(name: &str) -> String {
+pub fn service_script(name: &str) -> String {
     let (gateway, proxy) = (olo_token_pool::gateway::PORT, olo_token_pool::intercept::PORT);
+    let quoted_name = shell_word(name);
     format!(
-        "set -e; d=\"$HOME\"/{DIR}; ln -sfn {name} \"$d/olo-pool-host\"; \
-             own=0; echo '{{\"do\":\"status\"}}' | \"$d/olo-pool-host\" ctl > /dev/null 2>&1 && own=1; \
+        "set -e; d=\"$HOME\"/{DIR}; \
+             prev=$(readlink \"$d/olo-pool-host\" 2> /dev/null || true); \
+             own=0; if [ -x \"$d/olo-pool-host\" ] && echo '{{\"do\":\"status\"}}' | \"$d/olo-pool-host\" ctl > /dev/null 2>&1; then own=1; fi; \
+             ln -sfn {quoted_name} \"$d/olo-pool-host\"; \
              taken() {{ awk -v p=\"$1\" 'BEGIN {{ h = sprintf(\"%04X\", p) }} $4 == \"0A\" && toupper(substr($2, length($2) - 3)) == h {{ f = 1 }} END {{ exit !f }}' /proc/net/tcp /proc/net/tcp6 2> /dev/null; }}; \
              gp=; pp=; \
              if [ -f \"$d/ports\" ]; then read -r gp pp < \"$d/ports\" || true; \
@@ -241,10 +288,17 @@ fn service_script(name: &str) -> String {
                gp=$(({proxy} + 1)); while taken $gp || taken $((gp + 1)); do gp=$((gp + 2)); done; pp=$((gp + 1)); echo \"$gp $pp\" > \"$d/ports\"; \
              fi; \
              ports=; if [ -n \"$gp\" ] && [ -n \"$pp\" ]; then export OLO_POOL_PORT=$gp OLO_POOL_PROXY_PORT=$pp; ports=\"Environment=OLO_POOL_PORT=$gp\\nEnvironment=OLO_POOL_PROXY_PORT=$pp\\n\"; fi; \
-             up=0; out=$(echo '{{\"do\":\"upgrade\"}}' | \"$d/olo-pool-host\" ctl 2> /dev/null || true); \
-             if echo \"$out\" | grep -q '\"upgrading\"'; then up=1; \
-             elif echo \"$out\" | grep -q '\"deferred\"'; then echo 'A reset credit is being claimed there: try again in a minute.'; exit 6; \
-             else echo '{{\"do\":\"stop\"}}' | \"$d/olo-pool-host\" ctl > /dev/null 2>&1 || true; fi; \
+             up=0; \
+             if [ $own = 1 ]; then \
+               out=$(echo '{{\"do\":\"upgrade\"}}' | \"$d/olo-pool-host\" ctl 2>&1 || true); \
+               if echo \"$out\" | grep -q '\"upgrading\"'; then up=1; \
+               else \
+                 if [ -n \"$prev\" ]; then ln -sfn \"$prev\" \"$d/olo-pool-host\"; fi; \
+                 if echo \"$out\" | grep -q '\"deferred\"'; then echo 'A reset credit is being claimed there: try again in a minute.'; exit 6; fi; \
+                 why=$(printf '%s\\n' \"$out\" | tail -n 1); \
+                 echo \"The running Token Pool could not hand over (left running): ${{why:-no answer}}\"; exit 7; \
+               fi; \
+             fi; \
              export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"; \
              if command -v systemctl > /dev/null 2>&1 && systemctl --user show-environment > /dev/null 2>&1; then \
                u=\"${{XDG_CONFIG_HOME:-$HOME/.config}}/systemd/user\"; mkdir -p \"$u\"; \
@@ -1057,11 +1111,180 @@ mod tests {
     #[test]
     fn what_a_host_has_of_the_pool_is_read() {
         assert_eq!(read_probe("none\n"), PoolStands::default());
-        let old = read_probe("link olo-pool-host-0123abcd\nversion olo-pool-host 2\nstatus {\"accounts\":[{\"provider\":\"claude\"},{\"provider\":\"agy\"}],\"version\":2}\n");
-        assert_eq!(old, PoolStands { installed: true, running: true, current: false, speaks: false, accounts: Some(1), off: false });
-        let ours = read_probe(&format!("link {}\nversion olo-pool-host {}\nstatus {{\"accounts\":[],\"off\":true}}\n", program(), host::VERSION));
-        assert_eq!(ours, PoolStands { installed: true, running: true, current: true, speaks: true, accounts: Some(0), off: true });
-        let stopped = read_probe(&format!("link {}\nversion olo-pool-host {}\nstopped\n", program(), host::VERSION));
-        assert_eq!(stopped, PoolStands { installed: true, running: false, current: true, speaks: true, accounts: None, off: false });
+        let old = read_probe("link olo-pool-host-0123abcd\nversion olo-pool-host 2\nstatus {\"accounts\":[{\"provider\":\"claude\"},{\"provider\":\"agy\"}],\"version\":2,\"release\":\"v2026.12.07\"}\n");
+        assert_eq!(
+            old,
+            PoolStands {
+                installed: true,
+                running: true,
+                current: false,
+                speaks: false,
+                accounts: Some(1),
+                off: false,
+                release: Some("v2026.12.07".into()),
+                link: Some("olo-pool-host-0123abcd".into()),
+            }
+        );
+        let ours = read_probe(&format!(
+            "link {}\nversion olo-pool-host {}\nrelease v2026.12.10.2\nstatus {{\"accounts\":[],\"off\":true,\"release\":\"v2026.12.10.3\"}}\n",
+            program(),
+            host::VERSION
+        ));
+        assert_eq!(
+            ours,
+            PoolStands {
+                installed: true,
+                running: true,
+                current: true,
+                speaks: true,
+                accounts: Some(0),
+                off: true,
+                release: Some("v2026.12.10.3".into()),
+                link: Some(program()),
+            }
+        );
+        let stopped = read_probe(&format!("link {}\nversion olo-pool-host {}\nrelease v2026.12.10.3\nstopped\n", program(), host::VERSION));
+        assert_eq!(
+            stopped,
+            PoolStands {
+                installed: true,
+                running: false,
+                current: true,
+                speaks: true,
+                accounts: None,
+                off: false,
+                release: Some("v2026.12.10.3".into()),
+                link: Some(program()),
+            }
+        );
+    }
+
+    /// An upgrade handover error (or deferral) while the pool runs must never
+    /// stop or restart the running pool: it restores the previous symlink so
+    /// the host still reports the running version as behind and leaves active
+    /// agent requests untouched.
+    #[test]
+    fn a_running_pool_is_never_stopped_or_restarted_when_upgrade_handover_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!("olo-pool-handover-safety-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let pool_dir = home.join(DIR);
+        let bin_dir = root.join("bin");
+        let runtime = root.join("runtime");
+        std::fs::create_dir_all(&pool_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let ctl_log = root.join("ctl.log");
+        let sys_log = root.join("systemctl.log");
+        let mode_file = root.join("upgrade-mode");
+
+        // Stand-in systemctl and loginctl that never touch the real host's services.
+        let fake_systemctl = bin_dir.join("systemctl");
+        std::fs::write(
+            &fake_systemctl,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {}\nfor a in \"$@\"; do [ \"$a\" = show-environment ] && exit 0; done\nexit 0\n",
+                shell_word(&sys_log.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fake_loginctl = bin_dir.join("loginctl");
+        std::fs::write(&fake_loginctl, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Stand-in olo-pool-host binary logging every `ctl` line and returning
+        // the upgrade reply chosen by `mode_file`.
+        let make_pool_bin = |name: &str| {
+            let p = pool_dir.join(name);
+            std::fs::write(
+                &p,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = ctl ]; then\n  read -r line\n  echo \"{name}:$line\" >> {}\n  case \"$line\" in\n    *'\"status\"'*) echo '{{\"ok\":true,\"accounts\":[]}}'; exit 0 ;;\n    *'\"upgrade\"'*)\n      mode=$(cat {} 2>/dev/null || echo error)\n      case \"$mode\" in\n        upgrading) echo '{{\"ok\":true,\"upgrading\":true,\"pid\":42}}'; exit 0 ;;\n        deferred) echo '{{\"error\":\"claim in progress\",\"deferred\":true}}'; exit 0 ;;\n        *) echo '{{\"error\":\"the new version could not start\"}}'; exit 0 ;;\n      esac\n      ;;\n    *'\"stop\"'*) echo '{{\"stopping\":true}}'; exit 0 ;;\n  esac\nfi\nexit 0\n",
+                    shell_word(&ctl_log.to_string_lossy()),
+                    shell_word(&mode_file.to_string_lossy())
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        make_pool_bin("olo-pool-host-old");
+        make_pool_bin("olo-pool-host-new");
+
+        let link = pool_dir.join("olo-pool-host");
+        let run_case = |mode: &str| {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink("olo-pool-host-old", &link).unwrap();
+            std::fs::write(&ctl_log, "").unwrap();
+            std::fs::write(&sys_log, "").unwrap();
+            std::fs::write(&mode_file, mode).unwrap();
+            let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap_or_default());
+            std::process::Command::new("sh")
+                .args(["-c", &service_script("olo-pool-host-new")])
+                .env("HOME", &home)
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("PATH", path)
+                .output()
+                .unwrap()
+        };
+
+        // 1. Handover error while running: exits 7, restores old symlink, never stops or restarts.
+        let err_out = run_case("error");
+        assert_eq!(err_out.status.code(), Some(7), "stdout={} stderr={}", String::from_utf8_lossy(&err_out.stdout), String::from_utf8_lossy(&err_out.stderr));
+        assert_eq!(std::fs::read_link(&link).unwrap().to_string_lossy(), "olo-pool-host-old", "failed handover must restore the previous symlink");
+        let ctl_seen = std::fs::read_to_string(&ctl_log).unwrap();
+        assert!(!ctl_seen.contains("\"stop\""), "must never send stop to a running pool on upgrade error: {ctl_seen}");
+        let sys_seen = std::fs::read_to_string(&sys_log).unwrap();
+        assert!(!sys_seen.contains("restart"), "must never restart systemd unit on upgrade error: {sys_seen}");
+
+        // 2. Handover deferred while running: exits 6, restores old symlink, never stops or restarts.
+        let def_out = run_case("deferred");
+        assert_eq!(def_out.status.code(), Some(6), "stdout={} stderr={}", String::from_utf8_lossy(&def_out.stdout), String::from_utf8_lossy(&def_out.stderr));
+        assert_eq!(std::fs::read_link(&link).unwrap().to_string_lossy(), "olo-pool-host-old", "deferred handover must restore the previous symlink");
+        let ctl_seen = std::fs::read_to_string(&ctl_log).unwrap();
+        assert!(!ctl_seen.contains("\"stop\""), "must never send stop on deferred handover: {ctl_seen}");
+        let sys_seen = std::fs::read_to_string(&sys_log).unwrap();
+        assert!(!sys_seen.contains("restart"), "must never restart systemd unit on deferred handover: {sys_seen}");
+
+        // 3. Successful handover while running: exits 0, keeps new symlink, never stops or restarts.
+        let ok_out = run_case("upgrading");
+        assert!(ok_out.status.success(), "stdout={} stderr={}", String::from_utf8_lossy(&ok_out.stdout), String::from_utf8_lossy(&ok_out.stderr));
+        assert_eq!(std::fs::read_link(&link).unwrap().to_string_lossy(), "olo-pool-host-new");
+        let ctl_seen = std::fs::read_to_string(&ctl_log).unwrap();
+        assert!(!ctl_seen.contains("\"stop\""), "handover must not stop pool: {ctl_seen}");
+        let sys_seen = std::fs::read_to_string(&sys_log).unwrap();
+        assert!(!sys_seen.contains("restart"), "handover must not restart systemd unit: {sys_seen}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pool_stands_never_marks_newer_release_behind_and_keeps_dev_rule() {
+        let stands = |release: Option<&str>, current: bool, speaks: bool| PoolStands {
+            installed: true,
+            current,
+            speaks,
+            release: release.map(str::to_owned),
+            ..Default::default()
+        };
+
+        // Host older than app -> behind.
+        assert!(stands(Some("v2026.12.07"), false, true).behind_for(true, Some("v2026.12.10.3")));
+        // Host same release as app and speaks -> not behind even when build ID differs.
+        assert!(!stands(Some("v2026.12.10.3"), false, true).behind_for(true, Some("v2026.12.10.3")));
+        // Host newer than app -> never behind (never offer downgrade).
+        assert!(!stands(Some("v2026.12.11"), false, true).behind_for(true, Some("v2026.12.10.3")));
+        assert!(!stands(Some("v2026.12.11"), false, false).behind_for(true, Some("v2026.12.10.3")));
+        // Dev builds (either side has no release name) -> keep build-ID + speaks rule.
+        assert!(stands(None, false, true).behind_for(true, Some("v2026.12.10.3")));
+        assert!(stands(Some("v2026.12.11"), false, true).behind_for(true, None));
+        assert!(!stands(None, true, true).behind_for(true, None));
+        // Not carried -> never behind.
+        assert!(!stands(Some("v2026.12.07"), false, true).behind_for(false, Some("v2026.12.10.3")));
     }
 }

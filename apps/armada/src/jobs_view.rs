@@ -176,7 +176,7 @@ impl Output {
             Output::Live { job_id, tree_id, present, conn, .. } => {
                 let (conn, tree_id, handle, present) = (conn.clone(), tree_id.clone(), olo_armada_proto::job_handle(job_id), *present);
                 olo_kit::app_kit::pool::run(move || {
-                    let _ = conn.call(Request::PtyDetach { tree_id, handle, present });
+                    let _ = conn.call(Request::PtyDetach { tree_id, handle, present, view_seq: None });
                 })
                 .detach();
             }
@@ -436,6 +436,21 @@ impl JobsPane {
         &self.list
     }
 
+    /// Put the keyboard in the Jobs view's search field (`Edit ▸ Find…`).
+    pub(crate) fn focus_search(&self, cx: &mut olo_kit::WindowCx) {
+        self.search.update(cx, |s, cx| s.focus(cx));
+    }
+
+    /// Whether the Jobs view's search field currently holds keyboard focus.
+    pub(crate) fn search_focused(&self, cx: &olo_kit::WindowCx) -> bool {
+        self.search.read(cx).is_focused(cx)
+    }
+
+    /// The Jobs view's `SearchField` child, for Edit ▸ Copy/Paste/Select All.
+    pub(crate) fn search_view(&self) -> &Child<SearchField> {
+        &self.search
+    }
+
     /// The rows of the slots' table selected (the app's slots, in their order): what a
     /// message from Status's bar is said to be about, with the job chosen.
     pub(crate) fn selected_slots(&self) -> Vec<usize> {
@@ -500,7 +515,7 @@ impl JobsPane {
         let (cols, rows) = self.output.read(cx).attach_grid();
         cx.work(
             move || {
-                let attach = match conn.call_reply(Request::PtyAttach { tree_id, handle, cols, rows, present: Some(present) }) {
+                let attach = match conn.call_reply(Request::PtyAttach { tree_id, handle, cols, rows, present: Some(present), view_seq: None }) {
                     Ok(reply) if reply.ok => match reply.data {
                         Some(ResponseData::PtyAttached { pty_id, snapshot, seq, .. }) => Attach::Snapshot { pty_id, seq, bytes: snapshot },
                         _ => Attach::Not(olo_kit::words::tr("The host didn’t show its terminal.").to_owned()),
@@ -596,7 +611,7 @@ pub(crate) fn status_said(status: JobStatus) -> (StatusMark, &'static str) {
     }
 }
 
-fn active(job: &JobRecord) -> bool {
+pub(crate) fn active(job: &JobRecord) -> bool {
     matches!(job.status, JobStatus::Running | JobStatus::Queued)
 }
 
@@ -910,7 +925,7 @@ pub(crate) fn kept_terminal(kept: &[u8], grid: (u16, u16)) -> Option<(GhosttyTer
 }
 
 /// The log's first line read off `reader`: where what is sent begins, or why nothing is.
-fn first_line(reader: &mut BufReader<std::os::unix::net::UnixStream>) -> Result<u64, String> {
+pub(crate) fn first_line(reader: &mut BufReader<std::os::unix::net::UnixStream>) -> Result<u64, String> {
     let mut first = String::new();
     if reader.by_ref().take(1 << 20).read_line(&mut first).unwrap_or(0) == 0 {
         return Err(olo_kit::words::tr("The host closed the job’s log before saying anything.").to_owned());
@@ -1061,9 +1076,31 @@ fn save_log(conn: Arc<transport::ArmadaConn>, job_id: String, to: PathBuf, stop:
 }
 
 impl ArmadaApp {
+    /// How an ended job finished, in plain words (shared by the Jobs view and Activity's
+    /// preview pane): cancelled (with by whom), failed to start, end unknown, exit code or
+    /// signal. None while the job is still running or waiting.
+    pub(crate) fn job_ended_said(&self, job: &JobRecord) -> Option<String> {
+        if active(job) {
+            return None;
+        }
+        match (job.status, job.start_error.as_deref(), job.end_unknown.as_deref(), job.exit_code, job.signal) {
+            (JobStatus::Cancelled, ..) => Some(match (job.cancelled_by.as_deref().map(|by| self.asker_said(by)), job.started_at.is_some()) {
+                (Some(by), true) => olo_kit::tr!("cancelled by {}", by),
+                (Some(by), false) => olo_kit::tr!("cancelled by {} before it started", by),
+                (None, true) => olo_kit::words::tr("cancelled").to_owned(),
+                (None, false) => olo_kit::words::tr("cancelled before it started").to_owned(),
+            }),
+            (_, Some(why), ..) => Some(olo_kit::tr!("couldn’t start: {}", why)),
+            (_, _, Some(how), ..) => Some(how.to_owned()),
+            (_, _, _, Some(code), _) => Some(olo_kit::tr!("exit code {}", code)),
+            (_, _, _, _, Some(sig)) => Some(olo_kit::tr!("ended by signal {}", sig)),
+            _ => None,
+        }
+    }
+
     /// Who asked for a job, as the view says them: an agent by its handle, a person as
     /// People names them.
-    fn asker_said(&self, by: &str) -> String {
+    pub(crate) fn asker_said(&self, by: &str) -> String {
         match by.strip_prefix('@') {
             Some(handle) => self.people.named(handle, None).name.to_string(),
             None => by.to_owned(),
@@ -2163,20 +2200,7 @@ impl ArmadaApp {
         }
         // (Cancelled, by whom: the signal it was stopped by says less, and one cancelled as
         // it waited has none.)
-        let ended = match (job.status, job.start_error.as_deref(), job.end_unknown.as_deref(), job.exit_code, job.signal) {
-            (JobStatus::Cancelled, ..) => Some(match (job.cancelled_by.as_deref().map(|by| self.asker_said(by)), job.started_at.is_some()) {
-                (Some(by), true) => olo_kit::tr!("cancelled by {}", by),
-                (Some(by), false) => olo_kit::tr!("cancelled by {} before it started", by),
-                (None, true) => olo_kit::words::tr("cancelled").to_owned(),
-                (None, false) => olo_kit::words::tr("cancelled before it started").to_owned(),
-            }),
-            (_, Some(why), ..) => Some(olo_kit::tr!("couldn’t start: {}", why)),
-            (_, _, Some(how), ..) => Some(how.to_owned()),
-            (_, _, _, Some(code), _) => Some(olo_kit::tr!("exit code {}", code)),
-            (_, _, _, _, Some(sig)) => Some(olo_kit::tr!("ended by signal {}", sig)),
-            _ => None,
-        };
-        if let Some(ended) = ended.filter(|_| !active(&job)) {
+        if let Some(ended) = self.job_ended_said(&job) {
             facts.push(("Ended", ended));
         }
         // (Out of the list, by whom and when: Unarchive in its menu puts it back.)
@@ -2647,7 +2671,7 @@ fn fitting_facts(mut facts: Vec<(&'static str, String)>, w: f32, room: f32) -> (
 }
 
 /// A job's command as a shell would take it: each word that needs it quoted.
-fn shell_words(words: &[String]) -> String {
+pub(crate) fn shell_words(words: &[String]) -> String {
     words
         .iter()
         .map(|w| if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b)) { w.clone() } else { format!("'{}'", w.replace('\'', "'\\''")) })

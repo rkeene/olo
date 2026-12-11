@@ -34,6 +34,12 @@ fn main() -> std::process::ExitCode {
             println!("olo-pool-host {}", host::VERSION);
             std::process::ExitCode::SUCCESS
         }
+        Some("--release") => {
+            if let Some(rel) = host::release_display() {
+                println!("{rel}");
+            }
+            std::process::ExitCode::SUCCESS
+        }
         Some("ctl") => {
             // (No more than an asking holds: one longer is refused before
             // it's decoded, never read to its end; Astra's second review,
@@ -122,7 +128,7 @@ fn main() -> std::process::ExitCode {
         Some("serve") => serve(),
         Some("keep") => keep(),
         _ => {
-            eprintln!("olo-pool-host serve | ctl | watch | service [status|start|stop|restart] | put-back | forget | keep | --version");
+            eprintln!("olo-pool-host serve | ctl | watch | service [status|start|stop|restart] | put-back | forget | keep | --version | --release");
             std::process::ExitCode::from(2)
         }
     }
@@ -188,6 +194,7 @@ fn service(what: &str) -> std::process::ExitCode {
         "since": property("ExecMainStartTimestamp"),
         "answers": answers,
         "version": host::VERSION,
+        "release": host::release_display(),
         "error": error,
     });
     println!("{said}");

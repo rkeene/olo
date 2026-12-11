@@ -74,6 +74,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(changed).display());
     }
     println!("cargo:rerun-if-env-changed=OLO_ARMADAD_SKIP");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_VERSION");
     // (OUT_DIR is under TARGET/PROFILE/build, however cargo lays that
     // folder out: the daemon's own folder is beside the profiles'.)
     let profile = out.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build")).and_then(Path::parent).unwrap_or(&out);

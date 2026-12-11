@@ -63,6 +63,11 @@ pub struct Presenting {
     /// `ServerPush::PinDraw`). An older app draws nothing, and is never asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub draws: Vec<String>,
+    /// Deliver agent terminal pushes only for agents attached on this channel
+    /// (`Request::PtyAttach` with `present`), and send `PtyOutput` bytes as base64
+    /// instead of a JSON integer array. Older apps leave this false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped_pty: bool,
 }
 
 /// [`Presenting::draws`]: it draws a pin as its Pins tab would, asked.

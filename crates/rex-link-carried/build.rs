@@ -38,6 +38,10 @@ fn main() {
         "crates/pqc/Cargo.toml",
         "crates/agent-screen/src",
         "crates/agent-screen/Cargo.toml",
+        "crates/agent-context/src",
+        "crates/agent-context/Cargo.toml",
+        "crates/release/src",
+        "crates/release/Cargo.toml",
         // (What the helper reads recordings with, for a host's screens:
         // a fix there alone left the helper inside Rex as it was. A
         // code review, 2026-11-27.)
@@ -53,6 +57,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(changed).display());
     }
     println!("cargo:rerun-if-env-changed=OLO_REX_LINK_SKIP");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_VERSION");
     // (OUT_DIR is under TARGET/PROFILE/build, however cargo lays that
     // folder out: the helper's own folder is beside the profiles'.)
     let profile = out.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build")).and_then(Path::parent).unwrap_or(&out);

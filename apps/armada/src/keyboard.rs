@@ -40,7 +40,7 @@ impl ArmadaApp {
     /// The tab's main control takes the keyboard back, unless a field has it: what had it
     /// (a sheet's field, a confirmation's button) is gone, or was the button that asked.
     fn keyboard_back(&mut self, cx: &mut Cx<Self>) {
-        if self.edit_field(cx).is_none() {
+        if self.edit_field(cx).is_none() && !self.any_search_focused(cx) {
             self.give_tab_keyboard(cx);
         }
     }
@@ -72,7 +72,7 @@ impl ArmadaApp {
     /// a drop leaves the keyboard where it is (a person walking the tree with the arrows
     /// had the next arrow sent to the agent's program).
     pub(crate) fn keyboard_on_connect(&mut self, cx: &mut Cx<Self>) {
-        if self.tab == MainTab::Agent && self.current_agent().is_some() && self.edit_field(cx).is_none() {
+        if self.tab == MainTab::Agent && self.current_agent().is_some() && self.edit_field(cx).is_none() && !self.any_search_focused(cx) {
             self.give_agent_keyboard(cx);
         }
     }

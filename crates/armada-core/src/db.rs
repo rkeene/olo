@@ -9,12 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use olo_armada_proto::activity::{act, activity_of};
 use olo_armada_proto::{
-    AgentManifest, AgentState, AgentView, ArmadaEvent, BoardEntry, BoardSection, DeliveryRoad, EventKind, InboxItem, InboxKind, JobRecord, MessageEnvelope, QueuedNotification, RemoteScreenInfo, ResourceStats, SessionLineage,
-    SlotInfo, TreeManifest, TreeSummary, UsageStats, UserIdentity, UserProfile, VaultItemSummary, WaitState, new_id, now_ms,
+    AgentManifest, AgentState, AgentView, ArmadaEvent, BoardEntry, BoardSection, DeliveryRoad, EventKind, InboxItem, InboxKind, JobRecord, KeptBecause, MessageEnvelope, QueuedNotification,
+    RemoteScreenInfo, ResourceStats, SessionLineage, SlotInfo, TreeManifest, TreeSummary, UsageStats, UserIdentity, UserProfile, VaultItemSummary, WaitState, new_id, now_ms,
 };
 use olo_sync::Mutex;
-use olo_armada_proto::activity::{act, activity_of};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 /// How long a write waits for another connection's write to end (SQLite's busy timeout)
@@ -1087,6 +1087,31 @@ impl Db {
             .collect())
     }
 
+    /// The `approval_resolved` event for `approval_id` after `after_seq` (Auto Approve,
+    /// allow rule, or an agent's answer, which has no `act_key` of a person's). Uses
+    /// `idx_events_agent_seq` where `agent_id` is present, else `idx_events_tree_seq`,
+    /// bounded to the next 50 events so it never scans a large history.
+    pub fn approval_resolution(&self, tree_id: &str, agent_id: Option<&str>, after_seq: u64, approval_id: &str) -> Result<Option<ArmadaEvent>, DbError> {
+        let kind = serde_json::to_string(&EventKind::ApprovalResolved).unwrap_or_else(|_| "\"approval_resolved\"".into());
+        let rows: Vec<ArmadaEvent> = {
+            let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(aid) = agent_id {
+                let mut stmt = c.prepare_cached(
+                    "SELECT seq, ts, tree_id, agent_id, handle, kind, summary, payload_json, last_message FROM events
+                     WHERE agent_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT 50",
+                )?;
+                stmt.query_map(params![aid, after_seq as i64], event_of)?.collect::<Result<Vec<_>, _>>()?
+            } else {
+                let mut stmt = c.prepare_cached(
+                    "SELECT seq, ts, tree_id, agent_id, handle, kind, summary, payload_json, last_message FROM events
+                     WHERE tree_id = ?1 AND seq > ?2 AND kind = ?3 ORDER BY seq ASC LIMIT 50",
+                )?;
+                stmt.query_map(params![tree_id, after_seq as i64, kind], event_of)?.collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(rows.into_iter().find(|ev| ev.tree_id == tree_id && ev.kind == EventKind::ApprovalResolved && ev.payload.get("approval_id").and_then(|v| v.as_str()) == Some(approval_id)))
+    }
+
     /// The tree's agents as a list of what happened needs them: each one's handle, its lead,
     /// its role, its state, what it waits for, its last words; never its whole record.
     pub fn agents_now(&self, tree_id: &str) -> Result<Vec<AgentNow>, DbError> {
@@ -1371,6 +1396,7 @@ impl Db {
             edited_at: None,
             kind,
             via: given,
+            kept_because: None,
             reminder_of: of.reminder_of.clone(),
             after_compaction: of.after_compaction,
             words_by: of.words_by.clone(),
@@ -1403,6 +1429,14 @@ impl Db {
             ],
         )?;
         Ok(item)
+    }
+
+    /// Record a road that passed over the queue without marking any message as given.
+    pub(super) fn note_inbox_deferral(&self, tree_id: &str, handle: &str, reason: KeptBecause) -> Result<(), DbError> {
+        let reason = serde_json::to_string(&reason)?;
+        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        c.execute("UPDATE inbox SET kept_because = ?3 WHERE tree_id = ?1 AND agent_handle = ?2 AND delivered_at IS NULL AND kept_because IS NOT ?3", params![tree_id, handle, reason])?;
+        Ok(())
     }
 
     /// What a road takes from the head of `handle`'s queue, marked as given by it in the
@@ -2603,8 +2637,7 @@ fn board_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BoardEntry> {
 }
 
 /// The inbox's columns as [`inbox_row`] reads them.
-const INBOX_COLUMNS: &str =
-    "id, tree_id, agent_handle, pinned, body, envelope_json, created_at, delivered_at, consumed_at, last_given_at, edited_at, kind, via, reminder_of, after_compaction, words_by, files, about";
+const INBOX_COLUMNS: &str = "id, tree_id, agent_handle, pinned, body, envelope_json, created_at, delivered_at, consumed_at, last_given_at, edited_at, kind, via, reminder_of, after_compaction, words_by, files, about, kept_because";
 
 fn inbox_kind_str(kind: InboxKind) -> &'static str {
     match kind {
@@ -2663,6 +2696,9 @@ fn init_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     // NULL for CLI/older rows; request 115.)
     if !has("from_bar")? {
         c.execute_batch("ALTER TABLE inbox ADD COLUMN from_bar TEXT")?;
+    }
+    if !has("kept_because")? {
+        c.execute_batch("ALTER TABLE inbox ADD COLUMN kept_because TEXT")?;
     }
     c.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_inbox_agent_created ON inbox(tree_id, agent_handle, created_at DESC) WHERE kind = 'message';
@@ -3127,6 +3163,7 @@ fn inbox_row(r: &rusqlite::Row<'_>, unreadable: impl FnOnce() -> MessageEnvelope
     let via: Option<String> = r.get(12)?;
     let words_by: Option<String> = r.get(15)?;
     let files: Option<String> = r.get(16)?;
+    let kept_because: Option<String> = r.get(18)?;
     Ok(InboxItem {
         id: r.get(0)?,
         tree_id: r.get(1)?,
@@ -3141,6 +3178,7 @@ fn inbox_row(r: &rusqlite::Row<'_>, unreadable: impl FnOnce() -> MessageEnvelope
         edited_at: r.get(10)?,
         kind: serde_json::from_value(serde_json::Value::String(kind)).unwrap_or(InboxKind::Unknown),
         via: via.and_then(|v| serde_json::from_value(serde_json::Value::String(v)).ok()),
+        kept_because: kept_because.and_then(|why| serde_json::from_str(&why).ok()),
         reminder_of: r.get(13)?,
         after_compaction: r.get::<_, i64>(14)? != 0,
         words_by: words_by.and_then(|w| serde_json::from_str(&w).ok()),

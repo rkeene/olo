@@ -1075,19 +1075,28 @@ impl ArmadaEngine {
         };
         let more = if items.len() > 1 { format!(" (and {} more)", items.len() - 1) } else { String::new() };
         let road_words = road.said();
+        let mut payload = json!({
+            "via": road.as_str(),
+            "msg_ids": items.iter().map(|i| &i.id).collect::<Vec<_>>(),
+            "kinds": items.iter().map(|i| i.kind).collect::<Vec<_>>(),
+            "from": from,
+            "first_words": first_words(first),
+        });
+        let deferred: Vec<_> = items.iter().filter_map(|i| i.kept_because.map(|why| json!({ "msg_id": i.id, "kept_because": why }))).collect();
+        let waited = if deferred.is_empty() {
+            String::new()
+        } else {
+            let count = deferred.len();
+            payload["deferred"] = json!(deferred);
+            format!(" ({count} waited after a subagent's tool ended)")
+        };
         let _ = self.emit(
             tree,
             agent_id.as_deref(),
             Some(handle),
             EventKind::MessageGiven,
-            format!("{handle} was given {what}{}{more}, {road_words}: {}", if first.kind == InboxKind::KeepGoing { String::new() } else { format!(" from {from}") }, first_words(first)),
-            json!({
-                "via": road.as_str(),
-                "msg_ids": items.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
-                "kinds": items.iter().map(|i| i.kind).collect::<Vec<_>>(),
-                "from": from,
-                "first_words": first_words(first),
-            }),
+            format!("{handle} was given {what}{}{more}, {road_words}{waited}: {}", if first.kind == InboxKind::KeepGoing { String::new() } else { format!(" from {from}") }, first_words(first)),
+            payload,
             None,
         );
     }

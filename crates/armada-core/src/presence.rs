@@ -54,8 +54,15 @@ struct Conn {
     typing_since_ms: Option<i64>,
     changed_ms: i64,
     tx: mpsc::SyncSender<ServerPush>,
+    /// This channel's entry id in `push_subs`, so eviction and leave drop both together.
+    sub_id: u64,
+    /// Cloned presence socket shut down outside locks on eviction so both `serve_presence`
+    /// threads exit cleanly instead of holding `tx` alive as a zombie.
+    socket: Option<Arc<UnixStream>>,
     /// It draws a pin for its agent, asked (`Presenting::draws`).
     draws_pins: bool,
+    /// Opted into scoped agent PTY delivery and compact base64 `PtyOutput`.
+    scoped_pty: bool,
 }
 
 /// Which app is asked to draw a pin of a tree ([`People::drawer`]).
@@ -85,13 +92,24 @@ impl People {
         entries_of(&self.shared.reg.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Sends `push` to each of `handle`'s apps here: whether any is.
+    /// Sends `push` to each of `handle`'s apps here: whether any is. Channels whose queue is
+    /// full or closed are collected under the lock and evicted outside it.
     pub(crate) fn tell(&self, handle: &str, push: &ServerPush) -> bool {
-        let reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
-        let mut told = false;
-        for conn in reg.conns.values().filter(|c| c.user.handle == handle) {
-            // (A stream too far behind to take it is closing: its app is gone or stuck.)
-            told |= conn.tx.try_send(push.clone()).is_ok();
+        let (told, evict) = {
+            let reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            let mut told = false;
+            let mut evict = Vec::new();
+            for (&id, conn) in reg.conns.iter().filter(|(_, c)| c.user.handle == handle) {
+                if conn.tx.try_send(push.clone()).is_ok() {
+                    told = true;
+                } else {
+                    evict.push(id);
+                }
+            }
+            (told, evict)
+        };
+        if !evict.is_empty() {
+            self.evict(&evict);
         }
         told
     }
@@ -130,10 +148,65 @@ impl People {
         self.shared.reg.lock().unwrap_or_else(|e| e.into_inner()).conns.get(&conn).map(|c| c.user.handle.clone())
     }
 
+    /// Whether channel `conn` opted into scoped agent PTY delivery (`Presenting::scoped_pty`).
+    pub(crate) fn is_scoped_pty(&self, conn: u64) -> bool {
+        self.shared.reg.lock().unwrap_or_else(|e| e.into_inner()).conns.get(&conn).is_some_and(|c| c.scoped_pty)
+    }
+
     /// Sends `push` to channel `conn` alone: whether it took it.
     pub(crate) fn send_to(&self, conn: u64, push: ServerPush) -> bool {
+        let ok = {
+            let reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            reg.conns.get(&conn).is_some_and(|c| c.tx.try_send(push).is_ok())
+        };
+        if !ok {
+            self.evict(&[conn]);
+        }
+        ok
+    }
+
+    /// Sends `push` to each channel in `conns` under one registry lock, returning those that
+    /// were missing, closed, or full so the caller can evict them outside every lock.
+    pub(crate) fn send_to_many(&self, conns: &[u64], push: &ServerPush) -> Vec<u64> {
         let reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
-        reg.conns.get(&conn).is_some_and(|c| c.tx.try_send(push).is_ok())
+        let mut failed = Vec::new();
+        for &conn in conns {
+            let ok = reg.conns.get(&conn).is_some_and(|c| c.tx.try_send(push.clone()).is_ok());
+            if !ok {
+                failed.push(conn);
+            }
+        }
+        failed
+    }
+
+    /// Evicts presence channels whose queue filled or closed: removes them from `reg` and
+    /// `push_subs`, pushes the updated presence list, and shuts down their sockets outside all
+    /// locks so `serve_presence`'s reader and writer exit at once.
+    pub(crate) fn evict(&self, conns: &[u64]) {
+        if conns.is_empty() {
+            return;
+        }
+        let (evicted, extra_sockets) = {
+            let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            let mut removed = Vec::new();
+            for &conn in conns {
+                if let Some(c) = reg.conns.remove(&conn) {
+                    removed.push(c);
+                }
+            }
+            if removed.is_empty() {
+                return;
+            }
+            let sub_ids: Vec<u64> = removed.iter().map(|c| c.sub_id).collect();
+            {
+                let mut subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner());
+                subs.retain(|s| !sub_ids.contains(&s.id));
+            }
+            let (mut more, extra_sockets) = push_now(&self.shared, &mut reg);
+            removed.append(&mut more);
+            (removed, extra_sockets)
+        };
+        close_evicted(evicted, extra_sockets);
     }
 
     /// Who is connected now, as `oa who TREE` gives them: each person once, and what each of
@@ -178,49 +251,89 @@ impl People {
 
     /// A channel of `user`'s opened (by `via`), replacing `replaces` where that is one of
     /// theirs: its number, told it first on `tx`; who is here pushed at once.
-    pub(crate) fn join(&self, user: UserIdentity, via: PresenceVia, replaces: Option<u64>, draws_pins: bool, tx: mpsc::SyncSender<ServerPush>) -> u64 {
-        let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
-        reg.last += 1;
-        let conn = reg.last;
-        // (A reconnect: the channel it had may be held still, till its network's timeout.
-        // Only the same person's is let go.)
-        if let Some(old) = replaces
-            && reg.conns.get(&old).is_some_and(|c| c.user.handle == user.handle)
-        {
-            reg.conns.remove(&old);
-        }
-        let _ = tx.try_send(ServerPush::Present { conn });
-        self.shared.subs.lock().unwrap_or_else(|e| e.into_inner()).push((crate::engine::push_sub_id(), tx.clone()));
-        let now = now_ms();
-        reg.conns.insert(conn, Conn { user, since_ms: now, via, place: Place::default(), typing_since_ms: None, changed_ms: now, tx, draws_pins });
-        push_now(&self.shared, &mut reg);
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn join(
+        &self,
+        user: UserIdentity,
+        via: PresenceVia,
+        replaces: Option<u64>,
+        draws_pins: bool,
+        scoped_pty: bool,
+        tx: mpsc::SyncSender<ServerPush>,
+        socket: Option<Arc<UnixStream>>,
+    ) -> u64 {
+        let (conn, evicted, extra_sockets) = {
+            let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            reg.last += 1;
+            let conn = reg.last;
+            // (A reconnect: the channel it had may be held still, till its network's timeout.
+            // Only the same person's is let go.)
+            let mut evicted = Vec::new();
+            let mut replaced_sub = None;
+            if let Some(old) = replaces
+                && reg.conns.get(&old).is_some_and(|c| c.user.handle == user.handle)
+                && let Some(old_conn) = reg.conns.remove(&old)
+            {
+                replaced_sub = Some(old_conn.sub_id);
+                evicted.push(old_conn);
+            }
+            let _ = tx.try_send(ServerPush::Present { conn });
+            let sub_id = crate::engine::push_sub_id();
+            {
+                let mut subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(old_sub) = replaced_sub {
+                    subs.retain(|s| s.id != old_sub);
+                }
+                subs.push(crate::engine::PushSub { id: sub_id, tx: tx.clone(), present: Some(conn), scoped_pty, on_full: socket.clone() });
+            }
+            let now = now_ms();
+            reg.conns.insert(conn, Conn { user, since_ms: now, via, place: Place::default(), typing_since_ms: None, changed_ms: now, tx, sub_id, socket, draws_pins, scoped_pty });
+            let (mut more, extra_sockets) = push_now(&self.shared, &mut reg);
+            evicted.append(&mut more);
+            (conn, evicted, extra_sockets)
+        };
+        close_evicted(evicted, extra_sockets);
         conn
     }
 
     /// Channel `conn` says it shows `place` now: kept, and pushed when its time comes.
     fn moved(&self, conn: u64, place: Place) {
-        let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(c) = reg.conns.get_mut(&conn) else { return };
-        if c.place == place {
-            return;
-        }
-        let now = now_ms();
-        c.typing_since_ms = match (place.typing, c.place.typing) {
-            (None, _) => None,
-            (Some(into), Some(was)) if into == was && place.agent == c.place.agent => c.typing_since_ms,
-            (Some(_), _) => Some(now),
+        let (evicted, extra_sockets) = {
+            let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(c) = reg.conns.get_mut(&conn) else { return };
+            if c.place == place {
+                return;
+            }
+            let now = now_ms();
+            c.typing_since_ms = match (place.typing, c.place.typing) {
+                (None, _) => None,
+                (Some(into), Some(was)) if into == was && place.agent == c.place.agent => c.typing_since_ms,
+                (Some(_), _) => Some(now),
+            };
+            c.place = place;
+            c.changed_ms = now;
+            places_changed(&self.shared, &mut reg)
         };
-        c.place = place;
-        c.changed_ms = now;
-        places_changed(&self.shared, &mut reg);
+        close_evicted(evicted, extra_sockets);
     }
 
     /// Channel `conn` closed: its place goes at once.
     fn left(&self, conn: u64) {
-        let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
-        if reg.conns.remove(&conn).is_some() {
-            push_now(&self.shared, &mut reg);
-        }
+        let (evicted, extra_sockets) = {
+            let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(removed) = reg.conns.remove(&conn) {
+                {
+                    let mut subs = self.shared.subs.lock().unwrap_or_else(|e| e.into_inner());
+                    subs.retain(|s| s.id != removed.sub_id);
+                }
+                let (mut more, extra_sockets) = push_now(&self.shared, &mut reg);
+                more.push(removed);
+                (more, extra_sockets)
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
+        close_evicted(evicted, extra_sockets);
     }
 }
 
@@ -257,39 +370,80 @@ fn entries_of(reg: &Registry) -> Vec<PresenceEntry> {
     people.into_values().collect()
 }
 
-/// Who is here, pushed to everyone's stream now.
-fn push_now(shared: &Shared, reg: &mut Registry) {
+/// Shuts down evicted presence sockets and drops their `Conn`s outside every lock.
+fn close_evicted(evicted: Vec<Conn>, extra_sockets: Vec<Arc<UnixStream>>) {
+    for c in &evicted {
+        if let Some(sock) = &c.socket {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    for sock in extra_sockets {
+        let _ = sock.shutdown(std::net::Shutdown::Both);
+    }
+    drop(evicted);
+}
+
+/// Who is here, pushed to everyone's stream now. Returns any presence connections evicted
+/// because their push queue was full so the caller shuts down their sockets outside `reg`.
+fn push_now(shared: &Shared, reg: &mut Registry) -> (Vec<Conn>, Vec<Arc<UnixStream>>) {
     reg.pushed_at = Some(Instant::now());
     let list = entries_of(reg);
+    let mut evict_ids = Vec::new();
+    let mut extra_sockets = Vec::new();
     // (With the registry still held: two changes are pushed in the order they were made.)
-    let mut subs = shared.subs.lock().unwrap_or_else(|e| e.into_inner());
-    subs.retain(|(_, tx)| tx.try_send(ServerPush::PresenceUpdated(list.clone())).is_ok());
+    {
+        let mut subs = shared.subs.lock().unwrap_or_else(|e| e.into_inner());
+        subs.retain(|sub| {
+            if sub.tx.try_send(ServerPush::PresenceUpdated(list.clone())).is_ok() {
+                true
+            } else {
+                if let Some(conn) = sub.present {
+                    evict_ids.push(conn);
+                }
+                if let Some(sock) = sub.on_full.clone() {
+                    extra_sockets.push(sock);
+                }
+                false
+            }
+        });
+    }
+    let mut evicted = Vec::new();
+    for id in evict_ids {
+        if let Some(c) = reg.conns.remove(&id) {
+            evicted.push(c);
+        }
+    }
+    (evicted, extra_sockets)
 }
 
 /// A place changed: pushed now, where none was pushed in the last
 /// `PLACES_PUSHED_EVERY_MS`; else once that much has passed, as places are then (a thread
 /// waits for it, and ends: nothing waits while nobody moves).
-fn places_changed(shared: &Arc<Shared>, reg: &mut Registry) {
+fn places_changed(shared: &Arc<Shared>, reg: &mut Registry) -> (Vec<Conn>, Vec<Arc<UnixStream>>) {
     let every = Duration::from_millis(PLACES_PUSHED_EVERY_MS);
     let since = reg.pushed_at.map(|at| at.elapsed());
     match since {
         Some(since) if since < every => {
             if reg.waiting {
-                return;
+                return (Vec::new(), Vec::new());
             }
             reg.waiting = true;
             let wait = every - since;
             let later = shared.clone();
             let spawned = std::thread::Builder::new().name("armada-people".into()).spawn(move || {
                 std::thread::sleep(wait);
-                let mut reg = later.reg.lock().unwrap_or_else(|e| e.into_inner());
-                reg.waiting = false;
-                push_now(&later, &mut reg);
+                let (evicted, extra_sockets) = {
+                    let mut reg = later.reg.lock().unwrap_or_else(|e| e.into_inner());
+                    reg.waiting = false;
+                    push_now(&later, &mut reg)
+                };
+                close_evicted(evicted, extra_sockets);
             });
             if spawned.is_err() {
                 reg.waiting = false;
-                push_now(shared, reg);
+                return push_now(shared, reg);
             }
+            (Vec::new(), Vec::new())
         }
         _ => push_now(shared, reg),
     }
@@ -335,14 +489,16 @@ impl ArmadaEngine {
             return;
         };
         let Ok(writer) = out.try_clone() else { return };
+        let shutdown_sock = out.try_clone().ok().map(Arc::new);
         let (tx, rx) = mpsc::sync_channel(PUSH_QUEUE_CAP);
         let draws_pins = presenting.draws.iter().any(|d| d == olo_armada_proto::presence::DRAWS_PIN);
-        let conn = self.people.join(user, presenting.via.unwrap_or_default(), presenting.replaces, draws_pins, tx);
+        let scoped_pty = presenting.scoped_pty;
+        let conn = self.people.join(user, presenting.via.unwrap_or_default(), presenting.replaces, draws_pins, scoped_pty, tx, shutdown_sock);
         // (Pushes on a thread of their own, as they come; this one reads what the app says.)
         let wrote = std::thread::Builder::new().name("armada-present".into()).spawn(move || {
             let mut writer = writer;
             while let Ok(push) = rx.recv() {
-                let Ok(json) = serde_json::to_string(&push) else { continue };
+                let Ok(json) = push.to_json_line(scoped_pty) else { continue };
                 if writer.write_all(format!("{json}\n").as_bytes()).is_err() {
                     break;
                 }
@@ -364,6 +520,7 @@ impl ArmadaEngine {
         }
         // (Closed first: its writer, woken by the push of who is here now, ends at once.)
         let _ = out.shutdown(std::net::Shutdown::Both);
+        self.clear_viewers(conn);
         self.people.left(conn);
         self.sources_places_changed();
     }
@@ -393,14 +550,14 @@ mod tests {
         let sam = UserIdentity { handle: "sam".into(), email: String::new(), display_name: "Sam".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
         let before = People::new(Subs::default());
         let (tx, _first) = mpsc::sync_channel(PUSH_QUEUE_CAP);
-        let told = before.join(sam.clone(), PresenceVia::Local, None, false, tx);
+        let told = before.join(sam.clone(), PresenceVia::Local, None, false, false, tx, None);
         // (A restart takes longer than this.)
         std::thread::sleep(Duration::from_millis(2));
         let after = People::new(Subs::default());
         let (tx, _other) = mpsc::sync_channel(PUSH_QUEUE_CAP);
-        let other_app = after.join(sam.clone(), PresenceVia::Local, None, false, tx);
+        let other_app = after.join(sam.clone(), PresenceVia::Local, None, false, false, tx, None);
         let (tx, _again) = mpsc::sync_channel(PUSH_QUEUE_CAP);
-        after.join(sam, PresenceVia::Local, Some(told), false, tx);
+        after.join(sam, PresenceVia::Local, Some(told), false, false, tx, None);
         let here = after.entries();
         assert_eq!(here.len(), 1, "one person");
         assert!(here[0].places.iter().any(|p| p.conn == other_app), "the other app was put out: {here:?}");

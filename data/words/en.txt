@@ -1,3 +1,4 @@
+
 ! needs a whole number
 %
 % CPU
@@ -258,6 +259,7 @@ Action
 Activity
 Activity Monitor
 Activity Monitor doesn't change {}.
+Activity Preview
 Activity couldn’t be read: {}
 Actual Size
 Adapter:
@@ -350,6 +352,10 @@ Agent Screen Logs
 Agent Screen “{}” is waiting for a code
 Agent Screens
 Agent Screens Aren’t Set Up on {}
+Agent Screens waiting for running screens to stop: {}. Running screens were not interrupted.
+Agent Screens waits for running screens to stop: {}.
+Agent Screens will update automatically once {} stops. Running screens were not interrupted.
+Agent Screens:
 Agent Settings
 Agent Settings on “{}”
 Agent Settings…
@@ -358,6 +364,7 @@ Agent sessions
 Agent settings
 Agent started.
 Agent stopped.
+Agent: {}
 Agents
 Agents & Jobs
 Agents Sidebar
@@ -384,6 +391,7 @@ Align Left
 Align Right
 All
 All Actions
+All Agents Are Stopped
 All Apps
 All Chats
 All Default Keys
@@ -394,6 +402,7 @@ All Metric
 All Preferences
 All Programs
 All Repositories
+All Screens Are Stopped
 All Set
 All Time
 All Vaults
@@ -402,6 +411,7 @@ All agents and shells are quiet.
 All day
 All lines around the selected one. {}
 All of Olo’s {} words are in {}.
+All screens are stopped.
 All these settings are for the whole computer: a change asks for an administrator’s password, and is made at once.
 All time
 All waiting
@@ -416,6 +426,7 @@ Allow This Terminal
 Allow This Terminal lets it add and change items without asking until Passwords locks.
 Allow it on the phone
 Allow programs on “{}” to sign in with your SSH keys? A terminal there asks, through {}.
+Allow rule
 Allow the terminals you type in on “{}” to sign in with your SSH keys? Its terminal “{}” asks, through {}, from {}.
 Allow the terminals you type in on “{}” to sign in with your SSH keys? Its terminal “{}” asks, through {}.
 Allow {} to add an item to {}?
@@ -485,6 +496,7 @@ An agent is at rest here
 An agent is working here
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and it shows here. You can start one too, below.
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
+An agent starts a screen with olo-screen start, or name one below.
 An agent’s screens are filled from its project’s Vault.
 An app
 An application is keeping the display awake.
@@ -514,6 +526,14 @@ Answer questions about the forecast
 Answer questions about your calendars
 Answer questions in the command palette
 Answer sent.
+Answered
+Answered by Auto Approve
+Answered by Auto Approve, {}
+Answered by an allow rule
+Answered by an allow rule, {}
+Answered by {}
+Answered by {}, {}
+Answered {}
 Answered “{}”.
 Answering now
 Answering now · {}
@@ -633,6 +653,7 @@ Asking Olo Rex Client…
 Asking Passwords…
 Asking Telegram…
 Asking for Olo’s latest release
+Asking for Olo’s release
 Asking how Rex is set up there
 Asking it…
 Asking the host for its projects.
@@ -672,6 +693,7 @@ Attach Link
 Attach Link…
 Attach a file or a link
 Attach what's on the clipboard
+Attached files: {}
 Attaching terminal stream…
 Attachments
 Attach…
@@ -992,9 +1014,12 @@ Checking your password…
 Checking {}…
 Checking…
 Checks that the daemon socket responds to “oa status --json” and is ready to accept connections.
+Choice {}
+Choices
 Choose
 Choose All
 Choose Another Folder…
+Choose Conversation…
 Choose Manage Token Pool… to sign in to a Claude or ChatGPT account. The programs set to use the pool share it.
 Choose None
 Choose None of These {n}
@@ -1019,6 +1044,7 @@ Choose an agent from the list on the left, or launch the project’s lead to get
 Choose every update
 Choose how these alerts look and sound in Notifications.
 Choose how they look and sound in Notifications.
+Choose one item alone to preview it.
 Choose the accounts of this computer’s Token Pool to sync.
 Choose what to scan:
 Choose:
@@ -1071,6 +1097,7 @@ Clear All Tabs
 Clear All {n} Notifications
 Clear Both Notifications
 Clear Browsing Data
+Clear Filter
 Clear History
 Clear History…
 Clear Scrollback
@@ -1344,6 +1371,7 @@ Couldn’t open the sign-in page: {}.
 Couldn’t open this item: {}
 Couldn’t open {}: {}.
 Couldn’t paste the picture.
+Couldn’t preview this file: {}.
 Couldn’t reach the login keyring: {}
 Couldn’t reach {}
 Couldn’t read 1Password’s copy to compare, so yours wasn’t sent. {}
@@ -1419,6 +1447,7 @@ Czech
 DNS
 DNS servers:
 DSL
+Daemon
 Daemon & CLI:
 Daemon Mode:
 Daemon Started, but Connecting Failed
@@ -1601,6 +1630,7 @@ Disks plugged in
 Dismiss {n} Items
 Dismiss {n} Items…
 Dismiss {n} items?
+Dismissed
 Dismissed {n} items.
 Display
 Display Name
@@ -1759,6 +1789,7 @@ Emoji
 Emoji & symbols
 Empty
 Empty Trash
+Empty file.
 Empty the Collector
 Emptying the Trash
 Enable Screen Saver
@@ -1869,6 +1900,8 @@ Everything Else
 Everything else's brightness
 Everything it needs looked for, in {}.
 Exit code
+Exit code {}
+Exited
 Exited ({})
 Exited with status {}.
 Expand
@@ -1938,6 +1971,7 @@ Feels like
 Feels like {}
 Feet
 Fetching Chrome
+Fetching Olo {}
 Fetching Olo’s release
 Fetching a font with emoji
 Fetching the forecast…
@@ -1947,6 +1981,8 @@ Field
 Field:
 Fifth folder
 File
+File Removed
+File manager
 File manager: {}, {}
 File system:
 File watchers, linkers and large programs run into the kernel’s own ceilings.
@@ -1961,6 +1997,7 @@ File…
 Fill It In
 Fill Password…
 Filter
+Filter…
 Find
 Find Again
 Find Next
@@ -2030,7 +2067,9 @@ Folder
 Folder limits no longer kept: {}
 Folder limits taken out.
 Folder taken
+Folder trust
 Folder:
+Folder: {}
 Folders and files, separated by commas: ~/ is your home folder, **/ anywhere, * any name.
 Folders are kept in step only from a host reached over SSH, which {} isn’t.
 Folders by Name, Files by Date
@@ -2219,6 +2258,7 @@ Hard
 Hardware
 Hardware Address: {}
 Hardware address:
+Harness
 Harness:
 Has
 Has failed
@@ -2250,6 +2290,7 @@ Height
 Held By
 Held by builds
 Held by the server
+Helper
 Here
 Hidden and ignored files
 Hide
@@ -2258,6 +2299,7 @@ Hide Chat List
 Hide Deskbar
 Hide List
 Hide Others
+Hide Preview
 Hide Sidebar
 Hide Tab When Tiled
 Hide or show Deskbar
@@ -2395,6 +2437,7 @@ Inches
 Inches of Mercury
 Include passwords and sign-ins, sealed with a password
 Includes {}. Built {}. Your windows stay open.
+Includes {}. Choose one item alone to preview it.
 Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
 Includes {}. Your windows stay open.
 Incoming call
@@ -2445,6 +2488,8 @@ Installing {} ({}, {}%). Click to open Software Update.
 Installing {}: {} ({}%)…
 Installing {}…
 Installing…
+Installs Olo’s host helper for {} into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
+Installs Olo’s host helper into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
 Installs the systemd service (KillMode=process, SIGURG hot-upgrade), starts it, and waits for the daemon to answer.
 Installs {}, which this host lacks.
 Install…
@@ -2474,6 +2519,7 @@ It didn’t open: {}.
 It didn’t say why.
 It didn’t work.
 It downloads {}
+It ended before it started.
 It ended without writing anything.
 It goes on once there’s one. {}. {}.
 It has ended: nothing reads what is typed.
@@ -2519,6 +2565,7 @@ Its accounts are paused
 Its accounts’ sign-ins are removed with it: to use those accounts again, sign in again.
 Its app password isn’t in the keyring: remove it and add it again.
 Its box is taller than its terminal, so it can’t be answered here: answer it in the terminal below.
+Its box was taller than its terminal shows.
 Its check’s reason for the latest, below: {}. {} lists the rest.
 Its check’s reason: {}.
 Its click is its own: a resting palm can't press.
@@ -2658,6 +2705,7 @@ Kept after restart
 Kept folders land in: {}
 Kept for this computer and set again at every start.
 Kept in step with network time servers.
+Kept message
 Kept on this computer.
 Kept on this computer; made in 1Password once you sync an account.
 Kept on {}
@@ -2714,6 +2762,8 @@ Last backed up whole {}
 Last backed up {}
 Last clean-up
 Last day
+Last lines on screen
+Last update failed: {}.
 Last used
 Last: {}, {} new or changed, {} new, took {}.
 Lately
@@ -2829,6 +2879,7 @@ Live
 Live blocked, error, and working coding agents and open sessions across Olo Rex Client.
 Load
 Load average
+Loading picture…
 Local
 Local Unix socket
 Local or SSH+QUIC via op://
@@ -2895,6 +2946,7 @@ Looks like {} × {}
 Loss:
 Lost the connection to the host
 Lost the connection to {}
+Lost when the host’s Olo Agent Armada restarted.
 Lost, by its count
 Low
 Low Latency
@@ -3128,6 +3180,10 @@ Move to {}
 Move undone
 Move {} to another host
 Move {} to {}
+Moved to Blocked
+Moved to Decisions
+Moved to Doing
+Moved to Up Next
 Moved to {}
 Moved to {}, whose Token Pool keeps this sign-in now. To use the account on {} too, choose Sign In Again.
 Moved to {}, whose Token Pool keeps this sign-in now. To use the account on {} too, sign in to {} there again, then choose Sign In Again.
@@ -3267,6 +3323,7 @@ Night Mode
 Nix
 No
 No Accounts in the Pool
+No Agent Matches
 No Agent Screens
 No Agent Selected
 No Agent of {} Has a Screen
@@ -3275,6 +3332,7 @@ No Due Date
 No Group
 No Groups
 No Guesses Found
+No Item Selected
 No Job Chosen
 No Jobs Yet
 No Keypad
@@ -3304,6 +3362,7 @@ No Reminders
 No Rex sessions.
 No SSH hosts yet
 No Saved Groups
+No Screen Matches
 No Screen Selected
 No Screens Yet
 No Section
@@ -3354,6 +3413,7 @@ No lead to message in this project: {} starts one.
 No limit
 No lines match.
 No matching entries
+No matching screens.
 No messages with {} yet. What you write below goes as a text message from your phone.
 No mouse is connected. These settings are for any you connect.
 No new notifications
@@ -3498,6 +3558,7 @@ Not tested yet.
 Not told
 Not trusted: stopping…
 Not working: {}.
+Note
 Notes
 Notes:
 Nothing
@@ -3531,6 +3592,7 @@ Nothing is pasted into {}.
 Nothing is saved until the file reads again, mended by hand or by the version that wrote it, or until you start fresh.
 Nothing is saved until then.
 Nothing is saved while Armada can’t read its settings.
+Nothing matches “{}”.
 Nothing matches.
 Nothing more today
 Nothing new
@@ -3604,6 +3666,7 @@ Offset
 Older Versions…
 Older ones go, and the space only they took is freed, once a day. Delete any yourself under Backups.
 Oldest first
+Oldest kept message
 Olo
 Olo Agent Armada
 Olo Agent Armada binaries and systemd units have been removed. The olo-agent-armada account and /home/olo-agent-armada were kept as requested.
@@ -3674,14 +3737,19 @@ Olo left “{}” and {} more as they are: remove Olo’s part if you don’t wa
 Olo left “{}” as it is: remove Olo’s part if you don’t want it.
 Olo looks for a newer release every hour.
 Olo looks for a newer release two minutes after it starts, then every hour.
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo on this host keeps every agent’s screens in the account’s folder.
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo runs on this computer: there is nothing to install on it.
 Olo saying its name
 Olo updates its skills for agents at each agent’s start, or now.
 Olo upgrades once the build finishes. Your windows stay open.
 Olo will download it (about {} MB), install it and reload in place.
+Olo {} is available: update this computer first
 Olo {} is on the host
 Olo {} is there. {}
 Olo's Choice
@@ -3776,6 +3844,7 @@ Only when the computer is idle
 Only your home on this host can be shown here.
 Onto:
 Open
+Open About Olo’s Software Update to update this computer to Olo {} before updating hosts.
 Open Bluetooth…
 Open Calendar
 Open Integrations…
@@ -3840,6 +3909,7 @@ Operator: {}
 Operator: {} ({})
 Optional
 Optional — defaults to hostname
+Options
 Opus 5.5
 Or stalls over
 Orange
@@ -3872,6 +3942,7 @@ Overview
 Overview of every window
 Overwrite the old data with zeros (slow)
 Owner
+Owner: {}
 PDF…
 PHP
 Pacing
@@ -4012,8 +4083,10 @@ Pictures can be saved as PNG, JPEG, WebP, BMP, TIFF or GIF.
 Pictures, Movies and Music
 Pieces on disk
 Pin
+Pin Removed
 Pin as Main
 Pin it as the main window, or let it go
+Pin “{}” Removed
 Pinch to zoom
 Pink
 Pins
@@ -4075,6 +4148,8 @@ Press both buttons for a middle click
 Press speed:
 Press {} for the next: {}.
 Press 🌐 alone to show emoji
+Pressed “{}”
+Pressed “{}” on the pin “{}”
 Pressure
 Previous
 Previous Action
@@ -4139,6 +4214,7 @@ Protocol Buffers
 Provider
 Provider busy · retry {}s
 Provider:
+Provider: {}
 Providers
 Purple
 Put AppImages in ~/AppImages
@@ -4193,6 +4269,7 @@ Read
 Read Quota Now
 Read and set the clipboard
 Read every byte the backups chosen need back from where they’re kept, and check each piece, as a restore would
+Read from the screen (the harness’s hook didn’t report it).
 Read just now
 Read ones fade, then move to Cleared; unread ones stay.
 Read only
@@ -4205,7 +4282,9 @@ Reading Activity…
 Reading Project…
 Reading Your Password Store
 Reading battery…
+Reading file…
 Reading hardware…
+Reading last lines…
 Reading power modes…
 Reading the Google accounts connected to Olo…
 Reading the backups…
@@ -4344,6 +4423,11 @@ Remove “{}” from Favorites
 Remove “{}” from the Vault?
 Remove “{}” from the host?
 Remove “{}”?
+Removed from Blocked
+Removed from Decisions
+Removed from Doing
+Removed from Up Next
+Removed from the host. Saved as {}.
 Removed from this computer
 Removed {}.
 Removed “{}” from the Vault.
@@ -4410,6 +4494,7 @@ Resident memory
 Resize
 Resize…
 Resolution:
+Response
 Responsiveness
 Rest of Today
 Rest your palms
@@ -4454,6 +4539,7 @@ Resume Recording
 Resume This One
 Resume Updates
 Resumed another conversation
+Resumed conversation {}
 Resumes at its next start
 Resuming the backup
 Return
@@ -4512,6 +4598,7 @@ Running Rex’s installer as {}
 Running Sessions
 Running for
 Running for {}
+Running only
 Running sudo as {}
 Running systemctl as {}
 Running, started again once
@@ -4522,6 +4609,7 @@ Runs again:
 Runs as your user account without root privileges.
 Runs as {}: {}
 Runs command directly.
+Runs every {} s
 Runs on
 Runs set-up again for this host: its daemon is updated in place and its agents keep running.
 Runs with sudo as {} using the password entered below.
@@ -4624,6 +4712,7 @@ Score {} of 2000
 Screen
 Screen Recordings
 Screen Saver
+Screen is blank.
 Screens
 Screens on {}
 Screenshot
@@ -4651,6 +4740,7 @@ Second folder
 Secondary click (three: middle)
 Section
 Section:
+Section: {}
 Secure Note
 Security
 Security Keys
@@ -4671,6 +4761,7 @@ Select a program.
 Select a repository to see everything about it.
 Select a saved file to open it.
 Select a transaction to see what it did to each package.
+Select an item above to preview its file, pin, question, job or words here.
 Select an item to read it whole.
 Select an update to read about it: its versions, why it came out, what changed.
 Select as you go: with any of these
@@ -4698,6 +4789,7 @@ Sensors
 Sent
 Sent again
 Sent again by the server
+Sent as harness command
 Sent to {} at {}, with {}.
 Sent to {} at {}.
 Sent.
@@ -4729,6 +4821,7 @@ Set Rex up there if it needs it
 Set Time Zone
 Set Up
 Set Up Again
+Set Up Again installs the matching host helper and updates Agent Screens.
 Set Up Again…
 Set Up Agent Screens
 Set Up Agent Screens on “{}” again to clear a screen’s history from here.
@@ -4818,6 +4911,7 @@ Shortcuts
 Shorter
 Shortest
 Show
+Show Agent
 Show Agent Tree
 Show Agents
 Show All
@@ -4851,20 +4945,24 @@ Show Ruler
 Show Shortcuts
 Show Sidebar
 Show Source
+Show Stopped
 Show Toolbars
 Show a window from its tab's menu (right-click its title) or its row in Deskbar: Show on AirPlay. Play a film from Viewer or Tracker: Play On.
 Show banners for:
 Show hidden folders
 Show icons in the Deskbar menu
 Show in Activity Monitor
+Show in Agent Pins
 Show in Context
 Show in File Manager
 Show in Folder
+Show in Jobs
 Show in Tracker
 Show its name
 Show its value
 Show on AirPlay
 Show on All Workspaces
+Show on Status
 Show on all workspaces
 Show or Hide All Windows
 Show or hide the assistant
@@ -4879,6 +4977,7 @@ Show what a message says
 Show what's used, not what's left
 Show:
 Showing its code
+Showing the first {} of {}. Save the file to read the rest.
 Showing the forecast from {}.
 Shown
 Shows notifications and keeps them for later.
@@ -4977,6 +5076,7 @@ Socket
 Soft
 Software License
 Software Update
+Software Update…
 Sol 6.1
 Some accounts connected weren’t allowed Google Drive: sign in again there, and allow it.
 Some files couldn’t be labelled for SELinux: {}
@@ -5033,6 +5133,7 @@ Start this step over
 Start typing
 Start with To Do and Doing
 Started
+Started a new conversation
 Started before pool settings changed · restart recommended
 Started without Olo Agent Armada’s hooks, so its messages are typed and its boxes read from its screen
 Started without Olo Agent Armada’s hooks: its Codex couldn’t be run to ask whether it takes {}, so its messages are typed and its boxes read from its screen
@@ -5097,8 +5198,10 @@ Stop syncing with {}? Its items are removed from this computer, along with chang
 Stop syncing with {}? Their items are removed from this computer, along with changes made here and not yet sent. Nothing in 1Password changes.
 Stop the upload: what came of it is taken away on the host.
 Stop {n} Screens
+Stop {} before updating Agent Screens.
 Stop {} of {} Screens
 Stop {} to choose its conversation.
+Stop {} to update Agent Screens without interrupting running sessions.
 Stop “{}” updating itself?
 Stopped
 Stopped after ending too often
@@ -5606,6 +5709,7 @@ This SSH key can’t be authorized on olo-agent-armada
 This Touchpad
 This account has a two-step password.
 This backup was made by a newer Olo.
+This build of Olo Agent Armada carries no Token Pool for a host of this kind ({}).
 This build of Olo Agent Armada carries no helper for a host of this kind ({}).
 This computer
 This computer has no Bluetooth.
@@ -5621,6 +5725,7 @@ This computer’s git doesn’t say who you are.
 This computer’s kernel can’t load another scheduler (sched_ext: Linux 6.12 and later have it), so the kernel’s own schedules.
 This display reports no modes.
 This event
+This file was removed from the host and wasn’t saved on this computer.
 This folder has {n} Codex rules files
 This folder was moved or deleted.
 This folder’s .mcp.json names {n} MCP servers: {}
@@ -5645,6 +5750,12 @@ This host isn’t connected.
 This host isn’t reached over SSH.
 This host isn’t reached over SSH: its account can’t be asked how it stands, or changed, from here.
 This host only supports exporting a contiguous range of actions. Select adjacent actions or update Olo on the host to export a filtered subset.
+This host runs Olo {} for Agent Screens. Updating keeps each agent’s screens apart in its own folder.
+This host runs Olo {} for Agent Screens. Updating to {} brings it in step with the daemon.
+This host runs Olo {} for Agent Screens. Updating to {} keeps each agent’s screens apart in its own folder.
+This host runs Olo {}, newer than this app ({})
+This host runs Olo {}, newer than this app ({}). Update this computer before updating this host.
+This host runs Olo {}, which is newer than this app ({}). Running Set Up will replace the daemon with an older build.
 This host runs an older Olo Agent Armada: there, other agents of a project use only what its lead shares with them. Set the host up again to update it and share its Vault with every agent.
 This host’s Olo Agent Armada is older
 This host’s Olo Agent Armada is older: only files are shown. To update it, choose {}.
@@ -5673,6 +5784,8 @@ This message had {n} files attached; only its words are filled in.
 This page is from a sign-in that is no longer waited for. Close it, and begin again in Token Pool.
 This page shows a one-time code for {}. Add it to which login?
 This picture can’t be shown: {}.
+This picture is {} (too large to preview here). Save it to open it.
+This pin is no longer pinned in this project.
 This project’s Vault has no password to type yet.
 This project’s Vault has no password to type yet. On this host only its lead’s screens are filled from what you add, until the host is set up again.
 This project’s Vault has no password to type yet: add one in the Vault tab.
@@ -5742,6 +5855,7 @@ To-Do: {}: {}.
 To-dos due after today show here, by day.
 To-dos:
 To:
+To: {}
 Today
 Today and tomorrow
 Today {}
@@ -5750,6 +5864,7 @@ Token Pool Service
 Token Pool answered something else.
 Token Pool asks {} to wait until one resets.
 Token Pool can’t read its record of your clients’ settings
+Token Pool could not hand over while requests were in flight and was left running. Press Update once those requests finish.
 Token Pool couldn’t be opened: {}
 Token Pool couldn’t start again just now; it is still running.
 Token Pool gave nothing to sync.
@@ -5967,8 +6082,11 @@ Up to date
 Upcoming
 Update
 Update Agent Screens
+Update Agent Screens ({} → {})
+Update Agent Screens (→ {})
 Update Interval
 Update Now
+Update Olo host helper
 Update Olo on the host to attach files to a pin.
 Update Olo on the host to place pins.
 Update Olo on {}
@@ -5984,20 +6102,38 @@ Update Rex on {} to {}?
 Update Selected Only…
 Update Skills
 Update These {}…
+Update Token Pool
 Update asks Rex’s repository for a newer version, and installs it if there is one.
 Update available
 Update every:
+Update failed: {} ({})
 Update hands over to the new one: nothing it’s answering is cut.
 Update installs it, with Rex’s installer.
 Update it to see its files.
 Update olo-armadad and the “oa” command
 Update the power service in Olo Doctor to use these policies.
+Update this host: {}
+Update waiting for running screens to stop ({}): {}
 Updated
 Updated {}
 Updated {} · {}
 Updates
+Updates Agent Screens ({} → {}) into ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Updates Agent Screens in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Updates Agent Screens to {} in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Updates Token Pool on this host ({} → {}) as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+Updates Token Pool on this host as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+Updates Token Pool on this host to {} as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
 Updates are downloaded and wait for the computer to restart: they’re installed then.
 Update…
+Updating Agent Screens brings it in step with the daemon.
+Updating Agent Screens enables taking control and stopping screens cleanly.
+Updating Agent Screens in the background…
+Updating Agent Screens keeps each agent’s screens apart in its own folder.
+Updating Agent Screens to {} brings it in step with the daemon.
+Updating Agent Screens to {} enables taking control and stopping screens cleanly.
+Updating Agent Screens to {} keeps each agent’s screens apart in its own folder.
+Updating {}…
 Updating…
 Upgrade
 Upgrade & Reload
@@ -6012,8 +6148,12 @@ Upload at most:
 Upload stopped, but {} already in {}’s folder couldn’t be taken away: Agent ▸ Remove Pasted Files… removes them.
 Upload stopped: nothing of it is left on the host.
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
+Uploading Olo’s host helper failed.
+Uploading Olo’s host helper…
 Uploading Olo’s screen helper failed.
 Uploading Olo’s screen helper…
+Uploading Token Pool failed.
+Uploading Token Pool…
 Uploading binary over SSH failed.
 Uploading is backing up; downloading is restoring, and tidying. A limit holds at once, for a backup under way too.
 Uploading {} of {}: {}…
@@ -6105,6 +6245,7 @@ Video Format
 Video Playback
 Video is decoded on the processor. {}
 View
+View Screens
 View Source
 Viewer
 Virtual machines’ disk images
@@ -6127,12 +6268,14 @@ Wait for the sync to finish, then reset.
 Waiting
 Waiting for Ethernet
 Waiting for a key from Olo Passwords
+Waiting for an answer
 Waiting for another fix to finish…
 Waiting for app_server…
 Waiting for approval
 Waiting for host
 Waiting for it…
 Waiting for power
+Waiting for running screens to stop: {}. Stop them to update without interrupting running sessions.
 Waiting for the host
 Waiting for the host…
 Waiting for the network
@@ -6147,9 +6290,11 @@ Waiting for {}
 Waiting for {} and {}
 Waiting for {} and {} more
 Waiting for {} sign-in URL from host…
+Waiting for {} to stop
 Waiting for {}…
 Waiting for “{}” to allow it (its switches for this computer, in its Bluetooth settings).
 Waiting now
+Waiting on you
 Waiting: {}
 Waits for Codex until {}
 Waits less than
@@ -6318,6 +6463,7 @@ With this on, a busy program gives way to a waiting one after 0.7 ms instead of 
 With this on, a busy program gives way to a waiting one after 0.7 ms instead of {}, so windows and typing keep up under load (base slice).
 With this on, a program woken while the processors are busy runs at once instead of waiting for the kernel’s next tick (full preemption). {} is scheduling now and decides that itself: this is for the kernel’s own scheduler.
 With this on, a program woken while the processors are busy runs at once instead of waiting up to a millisecond for the kernel’s next tick (full preemption).
+With {n} files attached
 Withdrawn by {}
 Without Hooks
 Without sudo, Set Up can’t raise this host’s limits on open files and file watches. Agents here start with what this host gives them.
@@ -6476,6 +6622,8 @@ and {n} more
 and {n} more panes
 and {} more
 answered
+answered by Auto Approve
+answered by an allow rule
 answered by {}
 app_server's main thread: nice {}{}, {}
 applied
@@ -6599,6 +6747,7 @@ isn’t JSON at line {} column {}
 isn’t a record the Token Pool keeps, at line {} column {}
 isn’t text at line {} column {}
 it can’t be read as a PNG or a JPEG
+it can’t be read as a picture
 it changed as it was read ({} of {})
 it couldn't be ended: {}
 it couldn’t be drawn at this size
@@ -6608,6 +6757,7 @@ it is a socket or a device, which can’t be copied
 it is another project’s
 it is being controlled: it must be handed back first
 it is bigger than a pin’s picture can be
+it is bigger than an inline preview allows
 it is no longer on the host
 it is on a different volume from the Trash, so it can only be deleted
 it took too long
@@ -6776,7 +6926,9 @@ remove {n} packages
 removed
 restoring
 root, with sudo as {}
+running
 running again
+running in {}
 sav, sv2
 scx_lavd, made for a computer someone is sitting at: what it judges is being waited for runs first, with builds and other long work around it. It gives a program's priority little weight, and under heavy work the window server waited for the processor three times as long as with the kernel's own. It is loaded over the kernel's own, which takes over again by itself if LAVD ever stops.
 server rejected all {} key(s) offered by SSH agent
@@ -6855,6 +7007,7 @@ the power profiles daemon, through {}
 the recording failed
 the request failed
 the rest didn’t come: {}
+the saved copy changed since it was sent
 the screen
 the secret at {}
 the server answered {}
@@ -6950,6 +7103,7 @@ your own picture
 {1} columns don’t fit: {0}
 {n} Background Processes Lowered
 {n} Events Found
+{n} Items Selected
 {n} Jobs Selected
 {n} More in Calendar…
 {n} SSH keys
@@ -6960,6 +7114,7 @@ your own picture
 {n} accounts added.
 {n} accounts updated.
 {n} agent screens are running. Click to watch them.
+{n} agents
 {n} agents are cut off from the daemon: their sockets were removed and couldn’t be made again. Start them again.
 {n} agents carried on where they left off.
 {n} agents need you: an approval, a question or a sign-in
@@ -7009,10 +7164,13 @@ your own picture
 {n} jobs put back in the list.
 {n} kept
 {n} locks
+{n} messages are held behind an unknown screen.
+{n} messages were held behind an unknown screen.
 {n} minutes
 {n} minutes ago
 {n} more lines aren’t shown: it isn’t offered to copy.
 {n} more waiting
+{n} need you
 {n} new items in Activity
 {n} new items on Agent Pins
 {n} new notifications
@@ -7055,7 +7213,11 @@ your own picture
 {n} sessions there.
 {n} shares, control among them. Click to stop them.
 {n} slots
+{n} stopped screens are hidden. Choose Show Stopped to list them.
+{n} stopped, hidden
+{n} stopped, hidden.
 {n} sync changes to review
+{n} terminals
 {n} times
 {n} to come
 {n} to do
@@ -7065,6 +7227,7 @@ your own picture
 {n} waiting in their apps
 {n} weeks
 {n} were already there.
+{n} working
 {}  ·  Set up with nothing
 {}  ·  Set up with {}
 {} (AV1 and VP9)
@@ -7185,6 +7348,7 @@ your own picture
 {} effort
 {} extents
 {} failed as it started (exit {}).
+{} failed: {}. Press Update to try again.
 {} files at once is more than Olo Agent Armada pastes ({} at most).
 {} for each
 {} for the next hour
@@ -7632,6 +7796,7 @@ your own picture
 “{}” is imported.
 “{}” is no longer in the Vault, and there is nothing else to type.
 “{}” is no longer in the Vault: choose another.
+“{}” is no longer pinned in this project.
 “{}” is on the agent screen “{}”.\n\nA window it opens now opens there. Bring Here moves all of its windows to your screen, the ones the agent is using too.
 “{}” is out of reach or its Bluetooth is off. It’s tried again by itself.
 “{}” is out of reach. It’s tried again by itself.
@@ -7688,3 +7853,8 @@ your own picture
 ⌘ Command (the Super key)
 ✓ {}: told {}
 Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
+Font:
+Loading installed fonts…
+Couldn’t load installed fonts: {}
+The selected font is not installed. Terminal uses its default font.
+Choose a monospaced font. All open terminals follow this setting.

@@ -43,6 +43,13 @@ Each note: what to do, then why (what happened), then how to apply it.
   explicitly, with that descriptor directory; the own-bus service
   discovery currently searches FHS paths. Start it only through that
   screen, never on the person's session bus.
+- **Check fitted panes at quarter scales live too.** The panel lint
+  checks 1×, 1.5× and 2×, not 1.25× or 1.75×. Terminal's new Appearance
+  content needed 530 points, but its window kept reporting `settling`
+  at 1.25× when the nominal height was 530 (662.5 device pixels).
+  A 532-point design height fits the content and lands on whole device
+  pixels at every quarter scale. The live font review checked all five
+  scales, changing scale without restarting Preferences.
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run
@@ -8391,6 +8398,26 @@ above is of the days before). What met:
   account's default has no Token Pool and asks none (HACKING, "A daemon
   that isn't the account's own has no Token Pool");
   `OLO_ARMADA_POOL_SOCK` names one for it.
+- **Host piece lockstep and release stamping (2026-12-10, host-sync).**
+  Release builds pass `OLO_RELEASE_TAG` and `OLO_RELEASE_VERSION` into
+  Cargo so `olo-armadad`, `olo-armada`, `olo-rex-link`, and
+  `olo-pool-host` know their exact release `X` (dev builds leave both
+  unset and set `DaemonStatus::is_release = false`, so dev/test daemons
+  never download release archives or mark release-mismatch updates
+  pending). `tools/dev/host-upgrade` now also upgrades the host's
+  `olo-pool-host` (using safe in-place `{"do":"upgrade"}` handover that
+  restores the previous symlink on any error or deferral without ever
+  stopping/restarting the running pool) and Olo-marked Armada skills
+  alongside `olo-rex-link`, `olo-armadad`, and Agent Screens. For
+  remote hosts under `olo-agent-armada`, Set Up Again… installs the
+  new daemon, helper, Token Pool (when installed), and Agent Screens
+  with `--tag X --no-chrome`, and the upgraded release daemon also
+  catches up Skills and Agent Screens automatically on start (parking
+  on inotify + condvar while any screen runs and completing when it
+  stops). Scratch integration tests in `apps/armadad/tests/host_sync.rs`
+  enable the worker on a non-default `OLO_ARMADA_STATE_DIR` via
+  `OLO_ARMADA_TEST_HOST_SYNC=1` + `OLO_ARMADA_TEST_RELEASE_TAG` against
+  stand-in helpers and never touch the live account, pool, or screens.
 - **A host's installed `~/.local/share/olo/desktop` bundle can lag
   `olo-armadad` and break per-agent screen isolation (2026-12-10,
   screens-shared).** `olo-armadad` isolates each agent's screens by

@@ -399,6 +399,12 @@ impl Shared {
         status["sign_ins"] = Value::Array(kept);
         status["hosted"] = json!(self.is_hosted());
         status["version"] = json!(crate::host::VERSION);
+        if let Some(rel) = crate::host::release_display() {
+            status["release"] = json!(rel);
+        }
+        if let Some(ver) = crate::host::RELEASE_VERSION.filter(|s| !s.is_empty()) {
+            status["release_version"] = json!(ver);
+        }
         status["providers"] = json!(Provider::SERVED);
         status["never_credits"] = json!(p.saved.never_credits);
         status["off"] = json!(self.is_off());

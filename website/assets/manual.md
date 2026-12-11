@@ -431,7 +431,7 @@ Open **Preferences ▸ Display** to arrange monitors on a map: drag any display
 
 *Page 25*
 
-**Deskbar** watches Olo’s GitHub releases and offers each new version right inside its tray. Click Upgrade and Olo replaces the running desktop in place: your windows stay open and your terminals keep running, **Token Pool** hands its open streams over without a gap, **Olo Agent Armada** reconnects cleanly to your persistent trees, and a **DiskBackup** run picks up where it stopped, in the new version.
+**Deskbar** watches Olo’s GitHub releases and offers each new version right inside its tray. Click Upgrade and Olo replaces the running desktop in place: your windows stay open and your terminals keep running, **Token Pool** hands its open streams over without a gap, **Olo Agent Armada** reconnects cleanly to your persistent trees, and a **DiskBackup** run picks up where it stopped, in the new version. When a connected **Olo Agent Armada** host lags your release, an Update bar appears under Armada’s menu bar naming each piece to update (Daemon, Token Pool, Agent Screens, Helper, Skills); Token Pool hands over in place without dropping requests, and Agent Screens wait for running screens to stop.
 
 ![Olo Doctor’s summary, “1 critical, 3 problems, 5 recommendations and 5 suggestions. 26 things looked at; 11 are fine, 1 ignored.”, above its first finding, “Critical: The last backup isn’t whole”.](img/app-doctor-light-2x.webp)
 *Figure 5-3. Olo Doctor’s summary: one critical finding, three problems, five recommendations and five suggestions*

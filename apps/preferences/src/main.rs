@@ -69,7 +69,7 @@ mod windows;
 mod workspaces;
 
 use std::{
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -96,6 +96,8 @@ pub enum Msg {
 /// The settings, app_server's displays and power state, and the windows.
 pub struct Prefs {
     pub settings: Option<Settings>,
+    pub fonts: Option<Result<Arc<[String]>, String>>,
+    pub fonts_loading: bool,
     pub outputs: Vec<OutputInfo>,
     /// app_server told its displays (perhaps none).
     pub outputs_in: bool,
@@ -112,6 +114,8 @@ pub struct Prefs {
 }
 
 static PREFS: OnceLock<Mutex<Prefs>> = OnceLock::new();
+
+struct FontFamilies(Result<Arc<[String]>, String>);
 
 /// What every window shares. Held briefly: to read what a window shows,
 /// to change a setting. Never taken while it's held, nor held across a
@@ -998,8 +1002,19 @@ fn main() {
     olo_kit::run(APP_ID, move |cx| {
         let proxy = olo_kit::proxy();
         instance::listen(APP_ID, proxy.clone());
-        let server = server::Server::start(proxy);
-        let _ = PREFS.set(Mutex::new(Prefs { settings: None, outputs: Vec::new(), outputs_in: false, holds: Vec::new(), power: None, server, windows: Vec::new(), history: Default::default() }));
+        let server = server::Server::start(proxy.clone());
+        let _ = PREFS.set(Mutex::new(Prefs {
+            settings: None,
+            fonts: None,
+            fonts_loading: false,
+            outputs: Vec::new(),
+            outputs_in: false,
+            holds: Vec::new(),
+            power: None,
+            server,
+            windows: Vec::new(),
+            history: Default::default(),
+        }));
         let restored = olo_kit::restored_state().and_then(|s| restored(&s)).filter(|(open, ..)| !open.is_empty());
         {
             let mut p = prefs();
@@ -1033,6 +1048,18 @@ fn main() {
             }
         }
         olo_kit::message_handler(cx, move |message, _| {
+            let message = match message.downcast::<FontFamilies>() {
+                Ok(fonts) => {
+                    let mut p = prefs();
+                    p.fonts = Some(fonts.0);
+                    p.fonts_loading = false;
+                    for w in &p.windows {
+                        w.redraw();
+                    }
+                    return;
+                }
+                Err(m) => m,
+            };
             let message = match message.downcast::<Launch>() {
                 Ok(launch) => return prefs().handle_args(&launch.args),
                 Err(m) => m,

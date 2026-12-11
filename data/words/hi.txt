@@ -782,6 +782,9 @@ Activity Monitor
 Activity Monitor doesn't change {}.
 गतिविधि मॉनिटर {} नहीं बदलता।
 
+Activity Preview
+गतिविधि पूर्वावलोकन
+
 Activity couldn’t be read: {}
 गतिविधि पढ़ी नहीं जा सकी: {}
 
@@ -1060,6 +1063,18 @@ Agent Screens
 Agent Screens Aren’t Set Up on {}
 {} पर एजेंट स्क्रीन सेट अप नहीं हैं
 
+Agent Screens waiting for running screens to stop: {}. Running screens were not interrupted.
+एजेंट स्क्रीन चल रही स्क्रीन के बंद होने की प्रतीक्षा कर रहा है: {}. चल रही स्क्रीन बाधित नहीं हुईं.
+
+Agent Screens waits for running screens to stop: {}.
+एजेंट स्क्रीन चल रही स्क्रीन के बंद होने की प्रतीक्षा कर रहा है: {}.
+
+Agent Screens will update automatically once {} stops. Running screens were not interrupted.
+{} बंद होते ही एजेंट स्क्रीन अपने-आप अपडेट हो जाएगा. चल रही स्क्रीन बाधित नहीं हुईं.
+
+Agent Screens:
+एजेंट स्क्रीन:
+
 Agent Settings
 एजेंट सेटिंग्स
 
@@ -1083,6 +1098,9 @@ Agent started.
 
 Agent stopped.
 एजेंट रुका।
+
+Agent: {}
+एजेंट: {}
 
 Agents
 एजेंट
@@ -1162,6 +1180,9 @@ All
 All Actions
 सभी कार्रवाइयाँ
 
+All Agents Are Stopped
+सभी एजेंट रुके हुए हैं
+
 All Apps
 सभी ऐप
 
@@ -1192,6 +1213,9 @@ All Programs
 All Repositories
 सभी रिपॉज़िटरी
 
+All Screens Are Stopped
+सभी स्क्रीन रुकी हुई हैं
+
 All Set
 सब तैयार
 
@@ -1215,6 +1239,9 @@ All lines around the selected one. {}
 
 All of Olo’s {} words are in {}.
 Olo के सभी {0} संदेश {1} में उपलब्ध हैं।
+
+All screens are stopped.
+सभी स्क्रीन रुकी हुई हैं।
 
 All these settings are for the whole computer: a change asks for an administrator’s password, and is made at once.
 ये सभी सेटिंग पूरे कंप्यूटर के लिए हैं: बदलाव के लिए व्यवस्थापक का पासवर्ड चाहिए, और वह तुरंत लागू होता है।
@@ -1257,6 +1284,9 @@ Allow it on the phone
 
 Allow programs on “{}” to sign in with your SSH keys? A terminal there asks, through {}.
 “{}” के प्रोग्राम को अपनी SSH कुंजियों से लॉगिन की अनुमति दें? वहाँ के एक टर्मिनल ने {} के ज़रिए यह अनुरोध किया है।
+
+Allow rule
+अनुमति नियम
 
 Allow the terminals you type in on “{}” to sign in with your SSH keys? Its terminal “{}” asks, through {}, from {}.
 “{}” पर जिन टर्मिनलों में आप टाइप करते हैं, उन्हें अपनी SSH कुंजियों से लॉगिन की अनुमति दें? वहाँ के टर्मिनल “{}” ने {} के ज़रिए, {} से यह अनुरोध किया है।
@@ -1465,6 +1495,9 @@ An agent starts a screen when it needs a graphical app or a browser (olo-screen 
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
 जब किसी एजेंट को ग्राफ़िकल ऐप या ब्राउज़र चाहिए, तो वह एक स्क्रीन शुरू करता है (olo-screen start), और आप उसे यहाँ लाइव देखते हैं और अपने हाथ में ले सकते हैं। किसी प्रोजेक्ट से बाहर अपनी स्क्रीन शुरू करने के लिए नीचे एक नाम दें।
 
+An agent starts a screen with olo-screen start, or name one below.
+कोई एजेंट olo-screen start से स्क्रीन शुरू करता है, या नीचे नाम लिखें.
+
 An agent’s screens are filled from its project’s Vault.
 एजेंट की स्क्रीन उसके प्रोजेक्ट की तिजोरी से भरी जाती हैं।
 
@@ -1552,6 +1585,30 @@ Answer questions in the command palette
 
 Answer sent.
 जवाब भेजा गया।
+
+Answered
+उत्तर दिया गया
+
+Answered by Auto Approve
+अपने आप मंज़ूरी से उत्तर दिया गया
+
+Answered by Auto Approve, {}
+अपने आप मंज़ूरी से उत्तर दिया गया, {}
+
+Answered by an allow rule
+अनुमति नियम से उत्तर दिया गया
+
+Answered by an allow rule, {}
+अनुमति नियम से उत्तर दिया गया, {}
+
+Answered by {}
+{} ने उत्तर दिया
+
+Answered by {}, {}
+{} ने उत्तर दिया, {}
+
+Answered {}
+उत्तर दिया गया {}
 
 Answered “{}”.
 “{}” जवाब दिया गया।
@@ -1911,6 +1968,9 @@ Telegram से पूछ रहे हैं…
 Asking for Olo’s latest release
 Olo की नई रिलीज़ पूछी जा रही है
 
+Asking for Olo’s release
+Olo संस्करण जाँचा जा रहा है
+
 Asking how Rex is set up there
 वहाँ Rex के सेटअप की जानकारी ली जा रही है
 
@@ -2027,6 +2087,9 @@ Attach a file or a link
 
 Attach what's on the clipboard
 क्लिपबोर्ड की सामग्री संलग्न करें
+
+Attached files: {}
+संलग्न फ़ाइलें: {}
 
 Attaching terminal stream…
 टर्मिनल स्ट्रीम जुड़ रही है…
@@ -2996,6 +3059,12 @@ Checking…
 Checks that the daemon socket responds to “oa status --json” and is ready to accept connections.
 जाँचता है कि डेमन सॉकेट “oa status --json” का जवाब देता है और कनेक्शन लेने को तैयार है।
 
+Choice {}
+विकल्प {}
+
+Choices
+विकल्प
+
 Choose
 चुनें
 
@@ -3004,6 +3073,9 @@ Choose All
 
 Choose Another Folder…
 दूसरा फ़ोल्डर चुनें…
+
+Choose Conversation…
+वार्तालाप चुनें…
 
 Choose Manage Token Pool… to sign in to a Claude or ChatGPT account. The programs set to use the pool share it.
 Claude या ChatGPT खाते में साइन इन करने के लिए Token Pool सँभालें… चुनें। पूल इस्तेमाल करने के लिए सेट प्रोग्राम उसे साझा करते हैं।
@@ -3078,6 +3150,9 @@ Choose how these alerts look and sound in Notifications.
 
 Choose how they look and sound in Notifications.
 वे कैसे दिखें और उनकी आवाज़ कैसी हो, यह सूचनाएँ में चुनें।
+
+Choose one item alone to preview it.
+पूर्वावलोकन देखने के लिए केवल एक आइटम चुनें।
 
 Choose the accounts of this computer’s Token Pool to sync.
 सिंक करने के लिए इस कंप्यूटर के Token Pool के खाते चुनें।
@@ -3233,6 +3308,9 @@ Clear Both Notifications
 
 Clear Browsing Data
 ब्राउज़िंग डेटा मिटाएँ
+
+Clear Filter
+फ़िल्टर साफ़ करें
 
 Clear History
 इतिहास साफ़ करें
@@ -4058,6 +4136,9 @@ Couldn’t open {}: {}.
 Couldn’t paste the picture.
 तस्वीर पेस्ट नहीं कर सके।
 
+Couldn’t preview this file: {}.
+इस फ़ाइल का पूर्वावलोकन नहीं हो सका: {}.
+
 Couldn’t reach the login keyring: {}
 लॉगिन कीरिंग उपलब्ध नहीं: {}
 
@@ -4282,6 +4363,9 @@ DNS सर्वर:
 
 DSL
 DSL
+
+Daemon
+डेमन
 
 Daemon & CLI:
 डेमन और CLI:
@@ -4836,6 +4920,9 @@ Dismiss {n} items?
 one: {n} आइटम हटाएँ?
 other: {n} आइटम हटाएँ?
 
+Dismissed
+खारिज किया गया
+
 Dismissed {n} items.
 one: {n} आइटम हटाया गया।
 other: {n} आइटम हटाए गए।
@@ -5312,6 +5399,9 @@ Empty
 Empty Trash
 रद्दी खाली करें
 
+Empty file.
+खाली फ़ाइल।
+
 Empty the Collector
 संग्रह-पटल खाली करें
 
@@ -5646,6 +5736,12 @@ Everything it needs looked for, in {}.
 Exit code
 निकास कोड
 
+Exit code {}
+एग्ज़िट कोड {}
+
+Exited
+समाप्त
+
 Exited ({})
 बाहर निकला ({})
 
@@ -5856,6 +5952,9 @@ Feet
 Fetching Chrome
 Chrome लाया जा रहा है
 
+Fetching Olo {}
+Olo {} डाउनलोड हो रहा है
+
 Fetching Olo’s release
 Olo की रिलीज़ लाई जा रही है
 
@@ -5882,6 +5981,12 @@ Fifth folder
 
 File
 फ़ाइल
+
+File Removed
+फ़ाइल हटा दी गई
+
+File manager
+फ़ाइल प्रबंधक
 
 File manager: {}, {}
 फ़ाइल मैनेजर: {}, {}
@@ -5924,6 +6029,9 @@ Fill Password…
 
 Filter
 फ़िल्टर
+
+Filter…
+फ़िल्टर…
 
 Find
 खोजें
@@ -6132,8 +6240,14 @@ Folder limits taken out.
 Folder taken
 फ़ोल्डर भरा है
 
+Folder trust
+फ़ोल्डर भरोसा
+
 Folder:
 फ़ोल्डर:
+
+Folder: {}
+फ़ोल्डर: {}
 
 Folders and files, separated by commas: ~/ is your home folder, **/ anywhere, * any name.
 फ़ोल्डर और फ़ाइलें कॉमा से अलग करें। ~/ आपका होम फ़ोल्डर है, **/ किसी भी स्थान और * किसी भी नाम के लिए है।
@@ -6699,6 +6813,9 @@ Hardware Address: {}
 Hardware address:
 हार्डवेयर पता:
 
+Harness
+हार्नेस
+
 Harness:
 प्रोग्राम:
 
@@ -6792,6 +6909,9 @@ Held by builds
 Held by the server
 सर्वर की सीमा से रुका
 
+Helper
+सहायक
+
 Here
 यहाँ
 
@@ -6815,6 +6935,9 @@ Hide List
 
 Hide Others
 बाकी छिपाएँ
+
+Hide Preview
+पूर्वावलोकन छिपाएँ
 
 Hide Sidebar
 साइडबार छिपाएँ
@@ -7231,6 +7354,9 @@ Include passwords and sign-ins, sealed with a password
 Includes {}. Built {}. Your windows stay open.
 इसमें {} शामिल हैं। बिल्ड {}। आपकी विंडो खुली रहेंगी।
 
+Includes {}. Choose one item alone to preview it.
+इसमें {} शामिल हैं। पूर्वावलोकन के लिए एक आइटम चुनें।
+
 Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
 इसमें {} शामिल हैं। इंस्टॉल करने पर विंडो सर्वर फिर शुरू होगा। Olo की विंडो खुली रहेंगी, लेकिन {} बंद हो जाएँगे।
 
@@ -7381,6 +7507,12 @@ Installing {}…
 Installing…
 इंस्टॉल हो रहा है…
 
+Installs Olo’s host helper for {} into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
+{} के लिए Olo होस्ट सहायक को ~/.local/share/olo/rex-link में {} के रूप में इंस्टॉल करता है (SHA-256 सत्यापित).
+
+Installs Olo’s host helper into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
+Olo होस्ट सहायक को ~/.local/share/olo/rex-link में {} के रूप में इंस्टॉल करता है (SHA-256 सत्यापित).
+
 Installs the systemd service (KillMode=process, SIGURG hot-upgrade), starts it, and waits for the daemon to answer.
 systemd सेवा (KillMode=process, SIGURG हॉट-अपग्रेड) इंस्टॉल करता है, उसे शुरू करता है, और डेमन के जवाब का इंतज़ार करता है।
 
@@ -7467,6 +7599,9 @@ It didn’t work.
 
 It downloads {}
 {} डाउनलोड होगा
+
+It ended before it started.
+यह शुरू होने से पहले ही समाप्त हो गया।
 
 It ended without writing anything.
 यह बिना कुछ लिखे समाप्त हो गया।
@@ -7602,6 +7737,9 @@ Its app password isn’t in the keyring: remove it and add it again.
 
 Its box is taller than its terminal, so it can’t be answered here: answer it in the terminal below.
 इसका बॉक्स इसके टर्मिनल से ऊँचा है, इसलिए इसका जवाब यहाँ नहीं दिया जा सकता: नीचे के टर्मिनल में इसका जवाब दें।
+
+Its box was taller than its terminal shows.
+इसका बॉक्स टर्मिनल की दिखाई गई ऊँचाई से बड़ा था।
 
 Its check’s reason for the latest, below: {}. {} lists the rest.
 आख़िरी के लिए जाँच का कारण, नीचे: {}। बाकी {} में दिखते हैं।
@@ -8022,6 +8160,9 @@ Kept for this computer and set again at every start.
 Kept in step with network time servers.
 नेटवर्क समय सर्वरों से समय मिलाया जाता है।
 
+Kept message
+रुका हुआ संदेश
+
 Kept on this computer.
 इस कंप्यूटर पर रखा गया।
 
@@ -8189,6 +8330,12 @@ Last clean-up
 
 Last day
 पिछला दिन
+
+Last lines on screen
+स्क्रीन की अंतिम पंक्तियाँ
+
+Last update failed: {}.
+पिछला अपडेट विफल रहा: {}.
 
 Last used
 पिछला उपयोग
@@ -8532,6 +8679,9 @@ Load
 Load average
 औसत भार
 
+Loading picture…
+चित्र लोड हो रहा है…
+
 Local
 स्थानीय
 
@@ -8729,6 +8879,9 @@ Lost the connection to the host
 
 Lost the connection to {}
 {} से कनेक्शन टूट गया
+
+Lost when the host’s Olo Agent Armada restarted.
+होस्ट पर Olo Agent Armada के पुनः आरंभ होने पर खो गया।
 
 Lost, by its count
 डिवाइस के अनुसार खोए
@@ -9429,6 +9582,18 @@ Move {} to another host
 Move {} to {}
 {} को {} पर ले जाएँ
 
+Moved to Blocked
+“रुका हुआ” में ले जाया गया
+
+Moved to Decisions
+“फ़ैसले” में ले जाया गया
+
+Moved to Doing
+“जारी” में ले जाया गया
+
+Moved to Up Next
+“आगे” में ले जाया गया
+
 Moved to {}
 {} पर ले जाया गया
 
@@ -9846,6 +10011,9 @@ No
 No Accounts in the Pool
 पूल में कोई खाता नहीं
 
+No Agent Matches
+कोई एजेंट मेल नहीं खाता
+
 No Agent Screens
 कोई एजेंट स्क्रीन नहीं
 
@@ -9869,6 +10037,9 @@ No Groups
 
 No Guesses Found
 कोई सुझाया शब्द नहीं
+
+No Item Selected
+कोई आइटम नहीं चुना गया
 
 No Job Chosen
 कोई जॉब नहीं चुना गया
@@ -9956,6 +10127,9 @@ No SSH hosts yet
 
 No Saved Groups
 कोई सहेजा समूह नहीं
+
+No Screen Matches
+कोई स्क्रीन मेल नहीं खाती
 
 No Screen Selected
 कोई स्क्रीन नहीं चुनी गई
@@ -10106,6 +10280,9 @@ No lines match.
 
 No matching entries
 कोई मिलती प्रविष्टि नहीं
+
+No matching screens.
+कोई मेल खाती स्क्रीन नहीं।
 
 No messages with {} yet. What you write below goes as a text message from your phone.
 {} के साथ अभी कोई संदेश नहीं है। नीचे लिखा संदेश आपके फ़ोन से SMS के रूप में जाएगा।
@@ -10539,6 +10716,9 @@ Not trusted: stopping…
 Not working: {}.
 काम नहीं कर रहा: {}।
 
+Note
+नोट
+
 Notes
 नोट
 
@@ -10637,6 +10817,9 @@ Nothing is saved until then.
 
 Nothing is saved while Armada can’t read its settings.
 जब तक Armada अपनी सेटिंग नहीं पढ़ पाता, कुछ भी सहेजा नहीं जाता।
+
+Nothing matches “{}”.
+“{}” से कुछ मेल नहीं खाता।
 
 Nothing matches.
 कुछ मेल नहीं खाता।
@@ -10857,6 +11040,9 @@ Older ones go, and the space only they took is freed, once a day. Delete any you
 Oldest first
 सबसे पुराने पहले
 
+Oldest kept message
+सबसे पुराना रुका संदेश
+
 Olo
 Olo
 
@@ -11067,11 +11253,23 @@ Olo हर घंटे नया संस्करण खोजता है�
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo शुरू होने के दो मिनट बाद और फिर हर घंटे नया संस्करण खोजता है।
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo ({}) सभी एजेंटों की स्क्रीन खाते के फ़ोल्डर में रखता है. Olo (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना) को ~/.local/share/olo/desktop में {} के रूप में डाउनलोड करता है. कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo ({}) सभी एजेंटों की स्क्रीन खाते के फ़ोल्डर में रखता है. Olo {} (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना) को ~/.local/share/olo/desktop में {} के रूप में डाउनलोड करता है. कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
 Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 इस होस्ट पर Olo ({}) हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है। Olo का नवीनतम संस्करण (चेकसम से जांचा गया, वॉलपेपर या Chrome के बिना) {} के रूप में ~/.local/share/olo/desktop में डाउनलोड करता है। कोई स्क्रीन चल रही हो तो कुछ नहीं बदला जाता।
 
 Olo on this host keeps every agent’s screens in the account’s folder.
 इस होस्ट पर Olo हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है।
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo सभी एजेंटों की स्क्रीन खाते के फ़ोल्डर में रखता है. Olo (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना) को ~/.local/share/olo/desktop में {} के रूप में डाउनलोड करता है. कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+इस होस्ट पर Olo सभी एजेंटों की स्क्रीन खाते के फ़ोल्डर में रखता है. Olo {} (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना) को ~/.local/share/olo/desktop में {} के रूप में डाउनलोड करता है. कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
 
 Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 इस होस्ट पर Olo हर एजेंट की स्क्रीन खाते के फ़ोल्डर में रखता है। Olo का नवीनतम संस्करण (चेकसम से जांचा गया, वॉलपेपर या Chrome के बिना) {} के रूप में ~/.local/share/olo/desktop में डाउनलोड करता है। कोई स्क्रीन चल रही हो तो कुछ नहीं बदला जाता।
@@ -11090,6 +11288,9 @@ Olo upgrades once the build finishes. Your windows stay open.
 
 Olo will download it (about {} MB), install it and reload in place.
 Olo इसे डाउनलोड (लगभग {} MB) और इंस्टॉल करके यहीं रीस्टार्ट होगा।
+
+Olo {} is available: update this computer first
+Olo {} उपलब्ध है: पहले इस कंप्यूटर को अपडेट करें
 
 Olo {} is on the host
 Olo {} होस्ट पर है
@@ -11373,6 +11574,9 @@ Onto:
 Open
 खोलें
 
+Open About Olo’s Software Update to update this computer to Olo {} before updating hosts.
+होस्ट अपडेट करने से पहले इस कंप्यूटर को Olo {} पर अपडेट करने के लिए Olo के बारे में में सॉफ़्टवेयर अपडेट खोलें.
+
 Open Bluetooth…
 Bluetooth खोलें…
 
@@ -11565,6 +11769,9 @@ Optional
 Optional — defaults to hostname
 वैकल्पिक — न देने पर होस्टनेम
 
+Options
+विकल्प
+
 Opus 5.5
 Opus 5.5
 
@@ -11660,6 +11867,9 @@ Overwrite the old data with zeros (slow)
 
 Owner
 मालिक
+
+Owner: {}
+मालिक: {}
 
 PDF…
 PDF…
@@ -12083,11 +12293,17 @@ Pieces on disk
 Pin
 पिन
 
+Pin Removed
+पिन हटा दिया गया
+
 Pin as Main
 मुख्य के रूप में पिन करें
 
 Pin it as the main window, or let it go
 मुख्य विंडो के रूप में पिन करें, या छोड़ें
+
+Pin “{}” Removed
+पिन “{}” हटा दिया गया
 
 Pinch to zoom
 दो उँगलियों से ज़ूम करें
@@ -12271,6 +12487,12 @@ Press {} for the next: {}.
 
 Press 🌐 alone to show emoji
 इमोजी दिखाने के लिए सिर्फ़ 🌐 दबाएँ
+
+Pressed “{}”
+“{}” दबाया गया
+
+Pressed “{}” on the pin “{}”
+“{}” दबाया गया (पिन “{}” पर)
 
 Pressure
 दबाव
@@ -12464,6 +12686,9 @@ Provider busy · retry {}s
 Provider:
 प्रदाता:
 
+Provider: {}
+प्रदाता: {}
+
 Providers
 प्रदाता
 
@@ -12627,6 +12852,9 @@ Read and set the clipboard
 Read every byte the backups chosen need back from where they’re kept, and check each piece, as a restore would
 चुने बैकअप के लिए ज़रूरी हर बाइट को भंडार से वापस पढ़कर हर हिस्से की जाँच करें, जैसे बहाली में होता है
 
+Read from the screen (the harness’s hook didn’t report it).
+स्क्रीन से पढ़ा गया (हार्नेस के हुक ने इसकी सूचना नहीं दी)।
+
 Read just now
 अभी पढ़ा गया
 
@@ -12663,8 +12891,14 @@ Reading Your Password Store
 Reading battery…
 बैटरी की जानकारी पढ़ रहे हैं…
 
+Reading file…
+फ़ाइल पढ़ी जा रही है…
+
 Reading hardware…
 हार्डवेयर की जानकारी पढ़ रहे हैं…
+
+Reading last lines…
+अंतिम पंक्तियाँ पढ़ी जा रही हैं…
 
 Reading power modes…
 पावर मोड पढ़ रहे हैं…
@@ -13081,6 +13315,21 @@ Remove “{}” from the host?
 Remove “{}”?
 “{}” हटाएँ?
 
+Removed from Blocked
+“रुका हुआ” से हटाया गया
+
+Removed from Decisions
+“फ़ैसले” से हटाया गया
+
+Removed from Doing
+“जारी” से हटाया गया
+
+Removed from Up Next
+“आगे” से हटाया गया
+
+Removed from the host. Saved as {}.
+होस्ट से हटाया गया। {} के रूप में सहेजा गया।
+
 Removed from this computer
 इस कंप्यूटर से हटाया गया
 
@@ -13279,6 +13528,9 @@ Resize…
 Resolution:
 रिज़ॉल्यूशन:
 
+Response
+उत्तर
+
 Responsiveness
 प्रतिक्रिया गति
 
@@ -13410,6 +13662,9 @@ Resume Updates
 
 Resumed another conversation
 दूसरी बातचीत फिर से शुरू की
+
+Resumed conversation {}
+बातचीत {} फिर शुरू की गई
 
 Resumes at its next start
 अगली शुरुआत पर फिर शुरू होगी
@@ -13585,6 +13840,9 @@ Running for
 Running for {}
 {} से चल रहा है
 
+Running only
+केवल चल रहे
+
 Running sudo as {}
 {} के रूप में sudo चल रहा है
 
@@ -13615,6 +13873,9 @@ Runs as {}: {}
 
 Runs command directly.
 कमांड सीधे चलाता है।
+
+Runs every {} s
+हर {} से. में चलता है
 
 Runs on
 इस पर चलता है
@@ -13925,6 +14186,9 @@ Screen Recordings
 Screen Saver
 स्क्रीनसेवर
 
+Screen is blank.
+स्क्रीन खाली है।
+
 Screens
 स्क्रीन
 
@@ -14006,6 +14270,9 @@ Section
 Section:
 खंड:
 
+Section: {}
+खंड: {}
+
 Secure Note
 सुरक्षित नोट
 
@@ -14065,6 +14332,9 @@ Select a saved file to open it.
 
 Select a transaction to see what it did to each package.
 हर पैकेज पर हुए बदलाव देखने के लिए लेनदेन चुनें।
+
+Select an item above to preview its file, pin, question, job or words here.
+फ़ाइल, पिन, प्रश्न, जॉब या संदेश यहाँ देखने के लिए ऊपर से कोई आइटम चुनें।
 
 Select an item to read it whole.
 पूरा पढ़ने के लिए कोई आइटम चुनें।
@@ -14147,6 +14417,9 @@ Sent again
 
 Sent again by the server
 सर्वर ने फिर भेजे
+
+Sent as harness command
+हार्नेस कमांड के रूप में भेजा गया
 
 Sent to {} at {}, with {}.
 {} को {} पर {} के साथ भेजा गया।
@@ -14240,6 +14513,9 @@ Set Up
 
 Set Up Again
 फिर से सेट अप करें
+
+Set Up Again installs the matching host helper and updates Agent Screens.
+फिर सेट अप करें मिलता हुआ होस्ट सहायक इंस्टॉल करता है और एजेंट स्क्रीन अपडेट करता है.
 
 Set Up Again…
 फिर सेट अप करें…
@@ -14508,6 +14784,9 @@ Shortest
 Show
 दिखाएँ
 
+Show Agent
+एजेंट दिखाएँ
+
 Show Agent Tree
 एजेंट ट्री दिखाएँ
 
@@ -14607,6 +14886,9 @@ Show Sidebar
 Show Source
 स्रोत दिखाएँ
 
+Show Stopped
+रुके हुए दिखाएँ
+
 Show Toolbars
 टूलबार दिखाएँ
 
@@ -14625,6 +14907,9 @@ Deskbar मेनू में आइकन दिखाएँ
 Show in Activity Monitor
 गतिविधि मॉनिटर में दिखाएँ
 
+Show in Agent Pins
+एजेंट पिन में दिखाएँ
+
 Show in Context
 आसपास की पंक्तियाँ दिखाएँ
 
@@ -14633,6 +14918,9 @@ Show in File Manager
 
 Show in Folder
 फ़ोल्डर में दिखाएँ
+
+Show in Jobs
+जॉब में दिखाएँ
 
 Show in Tracker
 Tracker में दिखाएँ
@@ -14648,6 +14936,9 @@ AirPlay पर दिखाएँ
 
 Show on All Workspaces
 सभी कार्यक्षेत्रों में दिखाएँ
+
+Show on Status
+स्थिति में दिखाएँ
 
 Show on all workspaces
 सभी कार्यक्षेत्रों में दिखाएँ
@@ -14690,6 +14981,9 @@ Show:
 
 Showing its code
 कोड दिख रहा है
+
+Showing the first {} of {}. Save the file to read the rest.
+{} में से पहले {} दिखाए जा रहे हैं। बाकी पढ़ने के लिए फ़ाइल सहेजें।
 
 Showing the forecast from {}.
 {} का पूर्वानुमान दिख रहा है।
@@ -14985,6 +15279,9 @@ Software License
 Software Update
 सॉफ़्टवेयर अपडेट
 
+Software Update…
+सॉफ़्टवेयर अपडेट…
+
 Sol 6.1
 Sol 6.1
 
@@ -15152,6 +15449,9 @@ Start with To Do and Doing
 
 Started
 शुरू हुआ
+
+Started a new conversation
+नई बातचीत शुरू की गई
 
 Started before pool settings changed · restart recommended
 पूल सेटिंग बदलने से पहले शुरू हुआ · रीस्टार्ट की सलाह है
@@ -15348,11 +15648,17 @@ Stop {n} Screens
 one: {n} स्क्रीन रोकें
 other: {n} स्क्रीन रोकें
 
+Stop {} before updating Agent Screens.
+एजेंट स्क्रीन अपडेट करने से पहले {} बंद करें.
+
 Stop {} of {} Screens
 {} स्क्रीन रोकें ({} में से)
 
 Stop {} to choose its conversation.
 इसकी बातचीत चुनने के लिए {} को रोकें।
+
+Stop {} to update Agent Screens without interrupting running sessions.
+चलते सत्रों को बाधित किए बिना एजेंट स्क्रीन अपडेट करने के लिए {} बंद करें.
 
 Stop “{}” updating itself?
 “{}” का खुद अपडेट होना रोकें?
@@ -16881,6 +17187,9 @@ This account has a two-step password.
 This backup was made by a newer Olo.
 यह बैकअप Olo के नए संस्करण में बनाया गया था।
 
+This build of Olo Agent Armada carries no Token Pool for a host of this kind ({}).
+Olo Agent Armada के इस बिल्ड में इस प्रकार के होस्ट ({}) के लिए Token Pool नहीं है.
+
 This build of Olo Agent Armada carries no helper for a host of this kind ({}).
 Olo Agent Armada के इस बिल्ड में इस तरह के होस्ट ({}) के लिए कोई सहायक नहीं है।
 
@@ -16925,6 +17234,9 @@ This display reports no modes.
 
 This event
 यह कार्यक्रम
+
+This file was removed from the host and wasn’t saved on this computer.
+यह फ़ाइल होस्ट से हटा दी गई और इस कंप्यूटर पर सहेजी नहीं गई थी।
 
 This folder has {n} Codex rules files
 one: इस फ़ोल्डर में Codex नियमों की {n} फ़ाइल है
@@ -17008,6 +17320,24 @@ This host isn’t reached over SSH: its account can’t be asked how it stands, 
 
 This host only supports exporting a contiguous range of actions. Select adjacent actions or update Olo on the host to export a filtered subset.
 यह होस्ट केवल क्रियाओं की एक लगातार श्रेणी निर्यात कर सकता है। पास-पास की क्रियाएँ चुनें, या फ़िल्टर किया गया हिस्सा निर्यात करने के लिए होस्ट पर Olo अपडेट करें।
+
+This host runs Olo {} for Agent Screens. Updating keeps each agent’s screens apart in its own folder.
+यह होस्ट एजेंट स्क्रीन के लिए Olo {} चला रहा है. अपडेट करने से प्रत्येक एजेंट की स्क्रीन अपने फ़ोल्डर में अलग रहती है.
+
+This host runs Olo {} for Agent Screens. Updating to {} brings it in step with the daemon.
+यह होस्ट एजेंट स्क्रीन के लिए Olo {} चला रहा है. {} पर अपडेट करने से यह डेमन के साथ मेल खाता है.
+
+This host runs Olo {} for Agent Screens. Updating to {} keeps each agent’s screens apart in its own folder.
+यह होस्ट एजेंट स्क्रीन के लिए Olo {} चला रहा है. {} पर अपडेट करने से प्रत्येक एजेंट की स्क्रीन अपने फ़ोल्डर में अलग रहती है.
+
+This host runs Olo {}, newer than this app ({})
+यह होस्ट Olo {} चला रहा है, जो इस ऐप ({}) से नया है
+
+This host runs Olo {}, newer than this app ({}). Update this computer before updating this host.
+यह होस्ट Olo {} चला रहा है, जो इस ऐप ({}) से नया है। इस होस्ट को अपडेट करने से पहले इस कंप्यूटर को अपडेट करें।
+
+This host runs Olo {}, which is newer than this app ({}). Running Set Up will replace the daemon with an older build.
+यह होस्ट Olo {} चला रहा है, जो इस ऐप ({}) से नया है। सेट अप चलाने से डेमन पुराने बिल्ड से बदल जाएगा।
 
 This host runs an older Olo Agent Armada: there, other agents of a project use only what its lead shares with them. Set the host up again to update it and share its Vault with every agent.
 यह होस्ट Olo Agent Armada का पुराना संस्करण चलाता है: वहाँ किसी प्रोजेक्ट के दूसरे एजेंट सिर्फ़ वही इस्तेमाल करते हैं जो उसका लीड एजेंट उनसे साझा करता है। होस्ट को अपडेट करने और उसकी तिजोरी हर एजेंट से साझा करने के लिए उसे फिर से सेट अप करें।
@@ -17093,6 +17423,12 @@ This page shows a one-time code for {}. Add it to which login?
 
 This picture can’t be shown: {}.
 यह चित्र दिखाया नहीं जा सकता: {}।
+
+This picture is {} (too large to preview here). Save it to open it.
+यह चित्र {} का है (यहाँ पूर्वावलोकन के लिए बहुत बड़ा है)। खोलने के लिए इसे सहेजें।
+
+This pin is no longer pinned in this project.
+यह पिन अब इस प्रोजेक्ट में पिन नहीं है।
 
 This project’s Vault has no password to type yet.
 इस प्रोजेक्ट की तिजोरी में अभी टाइप करने के लिए कोई पासवर्ड नहीं है।
@@ -17301,6 +17637,9 @@ To-dos:
 To:
 तक:
 
+To: {}
+प्राप्तकर्ता: {}
+
 Today
 आज
 
@@ -17324,6 +17663,9 @@ Token Pool asks {} to wait until one resets.
 
 Token Pool can’t read its record of your clients’ settings
 Token Pool आपके क्लाइंट की सेटिंग का अपना रिकॉर्ड नहीं पढ़ सकता
+
+Token Pool could not hand over while requests were in flight and was left running. Press Update once those requests finish.
+अनुरोध चलते समय Token Pool हस्तांतरित नहीं हो सका और चलता रहा. अनुरोध पूरे होने पर अपडेट दबाएँ.
 
 Token Pool couldn’t be opened: {}
 Token Pool नहीं खुल सका: {}
@@ -17976,11 +18318,20 @@ Update
 Update Agent Screens
 एजेंट स्क्रीन अपडेट करें
 
+Update Agent Screens ({} → {})
+एजेंट स्क्रीन अपडेट करें ({} → {})
+
+Update Agent Screens (→ {})
+एजेंट स्क्रीन अपडेट करें (→ {})
+
 Update Interval
 अपडेट का अंतराल
 
 Update Now
 अभी अपडेट करें
+
+Update Olo host helper
+Olo होस्ट सहायक अपडेट करें
 
 Update Olo on the host to attach files to a pin.
 पिन में फ़ाइलें संलग्न करने के लिए होस्ट पर Olo अपडेट करें।
@@ -18027,6 +18378,9 @@ Update Skills
 Update These {}…
 ये {} अपडेट करें…
 
+Update Token Pool
+Token Pool अपडेट करें
+
 Update asks Rex’s repository for a newer version, and installs it if there is one.
 “अपडेट” Rex की रिपॉज़िटरी से नया संस्करण पूछता है और उपलब्ध होने पर उसे इंस्टॉल करता है।
 
@@ -18035,6 +18389,9 @@ Update available
 
 Update every:
 अपडेट का अंतराल:
+
+Update failed: {} ({})
+अपडेट विफल: {} ({})
 
 Update hands over to the new one: nothing it’s answering is cut.
 अपडेट काम नए को सौंप देता है: जिसका जवाब चल रहा है वह नहीं कटता।
@@ -18051,6 +18408,12 @@ olo-armadad और “oa” कमांड अपडेट करें
 Update the power service in Olo Doctor to use these policies.
 इन नीतियों के लिए Olo Doctor में पावर सेवा अपडेट करें।
 
+Update this host: {}
+इस होस्ट को अपडेट करें: {}
+
+Update waiting for running screens to stop ({}): {}
+अपडेट चल रही स्क्रीन के रुकने की प्रतीक्षा में ({}): {}
+
 Updated
 अपडेट हुआ
 
@@ -18063,11 +18426,53 @@ Updated {} · {}
 Updates
 अपडेट
 
+Updates Agent Screens ({} → {}) into ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+एजेंट स्क्रीन ({} → {}) को ~/.local/share/olo/desktop में {} के रूप में अपडेट करता है (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना). कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
+Updates Agent Screens in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+एजेंट स्क्रीन को ~/.local/share/olo/desktop में {} के रूप में अपडेट करता है (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना). कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
+Updates Agent Screens to {} in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+एजेंट स्क्रीन को {} पर ~/.local/share/olo/desktop में {} के रूप में अपडेट करता है (चेकसम जाँच के साथ, वॉलपेपर या Chrome के बिना). कोई स्क्रीन चलते समय कुछ नहीं बदला जाता.
+
+Updates Token Pool on this host ({} → {}) as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+इस होस्ट पर Token Pool ({} → {}) को {} के रूप में सीधे हस्तांतरण से अपडेट करता है ताकि चलते अनुरोध बिना रुके पूरे हों. खाते और साइन-इन वैसे ही रहते हैं.
+
+Updates Token Pool on this host as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+इस होस्ट पर Token Pool को {} के रूप में सीधे हस्तांतरण से अपडेट करता है ताकि चलते अनुरोध बिना रुके पूरे हों. खाते और साइन-इन वैसे ही रहते हैं.
+
+Updates Token Pool on this host to {} as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+इस होस्ट पर Token Pool को {} पर {} के रूप में सीधे हस्तांतरण से अपडेट करता है ताकि चलते अनुरोध बिना रुके पूरे हों. खाते और साइन-इन वैसे ही रहते हैं.
+
 Updates are downloaded and wait for the computer to restart: they’re installed then.
 अपडेट डाउनलोड होने के बाद कंप्यूटर रीस्टार्ट होने पर इंस्टॉल होंगे।
 
 Update…
 अपडेट करें…
+
+Updating Agent Screens brings it in step with the daemon.
+एजेंट स्क्रीन अपडेट करने से यह डेमन के साथ मेल खाता है.
+
+Updating Agent Screens enables taking control and stopping screens cleanly.
+एजेंट स्क्रीन अपडेट करने से नियंत्रण लेना और स्क्रीन सही से बंद करना संभव होता है.
+
+Updating Agent Screens in the background…
+पृष्ठभूमि में एजेंट स्क्रीन अपडेट हो रहा है…
+
+Updating Agent Screens keeps each agent’s screens apart in its own folder.
+एजेंट स्क्रीन अपडेट करने से प्रत्येक एजेंट की स्क्रीन अपने फ़ोल्डर में अलग रहती है.
+
+Updating Agent Screens to {} brings it in step with the daemon.
+एजेंट स्क्रीन को {} पर अपडेट करने से यह डेमन के साथ मेल खाता है.
+
+Updating Agent Screens to {} enables taking control and stopping screens cleanly.
+एजेंट स्क्रीन को {} पर अपडेट करने से नियंत्रण लेना और स्क्रीन सही से बंद करना संभव होता है.
+
+Updating Agent Screens to {} keeps each agent’s screens apart in its own folder.
+एजेंट स्क्रीन को {} पर अपडेट करने से प्रत्येक एजेंट की स्क्रीन अपने फ़ोल्डर में अलग रहती है.
+
+Updating {}…
+{} अपडेट हो रहा है…
 
 Updating…
 अपडेट हो रहा है…
@@ -18111,11 +18516,23 @@ Upload stopped: nothing of it is left on the host.
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 {} के फ़ोल्डर में अपलोड किया गया (अब कोई दूसरा एजेंट दिख रहा है, इसलिए कुछ टाइप नहीं हुआ): {}
 
+Uploading Olo’s host helper failed.
+Olo होस्ट सहायक अपलोड करना विफल रहा.
+
+Uploading Olo’s host helper…
+Olo होस्ट सहायक अपलोड हो रहा है…
+
 Uploading Olo’s screen helper failed.
 Olo स्क्रीन हेल्पर अपलोड करना विफल रहा।
 
 Uploading Olo’s screen helper…
 Olo स्क्रीन हेल्पर अपलोड हो रहा है…
+
+Uploading Token Pool failed.
+Token Pool अपलोड करना विफल रहा.
+
+Uploading Token Pool…
+Token Pool अपलोड हो रहा है…
 
 Uploading binary over SSH failed.
 SSH से बाइनरी अपलोड करना विफल रहा।
@@ -18390,6 +18807,9 @@ Video is decoded on the processor. {}
 View
 दृश्य
 
+View Screens
+स्क्रीन देखें
+
 View Source
 स्रोत देखें
 
@@ -18456,6 +18876,9 @@ Waiting for Ethernet
 Waiting for a key from Olo Passwords
 Olo Passwords से कुंजी की प्रतीक्षा
 
+Waiting for an answer
+उत्तर की प्रतीक्षा है
+
 Waiting for another fix to finish…
 दूसरे सुधार के पूरा होने की प्रतीक्षा…
 
@@ -18473,6 +18896,9 @@ Waiting for it…
 
 Waiting for power
 बिजली की प्रतीक्षा
+
+Waiting for running screens to stop: {}. Stop them to update without interrupting running sessions.
+चल रही स्क्रीन के बंद होने की प्रतीक्षा: {}. चलते सत्रों को बाधित किए बिना अपडेट करने के लिए उन्हें बंद करें.
 
 Waiting for the host
 होस्ट की प्रतीक्षा
@@ -18516,6 +18942,9 @@ Waiting for {} and {} more
 Waiting for {} sign-in URL from host…
 होस्ट से {} लॉगिन URL का इंतज़ार…
 
+Waiting for {} to stop
+{} के बंद होने की प्रतीक्षा
+
 Waiting for {}…
 {} की प्रतीक्षा…
 
@@ -18524,6 +18953,9 @@ Waiting for “{}” to allow it (its switches for this computer, in its Bluetoo
 
 Waiting now
 अभी प्रतीक्षा में
+
+Waiting on you
+आपकी प्रतीक्षा में
 
 Waiting: {}
 प्रतीक्षा में: {}
@@ -19029,6 +19461,10 @@ With this on, a program woken while the processors are busy runs at once instead
 With this on, a program woken while the processors are busy runs at once instead of waiting up to a millisecond for the kernel’s next tick (full preemption).
 इसे चालू करने पर, प्रोसेसर व्यस्त होने पर जागा हुआ प्रोग्राम कर्नेल के अगले टिक के लिए एक मिलीसेकंड तक इंतज़ार किए बिना तुरंत चलता है (full preemption)।
 
+With {n} files attached
+one: 1 संलग्न फ़ाइल के साथ
+other: {n} संलग्न फ़ाइलों के साथ
+
 Withdrawn by {}
 {} ने वापस लिया
 
@@ -19508,6 +19944,12 @@ and {} more
 answered
 जवाब दिया गया
 
+answered by Auto Approve
+अपने आप मंज़ूरी से उत्तर दिया गया
+
+answered by an allow rule
+अनुमति नियम से उत्तर दिया गया
+
 answered by {}
 {} ने उत्तर दिया
 
@@ -19882,6 +20324,9 @@ isn’t text at line {} column {}
 it can’t be read as a PNG or a JPEG
 इसे PNG या JPEG के रूप में पढ़ा नहीं जा सकता
 
+it can’t be read as a picture
+इसे चित्र के रूप में नहीं पढ़ा जा सकता
+
 it changed as it was read ({} of {})
 पढ़ते समय यह बदल गई ({} में से {})
 
@@ -19908,6 +20353,9 @@ it is being controlled: it must be handed back first
 
 it is bigger than a pin’s picture can be
 यह किसी पिन के चित्र की सीमा से बड़ा है
+
+it is bigger than an inline preview allows
+यह इनलाइन पूर्वावलोकन की सीमा से बड़ा है
 
 it is no longer on the host
 यह अब होस्ट पर नहीं है
@@ -20420,8 +20868,14 @@ restoring
 root, with sudo as {}
 root, {} के रूप में sudo से
 
+running
+चल रहा है
+
 running again
 फिर से चल रहा है
+
+running in {}
+{} में चल रहा है
 
 sav, sv2
 sav, sv2
@@ -20659,6 +21113,9 @@ the request failed
 
 the rest didn’t come: {}
 बाकी नहीं आया: {}
+
+the saved copy changed since it was sent
+भेजे जाने के बाद से सहेजी गई प्रति बदल गई है
 
 the screen
 स्क्रीन
@@ -20951,6 +21408,10 @@ other: {n} पृष्ठभूमि प्रक्रियाओं की 
 one: {n} कार्यक्रम मिला
 other: {n} कार्यक्रम मिले
 
+{n} Items Selected
+one: {n} आइटम चुना गया
+other: {n} आइटम चुने गए
+
 {n} Jobs Selected
 one: {n} जॉब चुना गया
 other: {n} जॉब चुने गए
@@ -20990,6 +21451,10 @@ other: {n} खाते अपडेट हुए।
 {n} agent screens are running. Click to watch them.
 one: {n} एजेंट स्क्रीन चल रही है। देखने के लिए क्लिक करें।
 other: {n} एजेंट स्क्रीन चल रही हैं। देखने के लिए क्लिक करें।
+
+{n} agents
+one: {n} एजेंट
+other: {n} एजेंट
 
 {n} agents are cut off from the daemon: their sockets were removed and couldn’t be made again. Start them again.
 one: {n} एजेंट डेमन से कट गया है: उसके सॉकेट हटा दिए गए और फिर से नहीं बनाए जा सके। उसे फिर से शुरू करें।
@@ -21187,6 +21652,14 @@ other: {n} रखे गए
 one: {n} लॉक
 other: {n} लॉक
 
+{n} messages are held behind an unknown screen.
+one: एक अज्ञात स्क्रीन के पीछे {n} संदेश रुका है।
+other: एक अज्ञात स्क्रीन के पीछे {n} संदेश रुके हैं।
+
+{n} messages were held behind an unknown screen.
+one: एक अज्ञात स्क्रीन के पीछे {n} संदेश रुका था।
+other: एक अज्ञात स्क्रीन के पीछे {n} संदेश रुके थे।
+
 {n} minutes
 one: {n} मिनट
 other: {n} मिनट
@@ -21202,6 +21675,10 @@ other: {n} और पंक्तियाँ नहीं दिखाई ग�
 {n} more waiting
 one: {n} और प्रतीक्षा में
 other: {n} और प्रतीक्षा में
+
+{n} need you
+one: {n} को आपकी ज़रूरत है
+other: {n} को आपकी ज़रूरत है
 
 {n} new items in Activity
 one: गतिविधि में {n} नया आइटम
@@ -21371,9 +21848,25 @@ other: {n} साझाकरण चालू हैं, नियंत्र�
 one: {n} स्लॉट
 other: {n} स्लॉट
 
+{n} stopped screens are hidden. Choose Show Stopped to list them.
+one: {n} रुकी हुई स्क्रीन छिपी है। इसे देखने के लिए रुके हुए दिखाएँ चुनें।
+other: {n} रुकी हुई स्क्रीन छिपी हैं। उन्हें देखने के लिए रुके हुए दिखाएँ चुनें।
+
+{n} stopped, hidden
+one: {n} रुका, छिपा
+other: {n} रुके, छिपे
+
+{n} stopped, hidden.
+one: {n} रुका, छिपा।
+other: {n} रुके, छिपे।
+
 {n} sync changes to review
 one: समीक्षा के लिए सिंक का {n} बदलाव
 other: समीक्षा के लिए सिंक के {n} बदलाव
+
+{n} terminals
+one: {n} टर्मिनल
+other: {n} टर्मिनल
 
 {n} times
 one: {n} बार
@@ -21410,6 +21903,10 @@ other: {n} हफ़्ते
 {n} were already there.
 one: {n} पहले से वहाँ था।
 other: {n} पहले से वहाँ थे।
+
+{n} working
+one: {n} कार्यरत
+other: {n} कार्यरत
 
 {}  ·  Set up with nothing
 {}  ·  कोई सेटअप कमांड नहीं
@@ -21770,6 +22267,9 @@ other: {n} पहले से वहाँ थे।
 
 {} failed as it started (exit {}).
 {} शुरू होते ही विफल रहा (एग्ज़िट {})।
+
+{} failed: {}. Press Update to try again.
+{} विफल: {}. फिर से कोशिश करने के लिए अपडेट दबाएँ.
 
 {} files at once is more than Olo Agent Armada pastes ({} at most).
 एक साथ {} फ़ाइलें Olo Agent Armada की सीमा से ज़्यादा हैं (अधिकतम {})।
@@ -23116,6 +23616,9 @@ other: इस विंडो में “{}” और {n} अन्य प्�
 “{}” is no longer in the Vault: choose another.
 “{}” अब तिजोरी में नहीं है: कोई और चुनें।
 
+“{}” is no longer pinned in this project.
+“{}” अब इस प्रोजेक्ट में पिन नहीं है।
+
 “{}” is on the agent screen “{}”.\n\nA window it opens now opens there. Bring Here moves all of its windows to your screen, the ones the agent is using too.
 “{}” एजेंट स्क्रीन “{}” पर है।\n\nअब जो विंडो यह खोलेगा, वह वहीं खुलेगी। “यहाँ लाएँ” इसकी सारी विंडो आपकी स्क्रीन पर ले आता है, एजेंट जिनका इस्तेमाल कर रहा है वे भी।
 
@@ -23293,3 +23796,18 @@ Claude Code या GitHub Copilot, Passwords से साझा लॉगिन
 
 Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
 Google Chrome, NixOS के ज़रिए इंस्टॉल नहीं है।\n\nअपने NixOS या Home Manager पैकेजों में pkgs.google-chrome जोड़ें, ज़रूरत होने पर गैर-मुक्त पैकेजों की अनुमति दें और कॉन्फ़िगरेशन दोबारा बनाएँ। Olo, NixOS पर अलग ब्राउज़र डाउनलोड नहीं करेगा।
+
+Font:
+फ़ॉन्ट:
+
+Loading installed fonts…
+स्थापित फ़ॉन्ट लोड हो रहे हैं…
+
+Couldn’t load installed fonts: {}
+स्थापित फ़ॉन्ट लोड नहीं हो सके: {}
+
+The selected font is not installed. Terminal uses its default font.
+चुना गया फ़ॉन्ट स्थापित नहीं है। Terminal अपना डिफ़ॉल्ट फ़ॉन्ट इस्तेमाल करता है।
+
+Choose a monospaced font. All open terminals follow this setting.
+समान चौड़ाई वाला फ़ॉन्ट चुनें। यह सेटिंग सभी खुले टर्मिनलों पर लागू होती है।

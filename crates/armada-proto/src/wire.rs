@@ -194,6 +194,10 @@ pub struct DaemonStatus {
     /// Activity sorts nothing on one.)
     #[serde(default)]
     pub activity_sort: bool,
+    /// It answers [`Request::ActivityDetail`]: full words and recorded answers for a selected
+    /// Activity item. (False from an older daemon, which the app never asks for it.)
+    #[serde(default)]
+    pub activity_detail: bool,
     /// It shows a person the home of its account ([`crate::folders`]: the folders stream,
     /// and [`crate::files::FileAsk::HomeGet`]). (None from a daemon older: the app's file
     /// manager says the host is to be updated.)
@@ -269,6 +273,125 @@ pub struct DaemonStatus {
     /// `oa job archive` and `oa job list --archived` refuse in words.
     #[serde(default)]
     pub job_archive: bool,
+    /// Whether this daemon was built as a tagged Olo release (`false` for dev builds,
+    /// which follow no host pieces and mark nothing pending for release mismatch).
+    #[serde(default)]
+    pub is_release: bool,
+    /// Human-readable Olo release tag this daemon was built for (`v2026.12.10.3`),
+    /// or `None` for a dev build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_tag: Option<String>,
+    /// Release archive version (`2026.12.10-12345678`), or `None` for a dev build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_version: Option<String>,
+    /// Status of every piece Armada puts on this host (Agent Screens, Token Pool, Helper,
+    /// Skills) and any pending, held, or failed updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_pieces: Option<HostPiecesStatus>,
+}
+
+/// State of a host piece's automatic catch-up to the daemon's release.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PieceSyncState {
+    #[default]
+    Current,
+    /// Not installed on this host (nothing to keep in step).
+    NotInstalled,
+    /// Automatic catch-up is running in the background.
+    Updating,
+    /// Waiting for running Agent Screens to stop before updating (never reloads live screens).
+    Held {
+        screens: Vec<String>,
+    },
+    /// No `olo-rex-link` helper matching the daemon's release is on this host yet.
+    NeedsHelper,
+    /// Piece is behind the daemon's release and needs an operator update.
+    Pending {
+        reason: String,
+    },
+    /// Last automatic update failed; stays failed until release changes or Update is pressed.
+    Failed {
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// One piece Armada installs on a host, as the daemon inspects it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPieceInfo {
+    /// Human-readable piece name (`Agent Screens`, `Token Pool`, `Helper`, `Skills`).
+    pub name: String,
+    /// Whether this piece is installed on the host.
+    pub installed: bool,
+    /// Human-readable installed release name (`v2026.12.07`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// Exact archive or binary identifier when known (`2026.12.07-9951366e` or link target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Target release name (`v2026.12.10.3`) when the daemon is a release build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_release: Option<String>,
+    /// Sync state for this piece.
+    #[serde(default)]
+    pub sync: PieceSyncState,
+}
+
+/// One pending, held, or failed host-piece update for `oa status --json` and the Update bar.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPieceUpdate {
+    /// Piece key (`screens`, `pool`, `helper`, `skills`).
+    pub piece: String,
+    /// Human-readable piece name (`Agent Screens`, `Token Pool`, `Helper`, `Skills`).
+    pub name: String,
+    /// Human-readable installed release (`v2026.12.07`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Human-readable target release (`v2026.12.10.3`), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Plain-language reason why the update is pending, held, or failed.
+    pub reason: String,
+    /// Running screens holding this update, if any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<String>,
+    /// True when the last automatic update failed and waits for a person to press Update.
+    #[serde(default)]
+    pub failed: bool,
+    /// True when the update requires the desktop app to connect/run Set Up Again (helper or pool).
+    #[serde(default)]
+    pub needs_app: bool,
+}
+
+/// Snapshot of every piece Armada installs on a host, reported in [`DaemonStatus::host_pieces`]
+/// and pushed via [`ServerPush::HostPiecesUpdated`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPiecesStatus {
+    /// Human-readable daemon release (`v2026.12.10.3`), or `None` for a dev build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_release: Option<String>,
+    /// Exact daemon release archive version (`2026.12.10-12345678`), or `None` for a dev build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_release_version: Option<String>,
+    /// Whether the daemon is a tagged release build (`false` for dev builds).
+    #[serde(default)]
+    pub is_release: bool,
+    /// Agent Screens' Olo under `~/.local/share/olo/desktop`.
+    pub screens: HostPieceInfo,
+    /// Whether the installed `olo-screen` isolates each agent's screens (`OLO_SCREENS_STATE`).
+    #[serde(default)]
+    pub screens_isolate: bool,
+    /// Token Pool under `~/.local/share/olo/pool`.
+    pub pool: HostPieceInfo,
+    /// Host helper (`olo-rex-link`) under `~/.local/share/olo/rex-link`.
+    pub helper: HostPieceInfo,
+    /// Olo's skills under `~/.claude/skills` and `~/.agents/skills`.
+    pub skills: HostPieceInfo,
+    /// Every piece currently behind, held, missing its helper, or failed.
+    #[serde(default)]
+    pub pending_updates: Vec<PendingPieceUpdate>,
 }
 
 /// A kind of pin as a daemon makes it ([`Request::PinKinds`]).
@@ -735,6 +858,9 @@ pub enum Request {
         until_epoch_ms: Option<i64>,
         reason: Option<String>,
     },
+    /// Re-inspect all host pieces and retry any failed or pending automatic catch-up
+    /// (operator-only; answered [`ResponseData::HostPieces`]).
+    HostSyncRetry,
     /// `policy.path_acl` taken out of every stored manifest and tree kind that still names
     /// it ([`DaemonStatus::path_limits_unkept`]), which no build since ARMADA-HOST-15
     /// (2026-12-08) keeps: a person's to ask. Nothing running is started again. Answered
@@ -1524,6 +1650,12 @@ pub enum Request {
         #[serde(default)]
         archived: Option<bool>,
     },
+    /// Full preview detail for one Activity item (its newest event's `seq`): whole words of
+    /// an approval, question, decision, person's action or agent event, and what was answered.
+    ActivityDetail {
+        tree_id: String,
+        seq: u64,
+    },
     /// Something pressed on a pin by a person: said to the agent that owns it, with what
     /// the pin's fields held (`values`, by each field's id), and the files attached to its
     /// `attach` blocks (`attached`: sent only to a daemon whose `DaemonStatus.pin_attach` is
@@ -1632,17 +1764,28 @@ pub enum Request {
         rows: u16,
         /// The asking app's presence channel (the number its `ServerPush::Present` told it):
         /// a job's terminal (`job:ID`) sends its output to the channels attached to it alone,
-        /// till [`Request::PtyDetach`] or the channel's end. An agent's terminal's goes to
-        /// every app, and needs none.
+        /// and a `scoped_pty` presence channel receives agent PTY pushes only for the agent
+        /// it is attached to, till [`Request::PtyDetach`] or the channel's end.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         present: Option<u64>,
+        /// Monotonic view counter on `present`, incremented by the app on each agent
+        /// `PtyAttach` and `PtyDetach`. The daemon ignores any agent attach/detach older
+        /// than the highest `view_seq` already applied on `present`, so out-of-order RPCs
+        /// across separate connections never drop the currently shown terminal. `None` from
+        /// older apps or job terminals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_seq: Option<u64>,
     },
-    /// A job's terminal (`job:ID`) no longer shown on presence channel `present`: its output
-    /// no longer sent there. (An agent's terminal: nothing to do.)
+    /// A terminal no longer shown on presence channel `present` (a job's `job:ID` or a
+    /// `scoped_pty` channel's agent): its output is no longer sent there.
     PtyDetach {
         tree_id: String,
         handle: String,
         present: u64,
+        /// Monotonic view counter matching [`Request::PtyAttach::view_seq`]. Ignored when
+        /// older than the highest `view_seq` already applied on `present`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_seq: Option<u64>,
     },
     PtyInput {
         tree_id: String,
@@ -2050,6 +2193,8 @@ pub enum ResponseData {
     /// What a pin looks like (`PinLook`, or `look` on `PinSet` and `PinData`).
     PinLooked(PinLooked),
     Activity(crate::activity::ActivityPage),
+    /// Full preview detail for one Activity item ([`Request::ActivityDetail`]).
+    ActivityDetail(crate::activity::ActivityDetail),
     Deliveries(Vec<crate::files::Delivery>),
     /// What people pasted into an agent's own folder, newest first, and how many days the
     /// tree keeps them (0: till removed).
@@ -2064,6 +2209,8 @@ pub enum ResponseData {
     Waited(crate::wait::Waited),
     /// An agent's latest turn's end ([`Request::Last`]).
     Last(crate::wait::Happening),
+    /// Snapshot of host pieces after [`Request::HostSyncRetry`].
+    HostPieces(HostPiecesStatus),
 }
 
 /// Top-level RPC reply frame.
@@ -2116,6 +2263,7 @@ pub enum ServerPush {
     PtyOutput {
         tree_id: String,
         handle: String,
+        #[serde(deserialize_with = "deserialize_pty_bytes")]
         bytes: Vec<u8>,
         /// The terminal (one that ended and was started again is another), and the number
         /// of this change of its screen: a copy of the screen applies each in order, from
@@ -2232,4 +2380,132 @@ pub enum ServerPush {
         agent_id: String,
         handle: String,
     },
+    /// Host pieces status changed (automatic catch-up finished, held, failed, or retried).
+    HostPiecesUpdated(HostPiecesStatus),
+}
+
+impl ServerPush {
+    /// Serializes this push as one JSON line. When `compact_pty` is true, `PtyOutput`
+    /// sends its bytes as a standard base64 string (about 4N/3 bytes plus fixed fields)
+    /// instead of a JSON array of numbers. Legacy apps and raw `SUBSCRIBE_PUSH` streams
+    /// pass `false` and keep the JSON array.
+    pub fn to_json_line(&self, compact_pty: bool) -> Result<String, serde_json::Error> {
+        if compact_pty && let Self::PtyOutput { tree_id, handle, bytes, pty_id, seq } = self {
+            use base64::Engine as _;
+
+            #[derive(Serialize)]
+            struct Compact<'a> {
+                push: &'static str,
+                data: CompactData<'a>,
+            }
+            #[derive(Serialize)]
+            struct CompactData<'a> {
+                tree_id: &'a str,
+                handle: &'a str,
+                bytes: String,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                pty_id: Option<&'a str>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                seq: Option<u64>,
+            }
+
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            return serde_json::to_string(&Compact {
+                push: "pty_output",
+                data: CompactData { tree_id, handle, bytes: encoded, pty_id: pty_id.as_deref(), seq: *seq },
+            });
+        }
+        serde_json::to_string(self)
+    }
+}
+
+/// Reads `ServerPush::PtyOutput::bytes` as either a base64 string (compact wire form) or
+/// a JSON array of byte integers (legacy form).
+fn deserialize_pty_bytes<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Vec<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a base64 string or a JSON array of bytes")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Vec<u8>, E> {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.decode(v).map_err(E::custom)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<u8>, A::Error> {
+            let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(b) = seq.next_element::<u8>()? {
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_any(Visitor)
+}
+
+#[cfg(test)]
+mod pty_output_wire_tests {
+    use super::*;
+
+    /// Every field of `ServerPush::PtyOutput` survives `to_json_line(true)` (compact base64)
+    /// and `to_json_line(false)` (legacy JSON array). Exhaustive construction and destructuring
+    /// ensure any new field added to `PtyOutput` must be added here and in `CompactData`.
+    #[test]
+    fn compact_pty_output_round_trips_every_field() {
+        let raw_bytes: Vec<u8> = (0u8..=255).collect();
+        let original = ServerPush::PtyOutput {
+            tree_id: "site".into(),
+            handle: "term-1".into(),
+            bytes: raw_bytes,
+            pty_id: Some("pty-42".into()),
+            seq: Some(987_654),
+        };
+
+        let compact_line = original.to_json_line(true).expect("compact serialize");
+        let compact_val: serde_json::Value = serde_json::from_str(&compact_line).expect("compact json");
+        assert_eq!(compact_val["push"], "pty_output");
+        assert!(compact_val["data"]["bytes"].is_string(), "compact PtyOutput must encode bytes as base64 string: {compact_line}");
+
+        let decoded_compact: ServerPush = serde_json::from_str(&compact_line).expect("compact deserialize");
+        match (&original, &decoded_compact) {
+            (
+                ServerPush::PtyOutput { tree_id: t1, handle: h1, bytes: b1, pty_id: p1, seq: s1 },
+                ServerPush::PtyOutput { tree_id: t2, handle: h2, bytes: b2, pty_id: p2, seq: s2 },
+            ) => {
+                assert_eq!(t1, t2, "tree_id mismatch");
+                assert_eq!(h1, h2, "handle mismatch");
+                assert_eq!(b1, b2, "bytes mismatch");
+                assert_eq!(p1, p2, "pty_id mismatch");
+                assert_eq!(s1, s2, "seq mismatch");
+            }
+            other => panic!("unexpected decoded compact variant: {other:?}"),
+        }
+
+        let legacy_line = original.to_json_line(false).expect("legacy serialize");
+        let legacy_val: serde_json::Value = serde_json::from_str(&legacy_line).expect("legacy json");
+        assert!(legacy_val["data"]["bytes"].is_array(), "legacy PtyOutput must encode bytes as JSON array: {legacy_line}");
+
+        let decoded_legacy: ServerPush = serde_json::from_str(&legacy_line).expect("legacy deserialize");
+        match (&original, &decoded_legacy) {
+            (
+                ServerPush::PtyOutput { tree_id: t1, handle: h1, bytes: b1, pty_id: p1, seq: s1 },
+                ServerPush::PtyOutput { tree_id: t2, handle: h2, bytes: b2, pty_id: p2, seq: s2 },
+            ) => {
+                assert_eq!(t1, t2);
+                assert_eq!(h1, h2);
+                assert_eq!(b1, b2);
+                assert_eq!(p1, p2);
+                assert_eq!(s1, s2);
+            }
+            other => panic!("unexpected decoded legacy variant: {other:?}"),
+        }
+    }
 }

@@ -862,6 +862,14 @@ impl Endpoints {
         }
     }
 
+    /// The account's own runtime screens folder (`runtime/olo-screens`) watched via the shared
+    /// inotify descriptor so stopping an account screen wakes `HostSync` with zero timers.
+    pub fn watch_account_screens(&self, engine: &Arc<ArmadaEngine>, runtime: &Path) {
+        if let Some(fd) = self.watch_fd(engine) {
+            watch_screens(fd, runtime);
+        }
+    }
+
     /// `ep`'s sockets' folder watched ([`Self::add_sockets_watch`]).
     fn watch_sockets(&self, engine: &Arc<ArmadaEngine>, ep: &Arc<Endpoint>) {
         if let Some(fd) = self.watch_fd(engine) {

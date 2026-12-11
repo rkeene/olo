@@ -242,7 +242,7 @@ async fn serve(endpoint: quinn::Endpoint, token: String, identity: UserIdentity,
                             return;
                         }
                         let app: Presenting = serde_json::from_str(said.trim()).unwrap_or_default();
-                        let header = Presenting { user: Some(ident.clone()), via: Some(PresenceVia::Quic), replaces: app.replaces, draws: app.draws };
+                        let header = Presenting { user: Some(ident.clone()), via: Some(PresenceVia::Quic), replaces: app.replaces, draws: app.draws, scoped_pty: app.scoped_pty };
                         let (Ok(mut daemon), Ok(json)) = (tokio::net::UnixStream::connect(&sock).await, serde_json::to_string(&header)) else {
                             let _ = send.finish();
                             return;

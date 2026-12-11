@@ -790,6 +790,9 @@ Activity Monitor
 Activity Monitor doesn't change {}.
 Монитор активности не меняет {}.
 
+Activity Preview
+Предпросмотр активности
+
 Activity couldn’t be read: {}
 Не удалось прочитать активность: {}
 
@@ -1072,6 +1075,18 @@ Agent Screens
 Agent Screens Aren’t Set Up on {}
 Экраны агентов не настроены на {}
 
+Agent Screens waiting for running screens to stop: {}. Running screens were not interrupted.
+Экраны агентов ждут остановки работающих экранов: {}. Работающие экраны не были прерваны.
+
+Agent Screens waits for running screens to stop: {}.
+Экраны агентов ждут остановки работающих экранов: {}.
+
+Agent Screens will update automatically once {} stops. Running screens were not interrupted.
+Экраны агентов обновятся автоматически после остановки {}. Работающие экраны не были прерваны.
+
+Agent Screens:
+Экраны агентов:
+
 Agent Settings
 Настройки агентов
 
@@ -1095,6 +1110,9 @@ Agent started.
 
 Agent stopped.
 Агент остановлен.
+
+Agent: {}
+Агент: {}
 
 Agents
 Агенты
@@ -1174,6 +1192,9 @@ All
 All Actions
 Все действия
 
+All Agents Are Stopped
+Все агенты остановлены
+
 All Apps
 Все приложения
 
@@ -1204,6 +1225,9 @@ All Programs
 All Repositories
 Все репозитории
 
+All Screens Are Stopped
+Все экраны остановлены
+
 All Set
 Всё готово
 
@@ -1227,6 +1251,9 @@ All lines around the selected one. {}
 
 All of Olo’s {} words are in {}.
 Все строки Olo ({0}) доступны на языке «{1}».
+
+All screens are stopped.
+Все экраны остановлены.
 
 All these settings are for the whole computer: a change asks for an administrator’s password, and is made at once.
 Все эти настройки действуют для всего компьютера: изменение требует пароля администратора и применяется сразу.
@@ -1269,6 +1296,9 @@ Allow it on the phone
 
 Allow programs on “{}” to sign in with your SSH keys? A terminal there asks, through {}.
 Разрешить программам на «{}» входить с вашими ключами SSH? Запрос поступил из терминала там через {}.
+
+Allow rule
+Правило разрешения
 
 Allow the terminals you type in on “{}” to sign in with your SSH keys? Its terminal “{}” asks, through {}, from {}.
 Разрешить терминалам на «{}», в которых вы печатаете, входить с вашими ключами SSH? Запрос поступил из терминала «{}» там через {}, с {}.
@@ -1477,6 +1507,9 @@ An agent starts a screen when it needs a graphical app or a browser (olo-screen 
 An agent starts a screen when it needs a graphical app or a browser (olo-screen start), and you watch it here, live, and can take it over. Name one below to start one of your own, in no project.
 Агент запускает экран, когда ему нужно графическое приложение или браузер (olo-screen start), и вы смотрите на него здесь вживую и можете взять управление. Введите имя ниже, чтобы запустить свой экран вне проектов.
 
+An agent starts a screen with olo-screen start, or name one below.
+Агент запускает экран командой olo-screen start, либо введите имя ниже.
+
 An agent’s screens are filled from its project’s Vault.
 Экраны агента заполняются из Сейфа его проекта.
 
@@ -1566,6 +1599,30 @@ Answer questions in the command palette
 
 Answer sent.
 Ответ отправлен.
+
+Answered
+Отвечено
+
+Answered by Auto Approve
+Отвечено автоодобрением
+
+Answered by Auto Approve, {}
+Отвечено автоодобрением, {}
+
+Answered by an allow rule
+Отвечено по правилу разрешения
+
+Answered by an allow rule, {}
+Отвечено по правилу разрешения, {}
+
+Answered by {}
+Ответил(а) {}
+
+Answered by {}, {}
+Ответил(а) {}, {}
+
+Answered {}
+Отвечено {}
 
 Answered “{}”.
 Ответ: «{}».
@@ -1927,6 +1984,9 @@ Asking Telegram…
 Asking for Olo’s latest release
 Запрос последнего выпуска Olo
 
+Asking for Olo’s release
+Запрос выпуска Olo
+
 Asking how Rex is set up there
 Проверка настройки Rex на узле
 
@@ -2043,6 +2103,9 @@ Attach a file or a link
 
 Attach what's on the clipboard
 Прикрепить содержимое буфера обмена
+
+Attached files: {}
+Вложенные файлы: {}
 
 Attaching terminal stream…
 Подключение потока терминала…
@@ -3028,6 +3091,12 @@ Checking…
 Checks that the daemon socket responds to “oa status --json” and is ready to accept connections.
 Проверяет, что сокет демона отвечает на «oa status --json» и готов принимать подключения.
 
+Choice {}
+Вариант {}
+
+Choices
+Варианты
+
 Choose
 Выбрать
 
@@ -3036,6 +3105,9 @@ Choose All
 
 Choose Another Folder…
 Выбрать другую папку…
+
+Choose Conversation…
+Выбрать диалог…
 
 Choose Manage Token Pool… to sign in to a Claude or ChatGPT account. The programs set to use the pool share it.
 Выберите Управлять Token Pool…, чтобы войти в учётную запись Claude или ChatGPT. Программы, настроенные на пул, используют её вместе.
@@ -3114,6 +3186,9 @@ Choose how these alerts look and sound in Notifications.
 
 Choose how they look and sound in Notifications.
 Вид и звук уведомлений настраиваются в разделе «Уведомления».
+
+Choose one item alone to preview it.
+Выберите один элемент для предпросмотра.
 
 Choose the accounts of this computer’s Token Pool to sync.
 Выберите учётные записи Token Pool этого компьютера для синхронизации.
@@ -3273,6 +3348,9 @@ Clear Both Notifications
 
 Clear Browsing Data
 Очистить историю
+
+Clear Filter
+Сбросить фильтр
 
 Clear History
 Очистить историю
@@ -4108,6 +4186,9 @@ Couldn’t open {}: {}.
 Couldn’t paste the picture.
 Не удалось вставить изображение.
 
+Couldn’t preview this file: {}.
+Не удалось показать предпросмотр файла: {}.
+
 Couldn’t reach the login keyring: {}
 Связка ключей для входа недоступна: {}
 
@@ -4332,6 +4413,9 @@ DNS-серверы:
 
 DSL
 DSL
+
+Daemon
+Демон
 
 Daemon & CLI:
 Демон и CLI:
@@ -4900,6 +4984,9 @@ few: Отклонить {n} пункта?
 many: Отклонить {n} пунктов?
 other: Отклонить {n} пункта?
 
+Dismissed
+Скрыто
+
 Dismissed {n} items.
 one: Отклонён {n} пункт.
 few: Отклонено {n} пункта.
@@ -5380,6 +5467,9 @@ Empty
 Empty Trash
 Очистить корзину
 
+Empty file.
+Пустой файл.
+
 Empty the Collector
 Очистить подборку
 
@@ -5722,6 +5812,12 @@ Everything it needs looked for, in {}.
 Exit code
 Код выхода
 
+Exit code {}
+Код выхода {}
+
+Exited
+Завершён
+
 Exited ({})
 Завершён ({})
 
@@ -5938,6 +6034,9 @@ Feet
 Fetching Chrome
 Загрузка Chrome
 
+Fetching Olo {}
+Загрузка Olo {}
+
 Fetching Olo’s release
 Загрузка выпуска Olo
 
@@ -5964,6 +6063,12 @@ Fifth folder
 
 File
 Файл
+
+File Removed
+Файл удалён
+
+File manager
+Файловый менеджер
 
 File manager: {}, {}
 Файловый менеджер: {}, {}
@@ -6006,6 +6111,9 @@ Fill Password…
 
 Filter
 Фильтр
+
+Filter…
+Фильтр…
 
 Find
 Найти
@@ -6214,8 +6322,14 @@ Folder limits taken out.
 Folder taken
 Папка занята
 
+Folder trust
+Доверие к папке
+
 Folder:
 Папка:
+
+Folder: {}
+Папка: {}
 
 Folders and files, separated by commas: ~/ is your home folder, **/ anywhere, * any name.
 Папки и файлы через запятую. ~/ — домашняя папка, **/ — любое расположение, * — любое имя.
@@ -6781,6 +6895,9 @@ Hardware Address: {}
 Hardware address:
 Аппаратный адрес:
 
+Harness
+Среда
+
 Harness:
 Программа:
 
@@ -6874,6 +6991,9 @@ Held by builds
 Held by the server
 Ограничено сервером
 
+Helper
+Помощник
+
 Here
 Здесь
 
@@ -6897,6 +7017,9 @@ Hide List
 
 Hide Others
 Скрыть остальные
+
+Hide Preview
+Скрыть предпросмотр
 
 Hide Sidebar
 Скрыть боковую панель
@@ -7321,6 +7444,9 @@ Include passwords and sign-ins, sealed with a password
 Includes {}. Built {}. Your windows stay open.
 Включает {}. Собрано {}. Ваши окна останутся открытыми.
 
+Includes {}. Choose one item alone to preview it.
+Включает {}. Выберите один элемент для предпросмотра.
+
 Includes {}. Installing it restarts the window server. Olo's windows stay open, but {} will close.
 Включает {}. При установке перезапустится оконный сервер. Окна Olo останутся открытыми, но будут закрыты: {}.
 
@@ -7471,6 +7597,12 @@ Installing {}…
 Installing…
 Установка…
 
+Installs Olo’s host helper for {} into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
+Устанавливает хост-помощник Olo для {} в ~/.local/share/olo/rex-link от имени {} (проверено SHA-256).
+
+Installs Olo’s host helper into ~/.local/share/olo/rex-link as {} (verified by SHA-256).
+Устанавливает хост-помощник Olo в ~/.local/share/olo/rex-link от имени {} (проверено SHA-256).
+
 Installs the systemd service (KillMode=process, SIGURG hot-upgrade), starts it, and waits for the daemon to answer.
 Устанавливает службу systemd (KillMode=process, горячее обновление по SIGURG), запускает её и ждёт ответа демона.
 
@@ -7557,6 +7689,9 @@ It didn’t work.
 
 It downloads {}
 Будет загружено {}
+
+It ended before it started.
+Завершилось до запуска.
 
 It ended without writing anything.
 Оно завершилось, ничего не выведя.
@@ -7692,6 +7827,9 @@ Its app password isn’t in the keyring: remove it and add it again.
 
 Its box is taller than its terminal, so it can’t be answered here: answer it in the terminal below.
 Его окно выше его терминала, поэтому ответить здесь нельзя: ответьте в терминале ниже.
+
+Its box was taller than its terminal shows.
+Окно было выше, чем помещается в терминале.
 
 Its check’s reason for the latest, below: {}. {} lists the rest.
 Причина проверки для последнего, ниже: {}. {} показывает остальные.
@@ -8116,6 +8254,9 @@ Kept for this computer and set again at every start.
 Kept in step with network time servers.
 Синхронизация с серверами точного времени.
 
+Kept message
+Удерживаемое сообщение
+
 Kept on this computer.
 Сохранено на этом компьютере.
 
@@ -8283,6 +8424,12 @@ Last clean-up
 
 Last day
 За последние сутки
+
+Last lines on screen
+Последние строки на экране
+
+Last update failed: {}.
+Последнее обновление не удалось: {}.
 
 Last used
 Последнее использование
@@ -8626,6 +8773,9 @@ Load
 Load average
 Средняя нагрузка
 
+Loading picture…
+Загрузка изображения…
+
 Local
 Локальный
 
@@ -8823,6 +8973,9 @@ Lost the connection to the host
 
 Lost the connection to {}
 Соединение с {} потеряно
+
+Lost when the host’s Olo Agent Armada restarted.
+Потеряно при перезапуске Olo Agent Armada на хосте.
 
 Lost, by its count
 Потеряно по данным устройства
@@ -9523,6 +9676,18 @@ Move {} to another host
 Move {} to {}
 Перенести {} на {}
 
+Moved to Blocked
+Перемещено в «Заблокировано»
+
+Moved to Decisions
+Перемещено в «Решения»
+
+Moved to Doing
+Перемещено в «В работе»
+
+Moved to Up Next
+Перемещено в «На очереди»
+
 Moved to {}
 Перенесено на {}
 
@@ -9940,6 +10105,9 @@ No
 No Accounts in the Pool
 В пуле нет учётных записей
 
+No Agent Matches
+Агенты не найдены
+
 No Agent Screens
 Нет экранов агентов
 
@@ -9963,6 +10131,9 @@ No Groups
 
 No Guesses Found
 Нет вариантов
+
+No Item Selected
+Элемент не выбран
 
 No Job Chosen
 Задание не выбрано
@@ -10050,6 +10221,9 @@ No SSH hosts yet
 
 No Saved Groups
 Нет сохранённых групп
+
+No Screen Matches
+Экраны не найдены
 
 No Screen Selected
 Экран не выбран
@@ -10200,6 +10374,9 @@ No lines match.
 
 No matching entries
 Нет подходящих записей
+
+No matching screens.
+Подходящих экранов нет.
 
 No messages with {} yet. What you write below goes as a text message from your phone.
 Переписки с {} пока нет. Введите сообщение ниже: оно будет отправлено как SMS с вашего телефона.
@@ -10633,6 +10810,9 @@ Not trusted: stopping…
 Not working: {}.
 Не работает: {}.
 
+Note
+Заметка
+
 Notes
 Заметки
 
@@ -10731,6 +10911,9 @@ Nothing is saved until then.
 
 Nothing is saved while Armada can’t read its settings.
 Ничего не сохраняется, пока Armada не может прочитать свои настройки.
+
+Nothing matches “{}”.
+По запросу «{}» ничего не найдено.
 
 Nothing matches.
 Ничего не найдено.
@@ -10951,6 +11134,9 @@ Older ones go, and the space only they took is freed, once a day. Delete any you
 Oldest first
 Сначала старые
 
+Oldest kept message
+Самое старое удерживаемое сообщение
+
 Olo
 Olo
 
@@ -11161,11 +11347,23 @@ Olo проверяет наличие новых выпусков каждый �
 Olo looks for a newer release two minutes after it starts, then every hour.
 Olo проверяет наличие новых выпусков через две минуты после запуска, а затем каждый час.
 
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом хосте ({}) хранит экраны всех агентов в папке учётной записи. Загружает Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает экран, ничего не заменяется.
+
+Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом хосте ({}) хранит экраны всех агентов в папке учётной записи. Загружает Olo {} (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает экран, ничего не заменяется.
+
 Olo on this host ({}) keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo на этом узле ({}) хранит экраны всех агентов в папке учётной записи. Загружает последний выпуск Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает хотя бы один экран, ничего не заменяется.
 
 Olo on this host keeps every agent’s screens in the account’s folder.
 Olo на этом узле хранит экраны всех агентов в папке учётной записи.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом хосте хранит экраны всех агентов в папке учётной записи. Загружает Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает экран, ничего не заменяется.
+
+Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo {} (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
+Olo на этом хосте хранит экраны всех агентов в папке учётной записи. Загружает Olo {} (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает экран, ничего не заменяется.
 
 Olo on this host keeps every agent’s screens in the account’s folder. Downloads Olo’s latest release (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.
 Olo на этом узле хранит экраны всех агентов в папке учётной записи. Загружает последний выпуск Olo (с проверкой контрольной суммы, без обоев и Chrome) в ~/.local/share/olo/desktop от имени {}. Пока работает хотя бы один экран, ничего не заменяется.
@@ -11184,6 +11382,9 @@ Olo обновится, как только сборка завершится. �
 
 Olo will download it (about {} MB), install it and reload in place.
 Olo загрузит выпуск (около {} МБ), установит его и перезапустится на месте.
+
+Olo {} is available: update this computer first
+Доступен Olo {}: сначала обновите этот компьютер
 
 Olo {} is on the host
 Olo {} на хосте
@@ -11467,6 +11668,9 @@ Onto:
 Open
 Открыть
 
+Open About Olo’s Software Update to update this computer to Olo {} before updating hosts.
+Откройте Обновление ПО в окне «Об Olo», чтобы обновить этот компьютер до Olo {} перед обновлением хостов.
+
 Open Bluetooth…
 Открыть Bluetooth…
 
@@ -11659,6 +11863,9 @@ Optional
 Optional — defaults to hostname
 Необязательно — по умолчанию имя хоста
 
+Options
+Варианты
+
 Opus 5.5
 Opus 5.5
 
@@ -11754,6 +11961,9 @@ Overwrite the old data with zeros (slow)
 
 Owner
 Владелец
+
+Owner: {}
+Владелец: {}
 
 PDF…
 PDF…
@@ -12181,11 +12391,17 @@ Pieces on disk
 Pin
 Закрепить
 
+Pin Removed
+Закреп удалён
+
 Pin as Main
 Закрепить как главное
 
 Pin it as the main window, or let it go
 Закрепить как главное окно или открепить
+
+Pin “{}” Removed
+Закреп «{}» удалён
 
 Pinch to zoom
 Масштабирование щипком
@@ -12369,6 +12585,12 @@ Press {} for the next: {}.
 
 Press 🌐 alone to show emoji
 Одиночное нажатие 🌐 открывает эмодзи
+
+Pressed “{}”
+Нажато «{}»
+
+Pressed “{}” on the pin “{}”
+Нажато «{}» на закрепе «{}»
 
 Pressure
 Давление
@@ -12562,6 +12784,9 @@ Provider busy · retry {}s
 Provider:
 Поставщик:
 
+Provider: {}
+Поставщик: {}
+
 Providers
 Провайдеры
 
@@ -12727,6 +12952,9 @@ Read and set the clipboard
 Read every byte the backups chosen need back from where they’re kept, and check each piece, as a restore would
 Прочитать из хранилища каждый байт, необходимый для выбранных копий, и проверить каждый блок, как при восстановлении
 
+Read from the screen (the harness’s hook didn’t report it).
+Прочитано с экрана (хук оболочки не сообщил об этом).
+
 Read just now
 Прочитано только что
 
@@ -12763,8 +12991,14 @@ Reading Your Password Store
 Reading battery…
 Чтение данных батареи…
 
+Reading file…
+Чтение файла…
+
 Reading hardware…
 Чтение данных оборудования…
+
+Reading last lines…
+Чтение последних строк…
 
 Reading power modes…
 Чтение режимов питания…
@@ -13183,6 +13417,21 @@ Remove “{}” from the host?
 Remove “{}”?
 Удалить «{}»?
 
+Removed from Blocked
+Удалено из «Заблокировано»
+
+Removed from Decisions
+Удалено из «Решения»
+
+Removed from Doing
+Удалено из «В работе»
+
+Removed from Up Next
+Удалено из «На очереди»
+
+Removed from the host. Saved as {}.
+Удалён с хоста. Сохранён как {}.
+
 Removed from this computer
 Удалён с этого компьютера
 
@@ -13381,6 +13630,9 @@ Resize…
 Resolution:
 Разрешение:
 
+Response
+Ответ
+
 Responsiveness
 Отзывчивость
 
@@ -13512,6 +13764,9 @@ Resume Updates
 
 Resumed another conversation
 Продолжил другую беседу
+
+Resumed conversation {}
+Возобновлён диалог {}
 
 Resumes at its next start
 Продолжится при следующем запуске
@@ -13687,6 +13942,9 @@ Running for
 Running for {}
 Работает {}
 
+Running only
+Только активные
+
 Running sudo as {}
 Запуск sudo от имени {}
 
@@ -13719,6 +13977,9 @@ Runs as {}: {}
 
 Runs command directly.
 Выполняет команду напрямую.
+
+Runs every {} s
+Запуск каждые {} с
 
 Runs on
 Выполняется на
@@ -14035,6 +14296,9 @@ Screen Recordings
 Screen Saver
 Заставка
 
+Screen is blank.
+Экран пуст.
+
 Screens
 Экраны
 
@@ -14116,6 +14380,9 @@ Section
 Section:
 Раздел:
 
+Section: {}
+Раздел: {}
+
 Secure Note
 Защищённая заметка
 
@@ -14175,6 +14442,9 @@ Select a saved file to open it.
 
 Select a transaction to see what it did to each package.
 Выберите транзакцию, чтобы увидеть изменения по каждому пакету.
+
+Select an item above to preview its file, pin, question, job or words here.
+Выберите элемент выше, чтобы увидеть файл, закреп, вопрос, задание или текст.
 
 Select an item to read it whole.
 Выберите пункт, чтобы прочитать его целиком.
@@ -14259,6 +14529,9 @@ Sent again
 
 Sent again by the server
 Сервер передал повторно
+
+Sent as harness command
+Отправлено как команда оболочки
 
 Sent to {} at {}, with {}.
 Отправлено {} в {} ({}).
@@ -14352,6 +14625,9 @@ Set Up
 
 Set Up Again
 Настроить заново
+
+Set Up Again installs the matching host helper and updates Agent Screens.
+Настроить заново установит подходящий хост-помощник и обновит Экраны агентов.
 
 Set Up Again…
 Настроить заново…
@@ -14620,6 +14896,9 @@ Shortest
 Show
 Показать
 
+Show Agent
+Показать агента
+
 Show Agent Tree
 Показать дерево агентов
 
@@ -14719,6 +14998,9 @@ Show Sidebar
 Show Source
 Показать источник
 
+Show Stopped
+Показать остановленные
+
 Show Toolbars
 Показать панели инструментов
 
@@ -14737,6 +15019,9 @@ Show icons in the Deskbar menu
 Show in Activity Monitor
 Показать в мониторе активности
 
+Show in Agent Pins
+Открыть в Закрепах
+
 Show in Context
 Показать в контексте
 
@@ -14745,6 +15030,9 @@ Show in File Manager
 
 Show in Folder
 Показать в папке
+
+Show in Jobs
+Открыть в Заданиях
 
 Show in Tracker
 Показать в Tracker
@@ -14760,6 +15048,9 @@ Show on AirPlay
 
 Show on All Workspaces
 Показать во всех пространствах
+
+Show on Status
+Открыть в Состоянии
 
 Show on all workspaces
 Показать во всех пространствах
@@ -14802,6 +15093,9 @@ Show:
 
 Showing its code
 Показывается код
+
+Showing the first {} of {}. Save the file to read the rest.
+Показаны первые {} из {}. Сохраните файл, чтобы прочитать остальное.
 
 Showing the forecast from {}.
 Показан прогноз от {}.
@@ -15097,6 +15391,9 @@ Software License
 Software Update
 Обновление ПО
 
+Software Update…
+Обновление ПО…
+
 Sol 6.1
 Sol 6.1
 
@@ -15264,6 +15561,9 @@ Start with To Do and Doing
 
 Started
 Запущено
+
+Started a new conversation
+Начат новый диалог
 
 Started before pool settings changed · restart recommended
 Запущено до изменения настроек пула · рекомендуется перезапуск
@@ -15466,11 +15766,17 @@ few: Остановить {n} экрана
 many: Остановить {n} экранов
 other: Остановить {n} экрана
 
+Stop {} before updating Agent Screens.
+Остановите {} перед обновлением Экранов агентов.
+
 Stop {} of {} Screens
 Остановить {} из {} экранов
 
 Stop {} to choose its conversation.
 Остановите {}, чтобы выбрать его беседу.
+
+Stop {} to update Agent Screens without interrupting running sessions.
+Остановите {}, чтобы обновить Экраны агентов без прерывания активных сеансов.
 
 Stop “{}” updating itself?
 Прекратить автообновление «{}»?
@@ -17011,6 +17317,9 @@ This account has a two-step password.
 This backup was made by a newer Olo.
 Копия создана в более новой версии Olo.
 
+This build of Olo Agent Armada carries no Token Pool for a host of this kind ({}).
+В этой сборке Olo Agent Armada нет Token Pool для хоста этого типа ({}).
+
 This build of Olo Agent Armada carries no helper for a host of this kind ({}).
 В этой сборке Olo Agent Armada нет помощника для такого хоста ({}).
 
@@ -17055,6 +17364,9 @@ This display reports no modes.
 
 This event
 Это событие
+
+This file was removed from the host and wasn’t saved on this computer.
+Этот файл удалён с хоста и не был сохранён на этом компьютере.
 
 This folder has {n} Codex rules files
 one: В этой папке {n} файл правил Codex
@@ -17161,6 +17473,24 @@ This host isn’t reached over SSH: its account can’t be asked how it stands, 
 This host only supports exporting a contiguous range of actions. Select adjacent actions or update Olo on the host to export a filtered subset.
 Этот хост умеет экспортировать только непрерывный диапазон действий. Выберите соседние действия или обновите Olo на хосте, чтобы экспортировать отфильтрованную часть.
 
+This host runs Olo {} for Agent Screens. Updating keeps each agent’s screens apart in its own folder.
+На этом хосте работает Olo {} для Экранов агентов. Обновление разделяет экраны каждого агента по отдельным папкам.
+
+This host runs Olo {} for Agent Screens. Updating to {} brings it in step with the daemon.
+На этом хосте работает Olo {} для Экранов агентов. Обновление до {} согласует версию с демоном.
+
+This host runs Olo {} for Agent Screens. Updating to {} keeps each agent’s screens apart in its own folder.
+На этом хосте работает Olo {} для Экранов агентов. Обновление до {} разделяет экраны каждого агента по отдельным папкам.
+
+This host runs Olo {}, newer than this app ({})
+На этом хосте работает Olo {}, новее этого приложения ({})
+
+This host runs Olo {}, newer than this app ({}). Update this computer before updating this host.
+На этом хосте работает Olo {}, новее этого приложения ({}). Сначала обновите этот компьютер, затем этот хост.
+
+This host runs Olo {}, which is newer than this app ({}). Running Set Up will replace the daemon with an older build.
+На этом хосте работает Olo {}, новее этого приложения ({}). Запуск настройки заменит демон более старой сборкой.
+
 This host runs an older Olo Agent Armada: there, other agents of a project use only what its lead shares with them. Set the host up again to update it and share its Vault with every agent.
 На этом хосте более старый Olo Agent Armada: там другие агенты проекта используют только то, чем с ними делится ведущий агент. Настройте хост заново, чтобы обновить его и открыть его сейф каждому агенту.
 
@@ -17247,6 +17577,12 @@ This page shows a one-time code for {}. Add it to which login?
 
 This picture can’t be shown: {}.
 Это изображение нельзя показать: {}.
+
+This picture is {} (too large to preview here). Save it to open it.
+Изображение занимает {} (слишком велико для предпросмотра). Сохраните его, чтобы открыть.
+
+This pin is no longer pinned in this project.
+Этот закреп больше не закреплён в этом проекте.
 
 This project’s Vault has no password to type yet.
 В Сейфе этого проекта пока нет пароля для ввода.
@@ -17455,6 +17791,9 @@ To-dos:
 To:
 До:
 
+To: {}
+Кому: {}
+
 Today
 Сегодня
 
@@ -17478,6 +17817,9 @@ Token Pool просит {} подождать, пока не обновится 
 
 Token Pool can’t read its record of your clients’ settings
 Token Pool не может прочитать свою запись настроек ваших клиентов
+
+Token Pool could not hand over while requests were in flight and was left running. Press Update once those requests finish.
+Token Pool не смог передать управление во время активных запросов и продолжил работу. Нажмите «Обновить» после их завершения.
 
 Token Pool couldn’t be opened: {}
 Не удалось открыть Token Pool: {}
@@ -18130,11 +18472,20 @@ Update
 Update Agent Screens
 Обновить Экраны агентов
 
+Update Agent Screens ({} → {})
+Обновить Экраны агентов ({} → {})
+
+Update Agent Screens (→ {})
+Обновить Экраны агентов (→ {})
+
 Update Interval
 Интервал обновления
 
 Update Now
 Обновить сейчас
+
+Update Olo host helper
+Обновить хост-помощник Olo
 
 Update Olo on the host to attach files to a pin.
 Обновите Olo на узле, чтобы прикреплять файлы к пину.
@@ -18181,6 +18532,9 @@ Update Skills
 Update These {}…
 Обновить выбранные ({})…
 
+Update Token Pool
+Обновить Token Pool
+
 Update asks Rex’s repository for a newer version, and installs it if there is one.
 Обновление проверит наличие новой версии в репозитории Rex и установит её.
 
@@ -18189,6 +18543,9 @@ Update available
 
 Update every:
 Обновлять каждые:
+
+Update failed: {} ({})
+Ошибка обновления: {} ({})
 
 Update hands over to the new one: nothing it’s answering is cut.
 «Обновить» передаёт работу новому: ничего из того, на что он отвечает, не обрывается.
@@ -18205,6 +18562,12 @@ Update olo-armadad and the “oa” command
 Update the power service in Olo Doctor to use these policies.
 Для этих политик обновите службу питания через Olo Doctor.
 
+Update this host: {}
+Обновить этот хост: {}
+
+Update waiting for running screens to stop ({}): {}
+Обновление ждёт остановки экранов ({}): {}
+
 Updated
 Обновлено
 
@@ -18217,11 +18580,53 @@ Updated {} · {}
 Updates
 Обновления
 
+Updates Agent Screens ({} → {}) into ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Обновляет Экраны агентов ({} → {}) в ~/.local/share/olo/desktop от имени {} (с проверкой контрольной суммы, без обоев и Chrome). Пока работает экран, ничего не заменяется.
+
+Updates Agent Screens in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Обновляет Экраны агентов в ~/.local/share/olo/desktop от имени {} (с проверкой контрольной суммы, без обоев и Chrome). Пока работает экран, ничего не заменяется.
+
+Updates Agent Screens to {} in ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.
+Обновляет Экраны агентов до {} в ~/.local/share/olo/desktop от имени {} (с проверкой контрольной суммы, без обоев и Chrome). Пока работает экран, ничего не заменяется.
+
+Updates Token Pool on this host ({} → {}) as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+Обновляет Token Pool на этом хосте ({} → {}) от имени {} с бесшовной передачей, чтобы текущие запросы завершились без прерывания. Учётные записи и входы сохраняются.
+
+Updates Token Pool on this host as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+Обновляет Token Pool на этом хосте от имени {} с бесшовной передачей, чтобы текущие запросы завершились без прерывания. Учётные записи и входы сохраняются.
+
+Updates Token Pool on this host to {} as {} using in-place handover so running requests finish without interruption. Accounts and sign-ins are kept as they are.
+Обновляет Token Pool на этом хосте до {} от имени {} с бесшовной передачей, чтобы текущие запросы завершились без прерывания. Учётные записи и входы сохраняются.
+
 Updates are downloaded and wait for the computer to restart: they’re installed then.
 Обновления загружаются заранее и устанавливаются при перезапуске компьютера.
 
 Update…
 Обновить…
+
+Updating Agent Screens brings it in step with the daemon.
+Обновление Экранов агентов согласует версию с демоном.
+
+Updating Agent Screens enables taking control and stopping screens cleanly.
+Обновление Экранов агентов включает перехват управления и корректную остановку экранов.
+
+Updating Agent Screens in the background…
+Обновление Экранов агентов в фоне…
+
+Updating Agent Screens keeps each agent’s screens apart in its own folder.
+Обновление Экранов агентов разделяет экраны каждого агента по отдельным папкам.
+
+Updating Agent Screens to {} brings it in step with the daemon.
+Обновление Экранов агентов до {} согласует версию с демоном.
+
+Updating Agent Screens to {} enables taking control and stopping screens cleanly.
+Обновление Экранов агентов до {} включает перехват управления и корректную остановку экранов.
+
+Updating Agent Screens to {} keeps each agent’s screens apart in its own folder.
+Обновление Экранов агентов до {} разделяет экраны каждого агента по отдельным папкам.
+
+Updating {}…
+Обновление {}…
 
 Updating…
 Обновление…
@@ -18265,11 +18670,23 @@ Upload stopped: nothing of it is left on the host.
 Uploaded to {}’s folder (another agent is shown now, so nothing was typed): {}
 Отправлено в папку {} (сейчас показан другой агент, поэтому ничего не введено): {}
 
+Uploading Olo’s host helper failed.
+Не удалось загрузить хост-помощник Olo.
+
+Uploading Olo’s host helper…
+Загрузка хост-помощника Olo…
+
 Uploading Olo’s screen helper failed.
 Не удалось загрузить помощник экранов Olo.
 
 Uploading Olo’s screen helper…
 Загрузка помощника экранов Olo…
+
+Uploading Token Pool failed.
+Не удалось загрузить Token Pool.
+
+Uploading Token Pool…
+Загрузка Token Pool…
 
 Uploading binary over SSH failed.
 Не удалось загрузить программу по SSH.
@@ -18544,6 +18961,9 @@ Video is decoded on the processor. {}
 View
 Вид
 
+View Screens
+Показать экраны
+
 View Source
 Просмотреть исходный код
 
@@ -18610,6 +19030,9 @@ Waiting for Ethernet
 Waiting for a key from Olo Passwords
 Ожидание ключа из Olo Passwords
 
+Waiting for an answer
+Ожидает ответа
+
 Waiting for another fix to finish…
 Ожидание завершения другого исправления…
 
@@ -18627,6 +19050,9 @@ Waiting for it…
 
 Waiting for power
 Ожидание питания
+
+Waiting for running screens to stop: {}. Stop them to update without interrupting running sessions.
+Ожидание остановки работающих экранов: {}. Остановите их, чтобы обновиться без прерывания сеансов.
 
 Waiting for the host
 Ожидание узла
@@ -18670,6 +19096,9 @@ Waiting for {} and {} more
 Waiting for {} sign-in URL from host…
 Ожидание URL для входа в {} от хоста…
 
+Waiting for {} to stop
+Ожидание остановки {}
+
 Waiting for {}…
 Ожидание ответа: {}…
 
@@ -18678,6 +19107,9 @@ Waiting for “{}” to allow it (its switches for this computer, in its Bluetoo
 
 Waiting now
 Сейчас ожидает
+
+Waiting on you
+Ждёт вас
 
 Waiting: {}
 Ожидание: {}
@@ -19183,6 +19615,12 @@ With this on, a program woken while the processors are busy runs at once instead
 With this on, a program woken while the processors are busy runs at once instead of waiting up to a millisecond for the kernel’s next tick (full preemption).
 Если включено, пробуждённая программа выполняется сразу, даже когда процессоры заняты, не дожидаясь до миллисекунды следующего такта ядра (full preemption).
 
+With {n} files attached
+one: Вложен {n} файл
+few: Вложено {n} файла
+many: Вложено {n} файлов
+other: Вложено {n} файла
+
 Withdrawn by {}
 Отозвано приложением {}
 
@@ -19672,6 +20110,12 @@ and {} more
 answered
 отвечено
 
+answered by Auto Approve
+отвечено автоодобрением
+
+answered by an allow rule
+отвечено по правилу разрешения
+
 answered by {}
 ответил(а) {}
 
@@ -20056,6 +20500,9 @@ isn’t text at line {} column {}
 it can’t be read as a PNG or a JPEG
 его нельзя прочитать как PNG или JPEG
 
+it can’t be read as a picture
+не удаётся прочитать как изображение
+
 it changed as it was read ({} of {})
 он изменился во время чтения ({} из {})
 
@@ -20082,6 +20529,9 @@ it is being controlled: it must be handed back first
 
 it is bigger than a pin’s picture can be
 оно больше, чем допускается для изображения пина
+
+it is bigger than an inline preview allows
+превышает допустимый размер предпросмотра
 
 it is no longer on the host
 его больше нет на хосте
@@ -20608,8 +21058,14 @@ restoring
 root, with sudo as {}
 root, через sudo от имени {}
 
+running
+запущен
+
 running again
 снова работает
+
+running in {}
+запущен в {}
 
 sav, sv2
 sav, sv2
@@ -20853,6 +21309,9 @@ the request failed
 
 the rest didn’t come: {}
 остальное не пришло: {}
+
+the saved copy changed since it was sent
+сохранённая копия изменилась после отправки
 
 the screen
 экран
@@ -21157,6 +21616,12 @@ few: Найдено событий: {n}
 many: Найдено событий: {n}
 other: Найдено событий: {n}
 
+{n} Items Selected
+one: Выбран {n} элемент
+few: Выбрано {n} элемента
+many: Выбрано {n} элементов
+other: Выбрано {n} элемента
+
 {n} Jobs Selected
 one: Выбрано {n} задание
 few: Выбрано {n} задания
@@ -21216,6 +21681,12 @@ one: Открыт {n} экран агента. Нажмите для просм�
 few: Открыты {n} экрана агентов. Нажмите для просмотра.
 many: Открыто {n} экранов агентов. Нажмите для просмотра.
 other: Работающие экраны агентов: {n}. Нажмите для просмотра.
+
+{n} agents
+one: {n} агент
+few: {n} агента
+many: {n} агентов
+other: {n} агентов
 
 {n} agents are cut off from the daemon: their sockets were removed and couldn’t be made again. Start them again.
 one: {n} агент отрезан от демона: его сокеты удалены, и создать их заново не удалось. Перезапустите его.
@@ -21511,6 +21982,18 @@ few: {n} блокировки
 many: {n} блокировок
 other: {n} блокировки
 
+{n} messages are held behind an unknown screen.
+one: {n} сообщение удерживается за неизвестным экраном.
+few: {n} сообщения удерживаются за неизвестным экраном.
+many: {n} сообщений удерживаются за неизвестным экраном.
+other: {n} сообщения удерживаются за неизвестным экраном.
+
+{n} messages were held behind an unknown screen.
+one: {n} сообщение удерживалось за неизвестным экраном.
+few: {n} сообщения удерживались за неизвестным экраном.
+many: {n} сообщений удерживались за неизвестным экраном.
+other: {n} сообщения удерживались за неизвестным экраном.
+
 {n} minutes
 one: {n} минута
 few: {n} минуты
@@ -21534,6 +22017,12 @@ one: Ещё в очереди: {n}
 few: Ещё в очереди: {n}
 many: Ещё в очереди: {n}
 other: Ещё в очереди: {n}
+
+{n} need you
+one: {n} ждёт вас
+few: {n} ждут вас
+many: {n} ждут вас
+other: {n} ждут вас
 
 {n} new items in Activity
 one: {n} новый элемент в «Активности»
@@ -21787,11 +22276,35 @@ few: {n} слота
 many: {n} слотов
 other: {n} слота
 
+{n} stopped screens are hidden. Choose Show Stopped to list them.
+one: Скрыт {n} остановленный экран. Выберите «Показать остановленные», чтобы показать его.
+few: Скрыто {n} остановленных экрана. Выберите «Показать остановленные», чтобы показать их.
+many: Скрыто {n} остановленных экранов. Выберите «Показать остановленные», чтобы показать их.
+other: Скрыто {n} остановленных экранов. Выберите «Показать остановленные», чтобы показать их.
+
+{n} stopped, hidden
+one: {n} остановлен, скрыт
+few: {n} остановлены, скрыты
+many: {n} остановлено, скрыто
+other: {n} остановлено, скрыто
+
+{n} stopped, hidden.
+one: {n} остановлен, скрыт.
+few: {n} остановлены, скрыты.
+many: {n} остановлено, скрыто.
+other: {n} остановлено, скрыто.
+
 {n} sync changes to review
 one: Изменений к проверке при синхронизации: {n}
 few: Изменений к проверке при синхронизации: {n}
 many: Изменений к проверке при синхронизации: {n}
 other: Изменений к проверке при синхронизации: {n}
+
+{n} terminals
+one: {n} терминал
+few: {n} терминала
+many: {n} терминалов
+other: {n} терминалов
 
 {n} times
 one: {n} раз
@@ -21846,6 +22359,12 @@ one: {n} уже была там.
 few: {n} уже были там.
 many: {n} уже были там.
 other: {n} уже были там.
+
+{n} working
+one: {n} работает
+few: {n} работают
+many: {n} работают
+other: {n} работают
 
 {}  ·  Set up with nothing
 {}  ·  Без команды настройки
@@ -22206,6 +22725,9 @@ Armada удалён: {}
 
 {} failed as it started (exit {}).
 {} не запустился (код {}).
+
+{} failed: {}. Press Update to try again.
+{} — ошибка: {}. Нажмите «Обновить», чтобы повторить.
 
 {} files at once is more than Olo Agent Armada pastes ({} at most).
 {} файлов за раз — больше, чем вставляет Olo Agent Armada (не больше {}).
@@ -23560,6 +24082,9 @@ other: В этом окне работают «{}» и ещё {n} програм
 “{}” is no longer in the Vault: choose another.
 «{}» больше нет в Сейфе: выберите другой.
 
+“{}” is no longer pinned in this project.
+«{}» больше не закреплён в этом проекте.
+
 “{}” is on the agent screen “{}”.\n\nA window it opens now opens there. Bring Here moves all of its windows to your screen, the ones the agent is using too.
 «{}» находится на экране агента «{}».\n\nОкно, которое оно откроет сейчас, откроется там. «Перенести сюда» переносит все его окна на ваш экран, в том числе те, с которыми работает агент.
 
@@ -23739,3 +24264,18 @@ Claude Code или GitHub Copilot настраивает приложение Go
 
 Google Chrome isn't installed through NixOS.\n\nAdd pkgs.google-chrome to your NixOS or Home Manager packages, enable unfree packages if needed, and rebuild. Olo won't download a separate browser on NixOS.
 Google Chrome не установлен через NixOS.\n\nДобавьте pkgs.google-chrome в пакеты NixOS или Home Manager, при необходимости разрешите несвободные пакеты и пересоберите конфигурацию. Olo не будет скачивать отдельный браузер в NixOS.
+
+Font:
+Шрифт:
+
+Loading installed fonts…
+Загрузка установленных шрифтов…
+
+Couldn’t load installed fonts: {}
+Не удалось загрузить установленные шрифты: {}
+
+The selected font is not installed. Terminal uses its default font.
+Выбранный шрифт не установлен. Terminal использует шрифт по умолчанию.
+
+Choose a monospaced font. All open terminals follow this setting.
+Выберите моноширинный шрифт. Настройка применяется ко всем открытым терминалам.

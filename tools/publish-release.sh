@@ -484,6 +484,16 @@ if ! git -C "$REPO" diff --quiet "$SHA" -- "${TOOLS[@]}"; then
     say "dry run: the release's tools run as they are here, not as the commit has them: ${changed% }"
 fi
 cp "$REPO/tools/dev/test-budget" "$WORK/test-budget"
+# Choose VERSION and TAG before building so release binaries carry the exact
+# release tag (`OLO_RELEASE_TAG`) and archive version (`OLO_RELEASE_VERSION`)
+# that will be published, while dev builds leave both unset.
+DAY=$(date -u +%Y.%m.%d)
+VERSION="$DAY-$(git rev-parse --short=8 "$SHA")"
+TAG="v$DAY"; TITLE="Olo $DAY"; n=1
+while gh release view "$TAG" > /dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; do
+    n=$((n + 1)); TAG="v$DAY.$n"; TITLE="Olo $DAY (update $n)"
+done
+say "release name: $TAG, \"$TITLE\" ($VERSION)"
 lap "commit"
 
 # The release's machine, started before the builds where there is to be
@@ -981,7 +991,7 @@ began=$(date +%s)
 suite_pid=$!
 (
     t=$(date +%s) rc=0
-    IN="jato build --release --workspace" in_image > "$WORK/release-build.out" 2>&1 || rc=$?
+    IN="jato build --release --workspace" in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" > "$WORK/release-build.out" 2>&1 || rc=$?
     echo "$rc $(($(date +%s) - t))" > "$WORK/release-build.rc"
 ) &
 release_pid=$!
@@ -1051,7 +1061,7 @@ lap "suite"
 
 step "3. the files"
 rm -rf "$WORK/target/dist"
-IN="tools/release.sh target/dist" in_image >> "$LOG" 2>&1 || fail "tools/release.sh failed (see $LOG)"
+IN="tools/release.sh target/dist" in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" >> "$LOG" 2>&1 || fail "tools/release.sh failed (see $LOG)"
 if [ -n "$MACHINE" ]; then
     guest cp -a "$TARGET_AT/dist" "$WORK/target/" >> "$LOG" 2>&1 || fail "the files couldn't be copied out of the machine (see $LOG)"
 fi
@@ -1152,11 +1162,9 @@ machine_end
 lap "machine put away"
 
 step "6. its name"
-DAY=$(echo "$VERSION" | cut -d- -f1)
-TAG="v$DAY"; TITLE="Olo $DAY"; n=1
-while gh release view "$TAG" > /dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; do
-    n=$((n + 1)); TAG="v$DAY.$n"; TITLE="Olo $DAY (update $n)"
-done
+if [ "$DRY" = 0 ] && { gh release view "$TAG" > /dev/null 2>&1 || git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; }; then
+    fail "tag $TAG was published while this release was building; run publish-release.sh again so the binaries carry the new tag"
+fi
 sed "s/VERSION/$VERSION/g" "$NOTES" > "$WORK/notes.md"
 say "$TAG, \"$TITLE\""
 lap "name"

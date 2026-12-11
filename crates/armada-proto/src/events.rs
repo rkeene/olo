@@ -307,6 +307,9 @@ pub struct InboxItem {
     /// The road it was given by, once given ([`DeliveryRoad`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<DeliveryRoad>,
+    /// Why a hook passed over this entry while queued, retained after delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_because: Option<KeptBecause>,
     /// A reminder given again (`InboxKind::Reminder`): the reminder it is (a kept,
     /// pinned item's id), whose `last_given_at` is set when it is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,6 +459,8 @@ pub enum KeptBecause {
     /// Its harness's prompt hook said nothing of the fixed line typed for it: no second
     /// is typed till a hook of its answers again.
     HookSilent,
+    /// A tool finished in a Claude Code subagent. The message waits for its own agent.
+    SubagentHook,
     /// Messages sent before it are still kept: it waits behind them.
     BehindKept,
     /// It isn't running: given when it next starts.
@@ -486,6 +491,7 @@ impl KeptBecause {
             KeptBecause::PersonTyping => "a person is typing in its terminal",
             KeptBecause::NotTaken => "what was typed into its field wasn't taken; its field was left as found",
             KeptBecause::HookSilent => "its harness's prompt hook didn't answer",
+            KeptBecause::SubagentHook => "a subagent's tool ended outside the agent's conversation",
             KeptBecause::BehindKept => "messages sent before it are still kept",
             KeptBecause::NotRunning => "it isn't running",
             KeptBecause::OutOfQuota => "it is out of quota: it waits for its limit's reset, or a turn under its limit's line; only a person's own message is given till then",

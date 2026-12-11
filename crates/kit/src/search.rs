@@ -222,6 +222,12 @@ impl SearchField {
         self.field.is_focused(cx)
     }
 
+    /// Its inner text field, for an app's Edit menu (`Copy`, `Paste`,
+    /// `Select All`) while the search field holds the keyboard.
+    pub fn field(&self) -> &Child<TextField> {
+        &self.field
+    }
+
     /// Whether it's offering suggestions now (its list showing, which
     /// ↑ ↓ move in): else an app may take them (Passwords' list).
     pub fn suggesting(&self, cx: &WindowCx) -> bool {

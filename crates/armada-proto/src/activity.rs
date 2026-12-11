@@ -62,6 +62,8 @@ pub enum ActivityTarget {
     /// The agent's Advanced… window, its Conversation section: the conversation it resumes
     /// to choose (ARMADA-HOST-20).
     Conversation { handle: String },
+    /// Host update flow / Agent Screens tab (held, failed, needs helper, or completed catch-up).
+    HostUpdate,
     #[serde(other)]
     Unknown,
 }
@@ -179,6 +181,175 @@ pub struct ActivityPage {
     /// older daemon.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins_new: Vec<PinNew>,
+}
+
+/// The tool an approval asks about, as typed data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DetailTool {
+    /// The harness's trust prompt for a folder (`FOLDER_TRUST_TOOL`).
+    FolderTrust,
+    /// A named harness tool (e.g. "Bash", "Edit").
+    Named { name: String },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Who answered a Wants You item, as typed data so the app words it in the person's language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DetailAnsweredBy {
+    /// A person (name and how the host knew them; `known_by` is stripped for agent callers).
+    Person {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_by: Option<crate::KnownBy>,
+    },
+    /// An agent, by its handle.
+    Agent { handle: String },
+    /// The daemon's Auto Approve policy.
+    AutoApprove,
+    /// A matching allow rule.
+    AllowRule,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What answered a Wants You item, as typed data so the app words it in the person's language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DetailAnswer {
+    /// Verbatim answer text or choice label from the person or harness.
+    Text { text: String },
+    /// Approval answered yes without a button label.
+    Yes,
+    /// Approval answered no without a button label.
+    No,
+    /// Approval answered by 1-based choice number when no label was kept.
+    Choice { index: usize },
+    /// Status Board decision dismissed (removed).
+    Dismissed,
+    /// Status Board decision moved to `section`.
+    MovedTo { section: crate::BoardSection },
+    /// Pin ask answered by pressing `action`.
+    PinPressed { action: String },
+    /// Pin ask acknowledged with Got It.
+    GotIt,
+    /// Agent's conversation prompt resolved by resuming `conversation`.
+    ResumedConversation { conversation: String },
+    /// Agent's conversation prompt resolved by starting a new conversation.
+    NewConversation,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One file attached to a sent message, as data (basename and size in bytes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailAttachedFile {
+    pub name: String,
+    pub size: u64,
+}
+
+/// A person's press on a pin (`EventKind::PeerMessage` with `"pin"`): title, action, and
+/// field values read from the owner's inbox message by `msg_id` (never duplicated in the
+/// event payload). The app builds the heading in the person's language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailPinPress {
+    pub title: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, String)>,
+}
+
+/// One secondary fact on an [`ActivityDetail`], as typed data so the app words it through the
+/// catalogs in all 13 languages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DetailNote {
+    Agent { handle: String },
+    ToAgent { handle: String },
+    ExitCode { code: i64 },
+    LostOnRestart,
+    Provider { provider: String },
+    Folder { path: String },
+    RunsEvery { secs: u64 },
+    FilesAttached { count: u64 },
+    AttachedFiles { files: Vec<DetailAttachedFile> },
+    SentAsCommand,
+    RemovedFromSection { section: crate::BoardSection },
+    BoardSection { section: crate::BoardSection },
+    Owner { owner: String },
+    BoxTaller,
+    ReadFromScreen,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Structured detail for an unled agent holding kept messages behind an unknown screen
+/// (`EventKind::DaemonNotice` with `unknown_screen_hold` and `no_lead`). `screen_tail` and
+/// `first_words` are narrowed to the tree's lead and agents above `handle` for agent callers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailUnknownScreen {
+    /// Stalled agent's handle (used for access narrowing).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub handle: String,
+    /// Number of kept messages held behind the unknown screen.
+    pub kept: u64,
+    /// Last lines of the agent's screen when the stall was reported.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub screen_tail: String,
+    /// True when the stalled agent's screen had no visible text (so the app words it through
+    /// its language catalogs instead of sending a host-made English placeholder).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub screen_blank: bool,
+    /// First words of the oldest held message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub first_words: String,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Full preview detail for one Activity item ([`crate::Request::ActivityDetail`]): what the
+/// list row leaves out (the whole words of an approval, question, decision, person's action
+/// or agent event; what was answered; choices or options offered). Asked on demand when an
+/// item is selected so listing and sorting stay light. Every daemon-originated fact is typed
+/// data so the desktop app words it in the person's language through its catalogs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityDetail {
+    /// The item's full verbatim words (prompt, message body, decision text, agent's last
+    /// message), never cut to a single line or 240 characters, and never a host-made sentence.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// Structured pin press (title, action, and fields read from the owner's inbox message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_press: Option<DetailPinPress>,
+    /// Structured unknown-screen stall detail (kept count, screen tail, oldest message's first
+    /// words), worded by the app through all 13 catalogs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_screen: Option<DetailUnknownScreen>,
+    /// Tool an approval asks about, where present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<DetailTool>,
+    /// Full command or tool input (for an approval or a pin's self-updating source).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Choices offered by an approval or options offered by a question.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// What answered a Wants You item, as typed data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<DetailAnswer>,
+    /// Who answered a Wants You item, as typed data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<DetailAnsweredBy>,
+    /// When it was answered, ms since epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at_ms: Option<i64>,
+    /// Secondary facts as typed data (rendered by the app in the person's language).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<DetailNote>,
 }
 
 /// An order a person chose for a tree's Activity ([`crate::Request::ActivityList`]'s
@@ -420,6 +591,17 @@ pub fn activity_of(kind: crate::EventKind, handle: Option<&str>, payload: &serde
         // (A person's choice of an agent's conversation: by the key of what asked them to.)
         K::DaemonNotice if text("by_person").is_some() && payload.get("conversation_changed").and_then(|v| v.as_bool()) == Some(true) => {
             Some((act::PEOPLE, format!("conversation:{}", handle?)))
+        }
+        // (Host piece sync: held, failed, or missing helper asks the person; a completed
+        // upgrade is one quiet item naming every piece that moved.)
+        K::DaemonNotice if matches!(text("host_update").as_deref(), Some("held" | "failed" | "needs_helper")) => {
+            let kind = text("host_update")?;
+            let target = text("target").unwrap_or_default();
+            Some((act::WANTS, format!("host_update:{kind}:{target}")))
+        }
+        K::DaemonNotice if text("host_update").as_deref() == Some("updated") => {
+            let target = text("target").unwrap_or_default();
+            Some((act::AGENT, format!("host_update:updated:{target}")))
         }
         _ => None,
     }

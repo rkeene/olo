@@ -1,0 +1,150 @@
+//! Build-time Olo release identity stamped into release binaries (`OLO_RELEASE_TAG` and
+//! `OLO_RELEASE_VERSION`).
+//!
+//! Dev builds leave both environment variables unset so a dev daemon never tries to download a
+//! release archive or report release-mismatch pending updates.
+
+/// GitHub release tag stamped at release build time (for example `"v2026.12.10.3"`).
+pub const BUILD_RELEASE_TAG: Option<&str> = option_env!("OLO_RELEASE_TAG");
+
+/// Release archive version stamped at release build time (for example `"2026.12.10-12345678"`).
+pub const BUILD_RELEASE_VERSION: Option<&str> = option_env!("OLO_RELEASE_VERSION");
+
+/// Non-empty release tag stamped into this binary, if it is a release build.
+pub fn build_release_tag() -> Option<&'static str> {
+    BUILD_RELEASE_TAG.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Non-empty release version stamped into this binary, if it is a release build.
+pub fn build_release_version() -> Option<&'static str> {
+    BUILD_RELEASE_VERSION.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Whether this binary was built as a tagged Olo release.
+pub fn is_release_build() -> bool {
+    build_release_tag().is_some() || build_release_version().is_some()
+}
+
+/// Exact release selector to pass to `--tag` (`v2026.12.10.3` preferred over `2026.12.10-12345678`).
+pub fn release_spec<'a>(tag: Option<&'a str>, version: Option<&'a str>) -> Option<&'a str> {
+    tag.map(str::trim).filter(|s| !s.is_empty()).or_else(|| version.map(str::trim).filter(|s| !s.is_empty()))
+}
+
+/// Human-readable release name people see (`v2026.12.10.3`), never a raw commit hash.
+pub fn format_release_name(tag: Option<&str>, version: Option<&str>) -> Option<String> {
+    if let Some(t) = tag.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(t.to_owned());
+    }
+    let v = version.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = match v.rsplit_once('-') {
+        Some((head, tail)) if !head.is_empty() && tail.len() >= 6 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => head,
+        _ => v,
+    };
+    if base.starts_with('v') {
+        Some(base.to_owned())
+    } else if base.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        Some(format!("v{base}"))
+    } else {
+        Some(base.to_owned())
+    }
+}
+
+/// Whether an installed piece (`installed_tag`, `installed_version`) matches a target release
+/// (`target_tag`, `target_version`). Compares exact tags when both have tags, exact versions
+/// when both have versions, and avoids false matches between two releases made on the same day.
+pub fn release_matches(installed_tag: Option<&str>, installed_version: Option<&str>, target_tag: Option<&str>, target_version: Option<&str>) -> bool {
+    let it = installed_tag.map(str::trim).filter(|s| !s.is_empty());
+    let iv = installed_version.map(str::trim).filter(|s| !s.is_empty());
+    let tt = target_tag.map(str::trim).filter(|s| !s.is_empty());
+    let tv = target_version.map(str::trim).filter(|s| !s.is_empty());
+
+    if let (Some(a), Some(b)) = (it, tt) {
+        return a == b;
+    }
+    if let (Some(a), Some(b)) = (iv, tv) {
+        return a == b;
+    }
+    if let (Some(a), Some(b)) = (it, tv)
+        && a == b
+    {
+        return true;
+    }
+    if let (Some(a), Some(b)) = (iv, tt)
+        && (a == b || format!("v{a}") == b)
+    {
+        return true;
+    }
+    false
+}
+
+/// Compare two Olo release tags such as `"v2026.12.10"` and `"v2026.12.10.3"` numerically by
+/// dot-separated components so `"v2026.12.10.10" > "v2026.12.10.3" > "v2026.12.10"`.
+pub fn compare_release_tags(a: &str, b: &str) -> std::cmp::Ordering {
+    let parse = |s: &str| -> Vec<u64> {
+        let s = s.trim();
+        let s = s.strip_prefix('v').unwrap_or(s);
+        let s = s.split('-').next().unwrap_or(s);
+        s.split('.').filter_map(|p| p.parse::<u64>().ok()).collect()
+    };
+    let (pa, pb) = (parse(a), parse(b));
+    if !pa.is_empty() && !pb.is_empty() {
+        let len = pa.len().max(pb.len());
+        for i in 0..len {
+            let va = *pa.get(i).unwrap_or(&0);
+            let vb = *pb.get(i).unwrap_or(&0);
+            match va.cmp(&vb) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        return std::cmp::Ordering::Equal;
+    }
+    a.cmp(b)
+}
+
+/// Compare two optional Olo release identities (`(installed_tag, installed_version)` against
+/// `(target_tag, target_version)`). Returns `None` if either side has no release identity
+/// (dev build), so callers fall back to build-hash rules.
+pub fn release_ordering(
+    installed_tag: Option<&str>,
+    installed_version: Option<&str>,
+    target_tag: Option<&str>,
+    target_version: Option<&str>,
+) -> Option<std::cmp::Ordering> {
+    let installed = format_release_name(installed_tag, installed_version)?;
+    let target = format_release_name(target_tag, target_version)?;
+    Some(compare_release_tags(&installed, &target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_names_show_tags_and_never_hashes() {
+        assert_eq!(format_release_name(Some("v2026.12.10.3"), Some("2026.12.10-12345678")).as_deref(), Some("v2026.12.10.3"));
+        assert_eq!(format_release_name(None, Some("2026.12.07-9951366e")).as_deref(), Some("v2026.12.07"));
+        assert_eq!(format_release_name(None, Some("2026.12.07")).as_deref(), Some("v2026.12.07"));
+        assert_eq!(format_release_name(None, None), None);
+    }
+
+    #[test]
+    fn release_matching_distinguishes_same_day_updates() {
+        assert!(release_matches(Some("v2026.12.10.3"), Some("2026.12.10-bbbbbbbb"), Some("v2026.12.10.3"), Some("2026.12.10-bbbbbbbb")));
+        assert!(!release_matches(Some("v2026.12.10.2"), Some("2026.12.10-aaaaaaaa"), Some("v2026.12.10.3"), Some("2026.12.10-bbbbbbbb")));
+        assert!(!release_matches(None, Some("2026.12.07-9951366e"), Some("v2026.12.10.3"), Some("2026.12.10-bbbbbbbb")));
+        assert!(release_matches(None, Some("2026.12.10-bbbbbbbb"), Some("v2026.12.10.3"), Some("2026.12.10-bbbbbbbb")));
+    }
+
+    #[test]
+    fn release_tag_ordering_handles_multi_digit_updates() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_release_tags("v2026.12.10.10", "v2026.12.10.3"), Ordering::Greater);
+        assert_eq!(compare_release_tags("v2026.12.10.2", "v2026.12.10"), Ordering::Greater);
+        assert_eq!(compare_release_tags("v2026.12.07", "v2026.12.10"), Ordering::Less);
+        assert_eq!(compare_release_tags("v2026.12.10.3", "v2026.12.10.3"), Ordering::Equal);
+        assert_eq!(compare_release_tags("2026.12.10", "v2026.12.10"), Ordering::Equal);
+        assert_eq!(release_ordering(Some("v2026.12.11"), None, Some("v2026.12.10.3"), None), Some(Ordering::Greater));
+        assert_eq!(release_ordering(Some("v2026.12.10.3"), None, None, None), None);
+    }
+}

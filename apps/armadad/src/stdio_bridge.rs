@@ -236,7 +236,7 @@ fn present_channel(sock_path: &std::path::Path, identity: UserIdentity) -> Resul
     use olo_armada_proto::presence::{PRESENT_HEADER, PresenceVia, Presenting};
     let said = olo_armada_core::endpoints::read_line_bounded(&mut io::stdin().lock(), 4096).ok_or("no presence header")?;
     let app: Presenting = serde_json::from_slice(&said).unwrap_or_default();
-    let header = Presenting { user: Some(identity), via: Some(PresenceVia::Ssh), replaces: app.replaces, draws: app.draws };
+    let header = Presenting { user: Some(identity), via: Some(PresenceVia::Ssh), replaces: app.replaces, draws: app.draws, scoped_pty: app.scoped_pty };
     let json = serde_json::to_string(&header).map_err(|e| e.to_string())?;
     let mut daemon = std::os::unix::net::UnixStream::connect(sock_path).map_err(|e| format!("cannot reach the daemon at {}: {e}", sock_path.display()))?;
     daemon.write_all(format!("{PRESENT_HEADER} {json}\n").as_bytes()).map_err(|e| e.to_string())?;

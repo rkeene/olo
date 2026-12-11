@@ -37,6 +37,31 @@ use crate::model::{Account, Provider};
 /// answered so.
 pub const VERSION: u32 = 3;
 
+/// Release tag stamped at release build time (`v2026.12.10.3`); unset in dev builds.
+pub const RELEASE_TAG: Option<&str> = option_env!("OLO_RELEASE_TAG");
+
+/// Release version stamped at release build time (`2026.12.10-12345678`); unset in dev builds.
+pub const RELEASE_VERSION: Option<&str> = option_env!("OLO_RELEASE_VERSION");
+
+/// Human-readable release name for this binary (`v2026.12.10.3`), or `None` in dev builds.
+pub fn release_display() -> Option<String> {
+    if let Some(tag) = RELEASE_TAG.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(tag.to_owned());
+    }
+    let ver = RELEASE_VERSION.map(str::trim).filter(|s| !s.is_empty())?;
+    let base = match ver.rsplit_once('-') {
+        Some((head, tail)) if !head.is_empty() && tail.len() >= 6 && tail.bytes().all(|b| b.is_ascii_hexdigit()) => head,
+        _ => ver,
+    };
+    if base.starts_with('v') {
+        Some(base.to_owned())
+    } else if base.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        Some(format!("v{base}"))
+    } else {
+        Some(base.to_owned())
+    }
+}
+
 /// Where a Rex host's pool (`olo-pool-host`) listens for whoever manages
 /// it.
 pub fn socket() -> PathBuf {
@@ -159,6 +184,9 @@ pub struct SignIn {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct View {
     pub version: u32,
+    /// Human-readable Olo release name (`v2026.12.10.3`) when built for a release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     /// A Rex host's (`olo-pool-host`), not a desktop's.
     #[serde(default)]
     pub hosted: bool,
@@ -246,6 +274,7 @@ impl Shared {
                 ..View::default()
             }
         };
+        view.release = release_display();
         view.hosted = self.is_hosted();
         view.pid = std::process::id();
         view.since = started();
@@ -446,6 +475,9 @@ fn hand_over(shared: &Arc<Shared>) -> Result<u32, HandOverError> {
     use std::os::{fd::AsRawFd as _, unix::process::CommandExt as _};
     let here = std::env::current_exe().map_err(|e| HandOverError::Failed(e.to_string()))?;
     let next = PathBuf::from(here.to_string_lossy().trim_end_matches(" (deleted)")).with_file_name("olo-pool-host");
+    if !next.is_file() {
+        return Err(HandOverError::Failed(format!("the new version isn’t there: {}", next.display())));
+    }
     // Hold every provider's claim gate from before the final flush until this
     // copy has retired, so no reset claim can start or stay in flight across
     // the successor reading the vault (matching `apps/pool/src/ui.rs`).

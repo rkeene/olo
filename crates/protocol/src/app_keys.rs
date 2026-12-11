@@ -478,6 +478,7 @@ pub const APP_KEYS: &[AppKey] = &[
     k("armada.copy", Some("olo.armada"), "terminal.copy", "Copy", &["Cmd+C"], &["Ctrl+Shift+C"], &["Alt+C"]),
     k("armada.paste", Some("olo.armada"), "terminal.paste", "Paste", &["Cmd+V"], &["Ctrl+Shift+V"], &["Alt+V"]),
     k("armada.select-all", Some("olo.armada"), "terminal.select_all", "Select All", &["Cmd+A"], &["Ctrl+Shift+A"], &["Alt+A"]),
+    k("armada.find", Some("olo.armada"), "edit.find", "Find", &["Cmd+F"], &["Ctrl+Shift+F"], &["Alt+F"]),
     // (The message bar's history: Option+Up/Down on Mac, Ctrl+Alt+Up/Down on Windows where
     // Alt+Up is Open Parent and bare Ctrl is the terminal's, Cmd+Up/Down on BeOS where Alt
     // is the command key.)

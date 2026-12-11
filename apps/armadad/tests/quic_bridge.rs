@@ -396,7 +396,7 @@ fn a_presence_channel_over_ssh_is_the_bridges_person() {
     let mut app = bridge.stdin.take().unwrap();
     app.write_all(hello("sam", "sam@example.com", "Sam", None).as_bytes()).unwrap();
     let zoe = olo_armada_proto::UserIdentity { handle: "zoe".into(), email: "zoe@example.com".into(), display_name: "Zoe".into(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
-    let claimed = Presenting { user: Some(zoe), via: Some(PresenceVia::Local), replaces: Some(9), draws: Vec::new() };
+    let claimed = Presenting { user: Some(zoe), via: Some(PresenceVia::Local), replaces: Some(9), draws: Vec::new(), scoped_pty: true };
     writeln!(app, "{}", serde_json::to_string(&claimed).unwrap()).unwrap();
     let (mut held, _) = daemon.accept().unwrap();
     held.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -405,7 +405,7 @@ fn a_presence_channel_over_ssh_is_the_bridges_person() {
     from_bridge.read_line(&mut first).unwrap();
     let said: Presenting = serde_json::from_str(first.strip_prefix("PRESENT ").expect("a presence header")).unwrap();
     let user = said.user.expect("who is present");
-    assert_eq!((user.handle.as_str(), user.display_name.as_str(), said.via, said.replaces), ("sam", "Sam", Some(PresenceVia::Ssh), Some(9)), "{first}");
+    assert_eq!((user.handle.as_str(), user.display_name.as_str(), said.via, said.replaces, said.scoped_pty), ("sam", "Sam", Some(PresenceVia::Ssh), Some(9), true), "{first}");
 
     writeln!(held, "{{\"push\":\"present\",\"data\":{{\"conn\":4}}}}").unwrap();
     let mut out = BufReader::new(bridge.stdout.take().unwrap());

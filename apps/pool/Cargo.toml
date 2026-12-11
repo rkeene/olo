@@ -22,6 +22,7 @@ tracing.workspace = true
 olo-kit.workspace = true
 olo-xdg.workspace = true
 olo-token-pool.workspace = true
+olo-armada-proto.workspace = true
 # (Which processes hold the gateway's port: `listening`.)
 olo-system.workspace = true
 serde_json.workspace = true

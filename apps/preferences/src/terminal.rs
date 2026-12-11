@@ -30,8 +30,8 @@ pub enum Page {
 
 /// Every page of the pane, one size (nothing moves from one section to
 /// the next): as wide as Coding Agents' notes read well at, as tall as
-/// its tallest (General, with the tallest of Suggestions' states).
-pub const SIZE: (u32, u32) = (600, 500);
+/// its tallest (Appearance, including the installed font selector).
+pub const SIZE: (u32, u32) = (600, 532);
 
 pub fn ui(ui: &mut Ui, page: Page) {
     // (What they say of each setting in the small size, on its 15-point
@@ -49,7 +49,7 @@ pub fn ui(ui: &mut Ui, page: Page) {
             });
             crate::complete::ui(ui);
         }
-        Page::Appearance => crate::term_look::ui(ui, olo_protocol::TERMINAL_TEXT_SIZE, &olo_protocol::TERMINAL_TEXT_SIZES, |s| &mut s.terminal.look),
+        Page::Appearance => crate::term_look::ui_with_text(ui, olo_protocol::TERMINAL_TEXT_SIZE, &olo_protocol::TERMINAL_TEXT_SIZES, |s| &mut s.terminal.look, Some(font)),
         Page::Agents => coding_agents(ui),
     }
 }
@@ -63,11 +63,61 @@ pub fn reset(page: Page, settings: &mut Settings, from: &Settings) {
             t.worktrees.clone_from(&f.worktrees);
             t.sudo_window = f.sudo_window;
         }
-        Page::Appearance => t.look.clone_from(&f.look),
+        Page::Appearance => {
+            t.look.clone_from(&f.look);
+            t.font_family.clone_from(&f.font_family);
+        }
         Page::Agents => {
             (t.agent_context, t.agent_titles, t.agent_screens) = (f.agent_context, f.agent_titles, f.agent_screens);
             t.keep_going_says.clone_from(&f.keep_going_says);
         }
+    }
+}
+
+fn font(ui: &mut Ui, divider: f32) {
+    let fonts = {
+        let mut p = crate::prefs();
+        if p.fonts.is_none() && !p.fonts_loading {
+            p.fonts_loading = true;
+            let proxy = olo_kit::proxy();
+            let fonts_proxy = proxy.clone();
+            if let Err(error) = std::thread::Builder::new().name("font-families".into()).spawn(move || {
+                let names = olo_kit::text_system().all_font_names();
+                fonts_proxy.send(crate::FontFamilies(Ok(names.into())));
+            }) {
+                tracing::warn!("couldn't load installed fonts: {error}");
+                proxy.send(crate::FontFamilies(Err(error.to_string())));
+            }
+        }
+        p.fonts.clone()
+    };
+    let family = ui.s.terminal.font_family.clone();
+    let mut families = vec![String::new()];
+    if let Some(Ok(names)) = &fonts {
+        families.extend(names.iter().cloned());
+    }
+    if !families.contains(&family) {
+        families.push(family.clone());
+    }
+    let at = families.iter().position(|f| f == &family).unwrap_or(0);
+    let mut names: Vec<olo_kit::SharedString> = families.iter().map(|s| s.clone().into()).collect();
+    names[0] = olo_kit::tr!("{} (as it comes)", olo_kit::style::MONO_FONT).to_string().into();
+    ui.menu(
+        "terminal-font-family",
+        names,
+        at,
+        |f| f.label("Font:").divider(divider).width(480.0),
+        move |s, i| {
+            if let Some(family) = families.get(i) {
+                s.terminal.font_family.clone_from(family);
+            }
+        },
+    );
+    match fonts {
+        None => ui.note("Loading installed fonts…"),
+        Some(Err(error)) => ui.note(olo_kit::tr!("Couldn’t load installed fonts: {}", error)),
+        Some(Ok(names)) if !family.is_empty() && !names.contains(&family) => ui.note("The selected font is not installed. Terminal uses its default font."),
+        Some(Ok(_)) => ui.note("Choose a monospaced font. All open terminals follow this setting."),
     }
 }
 
@@ -165,6 +215,19 @@ fn tilde(path: &std::path::Path, home: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn appearance_reset_restores_font_without_changing_other_pages() {
+        let defaults = olo_protocol::Settings::default();
+        let mut settings = defaults.clone();
+        settings.terminal.font_family = "DejaVu Sans Mono".into();
+        settings.terminal.look.text_size = 18.0;
+        settings.terminal.worktrees = "/work/trees".into();
+        super::reset(super::Page::Appearance, &mut settings, &defaults);
+        assert_eq!(settings.terminal.font_family, defaults.terminal.font_family);
+        assert_eq!(settings.terminal.look, defaults.terminal.look);
+        assert_eq!(settings.terminal.worktrees, "/work/trees");
+    }
 
     #[test]
     fn a_folder_under_home_is_written_from_the_tilde() {

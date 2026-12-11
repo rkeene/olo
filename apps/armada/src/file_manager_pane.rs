@@ -193,6 +193,7 @@ impl ArmadaApp {
 
     /// The host connected to is no longer: its file managers say so.
     pub(crate) fn host_let_go(&mut self, cx: &mut Cx<Self>) {
+        self.attached_agent = None;
         let Some(host) = self.connected_host_id.take() else { return };
         crate::file_manager::disconnected(&host);
         for fm in self.file_managers.iter().filter(|f| f.host == host) {

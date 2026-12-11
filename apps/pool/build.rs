@@ -41,6 +41,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(changed).display());
     }
     println!("cargo:rerun-if-env-changed=OLO_POOL_HOST_SKIP");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=OLO_RELEASE_VERSION");
     let profile = out.ancestors().find(|dir| dir.file_name().is_some_and(|name| name == "build")).and_then(Path::parent).unwrap_or(&out);
     let target = profile.parent().unwrap_or(profile).join("pool-host");
     let zig = std::env::var_os("OLO_POOL_HOST_SKIP").is_none() && Command::new("zig").arg("version").output().is_ok_and(|o| o.status.success());

@@ -981,7 +981,7 @@ impl Terminal {
         match self.metrics {
             Some(m) if m.size == size && m.scale == scale => m,
             _ => {
-                let m = Metrics::new(scale, size);
+                let m = Metrics::new(scale, size, &self.font);
                 self.metrics = Some(m);
                 m
             }
@@ -1334,6 +1334,7 @@ impl Terminal {
             let pane_cache = tab.pane.clone();
             let hover = tab.mouse.hover.clone();
             let scheme = scheme.clone();
+            let font = self.font.clone();
             let head = several.then(|| {
                 (
                     tab.title.clone(),
@@ -1355,7 +1356,7 @@ impl Terminal {
                 }
                 // Its lines are a cell apart, not on the window's grid.
                 olo_kit::review::own_grid(g, screen);
-                let paint = view::Paint { source: &source, scheme: &scheme, metrics, focused: focused && active, hover: hover.as_ref(), preedit: preedit.as_deref() };
+                let paint = view::Paint { source: &source, scheme: &scheme, metrics, font: &font, focused: focused && active, hover: hover.as_ref(), preedit: preedit.as_deref() };
                 let cache = pane_cache.lock().unwrap_or_else(|e| e.into_inner());
                 g.with_content_mask(Some(olo_kit::ContentMask { bounds: screen }), |g| view::paint(g, screen, paint, &cache));
                 drop(cache);

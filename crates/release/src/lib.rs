@@ -385,6 +385,55 @@ pub fn by_tag_from_repo(api: &str, tag: &str, repo: &str) -> Result<Release, Str
     release_of(api, &v, repo)
 }
 
+/// Resolve an exact release by tag (`"v2026.12.10.3"`) or archive version
+/// (`"2026.12.10-12345678"`). Never falls back to `latest()`.
+pub fn by_tag_or_version(spec: &str) -> Result<Release, String> {
+    by_tag_or_version_repo(None, spec)
+}
+
+/// [`by_tag_or_version`] from `repo` (None: the official repository).
+pub fn by_tag_or_version_repo(repo: Option<&str>, spec: &str) -> Result<Release, String> {
+    let canonical = match repo {
+        Some(r) => parse_repo(r).map_err(|e| e.message().to_owned())?,
+        None => REPO.to_owned(),
+    };
+    let api = api_for(repo)?;
+    by_tag_or_version_from_repo(&api, spec, &canonical)
+}
+
+/// [`by_tag_or_version`], asking the API at `api`.
+pub fn by_tag_or_version_from(api: &str, spec: &str) -> Result<Release, String> {
+    by_tag_or_version_from_repo(api, spec, REPO)
+}
+
+/// [`by_tag_or_version`], asking the API at `api` for `repo`. Never falls back to `latest()`.
+pub fn by_tag_or_version_from_repo(api: &str, spec: &str, repo: &str) -> Result<Release, String> {
+    let spec = spec.trim();
+    if spec.is_empty() || !spec.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return Err(format!("“{spec}” isn't a release tag or version"));
+    }
+    if spec.starts_with('v') {
+        return by_tag_from_repo(api, spec, repo);
+    }
+    // Look for an exact archive version or tag match in the published releases list.
+    if let Ok(listed) = list_from(api) {
+        let with_v = format!("v{spec}");
+        if let Some(found) = listed.iter().find(|r| r.version == spec || r.tag == spec || r.tag == with_v) {
+            return by_tag_from_repo(api, &found.tag, repo);
+        }
+    }
+    // Fall back to direct tag lookup (for older releases beyond page 1), never `latest`.
+    if let Ok(r) = by_tag_from_repo(api, spec, repo) {
+        return Ok(r);
+    }
+    if spec.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && let Ok(r) = by_tag_from_repo(api, &format!("v{spec}"), repo)
+    {
+        return Ok(r);
+    }
+    Err(format!("GitHub has no release matching “{spec}”"))
+}
+
 /// A release as a list of them says it: its names, summary and when
 /// it was published (what installing it needs is asked for then).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1084,7 +1133,7 @@ pub fn install_with_repo(prefix: &Path, repo: Option<&str>, ask: &Install, cache
     let (source, release) = match (&ask.from, &ask.tag) {
         (Some(given), _) => (find(Some(given))?, None),
         (None, Some(tag)) => {
-            let r = by_tag_repo(repo, tag)?;
+            let r = by_tag_or_version_repo(repo, tag)?;
             (r.source.clone(), Some(r))
         }
         (None, None) => {
@@ -1865,5 +1914,73 @@ mod tests {
 
         let evil_err = latest_from_repo(&format!("{base}/repos/dana/evil-host"), "dana/evil-host").unwrap_err();
         assert!(evil_err.contains("isn't on GitHub"), "unexpected error: {evil_err}");
+    }
+
+    /// `by_tag_or_version_from` matches an exact tag or exact archive version
+    /// when a newer `latest` release exists, and refuses unknown selectors
+    /// rather than falling back to `latest`.
+    #[test]
+    fn by_tag_or_version_matches_exact_release_and_never_falls_back_to_latest() {
+        let arch = arch();
+        let x_archive = format!("olo-2026.12.10-aaaa1111-{arch}.tar.zst");
+        let x_sums_name = format!("{x_archive}.sha256");
+        let y_archive = format!("olo-2026.12.11-bbbb2222-{arch}.tar.zst");
+        let y_sums_name = format!("{y_archive}.sha256");
+        let hash_x = "1".repeat(64);
+        let hash_y = "2".repeat(64);
+        let x_sums = format!("{hash_x}  {x_archive}\n");
+        let y_sums = format!("{hash_y}  {y_archive}\n");
+        let at = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+        let at_in = at.clone();
+        let (xa, xs, ya, ys, xsb, ysb) = (x_archive.clone(), x_sums_name.clone(), y_archive.clone(), y_sums_name.clone(), x_sums.clone(), y_sums.clone());
+        let base = serve(move |path| {
+            let root = at_in.get().cloned().unwrap_or_default();
+            let rel_x = serde_json::json!({
+                "tag_name": "v2026.12.10.3",
+                "name": "Olo 2026.12.10 (update 3)",
+                "published_at": "2026-12-10T18:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    { "name": xa, "size": 1000, "browser_download_url": format!("{root}/dl/{xa}") },
+                    { "name": xs, "size": 100, "browser_download_url": format!("{root}/dl/{xs}") }
+                ]
+            });
+            let rel_y = serde_json::json!({
+                "tag_name": "v2026.12.11",
+                "name": "Olo 2026.12.11",
+                "published_at": "2026-12-11T10:00:00Z",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    { "name": ya, "size": 1200, "browser_download_url": format!("{root}/dl/{ya}") },
+                    { "name": ys, "size": 100, "browser_download_url": format!("{root}/dl/{ys}") }
+                ]
+            });
+            match path {
+                "/releases?per_page=30" => Some(("application/json".into(), serde_json::Value::Array(vec![rel_y, rel_x]).to_string().into_bytes())),
+                "/releases/latest" => Some(("application/json".into(), rel_y.to_string().into_bytes())),
+                "/releases/tags/v2026.12.10.3" => Some(("application/json".into(), rel_x.to_string().into_bytes())),
+                "/releases/tags/v2026.12.11" => Some(("application/json".into(), rel_y.to_string().into_bytes())),
+                p if p == format!("/dl/{xs}") => Some(("text/plain".into(), xsb.as_bytes().to_vec())),
+                p if p == format!("/dl/{ys}") => Some(("text/plain".into(), ysb.as_bytes().to_vec())),
+                _ => None,
+            }
+        });
+        at.set(base.clone()).unwrap();
+
+        // Exact tag selects X even though Y is latest.
+        let by_t = by_tag_or_version_from(&base, "v2026.12.10.3").unwrap();
+        assert_eq!(by_t.tag, "v2026.12.10.3");
+        assert_eq!(by_t.version, "2026.12.10-aaaa1111");
+
+        // Exact archive version resolves to X, never Y.
+        let by_v = by_tag_or_version_from(&base, "2026.12.10-aaaa1111").unwrap();
+        assert_eq!(by_v.tag, "v2026.12.10.3");
+        assert_eq!(by_v.version, "2026.12.10-aaaa1111");
+
+        // Unknown tag or version fails cleanly instead of returning latest (Y).
+        assert!(by_tag_or_version_from(&base, "v2026.12.99").is_err());
+        assert!(by_tag_or_version_from(&base, "2026.12.10-deadbeef").is_err());
     }
 }

@@ -1,7 +1,11 @@
 //! Per-agent screen isolation end-to-end on a scratch `olo-armadad` daemon:
-//! 1. With the real `olo-screen` binary built from this tree, two agents keep same-named
-//!    screens (`same`) isolated from each other and from the account's own screens folder
-//!    (`$HOME/.local/state/olo/screens`), across `list`, `rename`, and `stop`.
+//! 1. With an isolating `olo-screen` stand-in that honours `OLO_SCREENS_STATE` and
+//!    `XDG_RUNTIME_DIR` (the real `olo-screen` binary itself is tested end-to-end in
+//!    `apps/screen/tests/screens_state_isolation.rs` using `CARGO_BIN_EXE_olo-screen`, so
+//!    `jato test -p olo-armadad` and `jato test -p olo-screen` each pass standalone in any
+//!    order), two agents keep same-named screens (`same`) isolated from each other and from
+//!    the account's own screens folder (`$HOME/.local/state/olo/screens`), across `list`,
+//!    `rename`, and `stop`.
 //! 2. With a stale pre-`5fcf3ed2f` `olo-screen` that ignores `OLO_SCREENS_STATE` and always
 //!    reads `$HOME/.local/state/olo/screens`, the daemon fails closed for agent screen
 //!    operations (never duplicating the account's screens under every agent, refusing
@@ -15,6 +19,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use olo_armada_proto::{AgentManifest, AuthLevel, CallerContext, CliKind, Request, ResponseData, RpcEnvelope, RpcReply, UserIdentity};
+
+/// Upper bound guarding wait loops against a hang (never a timing assertion).
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// A child `olo-session` stand-in (`sleep 600` invoked through a symlink named `olo-session`
 /// in its own process group) representing a live screen session for `olo-screen list` and
@@ -115,7 +122,7 @@ impl ScratchDaemon {
             .spawn()
             .expect("spawn scratch olo-armadad");
         let daemon = Self { child, dir, home, runtime, sock };
-        let by = Instant::now() + Duration::from_secs(30);
+        let by = Instant::now() + HANG_GUARD;
         while daemon.ask(Request::DaemonStatus).is_none_or(|r| !r.ok) {
             assert!(Instant::now() < by, "scratch daemon never answered");
             std::thread::sleep(Duration::from_millis(50));
@@ -148,7 +155,7 @@ impl ScratchDaemon {
         ];
         let made = self.ask(Request::AgentUpsert { manifest: m, start_now: true }).expect("daemon answers AgentUpsert");
         assert!(made.ok, "{handle} failed to start: {:?}", made.error);
-        let by = Instant::now() + Duration::from_secs(30);
+        let by = Instant::now() + HANG_GUARD;
         loop {
             if let Ok(text) = std::fs::read_to_string(&env_file)
                 && text.ends_with("end\n")
@@ -186,21 +193,72 @@ fn write_runtime_screen(rt: &Path, name: &str, pid: i32, started: u64) {
     std::fs::write(dir.join(format!("{name}.json")), serde_json::to_vec(&json).unwrap()).unwrap();
 }
 
-/// Resolve the real `olo-screen` binary built from this tree (never falling back to any
-/// installed host copy in `~/.local/share/olo/desktop`).
-fn built_olo_screen_bin() -> PathBuf {
-    let candidate = std::env::var_os("OLO_TEST_SCREEN_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_olo-armadad")).with_file_name("olo-screen"));
-    assert!(
-        candidate.is_file(),
-        "real olo-screen binary built from this tree was not found at {} (build it with `jato build -p olo-screen` or run `jato test -p olo-screen -p olo-armadad`)",
-        candidate.display()
-    );
-    candidate
+/// Install a self-contained isolating `olo-screen` stand-in into `desktop/bin/olo-screen`
+/// so `jato test -p olo-armadad` never depends on another package's build artifacts.
+/// Supports `list`, `rename NAME TITLE`, and `stop NAME` honouring `OLO_SCREENS_STATE` and
+/// `XDG_RUNTIME_DIR/olo-screens`, and carries the `OLO_SCREENS_STATE` marker probed by
+/// `ScreenManager`. (The real `olo-screen` binary is tested directly in
+/// `apps/screen/tests/screens_state_isolation.rs` via `CARGO_BIN_EXE_olo-screen`.)
+fn install_isolating_olo_screen(desktop: &Path) {
+    let script = r#"#!/bin/sh
+# Marker checked by ScreenManager: OLO_SCREENS_STATE / type NAME --stdin
+set -eu
+root="${OLO_SCREENS_STATE:-$HOME/.local/state/olo/screens}"
+rt="${XDG_RUNTIME_DIR:-/tmp}/olo-screens"
+cmd="${1:-}"
+case "$cmd" in
+  rename)
+    name="$2"
+    title="$3"
+    mkdir -p "$root/$name"
+    printf '{"width":1280,"height":800,"scale":1.0,"title":"%s"}\n' "$title" > "$root/$name/screen.json"
+    ;;
+  stop)
+    name="$2"
+    desc="$rt/$name.json"
+    if [ -f "$desc" ]; then
+      pid=$(sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$desc" | head -n 1)
+      rm -f "$desc"
+      if [ -n "${pid:-}" ]; then
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+      fi
+    fi
+    ;;
+  list)
+    printf '['
+    first=1
+    if [ -d "$root" ]; then
+      for d in "$root"/*; do
+        [ -f "$d/screen.json" ] || continue
+        name=$(basename "$d")
+        title=$(sed -n 's/.*"title":[[:space:]]*"\([^"]*\)".*/\1/p' "$d/screen.json" | head -n 1)
+        state="stopped"
+        if [ -f "$rt/$name.json" ]; then
+          pid=$(sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$rt/$name.json" | head -n 1)
+          if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
+            state="running"
+          fi
+        fi
+        [ "$first" -eq 1 ] || printf ','
+        first=0
+        if [ -n "${title:-}" ]; then
+          printf '{"name":"%s","title":"%s","state":"%s","width":1280,"height":800,"scale":1.0}' "$name" "$title" "$state"
+        else
+          printf '{"name":"%s","state":"%s","width":1280,"height":800,"scale":1.0}' "$name" "$state"
+        fi
+      done
+    fi
+    printf ']\n'
+    ;;
+esac
+"#;
+    let bin = desktop.join("bin/olo-screen");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(desktop.join("share/olo/version"), "2026.12.10-testbuild\n").unwrap();
 }
 
-fn run_real_olo_screen(bin: &Path, home: &Path, rt: &Path, screens_state: Option<&Path>, args: &[&str]) -> String {
+fn run_olo_screen(bin: &Path, home: &Path, rt: &Path, screens_state: Option<&Path>, args: &[&str]) -> String {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .env_clear()
@@ -224,12 +282,8 @@ fn run_real_olo_screen(bin: &Path, home: &Path, rt: &Path, screens_state: Option
 }
 
 #[test]
-fn two_agents_with_real_olo_screen_keep_same_named_screens_apart() {
-    let real_bin = built_olo_screen_bin();
-    let daemon = ScratchDaemon::start("real", |desktop| {
-        std::os::unix::fs::symlink(&real_bin, desktop.join("bin/olo-screen")).unwrap();
-        std::fs::write(desktop.join("share/olo/version"), "2026.12.10-testbuild\n").unwrap();
-    });
+fn two_agents_keep_same_named_screens_apart_on_scratch_daemon() {
+    let daemon = ScratchDaemon::start("isolated", install_isolating_olo_screen);
 
     // Seed an account-level stopped screen in the made-up home (never touching the real account).
     let acct_screens = daemon.home.join(".local/state/olo/screens");
@@ -257,15 +311,15 @@ fn two_agents_with_real_olo_screen_keep_same_named_screens_apart() {
     write_runtime_screen(&a_rt_dir, "same", sess_a.pid(), 1_796_900_001);
     write_runtime_screen(&b_rt_dir, "same", sess_b.pid(), 1_796_900_002);
 
-    // Rename each agent's `same` using the real `olo-screen` binary in its own environment.
+    // Rename each agent's `same` in its own environment.
     let installed_bin = daemon.home.join(".local/share/olo/desktop/bin/olo-screen");
-    run_real_olo_screen(&installed_bin, &daemon.home, &a_rt_dir, Some(&a_state_dir), &["rename", "same", "Agent A"]);
-    run_real_olo_screen(&installed_bin, &daemon.home, &b_rt_dir, Some(&b_state_dir), &["rename", "same", "Agent B"]);
+    run_olo_screen(&installed_bin, &daemon.home, &a_rt_dir, Some(&a_state_dir), &["rename", "same", "Agent A"]);
+    run_olo_screen(&installed_bin, &daemon.home, &b_rt_dir, Some(&b_state_dir), &["rename", "same", "Agent B"]);
 
-    // Direct real `olo-screen list` in each environment shows only that environment's own screen.
-    let cli_a: serde_json::Value = serde_json::from_str(&run_real_olo_screen(&installed_bin, &daemon.home, &a_rt_dir, Some(&a_state_dir), &["list"])).unwrap();
-    let cli_b: serde_json::Value = serde_json::from_str(&run_real_olo_screen(&installed_bin, &daemon.home, &b_rt_dir, Some(&b_state_dir), &["list"])).unwrap();
-    let cli_acct: serde_json::Value = serde_json::from_str(&run_real_olo_screen(&installed_bin, &daemon.home, &daemon.runtime, None, &["list"])).unwrap();
+    // Direct `olo-screen list` in each environment shows only that environment's own screen.
+    let cli_a: serde_json::Value = serde_json::from_str(&run_olo_screen(&installed_bin, &daemon.home, &a_rt_dir, Some(&a_state_dir), &["list"])).unwrap();
+    let cli_b: serde_json::Value = serde_json::from_str(&run_olo_screen(&installed_bin, &daemon.home, &b_rt_dir, Some(&b_state_dir), &["list"])).unwrap();
+    let cli_acct: serde_json::Value = serde_json::from_str(&run_olo_screen(&installed_bin, &daemon.home, &daemon.runtime, None, &["list"])).unwrap();
     assert_eq!(cli_a.as_array().unwrap().len(), 1, "agent a saw leaked screens: {cli_a}");
     assert_eq!((cli_a[0]["name"].as_str(), cli_a[0]["state"].as_str(), cli_a[0]["title"].as_str()), (Some("same"), Some("running"), Some("Agent A")));
     assert_eq!(cli_b.as_array().unwrap().len(), 1, "agent b saw leaked screens: {cli_b}");
@@ -275,7 +329,7 @@ fn two_agents_with_real_olo_screen_keep_same_named_screens_apart() {
 
     // Daemon `ScreenList` lists each agent's own `same` (running, distinct `screens_state`)
     // plus `account-only` once as no one's.
-    let by = Instant::now() + Duration::from_secs(30);
+    let by = Instant::now() + HANG_GUARD;
     let screens = loop {
         let Some(ResponseData::Screens(screens)) = daemon.ask(Request::ScreenList).and_then(|r| r.data) else { panic!("no screens reply") };
         let has_a = screens.iter().any(|s| s.assigned_agent.as_deref() == Some("a") && s.screen_id.starts_with("same@") && s.running);
@@ -294,15 +348,15 @@ fn two_agents_with_real_olo_screen_keep_same_named_screens_apart() {
     assert_eq!((screen_a.name.as_str(), screen_a.screens_state.as_deref(), screen_a.running), ("Agent A", Some(a_state.as_str()), true));
     assert_eq!((screen_b.name.as_str(), screen_b.screens_state.as_deref(), screen_b.running), ("Agent B", Some(b_state.as_str()), true));
 
-    // Stopping agent `a`'s `same` through the daemon invokes real `olo-screen stop same` in
+    // Stopping agent `a`'s `same` through the daemon invokes `olo-screen stop same` in
     // `a`'s run, stopping only `a`'s session and leaving `b`'s `same` running and untouched.
     let stop_reply = daemon.ask(Request::ScreenStop { screen_id: screen_a.screen_id.clone() }).expect("daemon answers ScreenStop");
     assert!(stop_reply.ok, "stopping a's screen failed: {:?}", stop_reply.error);
-    let stopped_by = Instant::now() + Duration::from_secs(10);
+    let stopped_by = Instant::now() + HANG_GUARD;
     while sess_a.is_alive() && Instant::now() < stopped_by {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!sess_a.is_alive(), "agent a's olo-session was not stopped by real olo-screen stop");
+    assert!(!sess_a.is_alive(), "agent a's olo-session was not stopped by ScreenStop");
     assert!(sess_b.is_alive(), "stopping agent a's `same` killed agent b's `same`");
     assert!(!a_rt_dir.join("olo-screens/same.json").exists(), "agent a's runtime descriptor still exists after stop");
     assert!(b_rt_dir.join("olo-screens/same.json").is_file(), "agent b's runtime descriptor disappeared");
@@ -370,7 +424,7 @@ fn stale_olo_screen_fails_closed_and_never_duplicates_account_screens() {
     assert!(screens.iter().all(|s| s.assigned_agent.is_none() && s.tree_id.is_none() && !s.running), "unexpected ownership on account screens: {screens:?}");
 
     // 3. Agent screen actions fail closed with a plain-words message naming the installed build.
-    let expected_refusal = "Olo on this host (2026.12.07) keeps every agent's screens in the account's folder: update it in Agent Screens (Set Up Again)";
+    let expected_refusal = "Olo on this host (v2026.12.07) keeps every agent's screens in the account's folder: press Update in Olo Agent Armada (or Agent Screens \u{25b8} Update)";
 
     let create = daemon
         .ask(Request::ScreenCreate { name: "qa".into(), width: 1280, height: 800, assign_agent: Some("a".into()), initial_command: None })

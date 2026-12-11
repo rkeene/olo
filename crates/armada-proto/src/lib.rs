@@ -22,6 +22,7 @@ pub mod pin_kinds;
 pub mod pin_view;
 pub mod presence;
 pub mod project;
+pub mod release;
 pub mod state;
 pub mod types;
 pub mod wait;

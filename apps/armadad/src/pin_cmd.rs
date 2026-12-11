@@ -850,6 +850,7 @@ mod tests {
                     temp_clean_days: None,
                     activity: false,
                     activity_sort: false,
+                    activity_detail: false,
                     message_files: false,
                     sent_about: false,
                     message_history: false,
@@ -867,6 +868,10 @@ mod tests {
                     pin_kinds: 0,
                     pin_attach: 0,
                     job_archive: false,
+                    is_release: false,
+                    release_tag: None,
+                    release_version: None,
+                    host_pieces: None,
                 };
                 let reply = RpcReply::ok(env.id, ResponseData::DaemonStatus(status));
                 // (Told before it is answered: `oa` goes on once it is.)

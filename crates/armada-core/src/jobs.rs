@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex as StdMutex, mpsc::SyncSender};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use olo_armada_proto::{EventKind, JobRecord, JobStatus, LockInfo, ServerPush, SlotInfo, new_id, now_ms};
@@ -233,7 +233,7 @@ pub struct JobRunner {
 }
 
 impl JobRunner {
-    pub fn new(db: Arc<Db>, state_dir: PathBuf, push_tx: crate::engine::PushSubs, ptys: Arc<PtyManager>) -> Self {
+    pub(crate) fn new(db: Arc<Db>, state_dir: PathBuf, push_tx: crate::engine::PushSubs, ptys: Arc<PtyManager>) -> Self {
         let mut state = CoordState { push: Some(push_tx.clone()), ..CoordState::default() };
         // (`build`, sized by the computer till anyone sets it: `oa slot set build N`.)
         state.slots.insert("build".into(), (build_places_here(), Vec::new(), VecDeque::new()));
@@ -2421,7 +2421,7 @@ fn save_locks(db: &Db, st: &CoordState) {
 fn finish(
     coord: &Arc<(StdMutex<CoordState>, Condvar)>,
     db: &Db,
-    push_tx: &olo_sync::Mutex<Vec<(u64, SyncSender<ServerPush>)>>,
+    push_tx: &crate::engine::PushSubs,
     job: &mut JobRecord,
     log_path: &Path,
     code: Option<i32>,
@@ -2478,7 +2478,7 @@ fn finish(
 /// program's next question came before them, under load, and the notice of the question
 /// answered named the next, which was then told again.) What is kept is returned, to be
 /// given outside the order. Nothing where it has ended meanwhile.
-fn said_asking(db: &Db, coord: &(StdMutex<CoordState>, Condvar), push_tx: &olo_sync::Mutex<Vec<(u64, SyncSender<ServerPush>)>>, job_id: &str, last: &[String]) -> Option<Give> {
+fn said_asking(db: &Db, coord: &(StdMutex<CoordState>, Condvar), push_tx: &crate::engine::PushSubs, job_id: &str, last: &[String]) -> Option<Give> {
     let told = {
         let st = coord.0.lock().unwrap_or_else(|e| e.into_inner());
         if !st.active.contains(job_id) {
@@ -2502,7 +2502,7 @@ fn said_asking(db: &Db, coord: &(StdMutex<CoordState>, Condvar), push_tx: &olo_s
 /// Job `job_id`, on a terminal, asks no longer, in [`Asking::order`]: `answered` (Enter
 /// pressed at it), or writing again. The runner's word first, so `oa job wait` stops saying
 /// it asks at once; then its record and an event. Nothing where it has ended meanwhile.
-fn no_longer_asking(db: &Db, coord: &(StdMutex<CoordState>, Condvar), push_tx: &olo_sync::Mutex<Vec<(u64, SyncSender<ServerPush>)>>, job_id: &str, answered: bool) {
+fn no_longer_asking(db: &Db, coord: &(StdMutex<CoordState>, Condvar), push_tx: &crate::engine::PushSubs, job_id: &str, answered: bool) {
     {
         let mut st = coord.0.lock().unwrap_or_else(|e| e.into_inner());
         if !st.active.contains(job_id) {
@@ -2870,10 +2870,8 @@ fn release_slot(coord: &(StdMutex<CoordState>, Condvar), db: &Db, slot_name: &st
 /// The slots or the locks changed (a place taken or given back, a queue's, a size): said to
 /// who shows them ([`ServerPush::SlotsChanged`]), under the runner's lock.
 fn slots_changed(st: &CoordState) {
-    if let Some(push) = &st.push
-        && let Ok(mut subs) = push.lock()
-    {
-        subs.retain(|(_, tx)| tx.try_send(ServerPush::SlotsChanged).is_ok());
+    if let Some(push) = &st.push {
+        let _ = crate::engine::send_push_subs(push, &ServerPush::SlotsChanged, |_| true);
     }
 }
 
@@ -2906,7 +2904,7 @@ fn free_askers_gone(st: &mut CoordState, db: &Db) -> bool {
     !gone.is_empty()
 }
 
-fn mark_cancelled(coord: &(StdMutex<CoordState>, Condvar), db: &Db, push_tx: &olo_sync::Mutex<Vec<(u64, SyncSender<ServerPush>)>>, job: &mut JobRecord) {
+fn mark_cancelled(coord: &(StdMutex<CoordState>, Condvar), db: &Db, push_tx: &crate::engine::PushSubs, job: &mut JobRecord) {
     job.cancelled_by = coord.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled_by.remove(&job.job_id);
     job.status = JobStatus::Cancelled;
     job.finished_at = Some(now_ms());
@@ -2915,11 +2913,9 @@ fn mark_cancelled(coord: &(StdMutex<CoordState>, Condvar), db: &Db, push_tx: &ol
     given(ended(coord, job));
 }
 
-fn emit_event(db: &Db, push_tx: &olo_sync::Mutex<Vec<(u64, SyncSender<ServerPush>)>>, tree_id: &str, handle: Option<&str>, kind: EventKind, summary: String, payload: serde_json::Value) {
-    if let Ok(ev) = db.append_event(tree_id, None, handle, kind, summary, payload, None)
-        && let Ok(mut subs) = push_tx.lock()
-    {
-        subs.retain(|(_, tx)| tx.try_send(ServerPush::Event(ev.clone())).is_ok());
+fn emit_event(db: &Db, push_tx: &crate::engine::PushSubs, tree_id: &str, handle: Option<&str>, kind: EventKind, summary: String, payload: serde_json::Value) {
+    if let Ok(ev) = db.append_event(tree_id, None, handle, kind, summary, payload, None) {
+        let _ = crate::engine::send_push_subs(push_tx, &ServerPush::Event(ev), |_| true);
     }
 }
 

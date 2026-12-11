@@ -1129,6 +1129,22 @@ impl ArmadaApp {
         self.pins_pane.make_pictures(cx);
         div().size_full().flex().flex_col().gap(px(m::STACK)).child(head).child(div().flex_1().min_h_0().w_full().child(ScrollView::new(&self.pins_pane.scroll).child(all))).into_element()
     }
+
+    /// Render a single pin box as Agent Pins draws it, for Activity's preview pane.
+    pub(crate) fn preview_pin_box(&mut self, cx: &mut Cx<Self>, pin: &PinInfo, box_w: f32) -> Element {
+        self.pins_pane.me = Some(self.config.user.handle.clone());
+        self.pins_pane.defaults_held = !self.page_default();
+        self.pin_files_known();
+        (self.pins_pane.conn, self.pins_pane.tree, self.pins_pane.host) = (self.conn.clone(), self.active_tree.clone(), self.host_key());
+        self.pins_pane.owners = self.agents.iter().filter(|a| a.handle == pin.owner).map(|a| (a.handle.clone(), (a.cli, a.state.is_live()))).collect();
+        self.pins_pane.sections_kept = self.status.as_ref().is_some_and(|s| s.pins >= olo_armada_proto::PINS_SECTION_FOLDS);
+        self.pins_pane.acts_kept = self.status.as_ref().is_some_and(|s| s.pins >= olo_armada_proto::PINS_FEEDBACK);
+        self.pins_pane.attach_why = self.attach_why(pin);
+        self.pins_pane.pictures.begin_drawing();
+        let boxed = self.pins_pane.pin_box(cx, pin, box_w, false, false);
+        self.pins_pane.make_pictures(cx);
+        boxed.into_element()
+    }
 }
 
 impl PinsPane {
