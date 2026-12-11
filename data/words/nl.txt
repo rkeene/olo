@@ -23841,3 +23841,15 @@ Extra vet (800)
 
 Black (900)
 Zwart (900)
+
+Style:
+Stijl:
+
+Loading font styles…
+Lettertypestijlen laden…
+
+Couldn’t load font styles: {}
+Kan lettertypestijlen niet laden: {}
+
+Style missing; using {}.
+Stijl ontbreekt; {} wordt gebruikt.

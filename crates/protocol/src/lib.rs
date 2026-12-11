@@ -2815,6 +2815,9 @@ pub struct TerminalSettings {
     /// Terminal's font family; empty selects Olo's default monospaced face.
     pub font_family: String,
     pub font_weight: TermFontWeight,
+    /// An upright style's name from the family's font files. Empty:
+    /// choose the regular face (or carry an older `font_weight`).
+    pub font_style: String,
     /// sudo typed at a shell asks for its password in a window too (a
     /// command with no terminal, as an agent's, always does).
     pub sudo_window: bool,
@@ -2843,6 +2846,7 @@ impl Default for TerminalSettings {
             look: TermLook::default(),
             font_family: String::new(),
             font_weight: TermFontWeight::Normal,
+            font_style: String::new(),
             sudo_window: true,
         }
     }
@@ -4386,12 +4390,15 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"terminal":{"look":{"text_size":14}}}"#).unwrap();
         assert!(old.terminal.font_family.is_empty());
         assert_eq!(old.terminal.font_weight, TermFontWeight::Normal);
+        assert!(old.terminal.font_style.is_empty());
         let mut chosen = old;
         chosen.terminal.font_family = "Nouveau IBM".into();
         chosen.terminal.font_weight = TermFontWeight::Medium;
+        chosen.terminal.font_style = "Medium".into();
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
         assert_eq!(restored.terminal.font_family, "Nouveau IBM");
         assert_eq!(restored.terminal.font_weight, TermFontWeight::Medium);
+        assert_eq!(restored.terminal.font_style, "Medium");
         assert_eq!(restored.terminal.look.text_size, 14.0);
     }
 }

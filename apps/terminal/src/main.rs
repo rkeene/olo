@@ -183,6 +183,8 @@ struct Settings {
     font_family: String,
     #[serde(default)]
     font_weight: olo_protocol::TermFontWeight,
+    #[serde(default)]
+    font_style: String,
     scheme: SchemeChoice,
     cols: usize,
     rows: usize,
@@ -229,6 +231,7 @@ impl Default for Settings {
             text_size: DEFAULT_TEXT_SIZE,
             font_family: String::new(),
             font_weight: olo_protocol::TermFontWeight::Normal,
+            font_style: String::new(),
             scheme: SchemeChoice::Auto,
             cols: DEFAULT_SIZE.0,
             rows: DEFAULT_SIZE.1,
@@ -862,7 +865,7 @@ pub(crate) struct Terminal {
     /// A Redo moving a tab into a window of its own: its step's purpose.
     detaching_as: Option<olo_kit::undo::Purpose>,
     settings: Settings,
-    font: olo_kit::Font,
+    font: view::Fonts,
     metrics: Option<Metrics>,
     /// The desktop's palette now (its look, its mode).
     look: Arc<Palette>,
@@ -918,7 +921,15 @@ pub(crate) struct Terminal {
 
 /// Preferences ▸ Terminal's Appearance and its sudo window, as the
 /// desktop's settings have them now (`Terminal::follow_look`).
-struct LookSaid(olo_protocol::TermLook, bool, String, olo_protocol::TermFontWeight, olo_kit::Font);
+#[derive(Clone)]
+struct FontChoice {
+    family: String,
+    style: String,
+    weight: olo_protocol::TermFontWeight,
+    fonts: view::Fonts,
+}
+
+struct LookSaid(olo_protocol::TermLook, bool, FontChoice);
 
 /// Preferences ▸ Terminal's coding agent settings, as they change: told
 /// about their tab's group (agent_context.rs), keeping their tab's title
@@ -1546,10 +1557,12 @@ impl Terminal {
         }
     }
 
-    fn set_font(&mut self, cx: &mut Cx, family: String, weight: olo_protocol::TermFontWeight, font: olo_kit::Font) {
-        let changed = self.settings.font_family != family || self.settings.font_weight != weight;
+    fn set_font(&mut self, cx: &mut Cx, choice: FontChoice) {
+        let FontChoice { family, weight, style, fonts: font } = choice;
+        let changed = self.settings.font_family != family || self.settings.font_weight != weight || self.settings.font_style != style;
         self.settings.font_family = family;
         self.settings.font_weight = weight;
+        self.settings.font_style = style;
         if self.font != font {
             self.font = font;
             self.set_text_size(cx, self.settings.text_size);
@@ -3273,7 +3286,7 @@ impl Terminal {
         };
         let message = match message.downcast::<LookSaid>() {
             Ok(said) => {
-                self.set_font(cx, said.2, said.3, said.4);
+                self.set_font(cx, said.2);
                 return self.follow_look(cx, said.0, said.1);
             }
             Err(m) => m,
@@ -3840,7 +3853,7 @@ fn main() {
             closing_as: HashMap::new(),
             detaching_as: None,
             settings: Settings::load(),
-            font: style::mono_font(FontWeight::NORMAL),
+            font: view::Fonts { normal: style::mono_font(FontWeight::NORMAL), bold: style::mono_font(FontWeight::NORMAL) },
             metrics: None,
             look: look.clone(),
             search: find::Search::default(),
@@ -3905,38 +3918,61 @@ fn main() {
             let (Some(window), Some(onto)) = (ui::window_of(window), ui::window_of(onto)) else { return };
             terminal().window_dropped(&mut Cx, window, onto, Some(place));
         });
-        let font_cache = std::cell::RefCell::new((String::new(), olo_protocol::TermFontWeight::Normal, style::mono_font(FontWeight::NORMAL)));
-        let font_names = std::cell::RefCell::new(None::<Vec<String>>);
+        let font_cache = std::cell::RefCell::new(None::<FontChoice>);
+        let font_styles = std::cell::RefCell::new(HashMap::new());
         olo_kit_base::settings::watch(move |s| {
             let family = s.terminal.font_family.trim().to_owned();
             let weight = s.terminal.font_weight;
+            let selected_style = s.terminal.font_style.clone();
             let mut cached = font_cache.borrow_mut();
-            if cached.0 != family || cached.1 != weight {
-                let mut font = style::mono_font(FontWeight(weight as u16 as f32));
-                if !family.is_empty() {
-                    font.family = family.clone().into();
+            if cached.as_ref().is_none_or(|c| c.family != family || c.style != selected_style || c.weight != weight) {
+                let prepare = || -> Result<view::Fonts, String> {
                     let text = olo_kit::text_system();
-                    let mut names = font_names.borrow_mut();
-                    let names = names.get_or_insert_with(|| text.all_font_names());
-                    if !names.contains(&family) {
-                        tracing::warn!("Terminal font '{family}' is not installed; using {}", style::MONO_FONT);
-                        font.family = style::MONO_FONT.into();
+                    let mut catalogs = font_styles.borrow_mut();
+                    let requested = if family.is_empty() { style::MONO_FONT } else { &family };
+                    if !catalogs.contains_key(requested) {
+                        catalogs.insert(requested.to_owned(), text.font_styles(requested).map_err(|error| error.to_string())?);
                     }
-                }
-                for weight in [font.weight, view::bold_weight(&font)] {
+                    let requested = if catalogs[requested].styles.is_empty() && requested != style::MONO_FONT {
+                        tracing::warn!("Terminal font '{family}' has no upright styles; using {}", style::MONO_FONT);
+                        style::MONO_FONT
+                    } else {
+                        requested
+                    };
+                    if !catalogs.contains_key(requested) {
+                        catalogs.insert(requested.to_owned(), text.font_styles(requested).map_err(|error| error.to_string())?);
+                    }
+                    let catalog = &catalogs[requested];
+                    let selected = catalog.select(&selected_style, FontWeight(weight as u16 as f32)).ok_or_else(|| format!("no upright styles for {requested}"))?;
+                    if selected.missing {
+                        tracing::warn!("Terminal style '{selected_style}' is missing; using {}", selected.normal.name);
+                    }
+                    Ok(view::Fonts { normal: selected.normal.font(requested.to_owned()), bold: selected.bold.font(requested.to_owned()) })
+                };
+                let fonts = match prepare() {
+                    Ok(fonts) => fonts,
+                    Err(error) => {
+                        tracing::error!("couldn't prepare Terminal font: {error}");
+                        let normal = style::mono_font(FontWeight::NORMAL);
+                        view::Fonts { bold: normal.clone(), normal }
+                    }
+                };
+                for font in [&fonts.normal, &fonts.bold] {
                     for style in [olo_kit::FontStyle::Normal, olo_kit::FontStyle::Italic] {
                         let mut face = font.clone();
-                        face.weight = weight;
                         face.style = style;
+                        if style != olo_kit::FontStyle::Normal {
+                            face.face_style = None;
+                        }
                         olo_kit::text_system().resolve_font(&face);
                     }
                 }
-                *cached = (family.clone(), weight, font);
+                *cached = Some(FontChoice { family, style: selected_style, weight, fonts });
             }
             proxy.send(AgentContext { groups: s.terminal.agent_context, titles: s.terminal.agent_titles, screens: s.terminal.agent_screens });
             proxy.send(KeepGoingSays(s.terminal.keep_going_says().to_owned()));
             proxy.send(repos::WorktreesAt(s.terminal.worktrees));
-            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window, family, weight, cached.2.clone()));
+            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window, cached.as_ref().expect("font prepared").clone()));
         });
     });
 }

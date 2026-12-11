@@ -23841,3 +23841,15 @@ Extrafett (800)
 
 Black (900)
 Schwarz (900)
+
+Style:
+Stil:
+
+Loading font styles…
+Schriftstile werden geladen…
+
+Couldn’t load font styles: {}
+Schriftstile konnten nicht geladen werden: {}
+
+Style missing; using {}.
+Stil fehlt; verwende {}.

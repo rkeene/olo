@@ -23607,3 +23607,15 @@ Extra bold (800)
 
 Black (900)
 特黑 (900)
+
+Style:
+样式：
+
+Loading font styles…
+正在加载字体样式…
+
+Couldn’t load font styles: {}
+无法加载字体样式：{}
+
+Style missing; using {}.
+样式缺失；使用{}。

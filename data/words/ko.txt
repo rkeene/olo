@@ -23607,3 +23607,15 @@ Extra bold (800)
 
 Black (900)
 블랙 (900)
+
+Style:
+스타일:
+
+Loading font styles…
+글꼴 스타일을 불러오는 중…
+
+Couldn’t load font styles: {}
+글꼴 스타일을 불러오지 못했습니다: {}
+
+Style missing; using {}.
+스타일이 없어 {}을(를) 사용합니다.

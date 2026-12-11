@@ -23841,3 +23841,15 @@ Extra bold (800)
 
 Black (900)
 सबसे मोटा (900)
+
+Style:
+शैली:
+
+Loading font styles…
+फ़ॉन्ट शैलियाँ लोड हो रही हैं…
+
+Couldn’t load font styles: {}
+फ़ॉन्ट शैलियाँ लोड नहीं हो सकीं: {}
+
+Style missing; using {}.
+शैली उपलब्ध नहीं; {} उपयोग में है।

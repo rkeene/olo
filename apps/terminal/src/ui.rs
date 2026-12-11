@@ -981,7 +981,7 @@ impl Terminal {
         match self.metrics {
             Some(m) if m.size == size && m.scale == scale => m,
             _ => {
-                let m = Metrics::new(scale, size, &self.font);
+                let m = Metrics::new(scale, size, &self.font.normal);
                 self.metrics = Some(m);
                 m
             }

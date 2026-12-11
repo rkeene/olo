@@ -23841,3 +23841,15 @@ Extra-grasse (800)
 
 Black (900)
 Noire (900)
+
+Style:
+Style :
+
+Loading font styles…
+Chargement des styles de police…
+
+Couldn’t load font styles: {}
+Impossible de charger les styles de police : {}
+
+Style missing; using {}.
+Style absent ; utilisation de {}.

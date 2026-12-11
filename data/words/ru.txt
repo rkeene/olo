@@ -24309,3 +24309,15 @@ Extra bold (800)
 
 Black (900)
 Чёрный (900)
+
+Style:
+Начертание:
+
+Loading font styles…
+Загрузка начертаний…
+
+Couldn’t load font styles: {}
+Не удалось загрузить начертания: {}
+
+Style missing; using {}.
+Начертание отсутствует; используется {}.

@@ -851,6 +851,16 @@ vanished.
 
 **Controls** (`olo_kit::widgets`), each a builder that's an element:
 
+For a font-family style picker, call `text_system().font_styles(family)`
+on a worker. It returns the upright faces and named variable instances
+declared by the font files. `catalog.select(name, legacy_weight)` resolves
+the selected and next heavier style, including a missing-style fallback;
+`style.font(family)` preserves the exact face and variation coordinates.
+Keep file-supplied names unchanged with `MenuField::verbatim_options`.
+If a displayed fallback may be accepted explicitly, use
+`MenuField::notify_reselect(true)` so choosing its checked item still
+notifies the application.
+
 | BeOS | Olo | Notes |
 | --- | --- | --- |
 | `BButton` | `Button::new("OK").default(true).on_click(..)` | `.small()`, `.enabled(false)`, `.pushed(..)` |

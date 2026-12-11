@@ -23841,3 +23841,15 @@ Extra grassetto (800)
 
 Black (900)
 Nero (900)
+
+Style:
+Stile:
+
+Loading font styles…
+Caricamento degli stili del carattere…
+
+Couldn’t load font styles: {}
+Impossibile caricare gli stili del carattere: {}
+
+Style missing; using {}.
+Stile assente; viene usato {}.

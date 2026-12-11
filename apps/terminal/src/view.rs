@@ -34,7 +34,7 @@ use alacritty_terminal::{
     },
     vte::ansi::{Color, CursorShape, NamedColor, Rgb},
 };
-use olo_kit::{Bounds, ContentMask, FontId, FontWeight, GlyphId, GlyphRun, Hsla, Modifiers, Painter, PathBuilder, Pixels, RenderImage, TextRun, point, px, size, style};
+use olo_kit::{Bounds, ContentMask, FontId, GlyphId, GlyphRun, Hsla, Modifiers, Painter, PathBuilder, Pixels, RenderImage, TextRun, point, px, size, style};
 
 use crate::{
     colors::{Scheme, mix},
@@ -197,7 +197,7 @@ struct RowCache {
 #[derive(PartialEq)]
 struct RowKey {
     metrics: Metrics,
-    font: olo_kit::Font,
+    font: Fonts,
     scheme: Scheme,
     /// The program's own colours (OSC 4, 10, 11, …).
     colors: Vec<Option<Rgb>>,
@@ -281,17 +281,17 @@ struct Style {
     italic: bool,
 }
 
-pub(crate) fn bold_weight(base: &olo_kit::Font) -> FontWeight {
-    FontWeight(base.weight.0.max(FontWeight::BOLD.0))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fonts {
+    pub normal: olo_kit::Font,
+    pub bold: olo_kit::Font,
 }
 
-fn font_for(base: &olo_kit::Font, st: Style) -> olo_kit::Font {
-    let mut f = base.clone();
-    if st.bold {
-        f.weight = bold_weight(base);
-    }
+fn font_for(base: &Fonts, st: Style) -> olo_kit::Font {
+    let mut f = if st.bold { &base.bold } else { &base.normal }.clone();
     if st.italic {
         f.style = olo_kit::FontStyle::Italic;
+        f.face_style = None;
     }
     f
 }
@@ -322,7 +322,7 @@ pub struct Paint<'a> {
     pub source: &'a Source,
     pub scheme: &'a Scheme,
     pub metrics: Metrics,
-    pub font: &'a olo_kit::Font,
+    pub font: &'a Fonts,
     pub focused: bool,
     /// The link under the pointer, underlined.
     pub hover: Option<&'a Hover>,
@@ -332,7 +332,7 @@ pub struct Paint<'a> {
 
 /// `text`'s glyphs (printable ASCII) in `st`'s font, from what's been
 /// found already: None if the font lacks one (it's shaped, with fallback).
-fn ascii_glyphs(g: &Painter, found: &mut Vec<(Style, FontId, Box<[Option<Option<GlyphId>>; 95]>)>, base: &olo_kit::Font, st: Style, text: &str) -> Option<(FontId, Vec<GlyphId>)> {
+fn ascii_glyphs(g: &Painter, found: &mut Vec<(Style, FontId, Box<[Option<Option<GlyphId>>; 95]>)>, base: &Fonts, st: Style, text: &str) -> Option<(FontId, Vec<GlyphId>)> {
     let ts = g.text_system();
     let k = match found.iter().position(|(s, _, _)| s.bold == st.bold && s.italic == st.italic) {
         Some(k) => k,
@@ -710,7 +710,7 @@ pub fn paint(g: &mut Painter, rect: Bounds<Pixels>, p: Paint, pane: &Pane) {
     if let Some(text) = preedit.filter(|t| !t.is_empty()) {
         let (x, y) = at(cursor.point.line.0, cursor.point.column.0);
         let fg = hsla(scheme.resolve(Color::Named(NamedColor::Foreground), colors));
-        let run = TextRun { len: text.len(), font: font.clone(), color: fg, background_color: None, underline: None, strikethrough: None, size: None };
+        let run = TextRun { len: text.len(), font: font.normal.clone(), color: fg, background_color: None, underline: None, strikethrough: None, size: None };
         let line = g.text_system().shape_line(text.to_owned().into(), px(m.size), &[run], Some(px(cw)));
         let w = f32::from(line.width).max(cw);
         g.paint_quad(olo_kit::fill(Bounds { origin: point(px(x), px(y)), size: size(px(w), px(ch)) }, background));

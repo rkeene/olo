@@ -67,6 +67,7 @@ pub fn reset(page: Page, settings: &mut Settings, from: &Settings) {
             t.look.clone_from(&f.look);
             t.font_family.clone_from(&f.font_family);
             t.font_weight = f.font_weight;
+            t.font_style.clone_from(&f.font_style);
         }
         Page::Agents => {
             (t.agent_context, t.agent_titles, t.agent_screens) = (f.agent_context, f.agent_titles, f.agent_screens);
@@ -116,30 +117,77 @@ fn font(ui: &mut Ui, divider: f32) {
             }
         },
     );
-    let weight = ui.s.terminal.font_weight;
-    ui.choose(
-        "terminal-font-weight",
-        &[
-            (TermFontWeight::Thin, "Thin (100)"),
-            (TermFontWeight::ExtraLight, "Extra light (200)"),
-            (TermFontWeight::Light, "Light (300)"),
-            (TermFontWeight::Normal, "Regular (400)"),
-            (TermFontWeight::Medium, "Medium (500)"),
-            (TermFontWeight::Semibold, "Semibold (600)"),
-            (TermFontWeight::Bold, "Bold (700)"),
-            (TermFontWeight::ExtraBold, "Extra bold (800)"),
-            (TermFontWeight::Black, "Black (900)"),
-        ],
-        &weight,
-        |f| f.label("Weight:").divider(divider).width(divider + 220.0),
-        |s, weight| s.terminal.font_weight = weight,
-    );
+    font_style(ui, divider, &family, fonts.is_some());
     match fonts {
         None => ui.note("Loading installed fonts…"),
         Some(Err(error)) => ui.note(olo_kit::tr!("Couldn’t load installed fonts: {}", error)),
         Some(Ok(names)) if !family.is_empty() && !names.contains(&family) => ui.note("This font is missing or not monospaced. Choose another font."),
         Some(Ok(_)) => ui.note("Choose a monospaced font. All open terminals follow this setting."),
     }
+}
+
+fn font_style(ui: &mut Ui, divider: f32, family: &str, fonts_loaded: bool) {
+    let family = if family.is_empty() { olo_kit::style::MONO_FONT } else { family };
+    let styles = {
+        let mut p = crate::prefs();
+        if fonts_loaded && !p.font_styles.contains_key(family) && p.font_styles_loading.insert(family.to_owned()) {
+            let family = family.to_owned();
+            let proxy = olo_kit::proxy();
+            let worker_proxy = proxy.clone();
+            let worker_family = family.clone();
+            if let Err(error) = std::thread::Builder::new().name("font-styles".into()).spawn(move || {
+                let styles = olo_kit::text_system().font_styles(&worker_family).map(std::sync::Arc::new).map_err(|error| {
+                    tracing::warn!("couldn't load font styles: {error}");
+                    error.to_string()
+                });
+                worker_proxy.send(crate::FontStyles(worker_family, styles));
+            }) {
+                tracing::warn!("couldn't load font styles: {error}");
+                proxy.send(crate::FontStyles(family, Err(error.to_string())));
+            }
+        }
+        p.font_styles.get(family).cloned()
+    };
+    let saved = ui.s.terminal.font_style.clone();
+    let weight = ui.s.terminal.font_weight;
+    let catalog = styles.as_ref().and_then(|s| s.as_ref().ok()).cloned();
+    let selection = catalog.as_ref().and_then(|c| c.select(&saved, olo_kit::FontWeight(weight as u16 as f32)));
+    let at = selection.as_ref().and_then(|chosen| catalog.as_ref()?.styles.iter().position(|s| s == chosen.normal)).unwrap_or(usize::MAX);
+    let note = match &styles {
+        None if fonts_loaded => Some((olo_kit::tr!("Loading font styles…").to_string(), false)),
+        Some(Err(error)) => Some((olo_kit::tr!("Couldn’t load font styles: {}", error).to_string(), true)),
+        _ => selection.as_ref().filter(|s| s.missing).map(|s| (olo_kit::tr!("Style missing; using {}.", s.normal.name).to_string(), false)),
+    };
+    let options: Vec<olo_kit::SharedString> = catalog.as_ref().map(|c| c.styles.iter().map(|s| s.name.clone().into()).collect()).unwrap_or_default();
+    let verbatim = options.clone();
+    let available = selection.is_some();
+    ui.row(|ui| {
+        let current = saved.clone();
+        ui.enabled_if(available, |ui| {
+            ui.menu_with_probe(
+                "terminal-font-style",
+                (options, at),
+                |f| f.label("Style:").divider(divider).empty(saved).notify_reselect(true).verbatim_options(verbatim),
+                move |s| {
+                    s.terminal.font_style.clone_from(&current);
+                    s.terminal.font_weight = weight;
+                },
+                move |s, i| {
+                    if let Some(style) = catalog.as_ref().and_then(|c| c.styles.get(i)) {
+                        s.terminal.font_style.clone_from(&style.name);
+                        s.terminal.font_weight = TermFontWeight::Normal;
+                    }
+                },
+            )
+        });
+        if let Some((note, problem)) = note {
+            let mut text = olo_kit::widgets::StringView::new(note).size(olo_kit::style::DETAIL_SIZE).dim(true).wrap(true);
+            if problem {
+                text = text.color(olo_kit::style::c(olo_kit::theme::palette().failure));
+            }
+            ui.add(div().flex_1().min_w_0().child(text));
+        }
+    });
 }
 
 fn worktrees(ui: &mut Ui) {
@@ -243,11 +291,13 @@ mod tests {
         let mut settings = defaults.clone();
         settings.terminal.font_family = "DejaVu Sans Mono".into();
         settings.terminal.font_weight = olo_protocol::TermFontWeight::Medium;
+        settings.terminal.font_style = "Medium".into();
         settings.terminal.look.text_size = 18.0;
         settings.terminal.worktrees = "/work/trees".into();
         super::reset(super::Page::Appearance, &mut settings, &defaults);
         assert_eq!(settings.terminal.font_family, defaults.terminal.font_family);
         assert_eq!(settings.terminal.font_weight, defaults.terminal.font_weight);
+        assert_eq!(settings.terminal.font_style, defaults.terminal.font_style);
         assert_eq!(settings.terminal.look, defaults.terminal.look);
         assert_eq!(settings.terminal.worktrees, "/work/trees");
     }

@@ -36,7 +36,7 @@ pub fn ui_with_text(ui: &mut Ui, comes: f32, sizes: &[f32], of: fn(&mut Settings
         let mut s = ui.s.clone();
         of(&mut s).clone()
     };
-    let divider = if extra.is_some() { crate::form::divider_for(&["Font:", "Weight:", "Size:", "In light:", "In dark:"]) } else { crate::form::divider_for(&LABELS) };
+    let divider = if extra.is_some() { crate::form::divider_for(&["Font:", "Style:", "Size:", "In light:", "In dark:"]) } else { crate::form::divider_for(&LABELS) };
     ui.bbox("Text", |ui| {
         if let Some(extra) = extra {
             extra(ui, divider);

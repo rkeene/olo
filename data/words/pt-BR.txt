@@ -23841,3 +23841,15 @@ Extranegrito (800)
 
 Black (900)
 Preta (900)
+
+Style:
+Estilo:
+
+Loading font styles…
+Carregando estilos de fonte…
+
+Couldn’t load font styles: {}
+Não foi possível carregar os estilos de fonte: {}
+
+Style missing; using {}.
+Estilo ausente; usando {}.

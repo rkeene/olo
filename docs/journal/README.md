@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-11
 
+### Terminal: styles from the font files
+
+*12:29* — The Style menu lists only upright faces declared by the selected family. Nouveau IBM offers Medium, matching the Vim font at 13 points. Bold uses the next heavier available style, or the selected style when there is none. A missing saved style shows its fallback beside the menu.
+
+![Terminal: styles from the font files](2026-12-11/122942-terminal-styles-from-the-font-files.png)
+
 ### Choose Terminal font weight
 
 *11:19* — Terminal Appearance now selects a font family, weight and point size. Nouveau IBM, Medium (500), 13 matches the font setting in Vim. A weight change applies live to cached output; Reset restores Regular (400) without changing Rex.

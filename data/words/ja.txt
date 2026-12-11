@@ -23607,3 +23607,15 @@ Extra bold (800)
 
 Black (900)
 ブラック (900)
+
+Style:
+スタイル:
+
+Loading font styles…
+フォントスタイルを読み込み中…
+
+Couldn’t load font styles: {}
+フォントスタイルを読み込めませんでした: {}
+
+Style missing; using {}.
+スタイルがありません。{}を使用します。

@@ -28,6 +28,8 @@ use std::{borrow::Cow, sync::Arc};
 use vello_cpu::kurbo;
 
 type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
+type FontInstanceKey = (usize, u32, Vec<(String, u32)>, Option<String>);
+type FontDescriptorKey = (String, u32, bool, Vec<(String, u32)>, Option<String>);
 
 /// One face in a font file.
 struct Source {
@@ -38,6 +40,7 @@ struct Source {
     weight: f32,
     /// The `wght` axis's range, if it has one.
     wght: Option<(f32, f32)>,
+    styles: Vec<DeclaredStyle>,
     /// Colour glyphs (COLR, CBDT, sbix): emoji.
     color: bool,
     shaper: harfrust::ShaperData,
@@ -73,8 +76,8 @@ struct State {
     sources: Vec<Source>,
     source_ids: FxHashMap<(bool, fontdb::ID), usize>,
     instances: Vec<Instance>,
-    instance_ids: FxHashMap<(usize, u32, Vec<(String, u32)>), FontId>,
-    font_ids: FxHashMap<(String, u32, bool, Vec<(String, u32)>), FontId>,
+    instance_ids: FxHashMap<FontInstanceKey, FontId>,
+    font_ids: FxHashMap<FontDescriptorKey, FontId>,
     /// The face found for a character none of a chain has, if any.
     last_resort: FxHashMap<char, Option<usize>>,
     hinting: FxHashMap<(usize, u32), HintingInstance>,
@@ -124,6 +127,52 @@ fn families(name: &str) -> Vec<&str> {
 }
 
 const WGHT: skrifa::Tag = skrifa::Tag::new(b"wght");
+
+struct DeclaredStyle {
+    face: crate::FontFaceStyle,
+    variations: Vec<(skrifa::Tag, f32)>,
+}
+
+fn declared_styles(font: &FontRef<'_>) -> Vec<DeclaredStyle> {
+    use skrifa::string::StringId;
+    let axes = font.axes();
+    let upright = font.attributes().style == skrifa::attribute::Style::Normal;
+    let mut styles = Vec::new();
+    let named = |id| font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.trim().is_empty());
+    let weight = axes.iter().find(|a| a.tag() == WGHT).map_or(font.attributes().weight.value(), |a| a.default_value());
+    let face = |name, weight, variations: &[(skrifa::Tag, f32)]| {
+        let mut other_axes: Vec<_> = variations.iter().filter(|(tag, _)| *tag != WGHT).map(|(tag, value)| (tag.to_string(), value.to_bits())).collect();
+        if !other_axes.iter().any(|(tag, _)| tag == "wdth") {
+            other_axes.push(("wdth".into(), (font.attributes().stretch.ratio() * 100.0).to_bits()));
+        }
+        other_axes.sort_by(|a, b| a.0.cmp(&b.0));
+        let default_axes = variations.iter().all(|(tag, value)| *tag == WGHT || axes.iter().find(|a| a.tag() == *tag).is_some_and(|a| a.default_value() == *value));
+        crate::FontFaceStyle { name, weight: crate::FontWeight(weight), other_axes, default_axes }
+    };
+    if upright {
+        // Name 17 is the typographic subfamily; older fonts use name 2.
+        if let Some(name) = named(StringId::new(17)).or_else(|| named(StringId::SUBFAMILY_NAME)) {
+            let variations = axes.iter().map(|a| (a.tag(), a.default_value())).collect::<Vec<_>>();
+            styles.push(DeclaredStyle { face: face(name, weight, &variations), variations });
+        } else {
+            tracing::warn!("font has no upright subfamily name");
+        }
+    }
+    for instance in font.named_instances().iter() {
+        let variations: Vec<_> = axes.iter().zip(instance.user_coords()).map(|(a, v)| (a.tag(), v)).collect();
+        let slopes: Vec<_> = variations.iter().filter(|(tag, _)| tag == &skrifa::Tag::new(b"ital") || tag == &skrifa::Tag::new(b"slnt")).collect();
+        if slopes.iter().any(|(_, v)| *v != 0.0) || (!upright && slopes.is_empty()) {
+            continue;
+        }
+        if let Some(name) = named(instance.subfamily_name_id()) {
+            let weight = variations.iter().find(|(tag, _)| *tag == WGHT).map_or(weight, |(_, v)| *v);
+            styles.push(DeclaredStyle { face: face(name, weight, &variations), variations });
+        } else {
+            tracing::warn!("font has an unnamed variable instance");
+        }
+    }
+    styles
+}
 
 impl OloTextSystem {
     pub(crate) fn new() -> Self {
@@ -246,16 +295,48 @@ impl PlatformTextSystem for OloTextSystem {
         names
     }
 
+    fn font_styles(&self, family: &str) -> Result<crate::FontFamilyStyles> {
+        self.preload_system_fonts();
+        let databases: Vec<_> = {
+            let state = self.0.read();
+            std::iter::once(state.own.clone()).chain(state.system.iter().cloned()).collect()
+        };
+        let mut styles = Vec::new();
+        let mut seen = FxHashSet::default();
+        for db in databases {
+            for face in db.faces().filter(|face| face.families.iter().any(|(name, _)| name == family)) {
+                let declared = db
+                    .with_face_data(face.id, |data, index| {
+                        let font = FontRef::from_index(data, index).context("font tables")?;
+                        Ok::<_, anyhow::Error>(declared_styles(&font))
+                    })
+                    .with_context(|| format!("couldn't read font {family}"))??;
+                for style in declared {
+                    if seen.insert(style.face.name.clone()) {
+                        styles.push(style.face);
+                    }
+                }
+            }
+        }
+        styles.sort_by(|a, b| a.weight.0.total_cmp(&b.weight.0).then_with(|| b.default_axes.cmp(&a.default_axes)).then_with(|| a.name.cmp(&b.name)));
+        Ok(crate::FontFamilyStyles { family: family.into(), styles })
+    }
+
     fn font_id(&self, font: &Font) -> Result<FontId> {
         let features: Vec<(String, u32)> = font.features.0.iter().map(|(name, value)| (name.clone(), *value)).collect();
         let italic = font.style != FontStyle::Normal;
-        let key = (font.family.to_string(), font.weight.0.to_bits(), italic, features);
+        let key = (font.family.to_string(), font.weight.0.to_bits(), italic, features, font.face_style.as_ref().map(|s| s.to_string()));
         if let Some(id) = self.0.read().font_ids.get(&key) {
             return Ok(*id);
         }
         let mut state = self.0.write();
-        let source = state.find(&families(&font.family), font.weight.0, italic).with_context(|| format!("no font for {}", font.family))?;
-        let id = state.instance(source, font.weight.0, &key.3)?;
+        let exact = key.4.as_deref().filter(|_| !italic);
+        let source = match exact {
+            Some(name) => state.find_style(&font.family, name),
+            None => state.find(&families(&font.family), font.weight.0, italic),
+        }
+        .with_context(|| format!("no font for {} {:?}", font.family, exact))?;
+        let id = state.instance(source, font.weight.0, &key.3, exact)?;
         state.font_ids.insert(key, id);
         Ok(id)
     }
@@ -444,6 +525,24 @@ impl State {
         None
     }
 
+    fn find_style(&mut self, family: &str, name: &str) -> Option<usize> {
+        for system in [false, true] {
+            if system {
+                self.system();
+            }
+            let db = if system { self.system.as_ref()? } else { &self.own };
+            let ids: Vec<_> = db.faces().filter(|f| f.families.iter().any(|(n, _)| n == family)).map(|f| f.id).collect();
+            for id in ids {
+                if let Some(source) = self.source(system, id)
+                    && self.sources[source].styles.iter().any(|s| s.face.name == name)
+                {
+                    return Some(source);
+                }
+            }
+        }
+        None
+    }
+
     fn find_in(&mut self, system: bool, name: &str, weight: f32, italic: bool) -> Option<usize> {
         let db = if system { self.system.as_ref()? } else { &self.own };
         let faces: Vec<(fontdb::ID, bool, f32)> =
@@ -494,22 +593,29 @@ impl State {
         let weight = font.axes().iter().find(|a| a.tag() == WGHT).map_or(weight, |a| a.default_value());
         let color = font.colr().is_ok() || font.cbdt().is_ok() || font.sbix().is_ok() || font.ebdt().is_ok();
         let shaper = harfrust::ShaperData::new(&font);
+        let styles = declared_styles(&font);
         let source = self.sources.len();
-        self.sources.push(Source { data: data.clone(), index, family, weight, wght, color, shaper });
+        self.sources.push(Source { data: data.clone(), index, family, weight, wght, styles, color, shaper });
         self.source_ids.insert((system, id), source);
         Some(source)
     }
 
     /// `source` at `weight`, with `features`.
-    fn instance(&mut self, source: usize, weight: f32, features: &[(String, u32)]) -> Result<FontId> {
+    fn instance(&mut self, source: usize, weight: f32, features: &[(String, u32)], style: Option<&str>) -> Result<FontId> {
         let s = &self.sources[source];
-        let weight = s.wght.map_or(s.weight, |(lo, hi)| weight.clamp(lo, hi));
-        let key = (source, weight.to_bits(), features.to_vec());
+        let declared = style.map(|name| s.styles.iter().find(|s| s.face.name == name).with_context(|| format!("missing font style {name}"))).transpose()?;
+        let weight = declared.map_or_else(|| s.wght.map_or(s.weight, |(lo, hi)| weight.clamp(lo, hi)), |s| s.face.weight.0);
+        let key = (source, weight.to_bits(), features.to_vec(), style.map(String::from));
         if let Some(id) = self.instance_ids.get(&key) {
             return Ok(*id);
         }
         let font = s.font().context("font")?;
-        let (location, shaper_instance) = if s.wght.is_some() {
+        let (location, shaper_instance) = if let Some(declared) = declared {
+            (
+                font.axes().location(declared.variations.iter().copied()),
+                Some(harfrust::ShaperInstance::from_variations(&font, declared.variations.iter().map(|(tag, value)| harfrust::Variation { tag: *tag, value: *value }))),
+            )
+        } else if s.wght.is_some() {
             (font.axes().location([(WGHT, weight)]), Some(harfrust::ShaperInstance::from_variations(&font, [harfrust::Variation { tag: WGHT, value: weight }])))
         } else {
             (Location::default(), None)
@@ -563,7 +669,7 @@ impl State {
         let mut chain = Vec::new();
         for list in names {
             if let Some(source) = self.find(list, weight, false)
-                && let Ok(fid) = self.instance(source, weight, &[])
+                && let Ok(fid) = self.instance(source, weight, &[], None)
                 && fid != id
                 && !chain.contains(&fid)
             {
@@ -610,7 +716,7 @@ impl State {
             }
         };
         let weight = self.instances[primary.0].weight;
-        source.and_then(|s| self.instance(s, weight, &[]).ok()).unwrap_or(primary)
+        source.and_then(|s| self.instance(s, weight, &[], None).ok()).unwrap_or(primary)
     }
 
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
@@ -1149,6 +1255,66 @@ mod tests {
         data[post + 12..post + 16].copy_from_slice(&1u32.to_be_bytes());
         let system = font_catalog(vec![data]);
         assert!(system.monospaced_font_names().is_empty(), "a proportional face must not qualify by its post flag alone");
+    }
+
+    #[test]
+    fn font_styles_use_declared_instances_and_next_heavier_face() {
+        let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+        let italic = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans-Italic[wght].ttf")).unwrap();
+        let system = font_catalog(vec![mono, italic]);
+        assert!(system.font_styles("Noto Sans").unwrap().styles.is_empty(), "italic instances aren't upright styles");
+        let catalog = system.font_styles("Noto Sans Mono").unwrap();
+        let medium = catalog.select("Medium", crate::FontWeight::NORMAL).unwrap();
+        assert!(!medium.missing);
+        assert_eq!(medium.normal.weight, crate::FontWeight(500.0));
+        assert_eq!(medium.bold.weight, crate::FontWeight(600.0), "bold is the next available style, not a fixed 700");
+        let normal = system.font_id(&medium.normal.font(catalog.family.clone())).unwrap();
+        let bold = system.font_id(&medium.bold.font(catalog.family.clone())).unwrap();
+        assert_ne!(normal, bold);
+        assert_eq!(system.advance(normal, system.glyph_for_char(normal, 'M').unwrap()).unwrap().width, system.advance(bold, system.glyph_for_char(bold, 'M').unwrap()).unwrap().width);
+        let heaviest = catalog.styles.last().unwrap();
+        let selected = catalog.select(&heaviest.name, crate::FontWeight::NORMAL).unwrap();
+        assert_eq!(selected.normal, selected.bold);
+        let missing = catalog.select("Retired style", crate::FontWeight(900.0)).unwrap();
+        assert!(missing.missing);
+        assert_eq!(missing.normal.name, "Regular");
+        let carried = catalog.select("", crate::FontWeight(500.0)).unwrap();
+        assert_eq!(carried.normal.name, "Medium");
+        assert!(!carried.missing);
+    }
+
+    #[test]
+    fn font_styles_do_not_invent_faces_for_a_static_medium_font() {
+        let mut data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+        let medium_id = {
+            let font = FontRef::new(&data).unwrap();
+            font.named_instances().iter().find(|i| font.localized_strings(i.subfamily_name_id()).english_or_first().unwrap().to_string() == "Medium").unwrap().subfamily_name_id().to_u16()
+        };
+        let offset = |tag: &[u8; 4]| {
+            let record = data[12..].chunks_exact(16).find(|r| &r[..4] == tag).unwrap();
+            u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize
+        };
+        let name = offset(b"name");
+        let os2 = offset(b"OS/2");
+        let count = u16::from_be_bytes(data[name + 2..name + 4].try_into().unwrap()) as usize;
+        let records = &data[name + 6..name + 6 + count * 12];
+        let medium: Vec<u8> = records.chunks_exact(12).find(|r| u16::from_be_bytes(r[6..8].try_into().unwrap()) == medium_id).unwrap()[8..12].into();
+        for record in data[name + 6..name + 6 + count * 12].chunks_exact_mut(12) {
+            if [2, 17].contains(&u16::from_be_bytes(record[6..8].try_into().unwrap())) {
+                record[8..12].copy_from_slice(&medium);
+            }
+        }
+        data[os2 + 4..os2 + 6].copy_from_slice(&500u16.to_be_bytes());
+        let fvar = data[12..].chunks_exact(16).position(|r| &r[..4] == b"fvar").unwrap();
+        data[12 + fvar * 16..16 + fvar * 16].copy_from_slice(b"xvar");
+        let system = font_catalog(vec![data]);
+        let catalog = system.font_styles("Noto Sans Mono").unwrap();
+        assert_eq!(catalog.styles.iter().map(|s| (s.name.as_str(), s.weight)).collect::<Vec<_>>(), [("Medium", crate::FontWeight(500.0))]);
+        let selected = catalog.select("Removed style", crate::FontWeight::NORMAL).unwrap();
+        assert!(selected.missing);
+        assert_eq!(selected.normal, selected.bold, "a single-face family must not invent heavier styles");
+        let face = system.font_id(&selected.normal.font(catalog.family.clone())).unwrap();
+        assert!(system.glyph_for_char(face, 'M').is_some());
     }
 
     /// A word joiner (U+2060) inside a word takes no room and draws

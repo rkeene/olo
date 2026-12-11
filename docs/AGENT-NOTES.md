@@ -43,6 +43,17 @@ Each note: what to do, then why (what happened), then how to apply it.
   explicitly, with that descriptor directory; the own-bus service
   discovery currently searches FHS paths. Start it only through that
   screen, never on the person's session bus.
+- **A displayed fallback must be selectable even when it is checked.**
+  Terminal's missing-style menu showed Medium but choosing Medium did
+  nothing: `MenuField` normally skips its selected index. Use
+  `notify_reselect(true)` where an explicit selection must replace a
+  missing saved value, and keep Reset probing the saved value.
+- **Private font fixtures need the loader's search path.** On this
+  NixOS host, set up the private HOME's `.local/share/fonts`, not only
+  `XDG_DATA_HOME/fonts`, before starting test apps. Check each copy
+  succeeds: `/var/tmp` here does not support `cp --reflink=always`.
+  Ordinary copies suffice for small font fixtures; never copy builds
+  without the prescribed reflink.
 - **The bundled Noto Sans Mono leaves `post.isFixedPitch` unset.** Its
   printable ASCII glyphs have equal advances, while some other glyphs
   occupy zero or several cells. Terminal's font catalog checks the
