@@ -7858,3 +7858,13 @@ Loading installed fonts…
 Couldn’t load installed fonts: {}
 This font is missing or not monospaced. Choose another font.
 Choose a monospaced font. All open terminals follow this setting.
+Weight:
+Thin (100)
+Extra light (200)
+Light (300)
+Regular (400)
+Medium (500)
+Semibold (600)
+Bold (700)
+Extra bold (800)
+Black (900)

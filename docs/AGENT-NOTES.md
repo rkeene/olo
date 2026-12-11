@@ -56,6 +56,8 @@ Each note: what to do, then why (what happened), then how to apply it.
   A 532-point design height fits the content and lands on whole device
   pixels at every quarter scale. The live font review checked all five
   scales, changing scale without restarting Preferences.
+  Adding the weight selector raised the design height to 564 points,
+  also a multiple of four.
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run

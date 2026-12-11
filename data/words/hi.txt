@@ -23811,3 +23811,33 @@ This font is missing or not monospaced. Choose another font.
 
 Choose a monospaced font. All open terminals follow this setting.
 समान चौड़ाई वाला फ़ॉन्ट चुनें। यह सेटिंग सभी खुले टर्मिनलों पर लागू होती है।
+
+Weight:
+मोटाई:
+
+Thin (100)
+पतला (100)
+
+Extra light (200)
+अतिहल्का (200)
+
+Light (300)
+हल्का (300)
+
+Regular (400)
+सामान्य (400)
+
+Medium (500)
+मध्यम (500)
+
+Semibold (600)
+अर्धमोटा (600)
+
+Bold (700)
+मोटा (700)
+
+Extra bold (800)
+अतिमोटा (800)
+
+Black (900)
+सबसे मोटा (900)

@@ -2768,6 +2768,23 @@ impl Default for ScreenRecordingSettings {
     }
 }
 
+/// Terminal's normal text weight; ANSI bold still uses at least bold.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+#[repr(u16)]
+pub enum TermFontWeight {
+    Thin = 100,
+    ExtraLight = 200,
+    Light = 300,
+    #[default]
+    Normal = 400,
+    Medium = 500,
+    Semibold = 600,
+    Bold = 700,
+    ExtraBold = 800,
+    Black = 900,
+}
+
 /// Terminal's settings (Preferences ▸ Terminal).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -2797,6 +2814,7 @@ pub struct TerminalSettings {
     pub look: TermLook,
     /// Terminal's font family; empty selects Olo's default monospaced face.
     pub font_family: String,
+    pub font_weight: TermFontWeight,
     /// sudo typed at a shell asks for its password in a window too (a
     /// command with no terminal, as an agent's, always does).
     pub sudo_window: bool,
@@ -2824,6 +2842,7 @@ impl Default for TerminalSettings {
             keep_going_says: Self::KEEP_GOING_SAYS.into(),
             look: TermLook::default(),
             font_family: String::new(),
+            font_weight: TermFontWeight::Normal,
             sudo_window: true,
         }
     }
@@ -4366,10 +4385,13 @@ mod tests {
     fn terminal_font_survives_settings_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"terminal":{"look":{"text_size":14}}}"#).unwrap();
         assert!(old.terminal.font_family.is_empty());
+        assert_eq!(old.terminal.font_weight, TermFontWeight::Normal);
         let mut chosen = old;
-        chosen.terminal.font_family = "DejaVu Sans Mono".into();
+        chosen.terminal.font_family = "Nouveau IBM".into();
+        chosen.terminal.font_weight = TermFontWeight::Medium;
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
-        assert_eq!(restored.terminal.font_family, "DejaVu Sans Mono");
+        assert_eq!(restored.terminal.font_family, "Nouveau IBM");
+        assert_eq!(restored.terminal.font_weight, TermFontWeight::Medium);
         assert_eq!(restored.terminal.look.text_size, 14.0);
     }
 }

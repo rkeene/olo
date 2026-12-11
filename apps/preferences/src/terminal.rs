@@ -16,7 +16,7 @@
 //! (Integrations' tab, shown here too). Terminal follows them live.
 
 use olo_kit::{ClickEvent, ParentElement as _, Styled as _, WindowCx, div, metrics as m, px, widgets::Button};
-use olo_protocol::Settings;
+use olo_protocol::{Settings, TermFontWeight};
 
 use crate::form::Ui;
 
@@ -31,7 +31,7 @@ pub enum Page {
 /// Every page of the pane, one size (nothing moves from one section to
 /// the next): as wide as Coding Agents' notes read well at, as tall as
 /// its tallest (Appearance, including the installed font selector).
-pub const SIZE: (u32, u32) = (600, 532);
+pub const SIZE: (u32, u32) = (600, 564);
 
 pub fn ui(ui: &mut Ui, page: Page) {
     // (What they say of each setting in the small size, on its 15-point
@@ -66,6 +66,7 @@ pub fn reset(page: Page, settings: &mut Settings, from: &Settings) {
         Page::Appearance => {
             t.look.clone_from(&f.look);
             t.font_family.clone_from(&f.font_family);
+            t.font_weight = f.font_weight;
         }
         Page::Agents => {
             (t.agent_context, t.agent_titles, t.agent_screens) = (f.agent_context, f.agent_titles, f.agent_screens);
@@ -114,6 +115,24 @@ fn font(ui: &mut Ui, divider: f32) {
                 s.terminal.font_family.clone_from(family);
             }
         },
+    );
+    let weight = ui.s.terminal.font_weight;
+    ui.choose(
+        "terminal-font-weight",
+        &[
+            (TermFontWeight::Thin, "Thin (100)"),
+            (TermFontWeight::ExtraLight, "Extra light (200)"),
+            (TermFontWeight::Light, "Light (300)"),
+            (TermFontWeight::Normal, "Regular (400)"),
+            (TermFontWeight::Medium, "Medium (500)"),
+            (TermFontWeight::Semibold, "Semibold (600)"),
+            (TermFontWeight::Bold, "Bold (700)"),
+            (TermFontWeight::ExtraBold, "Extra bold (800)"),
+            (TermFontWeight::Black, "Black (900)"),
+        ],
+        &weight,
+        |f| f.label("Weight:").divider(divider).width(divider + 220.0),
+        |s, weight| s.terminal.font_weight = weight,
     );
     match fonts {
         None => ui.note("Loading installed fonts…"),
@@ -223,10 +242,12 @@ mod tests {
         let defaults = olo_protocol::Settings::default();
         let mut settings = defaults.clone();
         settings.terminal.font_family = "DejaVu Sans Mono".into();
+        settings.terminal.font_weight = olo_protocol::TermFontWeight::Medium;
         settings.terminal.look.text_size = 18.0;
         settings.terminal.worktrees = "/work/trees".into();
         super::reset(super::Page::Appearance, &mut settings, &defaults);
         assert_eq!(settings.terminal.font_family, defaults.terminal.font_family);
+        assert_eq!(settings.terminal.font_weight, defaults.terminal.font_weight);
         assert_eq!(settings.terminal.look, defaults.terminal.look);
         assert_eq!(settings.terminal.worktrees, "/work/trees");
     }

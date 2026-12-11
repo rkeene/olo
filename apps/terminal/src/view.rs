@@ -281,9 +281,15 @@ struct Style {
     italic: bool,
 }
 
+pub(crate) fn bold_weight(base: &olo_kit::Font) -> FontWeight {
+    FontWeight(base.weight.0.max(FontWeight::BOLD.0))
+}
+
 fn font_for(base: &olo_kit::Font, st: Style) -> olo_kit::Font {
     let mut f = base.clone();
-    f.weight = if st.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+    if st.bold {
+        f.weight = bold_weight(base);
+    }
     if st.italic {
         f.style = olo_kit::FontStyle::Italic;
     }

@@ -181,6 +181,8 @@ struct Settings {
     text_size: f32,
     #[serde(default)]
     font_family: String,
+    #[serde(default)]
+    font_weight: olo_protocol::TermFontWeight,
     scheme: SchemeChoice,
     cols: usize,
     rows: usize,
@@ -226,6 +228,7 @@ impl Default for Settings {
         Settings {
             text_size: DEFAULT_TEXT_SIZE,
             font_family: String::new(),
+            font_weight: olo_protocol::TermFontWeight::Normal,
             scheme: SchemeChoice::Auto,
             cols: DEFAULT_SIZE.0,
             rows: DEFAULT_SIZE.1,
@@ -915,7 +918,7 @@ pub(crate) struct Terminal {
 
 /// Preferences ▸ Terminal's Appearance and its sudo window, as the
 /// desktop's settings have them now (`Terminal::follow_look`).
-struct LookSaid(olo_protocol::TermLook, bool, String, olo_kit::Font);
+struct LookSaid(olo_protocol::TermLook, bool, String, olo_protocol::TermFontWeight, olo_kit::Font);
 
 /// Preferences ▸ Terminal's coding agent settings, as they change: told
 /// about their tab's group (agent_context.rs), keeping their tab's title
@@ -1543,9 +1546,10 @@ impl Terminal {
         }
     }
 
-    fn set_font(&mut self, cx: &mut Cx, family: String, font: olo_kit::Font) {
-        let changed = self.settings.font_family != family;
+    fn set_font(&mut self, cx: &mut Cx, family: String, weight: olo_protocol::TermFontWeight, font: olo_kit::Font) {
+        let changed = self.settings.font_family != family || self.settings.font_weight != weight;
         self.settings.font_family = family;
+        self.settings.font_weight = weight;
         if self.font != font {
             self.font = font;
             self.set_text_size(cx, self.settings.text_size);
@@ -3269,7 +3273,7 @@ impl Terminal {
         };
         let message = match message.downcast::<LookSaid>() {
             Ok(said) => {
-                self.set_font(cx, said.2, said.3);
+                self.set_font(cx, said.2, said.3, said.4);
                 return self.follow_look(cx, said.0, said.1);
             }
             Err(m) => m,
@@ -3535,7 +3539,9 @@ impl Terminal {
                     "{}\n\n{}\n{}",
                     olo_kit::tr!("Coding agents’ settings left as they are"),
                     unsaid.join("\n"),
-                    olo_kit::tr!("Terminal leaves a settings file it can’t read as it is: what’s turned on for coding agents in Preferences ▸ Terminal isn’t in it until it’s mended or moved aside, and the setting turned off and on again.")
+                    olo_kit::tr!(
+                        "Terminal leaves a settings file it can’t read as it is: what’s turned on for coding agents in Preferences ▸ Terminal isn’t in it until it’s mended or moved aside, and the setting turned off and on again."
+                    )
                 );
                 olo_kit::widgets::open_app_alert("Terminal", "warning", &message, &["OK"], |_| {});
             }
@@ -3899,13 +3905,14 @@ fn main() {
             let (Some(window), Some(onto)) = (ui::window_of(window), ui::window_of(onto)) else { return };
             terminal().window_dropped(&mut Cx, window, onto, Some(place));
         });
-        let font_cache = std::cell::RefCell::new((String::new(), style::mono_font(FontWeight::NORMAL)));
+        let font_cache = std::cell::RefCell::new((String::new(), olo_protocol::TermFontWeight::Normal, style::mono_font(FontWeight::NORMAL)));
         let font_names = std::cell::RefCell::new(None::<Vec<String>>);
         olo_kit_base::settings::watch(move |s| {
             let family = s.terminal.font_family.trim().to_owned();
+            let weight = s.terminal.font_weight;
             let mut cached = font_cache.borrow_mut();
-            if cached.0 != family {
-                let mut font = style::mono_font(FontWeight::NORMAL);
+            if cached.0 != family || cached.1 != weight {
+                let mut font = style::mono_font(FontWeight(weight as u16 as f32));
                 if !family.is_empty() {
                     font.family = family.clone().into();
                     let text = olo_kit::text_system();
@@ -3913,23 +3920,23 @@ fn main() {
                     let names = names.get_or_insert_with(|| text.all_font_names());
                     if !names.contains(&family) {
                         tracing::warn!("Terminal font '{family}' is not installed; using {}", style::MONO_FONT);
-                        font = style::mono_font(FontWeight::NORMAL);
-                    }
-                    for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
-                        for style in [olo_kit::FontStyle::Normal, olo_kit::FontStyle::Italic] {
-                            let mut face = font.clone();
-                            face.weight = weight;
-                            face.style = style;
-                            text.resolve_font(&face);
-                        }
+                        font.family = style::MONO_FONT.into();
                     }
                 }
-                *cached = (family.clone(), font);
+                for weight in [font.weight, view::bold_weight(&font)] {
+                    for style in [olo_kit::FontStyle::Normal, olo_kit::FontStyle::Italic] {
+                        let mut face = font.clone();
+                        face.weight = weight;
+                        face.style = style;
+                        olo_kit::text_system().resolve_font(&face);
+                    }
+                }
+                *cached = (family.clone(), weight, font);
             }
             proxy.send(AgentContext { groups: s.terminal.agent_context, titles: s.terminal.agent_titles, screens: s.terminal.agent_screens });
             proxy.send(KeepGoingSays(s.terminal.keep_going_says().to_owned()));
             proxy.send(repos::WorktreesAt(s.terminal.worktrees));
-            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window, family, cached.1.clone()));
+            proxy.send(LookSaid(s.terminal.look, s.terminal.sudo_window, family, weight, cached.2.clone()));
         });
     });
 }

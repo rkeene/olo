@@ -23577,3 +23577,33 @@ This font is missing or not monospaced. Choose another font.
 
 Choose a monospaced font. All open terminals follow this setting.
 請選擇等寬字型。此設定套用至所有已開啟的終端機。
+
+Weight:
+字重：
+
+Thin (100)
+極細 (100)
+
+Extra light (200)
+特細 (200)
+
+Light (300)
+細體 (300)
+
+Regular (400)
+常規 (400)
+
+Medium (500)
+中等 (500)
+
+Semibold (600)
+半粗 (600)
+
+Bold (700)
+粗體 (700)
+
+Extra bold (800)
+特粗 (800)
+
+Black (900)
+特黑 (900)

@@ -6,6 +6,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-11
 
+### Choose Terminal font weight
+
+*11:19* — Terminal Appearance now selects a font family, weight and point size. Nouveau IBM, Medium (500), 13 matches the font setting in Vim. A weight change applies live to cached output; Reset restores Regular (400) without changing Rex.
+
+![Choose Terminal font weight](2026-12-11/111941-choose-terminal-font-weight.png)
+
 ### Terminal offers only fixed-width fonts
 
 *09:02* — Preferences checks the regular face’s printable character widths in Rust, without fontconfig tools. Saved missing or proportional choices remain visible with guidance and can be reset. Agent Screens also retains menu items when fractional pixel rounding changes a popup’s reported size by one point.

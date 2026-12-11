@@ -22196,7 +22196,12 @@ the difference.
 Appearance, Coding Agents, GitHub; "Preferences: panels and the apps'
 panes"). Appearance ▸ Font selects an installed monospaced family for
 every open terminal. The first choice keeps Olo's default monospaced
-font. `TextSystem::monospaced_font_names()` checks the regular face's
+font. Weight selects its normal text's weight, from Thin (100) to
+Black (900), with Regular (400) the default. Medium is 500. The font's
+variable weight axis or closest installed face supplies the chosen
+weight. ANSI bold uses at least 700, never lighter than the normal text;
+italic keeps the chosen weight. Rex's font is unchanged.
+`TextSystem::monospaced_font_names()` checks the regular face's
 printable ASCII advances at regular weight, in Rust. It uses actual
 widths rather than trusting names or `post`'s fixed-pitch flag: Olo's
 Noto Sans Mono leaves that flag unset. It snapshots font metadata before
@@ -22206,7 +22211,8 @@ Unavailable or proportional saved choices remain visible in the closed
 field, with guidance, but are not offered in its menu. An unavailable
 family makes Terminal log the missing font and use its default; an
 existing proportional setting is kept until changed. The choice is saved in
-`settings.terminal.font_family` and copied to `terminal.json`.
+`settings.terminal.font_family` and `settings.terminal.font_weight`
+and copied to `terminal.json`.
 Font enumeration and face loading run on workers. A live font change
 remeasures cells, keeps the visible windows' rows and columns, and
 invalidates both row images and cached ASCII glyphs, including when
