@@ -433,6 +433,8 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub night_fade: Option<crate::night::Fade>,
     /// Screens that mirror another (out of the Space; see `desktop`).
     pub mirrors: Vec<Output>,
+    /// Built-in displays temporarily removed while the lid is closed.
+    pub lid_hidden: Vec<Output>,
     /// Layer surfaces that came before any display (`new_layer_surface`),
     /// put on the main one when it comes (`displays_changed`).
     pub homeless_layers: Vec<smithay::desktop::LayerSurface>,
@@ -1465,6 +1467,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             white_point: None,
             night_fade: None,
             mirrors: Vec::new(),
+            lid_hidden: Vec::new(),
             homeless_layers: Vec::new(),
             desktop_shown: Vec::new(),
             arranged: Vec::new(),
@@ -1576,6 +1579,19 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         state.start_wallpaper();
         if BackendData::IS_SESSION {
             state.watch_login();
+            let (lid_tx, lid_rx) = smithay::reexports::calloop::channel::channel();
+            if let Err(e) = olo_system::power::watch_lid(move |closed| {
+                let _ = lid_tx.send(closed);
+            }) {
+                warn!("not watching the lid: {e}");
+            } else if let Err(e) = state.handle.insert_source(lid_rx, |event, _, state| {
+                if let smithay::reexports::calloop::channel::Event::Msg(closed) = event {
+                    state.lid_changed(closed);
+                    state.displays_changed();
+                }
+            }) {
+                warn!("can't receive lid changes: {e}");
+            }
         }
         crate::text::warm_up();
         state.remote_listen();
