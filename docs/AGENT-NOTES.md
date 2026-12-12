@@ -13,6 +13,14 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **On NixOS, run `ui-lint` with Python that has Pillow.**
+  `/usr/bin/python3` may not exist. Invoke `python3 tools/dev/ui-lint`;
+  the lint starts `tsession` with that same interpreter.
+- **Keep test desktops in a private `TSESSION_DIR`.** Set it to an
+  absolute path under `/var/tmp` for every `tsession` and `ui-lint`
+  command in the test. The desktop files and sockets then stay separate
+  from other users' test desktops and the person's runtime directory.
+
 - **Use source checksums with shared Cargo targets.** The pinned nightly
   requires both `unstable.checksum-freshness = true` and
   `build.fingerprint = "content"`; the unstable flag alone only enables

@@ -135,6 +135,10 @@ fn summary(w: &Widget, shares: bool, sources: &Sources) -> String {
         let words = line.name();
         return format!("Divider: {}{} {place}", words[..1].to_lowercase(), &words[1..]);
     }
+    if matches!(w.measure, Measure::WorkspacePager) {
+        let place = if w.place == Place::Foot { "at the bottom" } else { "under the tray" };
+        return format!("{}, {}", olo_kit::words::tr("Workspace Pager"), olo_kit::words::tr(place));
+    }
     if app {
         return format!("{named}{}, {place}{beside}", meters::describe(&w.measure, sources));
     }
@@ -247,7 +251,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
                         })),
                 ),
         );
-        ui.note("Each shows in the Deskbar as it changes. A click on one there opens its app: Activity Monitor, Token Pool or the app it’s from.");
+        ui.note("Click a meter or app widget to open its app: Activity Monitor, Token Pool or the app it’s from.");
         // Beside each application's name, one dot: blue for its
         // notifications (it drains as they fade); red in its place
         // while the app itself says something is unread or waiting.
@@ -299,10 +303,25 @@ fn editor(ui: &mut Ui, w: &Widget, after: bool, sources: &Sources, mail: &[(Stri
                     // (A divider in the look's own line, unless given a hue.)
                     w.hue = (!k.is_divider()).then(|| k.hue());
                     w.measure = k;
+                    if matches!(w.measure, Measure::WorkspacePager) {
+                        w.place = Place::Top;
+                        w.beside = false;
+                    }
                 }
             },
         );
         measure_options(ui, w, sources, mail, DIVIDER);
+        if matches!(w.measure, Measure::WorkspacePager) {
+            ui.choose(
+                "widget-place",
+                &[(Place::Top, Place::Top.name()), (Place::Foot, Place::Foot.name())],
+                &w.place,
+                |f| f.label("Where:").divider(DIVIDER),
+                move |s, v| change(id, move |w| w.place = v)(s),
+            );
+            ui.note("Click a workspace to switch to it. Drag a window to another workspace to move it.");
+            return;
+        }
         // Its own name (Ben, 2026-11-14: "let me provide a custom name for
         // the widget if i want to override/customize the name"), its name
         // by what it measures as the hint; emptied, that again.
@@ -466,6 +485,7 @@ fn measure_options(ui: &mut Ui, w: &Widget, sources: &Sources, mail: &[(String, 
         }
         Measure::Temperature { sensor } => pick(ui, "widget-sensor", "Sensor:", Some("The processor"), &sources.sensors, sensor, |m, v| *m = Measure::Temperature { sensor: v }),
         Measure::Power => ui.note(if sources.battery { "What it draws from the battery; on power, it says so." } else { "This computer has no battery." }),
+        Measure::WorkspacePager => {}
         Measure::Pool { provider, quotas, view, used, count_off, warn, notify } => {
             pool_options(ui, id, provider, quotas, *view, [*used, *count_off, *warn, *notify], w.look == Look::Heatmap, sources, divider)
         }

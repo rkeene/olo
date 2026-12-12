@@ -52,7 +52,9 @@
                                                (sockets and files of displays no session
                                                holds); `stop` does it for its own
 
-Sessions live in /var/tmp/olo-dev/NAME. Output is 2× scale by default.
+Sessions live in /var/tmp/olo-dev/NAME. Set TSESSION_DIR to a private
+absolute path for separate desktop files and sockets; use it for every
+command, including stop. Output is 2× scale by default.
 Screenshots are in device pixels; coordinates, crops included, are
 logical (device pixels / the screen's scale, so / 2 at 2×).
 Shells in a session keep their history in its bash_history, not yours.
@@ -64,7 +66,7 @@ Runs as the repo owner when invoked as root. Programs come from
 target/debug; TSESSION_PROFILE=release runs target/release's (measuring
 speed: tools/dev/bench).
 """
-import fcntl, glob, json, os, pwd, re, select, shutil, signal, socket, subprocess, sys, time
+import fcntl, glob, json, os, pwd, re, runpy, select, shutil, signal, socket, subprocess, sys, time
 
 # Nothing a test session starts is the person's own session: a shell in
 # theirs carries OLO_REAL_SESSION, which would let a test Activity
@@ -76,12 +78,12 @@ os.environ.setdefault("OLO_ACTIVITY_HELPER", "off")
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # On disk: /tmp is memory (tmpfs), and a session's logs, shots and home
 # filled it (364 MB of the person's memory, one stale session's log 160).
-BASE = "/var/tmp/olo-dev"
+PATHS = runpy.run_path(os.path.join(ROOT, "tools/dev/tsession-paths"))
 # Where sessions lived before (in /tmp; before the rename, Tabula's): ones
 # still running there are found too.
-OLD_BASES = ["/tmp/olo-dev", "/tmp/tabula-dev"]
+OLD_BASES = [] if PATHS["PRIVATE"] else ["/tmp/olo-dev", "/tmp/tabula-dev"]
 OWNER = pwd.getpwuid(os.stat(ROOT).st_uid)
-RUNTIME = f"/run/user/{OWNER.pw_uid}"
+BASE, RUNTIME = PATHS["paths"](OWNER.pw_uid)
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 # Which build sessions and `run` use: debug, or release to measure speed
 # (tools/dev/bench).
@@ -146,6 +148,8 @@ def as_owner(cmd, *, child_env=None):
     return cmd
 
 def sdir(name):
+    if PATHS["PRIVATE"] and (name in ("", ".", "..") or "/" in name):
+        sys.exit("tsession: give the desktop a name without a path")
     new = os.path.join(BASE, name)
     if os.path.exists(new):
         return new
@@ -201,7 +205,7 @@ def synth(name, events):
 
 def mesa_egl_vendor():
     """glvnd's vendor file for Mesa's EGL (the one whose library is Mesa's), or None."""
-    for folder in ("/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"):
+    for folder in ("/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d", "/run/opengl-driver/share/glvnd/egl_vendor.d"):
         try:
             names = sorted(os.listdir(folder))
         except OSError:
@@ -282,7 +286,7 @@ def start(name, args):
     # (Every account's sessions share it: changed only where it isn't so already.
     # Another account's folder can't be changed by this one, and the chmod failed
     # every start of a second account's on the host.)
-    if os.stat(BASE).st_mode & 0o7777 != 0o1777:
+    if not PATHS["PRIVATE"] and os.stat(BASE).st_mode & 0o7777 != 0o1777:
         os.chmod(BASE, 0o1777)
     # Nothing locks, blanks or sleeps a test session: its lock screen checks
     # passwords with the real PAM, and keystrokes meant for apps would go there.
@@ -492,11 +496,13 @@ def alive(groups, e):
     three `stop`s, at the next session's display (2026-11-23). Never
     zombies: they've gone, only their parent's wait is left."""
     me = (os.getpid(), os.getppid())
-    disp = cfg = named = None
+    disp = cfg = named = private_runtime = None
     if e:
         disp = f"\0WAYLAND_DISPLAY={e['WAYLAND_DISPLAY']}\0".encode()
         cfg = f"\0XDG_CONFIG_HOME={e.get('XDG_CONFIG_HOME', '-')}\0".encode()
         named = f"\0OLO_TEST_DESKTOP={e['OLO_TEST_DESKTOP']}\0".encode() if e.get("OLO_TEST_DESKTOP") else None
+        if PATHS["PRIVATE"]:
+            private_runtime = f"\0XDG_RUNTIME_DIR={RUNTIME}\0".encode()
     out = []
     kids = {}
     for proc in os.listdir("/proc"):
@@ -517,7 +523,7 @@ def alive(groups, e):
                 env = b"\0" + open(f"/proc/{proc}/environ", "rb").read()
             except OSError:
                 continue
-            if disp in env and (cfg in env or (named and named in env)):
+            if disp in env and (private_runtime is None or private_runtime in env) and (cfg in env or (named and named in env)):
                 out.append(int(proc))
     # (And what those started, in whatever group, its environment readable or not: a
     # daemon that makes itself non-dumpable (olo-armadad), started by tools/dev/armada-lint
@@ -860,6 +866,7 @@ def move(name, x, y):
     time.sleep(0.04)
 
 def main():
+    PATHS["prepare"]()
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return
