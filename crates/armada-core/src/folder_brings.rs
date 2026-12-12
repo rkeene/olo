@@ -4,7 +4,8 @@
 //! root and inherited workspace MCP files; Codex's and Copilot's account settings too. Nothing is run or expanded, and
 //! nothing is written. Each file is read whole only where it is a regular file of at most
 //! [`FILE_MAX`], opened without blocking and checked once open (a FIFO or a device can't
-//! hold a start), each folder opened from the one above it with no link followed. What is
+//! hold a start), each folder opened from the one above it with no link followed. Copilot's
+//! account configuration files may be links, as with Home Manager. What is
 //! shown is cut and cleaned ([`program_word`], [`name_shown`], [`host_of`]); each entry read
 //! goes whole into a hash ([`olo_armada_proto::FolderBrings::hash`]), and nothing else of it
 //! is kept.
@@ -197,7 +198,17 @@ impl Reader {
     }
 
     fn jsonc(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str) -> Option<Value> {
-        let bytes = self.bytes(whose, dir, name, label)?;
+        self.jsonc_with_links(whose, dir, name, label, false)
+    }
+
+    fn jsonc_with_links(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str, follow_links: bool) -> Option<Value> {
+        let bytes = match read_at(dir, name, follow_links) {
+            Ok(found) => found?,
+            Err(why) => {
+                self.unread(whose, label.to_owned(), why, None);
+                return None;
+            }
+        };
         let text = match std::str::from_utf8(&bytes).ok().and_then(Self::strip_jsonc) {
             Some(text) => text,
             None => {
@@ -322,7 +333,7 @@ impl Reader {
     }
 
     fn bytes(&mut self, whose: Whose, dir: &OwnedFd, name: &str, label: &str) -> Option<Vec<u8>> {
-        match read_at(dir, name) {
+        match read_at(dir, name, false) {
             Ok(found) => found,
             Err(why) => {
                 self.unread(whose, label.to_owned(), why, None);
@@ -391,11 +402,21 @@ fn open_at(dir: &OwnedFd, name: &str, flags: libc::c_int) -> std::io::Result<Own
 }
 
 /// File `name` of `dir`, whole: none where it isn't there; why not where it can't be read (a
-/// link, a FIFO, a device, a folder; one larger than [`FILE_MAX`]).
-fn read_at(dir: &OwnedFd, name: &str) -> Result<Option<Vec<u8>>, UnreadWhy> {
+/// link (unless allowed), a FIFO, a device, a folder; one larger than [`FILE_MAX`]).
+fn read_at(dir: &OwnedFd, name: &str, follow_links: bool) -> Result<Option<Vec<u8>>, UnreadWhy> {
     let fd = match open_at(dir, name, 0) {
         Ok(fd) => fd,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) && follow_links => {
+            let c = CString::new(name).map_err(|_| UnreadWhy::Unreadable)?;
+            // SAFETY: the directory descriptor and name are valid; the opened descriptor is owned below.
+            let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+            if fd < 0 {
+                return Err(UnreadWhy::Unreadable);
+            }
+            // SAFETY: openat returned a fresh descriptor.
+            unsafe { OwnedFd::from_raw_fd(fd) }
+        }
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(UnreadWhy::NotAFile),
         Err(_) => return Err(UnreadWhy::Unreadable),
     };
@@ -685,7 +706,7 @@ fn copilot_folder(r: &mut Reader, cwd: &OwnedFd, prefix: &str) {
 fn copilot_account(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool) {
     copilot_settings(r, home, "settings.json", &format!("{label}/settings.json"), Whose::Account);
     let mcp_file = format!("{label}/mcp-config.json");
-    if let Some(mcp) = r.jsonc(Whose::Account, home, "mcp-config.json", &mcp_file)
+    if let Some(mcp) = r.jsonc_with_links(Whose::Account, home, "mcp-config.json", &mcp_file, true)
         && let Some(servers) = mcp.get("mcpServers")
     {
         servers_of(r, servers, K::McpServer, Whose::Account, &mcp_file, !connectors);
@@ -697,7 +718,7 @@ fn copilot_account(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool
 }
 
 fn copilot_settings(r: &mut Reader, dir: &OwnedFd, name: &str, file: &str, whose: Whose) {
-    let Some(settings) = r.jsonc(whose, dir, name, file) else { return };
+    let Some(settings) = r.jsonc_with_links(whose, dir, name, file, whose == Whose::Account) else { return };
     if let Some(hooks) = settings.get("hooks") {
         commands_in(r, hooks, whose, file, "", 0);
     }
@@ -820,7 +841,7 @@ fn copilot_claude_settings(r: &mut Reader, cwd: &OwnedFd, path: &str) {
 
 fn copilot_installed_plugins(r: &mut Reader, home: &OwnedFd, label: &str, connectors: bool) {
     let file = format!("{label}/config.json");
-    let Some(state) = r.jsonc(Whose::Account, home, "config.json", &file) else { return };
+    let Some(state) = r.jsonc_with_links(Whose::Account, home, "config.json", &file, true) else { return };
     let plugins = match state.get("installedPlugins") {
         None => return,
         Some(Value::Array(plugins)) if plugins.len() <= ENTRIES_MAX => plugins,
@@ -1306,6 +1327,47 @@ mod tests {
         assert!(!read_with_mcp(&reading).1.unavailable.is_empty(), "unread servers must never be treated as disabled");
         put(&work.join(".github/copilot/settings.json"), r#"{"enabledPlugins":{"missing@team":true}}"#);
         assert!(read_with_mcp(&reading).1.unavailable.iter().any(|name| name == "plugin missing@team"));
+    }
+
+    #[test]
+    fn copilot_reads_linked_account_configuration_without_enabling_connectors() {
+        use std::os::unix::fs::symlink;
+
+        let base = short_test_dir("copilot-linked-config");
+        let home = base.join("home");
+        let work = base.join("work");
+        let copilot = home.join(".copilot");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&copilot).unwrap();
+        put(&base.join("settings.json"), r#"{"env":{"FEATURE":"private-value"}}"#);
+        put(&base.join("mcp.json"), r#"{"mcpServers":{"account-server":{"command":"node","args":["private-token"]}}}"#);
+        put(&base.join("config.json"), r#"{"installedPlugins":[]}"#);
+        symlink(base.join("settings.json"), copilot.join("settings.json")).unwrap();
+        symlink("../../mcp.json", copilot.join("mcp-config.json")).unwrap();
+        symlink(base.join("config.json"), copilot.join("config.json")).unwrap();
+
+        let reading = Reading { cli: CliKind::Copilot, cwd: &work, home: &home, codex_home: &home.join(".codex"), copilot_home: &copilot, connectors: false };
+        let (brings, disabled) = read_with_mcp(&reading);
+        assert!(disabled.unavailable.is_empty(), "{:?}", disabled.unavailable);
+        assert_eq!(disabled.servers, ["account-server"]);
+        let flags = crate::harness::copilot_mcp_flags(false, disabled.servers);
+        assert!(flags.windows(2).any(|pair| pair == ["--disable-mcp-server", "account-server"]));
+        assert!(!all_said(&brings).contains("private-token"));
+        assert!(!all_said(&brings).contains("private-value"));
+
+        std::fs::remove_file(base.join("mcp.json")).unwrap();
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|s| s.ends_with("/mcp-config.json")), "a dangling link must refuse the start");
+        put(&base.join("mcp.json"), "{bad json");
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|s| s.ends_with("/mcp-config.json")), "malformed linked settings must refuse the start");
+        put(&base.join("mcp.json"), &" ".repeat(FILE_MAX as usize + 1));
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|s| s.ends_with("/mcp-config.json")), "oversized linked settings must refuse the start");
+        std::fs::remove_file(base.join("mcp.json")).unwrap();
+        let fifo = CString::new(base.join("mcp.json").as_os_str().as_bytes()).unwrap();
+        // SAFETY: this path is in the test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let began = std::time::Instant::now();
+        assert!(read_with_mcp(&reading).1.unavailable.iter().any(|s| s.ends_with("/mcp-config.json")));
+        assert!(began.elapsed() < std::time::Duration::from_secs(2), "a linked FIFO held the start");
     }
 
     /// What can't hold a start or show what isn't there: a FIFO is not read (the start goes
