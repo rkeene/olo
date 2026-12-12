@@ -23853,3 +23853,66 @@ Couldn’t load font styles: {}
 
 Style missing; using {}.
 शैली उपलब्ध नहीं; {} उपयोग में है।
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Copilot CLI के हुक अनुमति अनुरोध मंज़ूर नहीं कर सकते, इसलिए अपने-आप मंज़ूरी उपलब्ध नहीं है।
+
+Sign-in handled by Copilot CLI
+साइन-इन Copilot CLI संभालता है
+
+The account’s custom instructions apply
+खाते के कस्टम निर्देश लागू होते हैं
+
+The account’s own settings turn every hook off
+खाते की अपनी सेटिंग्स सभी हुक बंद करती हैं
+
+The account’s own settings run {n} programs: {}
+one: खाते की अपनी सेटिंग्स {n} प्रोग्राम चलाती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} प्रोग्राम चलाती हैं: {}
+
+The account’s own settings send hooks to {n} hosts: {}
+one: खाते की अपनी सेटिंग्स {n} होस्ट को हुक भेजती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} होस्ट को हुक भेजती हैं: {}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+one: खाते की अपनी सेटिंग्स {n} प्लगइन चालू करती हैं, शुरू होते समय रोके गए: {}
+other: खाते की अपनी सेटिंग्स {n} प्लगइन चालू करती हैं, शुरू होते समय रोके गए: {}
+
+The account’s own settings turn on {n} plugins: {}
+one: खाते की अपनी सेटिंग्स {n} प्लगइन चालू करती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} प्लगइन चालू करती हैं: {}
+
+The account’s own settings add {n} plugin marketplaces: {}
+one: खाते की अपनी सेटिंग्स {n} प्लगइन मार्केटप्लेस जोड़ती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} प्लगइन मार्केटप्लेस जोड़ती हैं: {}
+
+The account’s own settings change where it signs in or sends its requests: {}
+खाते की अपनी सेटिंग्स बदलती हैं कि यह कहाँ साइन इन करता है या अपने अनुरोध कहाँ भेजता है: {}
+
+The account’s own settings set {n} environment variables: {}
+one: खाते की अपनी सेटिंग्स {n} एनवायरनमेंट वेरिएबल सेट करती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} एनवायरनमेंट वेरिएबल सेट करती हैं: {}
+
+The account’s own settings name {n} MCP servers: {}
+one: खाते की अपनी सेटिंग्स {n} MCP सर्वर का नाम देती हैं: {}
+other: खाते की अपनी सेटिंग्स {n} MCP सर्वर का नाम देती हैं: {}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+one: खाते की अपनी सेटिंग्स {n} MCP सर्वर का नाम देती हैं, शुरू होते समय रोका गया: {}
+other: खाते की अपनी सेटिंग्स {n} MCP सर्वर का नाम देती हैं, शुरू होते समय रोके गए: {}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+one: इस फ़ोल्डर की सेटिंग्स {n} MCP सर्वर का नाम देती हैं, शुरू होते समय रोका गया: {}
+other: इस फ़ोल्डर की सेटिंग्स {n} MCP सर्वर का नाम देती हैं, शुरू होते समय रोके गए: {}
+
+Launches with --allow-all (all tools, paths and URLs).
+--allow-all के साथ शुरू होता है (सभी टूल, पथ और URL)।
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+अन्यथा Copilot CLI अपने अनुमति संकेतों का उपयोग करता है। Armada संदेश पहुँचा सकता है, लेकिन इन अनुमति संकेतों का उत्तर नहीं दे सकता।
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+Token Pool, Claude Code, Codex और GitHub Copilot CLI को सेवा देता है।

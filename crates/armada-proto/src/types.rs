@@ -11,6 +11,7 @@ pub enum CliKind {
     #[default]
     Claude,
     Codex,
+    Copilot,
     Antigravity,
     Pi,
     Command,
@@ -21,6 +22,7 @@ impl CliKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Copilot => "copilot",
             Self::Antigravity => "agy",
             Self::Pi => "pi",
             Self::Command => "command",
@@ -31,6 +33,7 @@ impl CliKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Copilot => "GitHub Copilot CLI",
             Self::Antigravity => "Antigravity",
             Self::Pi => "Pi",
             Self::Command => "Command",
@@ -41,6 +44,7 @@ impl CliKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "copilot" | "copilot-cli" => Some(Self::Copilot),
             "agy" | "antigravity" => Some(Self::Antigravity),
             "pi" => Some(Self::Pi),
             "cmd" | "command" | "shell" => Some(Self::Command),
@@ -53,6 +57,7 @@ impl CliKind {
         match self {
             Self::Claude => "anthropic",
             Self::Codex => "openai",
+            Self::Copilot => "copilot",
             Self::Antigravity => "google",
             Self::Pi => "pi",
             Self::Command => "local",
@@ -64,8 +69,9 @@ impl CliKind {
     /// box whose words its harness's own hook reported"). Claude Code's `PermissionRequest`,
     /// on every run the daemon starts; Codex's, on a run that took its hooks (H1:
     /// `StartedWith::codex_hooks`; on one that didn't, each of its boxes is a person's).
-    /// Antigravity's hooks aren't given it yet; Pi has none; a command shows no box of a
-    /// harness's.
+    /// Copilot's hooks cannot answer with `allow` (its CLI documents only `deny` and `ask`),
+    /// so they don't report answerable boxes; Antigravity's hooks aren't given it yet; Pi
+    /// has none; a command shows no box of a harness's.
     pub fn hook_reports_boxes(self) -> bool {
         matches!(self, Self::Claude | Self::Codex)
     }
@@ -230,6 +236,9 @@ pub struct StartedWith {
     /// (`--dangerously-bypass-hook-trust`): only then is a hook of its run's heard.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex_hooks: bool,
+    /// GitHub Copilot CLI: this run had Olo Agent Armada's hooks in its Copilot home.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copilot_hooks: bool,
     /// Codex: why this run was started without them, said where the agent is shown as its
     /// start's line says it. None where it had them, isn't Codex's, or a daemon from before
     /// started it.

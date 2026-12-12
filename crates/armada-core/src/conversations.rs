@@ -4,7 +4,8 @@
 //! and the newest there was another's (an Antigravity agent was recorded with the run's
 //! before it, twice, 2026-12-08; resumed, it would have gone on with that one).
 //!
-//! Claude Code is told its id at a fresh start (`--session-id`) and says it by its hook:
+//! Claude Code and Copilot are told their ids at a fresh start (`--session-id`) and say
+//! them by their hooks:
 //! nothing is looked for. Codex and Antigravity are told nothing, and no hook of theirs can
 //! be given for one start without the account's files (Codex asks to trust hooks in its own
 //! config). A conversation of theirs is the run's only when all of these hold ([`find`],
@@ -45,6 +46,9 @@ use olo_armada_proto::{CliKind, new_id};
 pub struct Store {
     /// The agent's `HOME`: the account's.
     pub home: PathBuf,
+    /// Copilot's own home: the agent's `COPILOT_HOME` where its manifest gives one, else
+    /// `HOME/.copilot`.
+    pub copilot: PathBuf,
     /// Codex's own home: the agent's `CODEX_HOME` where its manifest gives one, as Codex takes
     /// it (a relative one from the agent's folder), else `HOME/.codex`.
     pub codex: PathBuf,
@@ -54,11 +58,22 @@ pub struct Store {
 
 impl Store {
     pub fn of(home: &Path, cwd: &str, env: &BTreeMap<String, String>, scratch: &Path) -> Store {
+        let copilot = match env.get("COPILOT_HOME").filter(|v| !v.is_empty()) {
+            Some(given) => {
+                let path = Path::new(given);
+                if path.is_absolute() { path.to_path_buf() } else { Path::new(cwd).join(path) }
+            }
+            None => home.join(".copilot"),
+        };
         let codex = match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
             Some(given) => Path::new(cwd).join(given),
             None => home.join(".codex"),
         };
-        Store { home: home.to_path_buf(), codex, scratch: scratch.to_path_buf() }
+        Store { home: home.to_path_buf(), copilot, codex, scratch: scratch.to_path_buf() }
+    }
+
+    pub fn copilot_sessions(&self) -> PathBuf {
+        self.copilot.join("session-state")
     }
 
     pub fn codex_sessions(&self) -> PathBuf {
@@ -134,8 +149,8 @@ pub fn find(cli: CliKind, store: &Store, cwd: &str, spawned: SystemTime, held: &
     let candidates = match cli {
         CliKind::Codex => codex_candidates(store, spawned),
         CliKind::Antigravity => agy_candidates(store, spawned),
-        // (Told: Claude Code. Not read: Pi. Nothing to find: a command.)
-        CliKind::Claude | CliKind::Pi | CliKind::Command => return Finding::NotYet,
+        // (Told: Claude Code and Copilot. Not read: Pi. Nothing to find: a command.)
+        CliKind::Claude | CliKind::Copilot | CliKind::Pi | CliKind::Command => return Finding::NotYet,
     };
     let candidates = match candidates {
         Ok(candidates) => candidates,
@@ -197,6 +212,7 @@ pub fn owner(cli: CliKind, store: &Store, cwd: &str, conversation_id: &str) -> O
             return Owner::Another { record: other, folders: vec![folder] };
         }
         CliKind::Codex => crate::harness::find_file_containing(&store.codex_sessions(), conversation_id, "jsonl"),
+        CliKind::Copilot => copilot_record(store, conversation_id),
         CliKind::Antigravity => Some(store.agy_db(conversation_id)).filter(|p| p.is_file()),
         CliKind::Pi => return Owner::Unknown { record: None, why: "Pi’s sessions aren’t read on this host".into() },
         CliKind::Command => return Owner::Its,
@@ -244,9 +260,30 @@ fn names(cli: CliKind, store: &Store, record: &Path) -> Names {
             Err(why) => return Names::Nothing(format!("its database couldn’t be read ({why})")),
         },
         // (Claude Code's is told by where it is kept: `owner`.)
+        CliKind::Copilot => json_lines(record, 1)
+            .first()
+            .filter(|event| event.get("type").and_then(|v| v.as_str()) == Some("session.start"))
+            .filter(|event| event.pointer("/data/sessionId").and_then(|v| v.as_str()) == record.parent().and_then(Path::file_name).and_then(|v| v.to_str()))
+            .and_then(|event| event.pointer("/data/context/cwd").and_then(|v| v.as_str()))
+            .map(PathBuf::from)
+            .into_iter()
+            .collect(),
         CliKind::Claude | CliKind::Pi | CliKind::Command => Vec::new(),
     };
     if folders.is_empty() { Names::Nothing("its record names no folder".into()) } else { Names::Folders(folders) }
+}
+
+/// Copilot's event log, only where its id is a plain component and the log is a regular file.
+pub(crate) fn copilot_record(store: &Store, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    let folder = store.copilot_sessions().join(id);
+    if !fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir()) {
+        return None;
+    }
+    let record = folder.join("events.jsonl");
+    fs::symlink_metadata(&record).is_ok_and(|m| m.file_type().is_file()).then_some(record)
 }
 
 /// The same folder: as written, or once links are followed where both are there.
@@ -611,6 +648,32 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn copilot_resume_is_owned_only_by_a_regular_record_for_its_workspace() {
+        let base = crate::engine::tests::short_test_dir("copilot-resume");
+        let home = base.join("home");
+        let cwd = base.join("work");
+        let other = base.join("other");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("COPILOT_HOME".into(), base.join("copilot").to_string_lossy().into_owned());
+        let store = Store::of(&home, &cwd.to_string_lossy(), &env, &base.join("reads"));
+        let id = "copilot-session-1";
+        let record = store.copilot_sessions().join(id).join("events.jsonl");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+
+        fs::write(&record, format!("{}\n", serde_json::json!({ "type": "session.start", "data": { "sessionId": id, "context": { "cwd": cwd } } }))).unwrap();
+        assert_eq!(owner(CliKind::Copilot, &store, &cwd.to_string_lossy(), id), Owner::Its);
+
+        fs::write(&record, format!("{}\n", serde_json::json!({ "type": "session.start", "data": { "sessionId": id, "context": { "cwd": other } } }))).unwrap();
+        assert!(matches!(owner(CliKind::Copilot, &store, &cwd.to_string_lossy(), id), Owner::Another { .. }));
+        assert!(copilot_record(&store, "../outside").is_none());
+        fs::remove_dir_all(record.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, record.parent().unwrap()).unwrap();
+        assert!(copilot_record(&store, id).is_none());
+    }
 
     /// The Codex conversation a run is in is the one its processes hold open: a session's own
     /// rollout naming its folder. A thread under it (a subagent's), another folder's, and one

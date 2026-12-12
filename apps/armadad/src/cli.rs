@@ -378,14 +378,14 @@ A PROJECT'S VAULT (EVERY AGENT OF THE PROJECT READS AND USES WHAT IS IN IT):
   oa vault rm TREE ITEM_ID                       Remove an item: a person, or the agent that added it
 
 PROVIDERS, SKILLS, TOKEN POOL & DIRECT ACCOUNT SIGN-IN:
-  oa provider list                               Show all 4 harnesses (Token Pool on/off, direct sign-in, Olo's skills)
-  oa provider pool <claude|codex|pi> on|off      Toggle Token Pool for a harness (auto-restarts & resumes live agents)
+  oa provider list                               Show all 5 harnesses (Token Pool on/off, direct sign-in, Olo's skills)
+  oa provider pool <claude|codex|copilot> on|off Toggle Token Pool for a harness (auto-restarts & resumes live agents)
   oa provider login <claude|codex|agy>           Interactive direct sign-in / switch account (auto-restarts & resumes)
-  oa provider skills <claude|codex|agy|pi>       Install Olo's skills where it reads them, as the Providers tab does
+  oa provider skills <claude|codex|copilot|agy|pi> Install Olo's skills where it reads them, as the Providers tab does
                                                  (a person's; the account's own daemon puts them at each agent's start)
   oa skill list [--json]                         Olo's skills for each harness here: where it reads them, how they stand
   oa skill install [CLI...]                      Put them there now, as whoever runs this, no daemon (none named: each
-                                                 harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME too
+                                                 harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME/COPILOT_HOME too
   oa skill show [NAME]                           Print one (olo-agent-armada, the default; olo-screens)
   oa agy status | oa agy login                   Shortcuts for Antigravity direct sign-in
 ";
@@ -971,7 +971,7 @@ fn skills_said(stand: olo_armada_proto::SkillsStand) -> &'static str {
 /// that wants them now, or a look.
 fn run_skill(args: &[String]) -> i32 {
     use olo_armada_core::skills;
-    const HARNESSES: [CliKind; 4] = [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi];
+    const HARNESSES: [CliKind; 5] = [CliKind::Claude, CliKind::Codex, CliKind::Copilot, CliKind::Antigravity, CliKind::Pi];
     let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from) else {
         eprintln!("oa skill: HOME isn't set, so there is no home to read skills in");
         return 2;
@@ -1005,7 +1005,7 @@ fn run_skill(args: &[String]) -> i32 {
                 match CliKind::parse(a).filter(|c| *c != CliKind::Command) {
                     Some(cli) => clis.push(cli),
                     None => {
-                        eprintln!("oa skill install: `{a}` isn't a harness (claude, codex, agy, pi)");
+                        eprintln!("oa skill install: `{a}` isn't a harness (claude, codex, copilot, agy, pi)");
                         return 2;
                     }
                 }
@@ -2103,7 +2103,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
         Some("provider") => match a(1) {
             Some("list") => Ok(Request::ProviderList),
             Some("pool") => {
-                let cli = a(2).and_then(CliKind::parse).ok_or("missing provider (claude|codex|pi)")?;
+                let cli = a(2).and_then(CliKind::parse).ok_or("missing provider (claude|codex|copilot)")?;
                 let enabled = a(3).and_then(parse_on_off).ok_or("expected on|off")?;
                 Ok(Request::ProviderSetPoolEnabled { cli, enabled })
             }
@@ -2112,7 +2112,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 Ok(Request::ProviderLoginStart { cli })
             }
             Some("skills") => {
-                let cli = a(2).and_then(CliKind::parse).filter(|c| *c != CliKind::Command).ok_or("missing harness (claude|codex|agy|pi)")?;
+                let cli = a(2).and_then(CliKind::parse).filter(|c| *c != CliKind::Command).ok_or("missing harness (claude|codex|copilot|agy|pi)")?;
                 Ok(Request::ProviderSkillsInstall { cli })
             }
             _ => Err("usage: oa provider list|pool <CLI> on|off|login <CLI>|skills <CLI>".into()),

@@ -1,6 +1,6 @@
 ---
 name: olo-agent-armada
-description: Operate and orchestrate persistent multi-agent fleets with Olo Agent Armada (`oa` CLI and `olo-armadad`) across all 4 supported harnesses (`claude`, `codex`, `agy`, and `pi`), plus daemon-owned jobs, counted resource slots, Tree Status Board, remote Host Token Pool management, direct host Antigravity (`agy`) sign-in, remote Host Agent Screens, and a project's Vault (passwords and SSH keys every agent of the project can read and use). Use whenever managing agent trees, verifying resumes, handling `/fork` safely, running daemon jobs, signing in to Antigravity on a host, or driving `olo-armadad` on a host.
+description: Operate and orchestrate persistent multi-agent fleets with Olo Agent Armada (`oa` CLI and `olo-armadad`) across all 5 supported harnesses (`claude`, `codex`, `copilot`, `agy`, and `pi`), plus daemon-owned jobs, counted resource slots, Tree Status Board, remote Host Token Pool management, direct host Antigravity (`agy`) sign-in, remote Host Agent Screens, and a project's Vault (passwords and SSH keys every agent of the project can read and use). Use whenever managing agent trees, verifying resumes, handling `/fork` safely, running daemon jobs, signing in to Antigravity on a host, or driving `olo-armadad` on a host.
 ---
 <!-- Kept up to date by Olo; changes here are replaced. Delete this line to keep your own version. -->
 
@@ -38,14 +38,25 @@ The daemon's checks (which socket answers whom, what an agent may ask of it) are
 |---|---|---|---|---|
 | **Claude Code** | `claude` | `--resume <id>`, `--session-id <id>`, `--effort <level>` | `/effort <level>` (live) + manifest | `/compact` |
 | **Codex** | `codex` | `codex resume <id>`, `-m <model>`, `-c model_reasoning_effort=<level>` | Manifest / restart (reported honestly) | `/compact` |
+| **GitHub Copilot CLI** | `copilot` | `--session-id <id>`, `--model <model>`, `--reasoning-effort <level>` | Manifest / restart | `/compact` |
 | **Antigravity** | `agy` | `--resume <id>`, `--model <model>`, `--effort <level>` | Manifest / CLI flag (reported honestly) | Reported honestly if unsupported |
 | **Pi** | `pi` | `--session-id <id>`, `--fork <id>`, `--model <provider/id>`, `--thinking <level>`, `--exclude-tools` | `/thinking <level>` (live) + manifest | `/compact` |
 | **Command** | `command` | Supervised non-agent shell/tool command in a PTY | N/A | N/A |
 
-All 4 harnesses share:
+All 5 harnesses share:
 - **The conversation it is in, and its resume proven:** `olo-armadad` backs up the conversation before a resume (the newest two of each kept), starts the harness with the recorded id, and calls the resume proven (`resume_verified`) only on the harness's own word: Claude Code's `SessionStart` from its own process, the conversation Codex's or Antigravity's run holds open at its first turn's end. Where the harness went on elsewhere, `resume_mismatch` is raised. The record follows the agent's own `/clear` and `/resume` (`conversation_changed` events; the ones left kept, `oa session list`); and Claude Code's `/branch` where its harness says both halves of it; what can't be proven (a `/fork`, any other fork) marks it `[CONVERSATION UNSURE]`, and its start is refused until a person runs `oa session use TREE HANDLE ID|--fresh`. An agent never chooses its own conversation: `oa session use`, `list` and `import` are a person's.
 - **One init a run:** each run starts under `olo-armadad agent-init`, which ends everything the run started when it is stopped. No privilege drop and no folder limits: a manifest naming `policy.path_acl` is refused (`oa path-limits remove` takes them out of one stored by an older build).
 - **Per-agent Token Pool opt-out** (`allow_token_pool = false`, stripping pool proxy env vars).
+
+Copilot also runs as `copilot-cli` where that is its installed name. Its
+native hooks and the workspace in its session record prove a resume.
+Its hooks deliver context at a tool's end and when a prompt is submitted;
+an idle message is typed only into its empty chat field. Copilot keeps its
+own permission prompts: Armada does not answer them, and Auto Approve and
+allow rules are unavailable. Full Permissions adds `--allow-all`.
+The Providers tab offers the Token Pool and skill installation; direct
+sign-in stays with `copilot login`. Its skills and Armada's separate,
+marked hook file go under `COPILOT_HOME` (normally `~/.copilot`).
 
 ## Quick Command Reference (`oa`)
 
@@ -99,7 +110,7 @@ oa tree restore <TREE_ID> [--swap anthropic=claude-backup-2] [--message "Resume"
 ```bash
 oa list [--tree <TREE_ID>] [--tag builders] --json
 oa agent show <TREE_ID> <HANDLE> [--json]   # one agent whole: what auto mode refused it this turn too
-oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--role R] [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]… [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start] [-- FLAG…]
+oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|copilot|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--role R] [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]… [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start] [-- FLAG…]
 # Each --tag, --env and --deny-tool is kept; an option it doesn't take is refused by name.
 # What follows -- is the harness's own flags, given after the daemon's (Claude Code:
 # --tools Read,Grep,Glob). An env value is never shown again (`oa agent show` names the
@@ -115,7 +126,7 @@ oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|agy|pi|command> --cwd /path 
 # with what it started with; -- replaces its flags, -- alone takes them away):
 oa agent set <TREE_ID> <HANDLE> [--env KEY=VALUE]… [--unset-env KEY]… [--deny-tool NAME]… [--allow-tool NAME]… [--tag T]… [--untag T]… [-- FLAG…]
 # An agent may on one below it, never itself, and gives back no tool it is denied itself.
-oa lead launch <TREE_ID> --cli <claude|codex|agy|pi> --cwd /path [--handle lead] [--model M] [--effort E] [--full-permissions] [--auto-approve] [--keep-going]
+oa lead launch <TREE_ID> --cli <claude|codex|copilot|agy|pi> --cwd /path [--handle lead] [--model M] [--effort E] [--full-permissions] [--auto-approve] [--keep-going]
 oa assist <TREE_ID> <HANDLE> [--auto-approve on|off] [--keep-going on|off] [--full-permissions on|off] [--account-mcp off]   # --account-mcp on: a person's alone
 # Keep It Going's words, and for its next start its model and the Token Pool (the app's
 # Agent ▸ Advanced…): never restarts it; its view says restart_pending while it runs with
@@ -154,7 +165,7 @@ oa verb <TREE_ID> <HANDLE> set-effort <low|medium|high|xhigh|max>
 oa verb <TREE_ID> <HANDLE> context --json
 oa wait-state <TREE_ID> <HANDLE> <working|waiting-for-lead|waiting-for-checks|waiting-for-lane:NAME>
 oa status-note <TREE_ID> <HANDLE> "short sidebar note"
-oa session import <TREE_ID> <HANDLE> --cli <claude|codex|agy|pi> --from-home /old/home --id <CONV_ID> --cwd /path [--target-cwd /new/path]
+oa session import <TREE_ID> <HANDLE> --cli <claude|codex|copilot|agy|pi> --from-home /old/home --id <CONV_ID> --cwd /path [--target-cwd /new/path]
 oa session list <TREE_ID> <HANDLE>                 # a person's: the one it resumes, those it left, those begun from them
 oa session use <TREE_ID> <HANDLE> <CONV_ID|--fresh> # a person's, the agent stopped: what its next start resumes
 ```
@@ -863,9 +874,9 @@ oa vault import <TREE_ID> "op://Work/Staging Stripe"       # a person's, at the 
 
 # Providers (Token Pool on/off per harness + Direct Account Sign-In; auto-restarts & resumes live agents)
 oa provider list --json
-oa provider pool <claude|codex|pi> on|off                  # Toggles Token Pool & auto-restarts live agents with verified resume
+oa provider pool <claude|codex|copilot> on|off             # Toggles Token Pool & auto-restarts live agents with verified resume
 oa provider login <claude|codex|agy>                       # Direct OAuth/device-auth sign-in (auto-restarts & resumes live agents)
-oa provider skills <claude|codex|agy|pi>                   # A person's Install Skills, as the Providers tab's
+oa provider skills <claude|codex|copilot|agy|pi>           # A person's Install Skills, as the Providers tab's
 
 # Olo's skills (this one, and olo-screens where Agent Screens are set up): the host's daemon puts
 # them where your harness reads them at each start. A copy whose marker line was deleted is the

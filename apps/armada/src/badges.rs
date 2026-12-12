@@ -56,6 +56,7 @@ pub(crate) fn pool_provider(cli: CliKind) -> Option<(&'static str, &'static str)
     match cli {
         CliKind::Claude => Some(("claude", "Claude")),
         CliKind::Codex => Some(("codex", "ChatGPT")),
+        CliKind::Copilot => Some(("copilot", "GitHub Copilot")),
         _ => None,
     }
 }
@@ -103,6 +104,7 @@ pub fn provider_faults(providers: &[ProviderConfigInfo], agents: &[AgentView], p
         }
         if !program.use_token_pool
             && !program.direct_signed_in
+            && program.cli != CliKind::Copilot
             && let Some(who) = runs(program.cli)
         {
             faults.push(program_fault(program.cli, FaultKind::CantSignIn, olo_kit::tr!("{} isn’t signed in, and it’s used by {}: choose Sign In… under the list.", name, who)));

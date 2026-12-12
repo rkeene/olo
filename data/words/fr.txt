@@ -23853,3 +23853,66 @@ Impossible de charger les styles de police : {}
 
 Style missing; using {}.
 Style absent ; utilisation de {}.
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Les hooks de Copilot CLI ne peuvent pas approuver une demande d’autorisation. L’approbation automatique est donc indisponible.
+
+Sign-in handled by Copilot CLI
+Copilot CLI gère la connexion
+
+The account’s custom instructions apply
+Les instructions personnalisées du compte s’appliquent
+
+The account’s own settings turn every hook off
+Les réglages propres au compte désactivent tous les hooks
+
+The account’s own settings run {n} programs: {}
+one: Les réglages propres au compte lancent {n} programme : {}
+other: Les réglages propres au compte lancent {n} programmes : {}
+
+The account’s own settings send hooks to {n} hosts: {}
+one: Les réglages propres au compte envoient des hooks à {n} hôte : {}
+other: Les réglages propres au compte envoient des hooks à {n} hôtes : {}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+one: Les réglages propres au compte activent {n} plugin, retenu à son démarrage : {}
+other: Les réglages propres au compte activent {n} plugins, retenus à son démarrage : {}
+
+The account’s own settings turn on {n} plugins: {}
+one: Les réglages propres au compte activent {n} plugin : {}
+other: Les réglages propres au compte activent {n} plugins : {}
+
+The account’s own settings add {n} plugin marketplaces: {}
+one: Les réglages propres au compte ajoutent {n} catalogue de plugins : {}
+other: Les réglages propres au compte ajoutent {n} catalogues de plugins : {}
+
+The account’s own settings change where it signs in or sends its requests: {}
+Les réglages propres au compte changent où il se connecte ou envoie ses requêtes : {}
+
+The account’s own settings set {n} environment variables: {}
+one: Les réglages propres au compte définissent {n} variable d’environnement : {}
+other: Les réglages propres au compte définissent {n} variables d’environnement : {}
+
+The account’s own settings name {n} MCP servers: {}
+one: Les réglages propres au compte indiquent {n} serveur MCP: {}
+other: Les réglages propres au compte indiquent {n} serveurs MCP: {}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+one: Les réglages propres au compte indiquent {n} serveur MCP, désactivé au démarrage: {}
+other: Les réglages propres au compte indiquent {n} serveurs MCP, désactivés au démarrage: {}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+one: Les réglages de ce dossier indiquent {n} serveur MCP, désactivé au démarrage: {}
+other: Les réglages de ce dossier indiquent {n} serveurs MCP, désactivés au démarrage: {}
+
+Launches with --allow-all (all tools, paths and URLs).
+Démarre avec --allow-all (tous les outils, chemins et URL).
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+Sinon, Copilot CLI utilise ses propres demandes d’autorisation. Armada peut transmettre des messages, mais ne peut pas répondre à ces demandes.
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+Le Token Pool prend en charge Claude Code, Codex et GitHub Copilot CLI.

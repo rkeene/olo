@@ -36,6 +36,14 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Armada: live terminals show a green dot and running status](2026-12-11/001724-armada-live-terminals-show-a-green-dot-and-runni.png)
 
+## 2026-12-11
+
+### GitHub Copilot in Agent Armada
+
+*16:15* — GitHub Copilot CLI is available when launching a lead agent and in Providers, skills and conversation controls. Copilot permission prompts remain manual because its hooks cannot approve them.
+
+![GitHub Copilot in Agent Armada](2026-12-11/161545-github-copilot-in-agent-armada.png)
+
 ## 2026-12-10
 
 ### Olo Agent Armada: project sidebar filter, tree folding, and stopped-row hiding

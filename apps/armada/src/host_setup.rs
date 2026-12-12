@@ -2800,8 +2800,8 @@ REX_U=$(systemctl --user is-active rex.service olo-pool.service >/dev/null 2>&1 
 REX_S=$(systemctl is-active rex-login-server.service >/dev/null 2>&1 && echo 1 || echo 0)
 echo "REX=$([ "$REX_U" = "1" ] || [ "$REX_S" = "1" ] && echo 1 || echo 0)"
 CLIS=""
-for c in claude codex agy pi jato op; do
-  if command -v "$c" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$c" ] || [ -x "$HOME/.cargo/bin/$c" ]; then
+for c in claude codex copilot agy pi jato op; do
+  if command -v "$c" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$c" ] || [ -x "$HOME/.cargo/bin/$c" ] || {{ [ "$c" = copilot ] && command -v copilot-cli >/dev/null 2>&1; }}; then
     CLIS="$CLIS $c"
   fi
 done

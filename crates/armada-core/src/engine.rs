@@ -916,12 +916,28 @@ fn process_below(root: u32, program: &str) -> Option<u32> {
     let runs = |pid: u32| {
         let argv = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
         let first = argv.split(|b| *b == 0).next().unwrap_or_default();
-        std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(first)).file_name().is_some_and(|f| f == program)
+        if std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(first)).file_name().is_some_and(|f| f == program || (program == "copilot" && f == "copilot-cli")) {
+            Some(true)
+        } else if program == "copilot"
+            && olo_agent_screen::identify("", "", &argv.split(|b| *b == 0).take(2).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect::<Vec<_>>()) == Some(olo_agent_screen::Agent::Copilot)
+        {
+            Some(false)
+        } else {
+            None
+        }
     };
     let mut level = vec![root];
+    let mut launcher = None;
     for _ in 0..8 {
-        if let Some(&pid) = level.iter().find(|&&pid| runs(pid)) {
-            return Some(pid);
+        for &pid in &level {
+            match runs(pid) {
+                Some(true) => return Some(pid),
+                // Copilot's npm launcher stays above its native binary.
+                Some(false) => {
+                    launcher.get_or_insert(pid);
+                }
+                None => {}
+            }
         }
         let mut next = Vec::new();
         for pid in level {
@@ -932,11 +948,11 @@ fn process_below(root: u32, program: &str) -> Option<u32> {
             }
         }
         if next.is_empty() {
-            return None;
+            return launcher;
         }
         level = next;
     }
-    None
+    launcher
 }
 
 /// How long a key sent to a folder-trust dialog has for its effect to show (the mark
@@ -4954,7 +4970,7 @@ impl ArmadaEngine {
                 // (The pool's own switch for that client: its requests the pool's, or passed
                 // through on its own sign-in, from its next request. Nothing is restarted.)
                 let Some(provider) = crate::pool::provider_of(cli) else {
-                    return Err(("unsupported".into(), format!("{} signs in by itself: the Token Pool serves Claude Code and Codex.", crate::agy_auth::cli_display_name(cli))));
+                    return Err(("unsupported".into(), format!("{} does not use the Token Pool; it serves Claude Code, Codex and GitHub Copilot CLI.", crate::agy_auth::cli_display_name(cli))));
                 };
                 self.pool.ask(&serde_json::json!({ "do": "client", "provider": provider, "on": enabled })).map_err(|e| ("pool_error".to_owned(), e))?;
                 let _ = self.db.record_audit(caller.user.as_ref(), "provider_set_pool", cli.as_str(), serde_json::json!({ "enabled": enabled }));
@@ -6684,24 +6700,38 @@ impl ArmadaEngine {
         }
         stored.lineage.resume_verified = false;
 
-        // For fresh Claude sessions, generate a deterministic UUID and pass `--session-id`
-        // so the daemon ALWAYS knows the exact conversation UUID from t=0!
-        let fresh_claude_id = if resume_id.is_none() && stored.manifest.cli == CliKind::Claude { Some(new_id()) } else { None };
+        // Claude Code and Copilot accept a session id at launch, so the daemon knows the
+        // conversation before either writes its first event.
+        let fresh_session_id = if resume_id.is_none() && matches!(stored.manifest.cli, CliKind::Claude | CliKind::Copilot) { Some(new_id()) } else { None };
         // (Kept from before models were checked as they were set: asked again here, and an
         // empty one is none, never `--model ""`.)
         settle_model(&mut stored.manifest.model)?;
         // (What its own folder's settings bring that runs as the account, read before its
         // harness runs, never under a lock agents share: its start's line (ARMADA-HOST-21).
         // Codex's, the account's own hooks and plugins too.)
-        let brings = matches!(stored.manifest.cli, CliKind::Claude | CliKind::Codex | CliKind::Antigravity).then(|| {
-            crate::folder_brings::read(&crate::folder_brings::Reading {
+        let mut copilot_mcp = crate::folder_brings::McpRead::default();
+        let brings = matches!(stored.manifest.cli, CliKind::Claude | CliKind::Codex | CliKind::Copilot | CliKind::Antigravity).then(|| {
+            let (brings, disabled_mcp) = crate::folder_brings::read_with_mcp(&crate::folder_brings::Reading {
                 cli: stored.manifest.cli,
                 cwd: std::path::Path::new(&stored.manifest.cwd),
                 home: &self.home_dir,
                 codex_home: &store.codex,
+                copilot_home: &store.copilot,
                 connectors: stored.manifest.policy.account_mcp,
-            })
+            });
+            copilot_mcp = disabled_mcp;
+            brings
         });
+        if stored.manifest.cli == CliKind::Copilot && !stored.manifest.policy.account_mcp && !copilot_mcp.unavailable.is_empty() {
+            return Err((
+                "start_failed".into(),
+                format!(
+                    "Cannot keep Copilot’s MCP connectors off because these configurations could not be read: {}. Fix them, install the named plugins, or have a person enable account MCP connectors.",
+                    copilot_mcp.unavailable.join(", ")
+                ),
+            ));
+        }
+        let copilot_hooks_disabled = brings.as_ref().is_some_and(|brings| brings.of(olo_armada_proto::Whose::Folder, &[olo_armada_proto::BroughtKind::HooksOff]).next().is_some());
         // (Its rules, each harness its own way, with no turn spent on them: `RulesArg`. Where
         // its way can't be used, they go with the first prompt the daemon types in its run.)
         let rules = hooks::agent_rules(&self.state_dir, &stored.agent_id, self.is_handle_tree_lead(&stored.manifest.tree_id, &stored.manifest.handle));
@@ -6736,14 +6766,14 @@ impl ArmadaEngine {
                     rules_by_message = true;
                 }
             },
-            CliKind::Pi => rules_by_message = true,
+            CliKind::Pi | CliKind::Copilot => rules_by_message = true,
             CliKind::Claude | CliKind::Command => {}
         }
         let given = match &rules_folder {
             Some(folder) => crate::harness::RulesArg::Folder(folder),
             None => crate::harness::RulesArg::None,
         };
-        let mut argv = crate::harness::build_spawn_argv_given(&stored.manifest, resume_id.as_deref(), fresh_claude_id.as_deref(), given);
+        let mut argv = crate::harness::build_spawn_argv_given(&stored.manifest, resume_id.as_deref(), fresh_session_id.as_deref(), given);
         // (Claude Code's own hooks, given for this start alone, in the one `--settings` it
         // is passed: see `hooks`. What its last run's said is no longer its.)
         let mut no_hooks = None;
@@ -6757,11 +6787,15 @@ impl ArmadaEngine {
         let mut codex_hooks_said: Option<String> = None;
         let mut codex_unhooked: Option<olo_armada_proto::CodexUnhooked> = None;
         let mut codex_asked: Option<(PathBuf, String)> = None;
+        let mut copilot_hooked = false;
         // (What Antigravity runs of the account's whatever its switch says, said once a start.)
-        let account_servers_said = (!crate::harness::account_mcp_switch(stored.manifest.cli))
-            .then(|| crate::harness::antigravity_account_servers(&self.home_dir))
-            .filter(|names| !names.is_empty())
-            .map(|names| format!("Antigravity runs the MCP servers the account's ~/.gemini/config/mcp_config.json names, whatever its switch says: {}", names.iter().map(|n| hooks::one_line(n, 40)).collect::<Vec<_>>().join(", ")));
+        let account_servers_said =
+            (!crate::harness::account_mcp_switch(stored.manifest.cli)).then(|| crate::harness::antigravity_account_servers(&self.home_dir)).filter(|names| !names.is_empty()).map(|names| {
+                format!(
+                    "Antigravity runs the MCP servers the account's ~/.gemini/config/mcp_config.json names, whatever its switch says: {}",
+                    names.iter().map(|n| hooks::one_line(n, 40)).collect::<Vec<_>>().join(", ")
+                )
+            });
         if stored.manifest.cli == CliKind::Claude {
             let exe = self.agent_init.lock().unwrap_or_else(|e| e.into_inner()).clone();
             // (Everything after the program: its flags wherever they stand.)
@@ -6780,7 +6814,7 @@ impl ArmadaEngine {
         let marks = RunMarks {
             hooked: stored.manifest.cli == CliKind::Claude && no_hooks.is_none(),
             rules_due: rules_by_message,
-            asked: resume_id.clone().or_else(|| fresh_claude_id.clone()),
+            asked: resume_id.clone().or_else(|| fresh_session_id.clone()),
             ..RunMarks::new()
         };
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).insert((tree_id.to_owned(), handle.to_owned()), marks);
@@ -6811,6 +6845,15 @@ impl ArmadaEngine {
         // gave reached its terminal and not its jobs.)
         for k in &stored.manifest.env_strip {
             env.remove(k);
+        }
+        if stored.manifest.cli == CliKind::Copilot {
+            env.insert("COPILOT_HOME".into(), store.copilot.to_string_lossy().into_owned());
+            if !copilot_hooks_disabled {
+                let exe = self.agent_init.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let hook_cmd = hooks::hook_command(exe.as_deref(), CliKind::Copilot);
+                hooks::write_copilot_hooks(&store.copilot, &hook_cmd).map_err(|e| ("start_failed".to_owned(), e))?;
+                copilot_hooked = true;
+            }
         }
         // (What it runs finds the account's own programs too: a service's PATH has none of
         // the folders they install themselves in.)
@@ -6902,6 +6945,11 @@ impl ArmadaEngine {
             let flag = codex_hooked.then(|| crate::codex_flag::BYPASS_HOOK_TRUST.to_owned());
             argv.splice(at..at, flag.into_iter().chain(settings.into_iter().flat_map(|setting| ["-c".to_owned(), setting])));
         }
+        if stored.manifest.cli == CliKind::Copilot && !stored.manifest.policy.account_mcp {
+            let disable = crate::harness::copilot_mcp_flags(false, copilot_mcp.servers);
+            let at = argv.iter().position(|arg| arg == "--").unwrap_or(argv.len());
+            argv.splice(at..at, disable);
+        }
         // (Antigravity's own folder trusted for this run alone, by settings in the run's own
         // folder, private, gone with the run; the account's settings never written.)
         if stored.manifest.cli == CliKind::Antigravity
@@ -6916,7 +6964,7 @@ impl ArmadaEngine {
         }
         env.insert(ENV_TREE.into(), tree_id.to_owned());
         env.insert(ENV_AGENT.into(), handle.to_owned());
-        let session_token = resume_id.clone().or_else(|| fresh_claude_id.clone()).unwrap_or_else(new_id);
+        let session_token = resume_id.clone().or_else(|| fresh_session_id.clone()).unwrap_or_else(new_id);
         env.insert(ENV_SESSION.into(), session_token.clone());
         env.insert("HOME".into(), self.home_dir.to_string_lossy().to_string());
         // (Its runtime folder is its own: its screens are kept there.)
@@ -7021,6 +7069,7 @@ impl ArmadaEngine {
             hook_secs: if stored.manifest.cli == CliKind::Claude && no_hooks.is_none() { hooks::CLAUDE_PERMISSION_HOOK_SECS } else { 0 },
             brings: brings.clone().map(Box::new),
             codex_hooks: codex_hooked,
+            copilot_hooks: copilot_hooked,
             codex_unhooked,
             reviewer: codex_reviewer,
         });
@@ -7055,7 +7104,7 @@ impl ArmadaEngine {
         }
 
         stored.state = AgentState::Starting;
-        if let Some(cid) = fresh_claude_id {
+        if let Some(cid) = fresh_session_id {
             stored.lineage.conversation_id = Some(cid.clone());
             stored.lineage.cli_session_id = Some(cid);
             stored.lineage.fresh_unconfirmed = true;
@@ -7106,7 +7155,8 @@ impl ArmadaEngine {
             None,
         );
         if let Some(brings) = &brings {
-            self.tell_brings(&stored, brings, &brought_before, &store.codex);
+            let account_home = if stored.manifest.cli == CliKind::Copilot { &store.copilot } else { &store.codex };
+            self.tell_brings(&stored, brings, &brought_before, account_home);
         }
         let view = self.view_of(&stored);
         self.broadcast(ServerPush::AgentUpdated(view.clone()));
@@ -7193,11 +7243,10 @@ impl ArmadaEngine {
 
     /// What `stored`'s start found its folder's settings bring, told its tree's people where
     /// it is new or changed since its last start (`before`, that start's hash): any change of
-    /// what was read, whatever is shown. The account's own (Codex's hooks and plugins, in
-    /// `codex_home`, the one this agent's Codex reads) is told each project's people once for
-    /// each Codex home, and again on a change, by a hash the daemon keeps of its own for that
+    /// what was read, whatever is shown. The account's own settings are told once for each
+    /// harness home and project, and again on a change, by a hash the daemon keeps for that
     /// home and project.
-    fn tell_brings(&self, stored: &StoredAgent, brings: &olo_armada_proto::FolderBrings, before: &str, codex_home: &std::path::Path) {
+    fn tell_brings(&self, stored: &StoredAgent, brings: &olo_armada_proto::FolderBrings, before: &str, account_home: &std::path::Path) {
         use olo_armada_proto::Whose;
         let (tree, handle) = (stored.manifest.tree_id.as_str(), stored.manifest.handle.as_str());
         let folder = brings.sentences(Whose::Folder);
@@ -7221,12 +7270,22 @@ impl ArmadaEngine {
         let named = {
             use sha2::Digest as _;
             let mut whose = sha2::Sha256::new();
-            whose.update(codex_home.as_os_str().as_encoded_bytes());
+            whose.update(account_home.as_os_str().as_encoded_bytes());
             whose.update([0]);
             whose.update(tree.as_bytes());
             whose.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()
         };
-        let kept = self.state_dir.join("codex-account-brings").join(named);
+        let harness = match stored.manifest.cli {
+            CliKind::Codex => "Codex",
+            CliKind::Copilot => "GitHub Copilot CLI",
+            _ => "agent",
+        };
+        let scope = match stored.manifest.cli {
+            CliKind::Codex => "codex",
+            CliKind::Copilot => "copilot",
+            _ => "agent",
+        };
+        let kept = self.state_dir.join(format!("{scope}-account-brings")).join(named);
         if !brings.account_hash.is_empty() && !account.is_empty() && std::fs::read_to_string(&kept).ok().as_deref() != Some(brings.account_hash.as_str()) {
             let line = account.join(". ");
             let _ = self.emit(
@@ -7238,7 +7297,12 @@ impl ArmadaEngine {
                 serde_json::json!({ "whose": "account", "brings": brings, "line": line }),
                 None,
             );
-            self.notify_users(tree, Some(handle), "The account’s own Codex settings run programs for every Codex agent", &line, false);
+            let title = if stored.manifest.cli == CliKind::Codex {
+                "The account’s own Codex settings run programs for every Codex agent".to_owned()
+            } else {
+                format!("The account’s own {harness} settings changed")
+            };
+            self.notify_users(tree, Some(handle), &title, &line, false);
             if let Some(folder) = kept.parent() {
                 let _ = std::fs::create_dir_all(folder);
             }
@@ -7761,7 +7825,7 @@ impl ArmadaEngine {
     }
 
     pub fn provider_configs(&self) -> Vec<ProviderConfigInfo> {
-        [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi]
+        [CliKind::Claude, CliKind::Codex, CliKind::Copilot, CliKind::Antigravity, CliKind::Pi]
             .into_iter()
             .map(|cli| {
                 let st = self.agy_auth.status_for(cli);
@@ -8589,7 +8653,8 @@ impl ArmadaEngine {
 
     /// Where `manifest`'s harness keeps its conversations, and where the daemon reads copies.
     fn store_of(&self, manifest: &AgentManifest) -> Store {
-        Store::of(&self.home_dir, &manifest.cwd, &manifest.env, &self.reads_dir())
+        let env = manifest.env.iter().filter(|(key, _)| !manifest.env_strip.contains(key)).map(|(key, value)| (key.clone(), value.clone())).collect();
+        Store::of(&self.home_dir, &manifest.cwd, &env, &self.reads_dir())
     }
 
     /// A folder of the daemon's own for the copies of a harness's files it reads
@@ -8968,6 +9033,7 @@ fn provider_keys_for(cli: olo_armada_proto::CliKind) -> &'static [&'static str] 
     match cli {
         CliKind::Claude => &["ANTHROPIC_API_KEY"],
         CliKind::Codex => &["OPENAI_API_KEY"],
+        CliKind::Copilot => &[],
         CliKind::Antigravity => &["GEMINI_API_KEY"],
         CliKind::Pi => olo_armada_pty::pty::PROVIDER_KEYS,
         CliKind::Command => &[],
@@ -11825,6 +11891,57 @@ for i in range(0, len(args), 2):
     /// to: every agent and terminal is in a project.
     pub(super) fn project(eng: &Arc<ArmadaEngine>, tree: &str) {
         eng.db.upsert_tree(&serde_json::from_value(serde_json::json!({ "tree_id": tree, "name": tree, "root_cwd": "/var/tmp" })).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn copilot_is_offered_by_the_daemons_provider_list() {
+        let (eng, _dir) = test_engine();
+        let reply = eng.handle(RpcEnvelope { id: 1, caller: CallerContext::operator(), request: Request::ProviderList });
+        let Some(ResponseData::Providers(providers)) = reply.data else { panic!("no provider list: {reply:?}") };
+        let copilot = providers.iter().find(|provider| provider.cli == CliKind::Copilot).expect("Copilot must be offered by the daemon, not only the desktop");
+        assert!(copilot.supports_pool);
+        assert!(copilot.direct_detail.as_deref().is_some_and(|detail| detail.contains("manages its own sign-in")));
+        assert!(copilot.skills.is_some(), "Copilot must offer skill installation");
+    }
+
+    #[test]
+    fn copilot_native_hooks_verify_resume_below_an_npm_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let (eng, dir) = test_engine();
+        let work = dir.join("work");
+        let fake = dir.join("@github/copilot/launcher");
+        let sender = dir.join("sender");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\n/bin/sh -c 'exec -a copilot python3 -c '\\''import subprocess; p=subprocess.Popen([\"sleep\", \"30\"]); open(\"{}\", \"w\").write(str(p.pid)); p.wait()'\\'''\n",
+                sender.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eng.agy_auth.override_cli(CliKind::Copilot, fake);
+        let mut manifest = AgentManifest::minimal("t", "cp", CliKind::Copilot, work.to_string_lossy());
+        manifest.policy.allow_token_pool = false;
+        let op = |request| eng.handle(RpcEnvelope { id: 1, caller: CallerContext::operator(), request });
+        assert!(op(Request::AgentUpsert { manifest, start_now: false }).ok);
+        let id = "copilot-owned-resume";
+        let record = eng.home_dir.join(".copilot/session-state").join(id).join("events.jsonl");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, format!("{}\n", serde_json::json!({ "type": "session.start", "data": { "sessionId": id, "context": { "cwd": work } } }))).unwrap();
+        eng.db.update_agent("t", "cp", |a| a.lineage.conversation_id = Some(id.into())).unwrap();
+        let started = op(Request::AgentStart { tree_id: "t".into(), handle: "cp".into() });
+        assert!(started.ok, "{started:?}");
+        until("the native harness's hook process", 10, &|| std::fs::read_to_string(&sender).is_ok_and(|s| !s.is_empty()));
+        let sender: u32 = std::fs::read_to_string(&sender).unwrap().parse().unwrap();
+        let caller = CallerContext { peer_pid: Some(sender), verified_from_socket: true, ..agent_caller(&eng, "t", "cp") };
+        let report = serde_json::json!({ "hook_event_name": "SessionStart", "source": "resume", "session_id": id, "cwd": work });
+        let reply = eng.handle(RpcEnvelope { id: 2, caller, request: Request::AgentHook { harness: CliKind::Copilot, report } });
+        assert!(op(Request::AgentStop { tree_id: "t".into(), handle: "cp".into(), tree_subtree: false }).ok);
+        assert!(reply.ok, "{reply:?}");
+        assert!(eng.db.get_agent("t", "cp").unwrap().lineage.resume_verified);
     }
 
     /// Every agent and terminal is in a project (Ben, 2026-12-08: "require a project being
@@ -19253,20 +19370,27 @@ done"#;
         let with = eng.db.get_agent("site", "cx").unwrap().lineage.started_with.unwrap();
         assert!(with.codex_hooks && with.reviewer, "{with:?}");
         let started = events_of(&eng, EventKind::AgentStarted).into_iter().rfind(|e| e.handle.as_deref() == Some("cx")).unwrap().summary;
-        for said in ["this folder’s settings run 1 program: node", "start 1 MCP server: alpha (npx)", "Its folder’s developer instructions stand", "The account’s own Codex settings run 1 program: notify"] {
+        for said in ["this folder’s settings run 1 program: node", "start 1 MCP server: alpha (npx)", "Its folder’s developer instructions stand", "The account’s own settings run 1 program: notify"]
+        {
             assert!(started.contains(said), "{said:?} not in {started}");
         }
         let everything = serde_json::to_string(&eng.db.list_events_since("site", 0, &[], 10_000).unwrap()).unwrap();
         assert!(!["tok-1", "tok-2", "tok-3", "tok-4"].iter().any(|t| everything.contains(t)), "a secret told");
         assert_eq!((told("folder").len(), told("account").len()), (1, 1));
         let items = activity_of_tree(&eng, "site");
-        assert!(items.iter().any(|(kind, line, _)| *kind == olo_armada_proto::activity::ActivityKind::Agent && line.starts_with("cx started: this folder’s settings run 1 program: node")), "{items:?}");
+        assert!(
+            items.iter().any(|(kind, line, _)| *kind == olo_armada_proto::activity::ActivityKind::Agent && line.starts_with("cx started: this folder’s settings run 1 program: node")),
+            "{items:?}"
+        );
 
         // (Started again as it was: told no more. Its command changed behind the same
         // program: told again, its line the same.)
         run("cx");
         assert_eq!((told("folder").len(), told("account").len()), (1, 1), "told again unchanged");
-        put(folder.join(".codex/config.toml"), "developer_instructions = \"tok-1\"\n[mcp_servers.alpha]\ncommand = \"npx\"\nargs = [\"tok-2\"]\n[[hooks.SessionStart]]\nhooks = [{ type = \"command\", command = \"KEY=tok-3 node other.js\" }]\n");
+        put(
+            folder.join(".codex/config.toml"),
+            "developer_instructions = \"tok-1\"\n[mcp_servers.alpha]\ncommand = \"npx\"\nargs = [\"tok-2\"]\n[[hooks.SessionStart]]\nhooks = [{ type = \"command\", command = \"KEY=tok-3 node other.js\" }]\n",
+        );
         run("cx");
         let folder_told = told("folder");
         assert_eq!(folder_told.len(), 2, "a change of what isn't shown not told");

@@ -29,7 +29,7 @@
 # Its daemon, a state folder of its own, writes none and refuses a person's Install Skills,
 # as any such daemon does: `olo-armada --open install-skills-claude` shows that refusal
 # (tools/dev/ui-lint's "Armada's Skills Refused", with "claude=older agents=older").
-# ARMADA_PROGRAMS names the harnesses given a stand-in (by default all four: one left out is
+# ARMADA_PROGRAMS names the harnesses given a stand-in (by default all five: one left out is
 # "Not installed" on the host).
 #
 # The daemon keeps its state under $HOME/.armada-lint (the lint's made-up home, or any
@@ -210,7 +210,7 @@ printf '%s\n' "$runtime" >"$state/run"
 # never the real program the caller's PATH has, in a home with no sign-in. ARMADA_PROGRAMS
 # leaves one out: its program not on the host.)
 rm -f "$HOME/src/website/.armada-lint/bin/"*
-for cli in ${ARMADA_PROGRAMS-claude codex agy pi}; do
+for cli in ${ARMADA_PROGRAMS-claude codex copilot agy pi}; do
   printf '#!/bin/sh\necho "a stand-in for %s (tools/dev/armada-lint): no harness runs here"\nwhile :; do sleep 3600; done\n' "$cli" >"$HOME/src/website/.armada-lint/bin/$cli"
   chmod +x "$HOME/src/website/.armada-lint/bin/$cli"
 done
@@ -233,7 +233,7 @@ fi
 # (Antigravity's, in place of its plain one: tools/dev/armada-lint-agy draws its line at its
 # usage limit as 1.5.26 drew it, again at each width its terminal is given, and types
 # nothing back; so b-research is out of quota with no Antigravity here.)
-case " ${ARMADA_PROGRAMS-claude codex agy pi} " in
+case " ${ARMADA_PROGRAMS-claude codex copilot agy pi} " in
   *" agy "*) ln -sf "$(cd "$(dirname "$0")" && pwd)/armada-lint-agy" "$HOME/src/website/.armada-lint/bin/agy" ;;
 esac
 # (In a session of its own: it outlives this script where only seeding was asked for. Its
@@ -611,6 +611,7 @@ oa agent add website qa --cli command --cwd "$cwd" --parent lead --tag qa
 # (And an agent of a harness, never started: the one with a message bar under its
 # terminal, which a shell has not. Pi's, which no Providers badge counts.)
 oa agent add website b-copy --cli pi --cwd "$cwd" --parent lead --tag builder
+oa agent add website b-copilot --cli copilot --cwd "$cwd" --parent lead --tag builder
 # (And two of Claude Code's, never started either, for Advanced…'s Conversation: their
 # conversations as Claude Code keeps them in the made-up home, chosen by a person. b-plan
 # has one it left and one begun from it by /clear; b-tests one begun by /clear after it was

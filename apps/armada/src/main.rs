@@ -8442,6 +8442,7 @@ fn cli_short(cli: CliKind) -> &'static str {
     match cli {
         CliKind::Claude => "claude",
         CliKind::Codex => "codex",
+        CliKind::Copilot => "copilot",
         CliKind::Antigravity => "agy",
         CliKind::Pi => "pi",
         CliKind::Command => "command",

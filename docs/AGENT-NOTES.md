@@ -13,6 +13,36 @@ Each note: what to do, then why (what happened), then how to apply it.
 
 ## Running and testing
 
+- **Use source checksums with shared Cargo targets.** The pinned nightly
+  requires both `unstable.checksum-freshness = true` and
+  `build.fingerprint = "content"`; the unstable flag alone only enables
+  the configuration option. With timestamps, Cargo reused Interface Kit
+  metadata from another worktree that lacked `WindowCx::view_in_use`,
+  although the integration checkout had the method. The root
+  `.cargo/config.toml` enables content checks; use both settings in
+  feature worktrees that share the target too.
+- **Keep Nix development libraries out of host Git and SSH.** The
+  development shell's `LD_LIBRARY_PATH` can make system OpenSSH load
+  `libdl` and `libpthread` from a newer glibc than its own, failing
+  before connecting with `GLIBC_ABI_DT_X86_64_PLT not found`. Run
+  host Git/SSH commands with that override removed
+  (`env -u LD_LIBRARY_PATH git push …`); keep it for Olo's dev builds.
+- **Copilot's native events differ from Claude Code's.** Verified with
+  Copilot CLI 1.0.125 using a private home and a local test provider:
+  a fresh `SessionStart.source` is `new`, and the hook first comes when
+  a prompt is submitted. Copilot's npm launcher stays above its native
+  binary: hook ownership must find the native child before falling back to
+  the launcher. Otherwise its own hooks look like another process's and
+  a resumed conversation is never verified. Both `SessionStart` and
+  `UserPromptSubmit` can confirm the session against its owned transcript.
+  Context is top-level `additionalContext` in
+  the hook's answer. Its transcript uses `assistant.message.data.content`;
+  a nonempty `data.toolRequests` means the turn is still working, and
+  `assistant.turn_end` also follows tool-only steps. Installed plugins
+  are in the JSONC `config.json.installedPlugins` registry, with an
+  absolute `cache_path`; their MCP server names are not namespaced.
+  `--disable-builtin-mcps` does not replace disabling `computer-use`.
+  Never probe these with the account's own home or sign-in.
 - **Copilot's CLI proxy settings belong to its own process.** Verified
   with installed Copilot 1.0.124 on NixOS: `settings.json.env` changes
   child processes, so `env.NODE_EXTRA_CA_CERTS` there does not trust a
@@ -29,7 +59,12 @@ Each note: what to do, then why (what happened), then how to apply it.
   Several Token Pool tests use `/usr/bin/bash`, `/bin/true` and
   `/usr/bin/mv`. Run them in a private Bubblewrap mount namespace with
   `/run/current-system/sw/bin` bound read-only over `/usr/bin` and
-  `/bin`, rather than changing the host. Cargo with Nix-vendored sources
+  `/bin`, rather than changing the host. Include the development shell's
+  Python as `/usr/bin/python3` where the system profile has none. Preserve
+  device access with `--dev-bind /dev /dev`: a plain root bind makes
+  `/dev/null` and `/dev/urandom` inaccessible, and Cargo then reports a
+  misleading compiler-wrapper spawn permission error.
+  Cargo with Nix-vendored sources
   can copy read-only source files into build-script output directories
   (`tree-sitter`'s `stdlib-symbols.txt`, `zstd-sys`'s include headers);
   a later incremental run cannot overwrite them. Keep those generated

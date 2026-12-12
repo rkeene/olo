@@ -23619,3 +23619,57 @@ Couldn’t load font styles: {}
 
 Style missing; using {}.
 스타일이 없어 {}을(를) 사용합니다.
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Copilot CLI의 훅은 권한 요청을 승인할 수 없으므로 자동 승인을 사용할 수 없습니다.
+
+Sign-in handled by Copilot CLI
+Copilot CLI에서 로그인 관리
+
+The account’s custom instructions apply
+계정의 사용자 지정 지침이 적용됩니다
+
+The account’s own settings turn every hook off
+계정 자체의 설정이 모든 훅을 끕니다
+
+The account’s own settings run {n} programs: {}
+other: 계정 자체의 설정이 프로그램 {n}개를 실행합니다: {}
+
+The account’s own settings send hooks to {n} hosts: {}
+other: 계정 자체의 설정이 호스트 {n}곳에 훅을 보냅니다: {}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+other: 계정 자체의 설정이 플러그인 {n}개를 켭니다(시작 시 보류): {}
+
+The account’s own settings turn on {n} plugins: {}
+other: 계정 자체의 설정이 플러그인 {n}개를 켭니다: {}
+
+The account’s own settings add {n} plugin marketplaces: {}
+other: 계정 자체의 설정이 플러그인 마켓플레이스 {n}개를 추가합니다: {}
+
+The account’s own settings change where it signs in or sends its requests: {}
+계정 자체의 설정이 로그인하는 곳이나 요청을 보내는 곳을 바꿉니다: {}
+
+The account’s own settings set {n} environment variables: {}
+other: 계정 자체의 설정이 환경 변수 {n}개를 설정합니다: {}
+
+The account’s own settings name {n} MCP servers: {}
+other: 계정 자체의 설정이 MCP 서버 {n}개를 지정합니다: {}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+other: 계정 자체의 설정이 MCP 서버 {n}개를 지정합니다(시작 시 보류): {}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+other: 이 폴더의 설정이 MCP 서버 {n}개를 지정합니다(시작 시 보류): {}
+
+Launches with --allow-all (all tools, paths and URLs).
+--allow-all로 시작합니다(모든 도구, 경로 및 URL).
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+그렇지 않으면 Copilot CLI가 자체 권한 요청을 표시합니다. Armada는 메시지를 전달할 수 있지만 권한 요청에는 응답할 수 없습니다.
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+Token Pool은 Claude Code, Codex 및 GitHub Copilot CLI를 지원합니다.

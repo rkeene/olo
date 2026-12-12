@@ -233,6 +233,7 @@ pub(crate) fn sidebar_facets(agents: &[AgentView]) -> Rc<Vec<Facet>> {
             match a.cli {
                 CliKind::Claude => "Claude Code",
                 CliKind::Codex => "Codex",
+                CliKind::Copilot => a.cli.display_name(),
                 CliKind::Antigravity => "Antigravity",
                 CliKind::Pi => "Pi",
                 CliKind::Command => olo_kit::words::tr("Command"),
@@ -1463,7 +1464,9 @@ mod tests {
         assert!(!agent_matches_query(&a, &q_excl));
 
         // Filter menu builds Show Stopped + inline State + Harness/Tag submenus and applies commands.
-        let facets = sidebar_facets(&[a.clone(), make_agent("b-old", None, CliKind::Claude, AgentState::Stopped)]);
+        let copilot = make_agent("b-copilot", Some("lead"), CliKind::Copilot, AgentState::Working);
+        let facets = sidebar_facets(&[a.clone(), make_agent("b-old", None, CliKind::Claude, AgentState::Stopped), copilot.clone()]);
+        assert!(facets.iter().any(|f| f.key == "harness" && f.values.iter().any(|v| v.value == "copilot" && v.count == Some(1))));
         let menu = build_filter_menu("state:working", &facets, false, 1);
         assert!(menu.items.iter().any(|i| matches!(i, olo_kit::MenuItem::Action(act) if act.command == "toggle:stopped")));
         assert!(menu.items.iter().any(|i| matches!(i, olo_kit::MenuItem::Action(act) if act.command == "facet:state:working" && act.checked)));
@@ -1474,6 +1477,14 @@ mod tests {
         match apply_filter_menu_command("facet:harness:codex", "state:working", &facets) {
             Some(FilterChoice::SetQuery(next)) => assert!(next.contains("harness:codex") && next.contains("state:working")),
             _ => panic!("expected updated query with harness:codex"),
+        }
+        match apply_filter_menu_command("facet:harness:copilot", "state:working", &facets) {
+            Some(FilterChoice::SetQuery(next)) => {
+                let query = Query::parse(&next, SIDEBAR_KEYS);
+                assert!(agent_matches_query(&copilot, &query));
+                assert!(!agent_matches_query(&a, &query));
+            }
+            _ => panic!("expected updated query with harness:copilot"),
         }
         match apply_filter_menu_command("clear", "state:working", &facets) {
             Some(FilterChoice::SetQuery(next)) => assert!(next.is_empty()),

@@ -38,6 +38,13 @@ impl AgentActivity {
 /// (e.g. Claude Code, Codex, Aider, Goose, OpenCode over plain SSH shells).
 pub fn detect_agent_from_screen(foreground_name: Option<&str>, last_lines: &[String]) -> Option<AgentActivity> {
     let fg = foreground_name.unwrap_or_default().to_ascii_lowercase();
+    if matches!(fg.as_str(), "copilot" | "copilot-cli") {
+        return Some(match classify(Agent::Copilot, &last_lines.join("\n")) {
+            State::Idle => AgentActivity::Idle,
+            State::Working => AgentActivity::Working,
+            State::Blocked => AgentActivity::Blocked,
+        });
+    }
     let is_known_agent = matches!(fg.as_str(), "claude" | "codex" | "agy" | "antigravity" | "aider" | "opencode" | "goose" | "gemini")
         || last_lines.iter().any(|l| l.contains("Claude Code") || l.contains("OpenAI Codex"));
     if !is_known_agent {
@@ -979,6 +986,16 @@ mod tests {
         assert_eq!(which_agent(Some("node"), "", none, "╭ Claude Code v2 ╮"), Some(Agent::Claude));
         assert_eq!(which_agent(Some("bash"), "", none, "$ echo Claude Code"), None);
         assert_eq!(which_agent(Some("vim"), "", none, "OpenAI Codex"), None);
+    }
+
+    #[test]
+    fn copilot_activity_uses_its_own_footer_instead_of_defaulting_to_idle() {
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let working = lines("● Working ctrl+c interrupt");
+        for program in ["copilot", "copilot-cli"] {
+            assert_eq!(detect_agent_from_screen(Some(program), &working), Some(AgentActivity::Working));
+        }
+        assert_eq!(detect_agent_from_screen(Some("bash"), &working), None);
     }
 
     /// Antigravity's screens (agy 1.5.15: Terminal's `agent` has the

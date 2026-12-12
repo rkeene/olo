@@ -106,11 +106,12 @@ impl PoolAt {
     }
 }
 
-/// What the pool calls a harness's client, for the two it serves.
+/// What the pool calls a harness's client, for the three it serves.
 pub fn provider_of(cli: CliKind) -> Option<&'static str> {
     match cli {
         CliKind::Claude => Some("claude"),
         CliKind::Codex => Some("codex"),
+        CliKind::Copilot => Some("copilot"),
         CliKind::Antigravity | CliKind::Pi | CliKind::Command => None,
     }
 }

@@ -1,5 +1,5 @@
 //! Native BeOS dialog for launching a project's Lead Agent on a host with any of the
-//! 4 first-class harnesses (`claude`, `codex`, `agy`, `pi`), full-permissions
+//! 5 agent programs (`claude`, `codex`, `copilot`, `agy`, `pi`), full-permissions
 //! skip-all-prompts mode, Rex-style Auto Approve, Keep It Going, and optional sudo.
 
 use std::sync::Arc;
@@ -16,7 +16,13 @@ use olo_kit::widgets::WARNING_AMBER;
 
 pub type OnLeadLaunched = Arc<dyn Fn(AgentView) + Send + Sync>;
 
-const HARNESSES: [(CliKind, &str); 4] = [(CliKind::Claude, "Claude Code (claude)"), (CliKind::Codex, "Codex (codex)"), (CliKind::Antigravity, "Antigravity (agy)"), (CliKind::Pi, "Pi (pi)")];
+const HARNESSES: [(CliKind, &str); 5] = [
+    (CliKind::Claude, "Claude Code (claude)"),
+    (CliKind::Codex, "Codex (codex)"),
+    (CliKind::Copilot, "GitHub Copilot CLI (copilot)"),
+    (CliKind::Antigravity, "Antigravity (agy)"),
+    (CliKind::Pi, "Pi (pi)"),
+];
 
 const EFFORTS: [(Effort, &str); 5] = [(Effort::Low, "Low"), (Effort::Medium, "Medium"), (Effort::High, "High"), (Effort::XHigh, "XHigh"), (Effort::Max, "Max")];
 
@@ -34,7 +40,7 @@ pub(crate) fn model_presets(cli: CliKind) -> &'static [(&'static str, Option<&'s
             ("Other…", Some("")),
         ],
         CliKind::Codex => &[("The CLI’s default", None), ("gpt-6.2-sol", Some("gpt-6.2-sol")), ("gpt-6.2-astra", Some("gpt-6.2-astra")), ("Other…", Some(""))],
-        CliKind::Antigravity | CliKind::Pi => &[("The CLI’s default", None), ("Other…", Some(""))],
+        CliKind::Copilot | CliKind::Antigravity | CliKind::Pi => &[("The CLI’s default", None), ("Other…", Some(""))],
         CliKind::Command => &[("The CLI’s default", None)],
     }
 }
@@ -149,11 +155,19 @@ impl LaunchLeadDialog {
         match (cli, full) {
             (CliKind::Claude, true) => "Launches with --dangerously-skip-permissions.",
             (CliKind::Codex, true) => "Launches with --dangerously-bypass-approvals-and-sandbox.",
+            (CliKind::Copilot, true) => "Launches with --allow-all (all tools, paths and URLs).",
             (CliKind::Antigravity, true) => "Launches with --dangerously-skip-permissions.",
             (CliKind::Pi, true) => "Launches with --approve (trusts project tools without prompts).",
-            (CliKind::Claude, false) => "Otherwise it starts in auto mode (--permission-mode auto): what Claude Code\u{2019}s check blocks is refused. The agent stops and asks, and your message naming the action is its permission.",
-            (CliKind::Codex, false) => "Otherwise it starts in Codex\u{2019}s auto mode, with no sandbox: its commands and edits run unasked, as the host\u{2019}s account. Codex\u{2019}s reviewer, a second model at the same provider, is asked only about what Codex sends it, such as a forced rm. What it refuses isn\u{2019}t run and isn\u{2019}t put to you: the agent stops and asks, and your message saying to run it is its permission.",
-            (CliKind::Antigravity, false) => "Otherwise it starts in auto mode (--mode auto): Antigravity runs edits and the commands it judges safe in a sandbox of its own. A command it doesn\u{2019}t clear, such as one outside that sandbox, waits for you as an approval.",
+            (CliKind::Claude, false) => {
+                "Otherwise it starts in auto mode (--permission-mode auto): what Claude Code\u{2019}s check blocks is refused. The agent stops and asks, and your message naming the action is its permission."
+            }
+            (CliKind::Codex, false) => {
+                "Otherwise it starts in Codex\u{2019}s auto mode, with no sandbox: its commands and edits run unasked, as the host\u{2019}s account. Codex\u{2019}s reviewer, a second model at the same provider, is asked only about what Codex sends it, such as a forced rm. What it refuses isn\u{2019}t run and isn\u{2019}t put to you: the agent stops and asks, and your message saying to run it is its permission."
+            }
+            (CliKind::Copilot, false) => "Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.",
+            (CliKind::Antigravity, false) => {
+                "Otherwise it starts in auto mode (--mode auto): Antigravity runs edits and the commands it judges safe in a sandbox of its own. A command it doesn\u{2019}t clear, such as one outside that sandbox, waits for you as an approval."
+            }
             (CliKind::Pi, false) => "Otherwise Pi asks as it always does: it has no auto mode.",
             (CliKind::Command, _) => "Runs command directly.",
         }
@@ -382,6 +396,7 @@ impl View for LaunchLeadDialog {
 pub fn auto_approve_tip(cli: CliKind, full_permissions: bool) -> String {
     match (cli, full_permissions) {
         // (Greyed for it: the daemon refuses it, `CliKind::auto_approve_answers`.)
+        (CliKind::Copilot, _) => olo_kit::tr!("Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.").to_owned(),
         (CliKind::Pi, _) => olo_kit::tr!("Auto Approve answers only a box its harness’s own hook reports, and Pi has no such hook.").to_owned(),
         (CliKind::Claude, false) => {
             olo_kit::tr!("Answers each box Claude Code shows that Auto Approve may answer, after a countdown, through Claude Code’s own hook. Advanced… sets the countdown.").to_owned()

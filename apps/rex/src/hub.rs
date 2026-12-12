@@ -3030,6 +3030,7 @@ impl HubState {
                 let cli = match agent {
                     crate::agent::Agent::Claude => AgentCli::Claude,
                     crate::agent::Agent::Codex => AgentCli::Codex,
+                    crate::agent::Agent::Copilot => return (true, Some(agent.name().to_owned())),
                     crate::agent::Agent::Antigravity => AgentCli::Agy,
                 };
                 (true, Some(cli.chrome_name().to_owned()))

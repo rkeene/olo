@@ -23619,3 +23619,57 @@ Couldn’t load font styles: {}
 
 Style missing; using {}.
 スタイルがありません。{}を使用します。
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Copilot CLIのフックは権限の要求を承認できないため、自動承認は利用できません。
+
+Sign-in handled by Copilot CLI
+サインインはCopilot CLIが管理します
+
+The account’s custom instructions apply
+アカウントのカスタム指示が適用されます
+
+The account’s own settings turn every hook off
+アカウント自身の設定はすべてのフックを無効にします
+
+The account’s own settings run {n} programs: {}
+other: アカウント自身の設定は{n}個のプログラムを実行します：{}
+
+The account’s own settings send hooks to {n} hosts: {}
+other: アカウント自身の設定は{n}個のホストにフックを送ります：{}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+other: アカウント自身の設定は{n}個のプラグインを有効にします（起動時は保留）：{}
+
+The account’s own settings turn on {n} plugins: {}
+other: アカウント自身の設定は{n}個のプラグインを有効にします：{}
+
+The account’s own settings add {n} plugin marketplaces: {}
+other: アカウント自身の設定は{n}個のプラグインマーケットプレイスを追加します：{}
+
+The account’s own settings change where it signs in or sends its requests: {}
+アカウント自身の設定は、サインイン先やリクエストの送信先を変えます：{}
+
+The account’s own settings set {n} environment variables: {}
+other: アカウント自身の設定は{n}個の環境変数を設定します：{}
+
+The account’s own settings name {n} MCP servers: {}
+other: アカウント自身の設定は{n}個のMCPサーバーを指定します：{}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+other: アカウント自身の設定は{n}個のMCPサーバーを指定します（起動時は保留）：{}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+other: このフォルダーの設定は{n}個のMCPサーバーを指定します（起動時は保留）：{}
+
+Launches with --allow-all (all tools, paths and URLs).
+--allow-all（すべてのツール、パス、URL）で起動します。
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+それ以外の場合、Copilot CLI自身が権限の確認を表示します。Armadaはメッセージを配信できますが、権限の確認には回答できません。
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+Token PoolはClaude Code、Codex、GitHub Copilot CLIに対応しています。

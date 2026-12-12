@@ -1,4 +1,4 @@
-//! Harness adapters (`claude`, `codex`, `agy`, `pi`, `command`), two-stage
+//! Harness adapters (`claude`, `codex`, `copilot`, `agy`, `pi`, `command`), two-stage
 //! verified resume, session import, deterministic allow rules, honest cross-CLI
 //! verbs, and rich typed state classification.
 
@@ -51,7 +51,7 @@ pub fn auto_mode(manifest: &AgentManifest) -> Option<&'static [&'static str]> {
         CliKind::Claude => Some(&["--permission-mode", "auto"]),
         CliKind::Codex => Some(CODEX_AUTO_MODE),
         CliKind::Antigravity => Some(&["--mode", "auto"]),
-        CliKind::Pi | CliKind::Command => None,
+        CliKind::Copilot | CliKind::Pi | CliKind::Command => None,
     }
 }
 
@@ -148,7 +148,7 @@ pub fn flags_name_a_mode(cli: CliKind, flags: &[String]) -> bool {
                 })
         }
         CliKind::Antigravity => named(&["--mode", "--dangerously-skip-permissions"]),
-        CliKind::Pi | CliKind::Command => false,
+        CliKind::Copilot | CliKind::Pi | CliKind::Command => false,
     }
 }
 
@@ -192,11 +192,12 @@ pub fn too_old_for_auto(cli: CliKind, screen: &str) -> Option<String> {
         // (A Codex from before its reviewer: unproven, no such build having been run here.)
         CliKind::Codex => ("Codex", "-c approvals_reviewer=\"auto_review\"", &["unknown variant `auto_review`"], "codex update, or its installer"),
         CliKind::Antigravity => ("Antigravity", "--mode auto", &["unknown flag: --mode", "flag provided but not defined: -mode"], "agy update"),
-        CliKind::Pi | CliKind::Command => return None,
+        CliKind::Copilot | CliKind::Pi | CliKind::Command => return None,
     };
-    refused.iter().any(|r| screen.contains(r)).then(|| {
-        format!("{name} on this host is too old for its auto mode (`{flag}`), which agents start in: update it ({update}), then start the agent again; or start it with Full Permissions.")
-    })
+    refused
+        .iter()
+        .any(|r| screen.contains(r))
+        .then(|| format!("{name} on this host is too old for its auto mode (`{flag}`), which agents start in: update it ({update}), then start the agent again; or start it with Full Permissions."))
 }
 
 /// Build the launch command argv for an agent manifest.
@@ -723,6 +724,21 @@ pub fn codex_account_servers(account: Option<&toml::Table>) -> Vec<String> {
     account.and_then(|t| t.get("mcp_servers")).and_then(toml::Value::as_table).map(|t| t.keys().cloned().collect()).unwrap_or_default()
 }
 
+/// Copilot's per-run way to keep the account's MCP servers off, including its built-ins.
+pub fn copilot_mcp_flags(account_mcp: bool, servers: impl IntoIterator<Item = String>) -> Vec<String> {
+    if account_mcp {
+        return Vec::new();
+    }
+    let mut servers: Vec<String> = servers.into_iter().collect();
+    servers.sort();
+    servers.dedup();
+    let mut flags = vec!["--disable-builtin-mcps".to_owned(), "--disable-mcp-server".to_owned(), "computer-use".to_owned()];
+    for server in servers {
+        flags.extend(["--disable-mcp-server".to_owned(), server]);
+    }
+    flags
+}
+
 /// What a Codex start gives Codex of its own by `-c` ([`codex_settings`]).
 #[derive(Clone, Debug, Default)]
 pub struct CodexStart<'a> {
@@ -1022,6 +1038,25 @@ pub fn build_spawn_argv_given(manifest: &AgentManifest, resume_id: Option<&str>,
             }
             argv.extend(manifest.flags.iter().cloned());
         }
+        CliKind::Copilot => {
+            argv.push("copilot".into());
+            if manifest.policy.full_permissions {
+                argv.push("--allow-all".into());
+            }
+            if let Some(m) = given_model(manifest) {
+                argv.extend(["--model".into(), m.to_owned()]);
+            }
+            if let Some(effort) = manifest.effort {
+                argv.extend(["--reasoning-effort".into(), effort.as_str().to_owned()]);
+            }
+            if let Some(id) = resume_id.or(fresh_session_id) {
+                argv.extend(["--session-id".into(), id.to_owned()]);
+            }
+            for tool in &manifest.policy.deny_tools {
+                argv.extend(["--deny-tool".into(), tool.clone()]);
+            }
+            argv.extend(manifest.flags.iter().cloned());
+        }
         CliKind::Pi => {
             argv.push("pi".into());
             if manifest.policy.full_permissions {
@@ -1095,6 +1130,11 @@ pub fn probe_conversation(cli: CliKind, store: &Store, cwd: &str, conversation_i
                 probe.bytes = fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0) + log_bytes;
             } else if log_path.is_file() {
                 take(&mut probe, log_path);
+            }
+        }
+        CliKind::Copilot => {
+            if let Some(p) = crate::conversations::copilot_record(store, conversation_id) {
+                take(&mut probe, p);
             }
         }
         CliKind::Pi => {
@@ -1272,6 +1312,21 @@ pub fn import_session(cli: CliKind, source_home: &Path, target: &Store, conversa
             let src_file = find_file_containing(&src_root, conversation_id, "jsonl").ok_or_else(|| format!("source Codex session `{conversation_id}` not found under {}", source_home.display()))?;
             let rel = src_file.strip_prefix(&src_root).map_err(|e| e.to_string())?;
             let dst_file = target.codex_sessions().join(rel);
+            if same_file(&src_file, &dst_file) {
+                return if moved { Err(same_file_moved(&src_file)) } else { Ok(imported(dst_file, true)) };
+            }
+            copy_rewritten(&src_file, &dst_file, rewrite)?;
+            Ok(imported(dst_file, false))
+        }
+        CliKind::Copilot => {
+            if conversation_id.is_empty() || conversation_id.len() > 64 || !conversation_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return Err("invalid Copilot session id".into());
+            }
+            let src_file = source_home.join(".copilot/session-state").join(conversation_id).join("events.jsonl");
+            if !src_file.is_file() {
+                return Err(format!("source Copilot session `{conversation_id}` not found under {}", source_home.display()));
+            }
+            let dst_file = target.copilot_sessions().join(conversation_id).join("events.jsonl");
             if same_file(&src_file, &dst_file) {
                 return if moved { Err(same_file_moved(&src_file)) } else { Ok(imported(dst_file, true)) };
             }
@@ -1534,6 +1589,9 @@ pub fn extract_last_assistant_message(transcript_path: Option<&Path>, fallback_s
 /// prompt, a tool's result. Not its own records written as user entries: a note (`isMeta`),
 /// a compaction's summary, a slash command and its output, which no answer follows.
 fn given_to_model(v: &serde_json::Value) -> bool {
+    if matches!(v.get("type").and_then(|t| t.as_str()), Some("user.message" | "tool.execution_complete" | "tool.execution_start")) {
+        return true;
+    }
     let flag = |k: &str| v.get(k).and_then(|m| m.as_bool()) == Some(true);
     if v.get("type").and_then(|t| t.as_str()) != Some("user") || flag("isMeta") || flag("isCompactSummary") || flag("isVisibleInTranscriptOnly") {
         return false;
@@ -1543,6 +1601,11 @@ fn given_to_model(v: &serde_json::Value) -> bool {
 }
 
 fn extract_assistant_text_from_json(v: &serde_json::Value) -> Option<(String, bool)> {
+    if v.get("type").and_then(|t| t.as_str()) == Some("assistant.message") {
+        let content = v.pointer("/data/content")?.as_str()?;
+        let final_turn = v.pointer("/data/toolRequests").and_then(|tools| tools.as_array()).is_none_or(|tools| tools.is_empty());
+        return Some((content.to_owned(), final_turn));
+    }
     // Claude / Pi JSONL: {"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn"|"tool_use","content":[{"type":"text","text":"..."}]}}
     // or {"role":"assistant","content":"..."}
     // Codex JSONL: {"type":"response_item","payload":{"role":"assistant","content":[{"type":"output_text","text":"..."}]}}
@@ -2220,6 +2283,7 @@ pub fn screen_agent(cli: CliKind) -> Option<olo_agent_screen::Agent> {
     match cli {
         CliKind::Claude => Some(olo_agent_screen::Agent::Claude),
         CliKind::Codex => Some(olo_agent_screen::Agent::Codex),
+        CliKind::Copilot => Some(olo_agent_screen::Agent::Copilot),
         CliKind::Antigravity => Some(olo_agent_screen::Agent::Antigravity),
         CliKind::Pi | CliKind::Command => None,
     }
@@ -2237,15 +2301,16 @@ pub fn screen_agent(cli: CliKind) -> Option<olo_agent_screen::Agent> {
 pub fn ends_itself_on_sigterm(cli: CliKind) -> Option<&'static str> {
     match cli {
         CliKind::Claude => Some("claude"),
-        CliKind::Codex | CliKind::Antigravity | CliKind::Pi | CliKind::Command => None,
+        CliKind::Codex | CliKind::Copilot | CliKind::Antigravity | CliKind::Pi | CliKind::Command => None,
     }
 }
 
 /// Whether a person's switch for the account's own MCP servers and connectors
 /// (`AgentPolicy::account_mcp`) keeps them from a start of `cli`'s: Claude Code's by its
-/// flags, setting and environment, Codex's by its `-c` flags; a command and Pi run none of
-/// the account's. Antigravity has no switch for one start: it runs the servers its own
-/// configuration names whatever the switch says ([`antigravity_account_servers`]).
+/// flags, setting and environment, Codex's by its `-c` flags, and Copilot's by disabling its
+/// built-ins and configured server names; a command and Pi run none of the account's.
+/// Antigravity has no switch for one start: it runs the servers its own configuration names
+/// whatever the switch says ([`antigravity_account_servers`]).
 pub fn account_mcp_switch(cli: CliKind) -> bool {
     !matches!(cli, CliKind::Antigravity)
 }
@@ -2468,6 +2533,7 @@ pub fn compact_command(cli: CliKind) -> Option<&'static str> {
     match cli {
         CliKind::Claude => Some("/compact\r"),
         CliKind::Codex => Some("/compact\r"),
+        CliKind::Copilot => Some("/compact\r"),
         CliKind::Antigravity => Some("/compact\r"),
         CliKind::Pi => Some("/compact\r"),
         CliKind::Command => None,
@@ -2479,6 +2545,7 @@ pub fn set_effort_command(cli: CliKind, effort: Effort) -> Option<String> {
     match cli {
         CliKind::Claude => Some(format!("/effort {}\r", effort.as_str())),
         CliKind::Codex => None, // Codex requires restart flag `-c model_reasoning_effort=...` rather than live slash command
+        CliKind::Copilot => None,
         CliKind::Antigravity => Some(format!("/effort {}\r", effort.as_str())),
         CliKind::Pi => Some(format!("/thinking {}\r", effort.as_str())),
         CliKind::Command => None,
@@ -2577,6 +2644,64 @@ pub(crate) fn collect_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copilot_start_uses_native_session_options_without_enabling_permissions() {
+        let mut manifest = AgentManifest::minimal("t1", "gh", CliKind::Copilot, "/var/tmp/repo");
+        manifest.model = Some("claude-sonnet-4.5".into());
+        manifest.effort = Some(olo_armada_proto::Effort::High);
+        manifest.policy.deny_tools = vec!["shell(git push)".into()];
+        let fresh = build_spawn_argv_with_fresh(&manifest, None, Some("session-123"));
+        assert_eq!(fresh.first().map(String::as_str), Some("copilot"));
+        assert!(fresh.windows(2).any(|args| args == ["--session-id", "session-123"]));
+        assert!(fresh.windows(2).any(|args| args == ["--model", "claude-sonnet-4.5"]));
+        assert!(fresh.windows(2).any(|args| args == ["--reasoning-effort", "high"]));
+        assert!(!fresh.iter().any(|arg| arg == "--allow-all"));
+        assert!(fresh.windows(2).any(|args| args == ["--deny-tool", "shell(git push)"]));
+
+        manifest.policy.full_permissions = true;
+        let full = build_spawn_argv_with_fresh(&manifest, None, Some("session-123"));
+        assert!(full.iter().any(|arg| arg == "--allow-all"));
+    }
+
+    #[test]
+    fn copilot_last_words_come_from_its_record_and_do_not_finish_a_turn_after_a_tool() {
+        use serde_json::json;
+        let dir = crate::engine::tests::short_test_dir("copilot-words");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let final_message = json!({"type": "assistant.message", "data": {"content": "The requested change is ready.", "toolRequests": []}});
+        std::fs::write(&path, format!("{final_message}\n")).unwrap();
+        let words = extract_last_assistant_message_detail(Some(&path), "partial screen").unwrap();
+        assert_eq!(words.text, "The requested change is ready.");
+        assert!(words.is_final_turn && words.from_record);
+        let tool = json!({"type": "tool.execution_complete", "data": {"success": true}});
+        std::fs::write(&path, format!("{final_message}\n{tool}\n")).unwrap();
+        assert!(!extract_last_assistant_message_detail(Some(&path), "").unwrap().is_final_turn);
+        let progress = json!({"type": "assistant.message", "data": {"content": "Checking the change.", "toolRequests": [{"name": "bash"}]}});
+        std::fs::write(&path, format!("{progress}\n")).unwrap();
+        let words = extract_last_assistant_message_detail(Some(&path), "").unwrap();
+        assert_eq!(words.text, "Checking the change.");
+        assert!(!words.is_final_turn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copilot_account_mcp_off_disables_builtins_and_exact_named_servers() {
+        assert_eq!(
+            copilot_mcp_flags(false, ["long-server-name-not-truncated".into(), "workspace".into(), "workspace".into()]),
+            vec![
+                "--disable-builtin-mcps".to_owned(),
+                "--disable-mcp-server".to_owned(),
+                "computer-use".to_owned(),
+                "--disable-mcp-server".to_owned(),
+                "long-server-name-not-truncated".to_owned(),
+                "--disable-mcp-server".to_owned(),
+                "workspace".to_owned(),
+            ]
+        );
+        assert!(copilot_mcp_flags(true, ["workspace".into()]).is_empty());
+    }
 
     /// Every agent starts in its harness's auto mode, so that what the harness flags is refused
     /// or put to its lead (Ben, 2026-12-08), save where a person chose otherwise: Full

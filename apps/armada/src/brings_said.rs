@@ -1,5 +1,5 @@
 //! What an agent's start found its own folder's settings bring that runs as the account (and
-//! Codex's, the account's own hooks and plugins), in the person's language: its start's line
+//! Codex's or Copilot's own settings), in the person's language: its start's line
 //! (ARMADA-HOST-21). The same sentences as the daemon's (`FolderBrings::sentences`), each
 //! here a literal of its own so every catalog has it.
 
@@ -49,9 +49,14 @@ pub fn sentences(b: &FolderBrings) -> Vec<String> {
     };
     put(listed(b, Whose::Folder, &[K::Hook, K::Helper], None), |n| count(n, "This folder’s settings run 1 program: {}", "This folder’s settings run {n} programs: {}"));
     put(listed(b, Whose::Folder, &[K::HookUrl], None), |n| count(n, "This folder’s settings send hooks to 1 host: {}", "This folder’s settings send hooks to {n} hosts: {}"));
-    put(listed(b, Whose::Folder, &[K::McpServer], None), |n| count(n, "This folder’s settings start 1 MCP server: {}", "This folder’s settings start {n} MCP servers: {}"));
+    put(listed(b, Whose::Folder, &[K::McpServer], Some(true)), |n| {
+        count(n, "This folder’s settings name 1 MCP server, held off at its start: {}", "This folder’s settings name {n} MCP servers, held off at its start: {}")
+    });
+    put(listed(b, Whose::Folder, &[K::McpServer], Some(false)), |n| count(n, "This folder’s settings start 1 MCP server: {}", "This folder’s settings start {n} MCP servers: {}"));
     put(listed(b, Whose::Folder, &[K::McpNamed], Some(false)), |n| count(n, "This folder’s .mcp.json names 1 MCP server: {}", "This folder’s .mcp.json names {n} MCP servers: {}"));
-    put(listed(b, Whose::Folder, &[K::Plugin], Some(true)), |n| count(n, "This folder’s settings turn on 1 plugin, held off at its start: {}", "This folder’s settings turn on {n} plugins, held off at its start: {}"));
+    put(listed(b, Whose::Folder, &[K::Plugin], Some(true)), |n| {
+        count(n, "This folder’s settings turn on 1 plugin, held off at its start: {}", "This folder’s settings turn on {n} plugins, held off at its start: {}")
+    });
     put(listed(b, Whose::Folder, &[K::Plugin], Some(false)), |n| count(n, "This folder’s settings turn on 1 plugin: {}", "This folder’s settings turn on {n} plugins: {}"));
     put(listed(b, Whose::Folder, &[K::Marketplace], None), |n| count(n, "This folder’s settings add 1 plugin marketplace: {}", "This folder’s settings add {n} plugin marketplaces: {}"));
     put(listed(b, Whose::Folder, &[K::ProviderEnv], None), |_| olo_kit::tr!("This folder’s settings change where it signs in or sends its requests: {}").to_owned());
@@ -97,10 +102,25 @@ pub fn sentences(b: &FolderBrings) -> Vec<String> {
             said.push(fill(&sentence(n), &[&names(list)]));
         }
     };
-    put(listed(b, Whose::Account, &[K::Hook, K::Helper], None), |n| count(n, "The account’s own Codex settings run 1 program: {}", "The account’s own Codex settings run {n} programs: {}"));
-    put(listed(b, Whose::Account, &[K::HookUrl], None), |n| count(n, "The account’s own Codex settings send hooks to 1 host: {}", "The account’s own Codex settings send hooks to {n} hosts: {}"));
-    put(listed(b, Whose::Account, &[K::Plugin], Some(true)), |n| count(n, "The account’s own Codex settings turn on 1 plugin, held off at its start: {}", "The account’s own Codex settings turn on {n} plugins, held off at its start: {}"));
-    put(listed(b, Whose::Account, &[K::Plugin], Some(false)), |n| count(n, "The account’s own Codex settings turn on 1 plugin: {}", "The account’s own Codex settings turn on {n} plugins: {}"));
+    put(listed(b, Whose::Account, &[K::Hook, K::Helper], None), |n| count(n, "The account’s own settings run 1 program: {}", "The account’s own settings run {n} programs: {}"));
+    put(listed(b, Whose::Account, &[K::HookUrl], None), |n| count(n, "The account’s own settings send hooks to 1 host: {}", "The account’s own settings send hooks to {n} hosts: {}"));
+    put(listed(b, Whose::Account, &[K::McpServer], Some(true)), |n| {
+        count(n, "The account’s own settings name 1 MCP server, held off at its start: {}", "The account’s own settings name {n} MCP servers, held off at its start: {}")
+    });
+    put(listed(b, Whose::Account, &[K::McpServer], Some(false)), |n| count(n, "The account’s own settings name 1 MCP server: {}", "The account’s own settings name {n} MCP servers: {}"));
+    put(listed(b, Whose::Account, &[K::Plugin], Some(true)), |n| {
+        count(n, "The account’s own settings turn on 1 plugin, held off at its start: {}", "The account’s own settings turn on {n} plugins, held off at its start: {}")
+    });
+    put(listed(b, Whose::Account, &[K::Plugin], Some(false)), |n| count(n, "The account’s own settings turn on 1 plugin: {}", "The account’s own settings turn on {n} plugins: {}"));
+    put(listed(b, Whose::Account, &[K::Marketplace], None), |n| count(n, "The account’s own settings add 1 plugin marketplace: {}", "The account’s own settings add {n} plugin marketplaces: {}"));
+    put(listed(b, Whose::Account, &[K::ProviderEnv], None), |_| olo_kit::tr!("The account’s own settings change where it signs in or sends its requests: {}").to_owned());
+    put(listed(b, Whose::Account, &[K::Env], None), |n| count(n, "The account’s own settings set 1 environment variable: {}", "The account’s own settings set {n} environment variables: {}"));
+    if b.of(Whose::Account, &[K::HooksOff]).next().is_some() {
+        said.push(olo_kit::tr!("The account’s own settings turn every hook off").to_owned());
+    }
+    if b.of(Whose::Account, &[K::Instructions]).next().is_some() {
+        said.push(olo_kit::tr!("The account’s custom instructions apply").to_owned());
+    }
     said
 }
 

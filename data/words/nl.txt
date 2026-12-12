@@ -23853,3 +23853,66 @@ Kan lettertypestijlen niet laden: {}
 
 Style missing; using {}.
 Stijl ontbreekt; {} wordt gebruikt.
+
+Copilot CLI
+Copilot CLI
+
+Copilot CLI hooks cannot approve a permission request, so Auto Approve is unavailable.
+Hooks van Copilot CLI kunnen geen toestemmingsverzoek goedkeuren. Automatisch goedkeuren is daarom niet beschikbaar.
+
+Sign-in handled by Copilot CLI
+Copilot CLI regelt het aanmelden
+
+The account’s custom instructions apply
+De eigen instructies van het account gelden
+
+The account’s own settings turn every hook off
+De eigen instellingen van het account schakelen alle hooks uit
+
+The account’s own settings run {n} programs: {}
+one: De eigen instellingen van het account voeren {n} programma uit: {}
+other: De eigen instellingen van het account voeren {n} programma’s uit: {}
+
+The account’s own settings send hooks to {n} hosts: {}
+one: De eigen instellingen van het account sturen hooks naar {n} host: {}
+other: De eigen instellingen van het account sturen hooks naar {n} hosts: {}
+
+The account’s own settings turn on {n} plugins, held off at its start: {}
+one: De eigen instellingen van het account zetten {n} plug-in aan, bij de start tegengehouden: {}
+other: De eigen instellingen van het account zetten {n} plug-ins aan, bij de start tegengehouden: {}
+
+The account’s own settings turn on {n} plugins: {}
+one: De eigen instellingen van het account zetten {n} plug-in aan: {}
+other: De eigen instellingen van het account zetten {n} plug-ins aan: {}
+
+The account’s own settings add {n} plugin marketplaces: {}
+one: De eigen instellingen van het account voegen {n} plug-inmarktplaats toe: {}
+other: De eigen instellingen van het account voegen {n} plug-inmarktplaatsen toe: {}
+
+The account’s own settings change where it signs in or sends its requests: {}
+De eigen instellingen van het account veranderen waar het zich aanmeldt of waar het zijn verzoeken heen stuurt: {}
+
+The account’s own settings set {n} environment variables: {}
+one: De eigen instellingen van het account zetten {n} omgevingsvariabele: {}
+other: De eigen instellingen van het account zetten {n} omgevingsvariabelen: {}
+
+The account’s own settings name {n} MCP servers: {}
+one: De eigen instellingen van het account noemen {n} MCP-server: {}
+other: De eigen instellingen van het account noemen {n} MCP-servers: {}
+
+The account’s own settings name {n} MCP servers, held off at its start: {}
+one: De eigen instellingen van het account noemen {n} MCP-server, bij de start tegengehouden: {}
+other: De eigen instellingen van het account noemen {n} MCP-servers, bij de start tegengehouden: {}
+
+This folder’s settings name {n} MCP servers, held off at its start: {}
+one: De instellingen van deze map noemen {n} MCP-server, bij de start tegengehouden: {}
+other: De instellingen van deze map noemen {n} MCP-servers, bij de start tegengehouden: {}
+
+Launches with --allow-all (all tools, paths and URLs).
+Start met --allow-all (alle hulpmiddelen, paden en URL’s).
+
+Otherwise Copilot CLI uses its own permission prompts. Armada can deliver messages, but cannot answer Copilot permission prompts.
+Anders gebruikt Copilot CLI zijn eigen toestemmingsvragen. Armada kan berichten bezorgen, maar kan deze vragen niet beantwoorden.
+
+The Token Pool serves Claude Code, Codex and GitHub Copilot CLI.
+De Token Pool ondersteunt Claude Code, Codex en GitHub Copilot CLI.
