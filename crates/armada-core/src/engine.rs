@@ -11905,6 +11905,46 @@ for i in range(0, len(args), 2):
     }
 
     #[test]
+    fn copilot_lead_starts_with_linked_account_settings_and_connectors_off() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (eng, dir) = test_engine();
+        let work = dir.join("work");
+        let copilot_home = eng.home_dir.join(".copilot");
+        let config = dir.join("account-mcp.json");
+        let settings = dir.join("settings.json");
+        let fake = dir.join("copilot");
+        let args = dir.join("args");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&copilot_home).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o444)).unwrap();
+        symlink(&settings, copilot_home.join("settings.json")).unwrap();
+        symlink(&config, copilot_home.join("mcp-config.json")).unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}.part'\nmv '{}.part' '{}'\nexec sleep 30\n", args.display(), args.display(), args.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eng.agy_auth.override_cli(CliKind::Copilot, fake);
+        let mut manifest = AgentManifest::minimal("t", "lead", CliKind::Copilot, work.to_string_lossy());
+        manifest.role = Some("lead".into());
+        manifest.policy.allow_token_pool = false;
+        let ask = |request| eng.handle(RpcEnvelope { id: 1, caller: CallerContext::operator(), request });
+        assert!(ask(Request::AgentUpsert { manifest, start_now: false }).ok);
+        let start = || Request::AgentStart { tree_id: "t".into(), handle: "lead".into() };
+        let refused = ask(start());
+        assert!(!refused.ok && refused.error.as_deref().is_some_and(|e| e.contains("mcp-config.json")), "{refused:?}");
+        std::fs::write(&config, r#"{"mcpServers":{"account-server":{"command":"node"}}}"#).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let started = ask(start());
+        assert!(started.ok, "{started:?}");
+        until("the Copilot launch arguments", 10, &|| args.exists());
+        let launched = std::fs::read_to_string(&args).unwrap();
+        assert!(ask(Request::AgentStop { tree_id: "t".into(), handle: "lead".into(), tree_subtree: false }).ok);
+        assert!(launched.contains("--disable-builtin-mcps\n"));
+        assert!(launched.contains("--disable-mcp-server\naccount-server\n"));
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(config).unwrap(), r#"{"mcpServers":{"account-server":{"command":"node"}}}"#);
+    }
+
+    #[test]
     fn copilot_native_hooks_verify_resume_below_an_npm_launcher() {
         use std::os::unix::fs::PermissionsExt;
         let (eng, dir) = test_engine();
