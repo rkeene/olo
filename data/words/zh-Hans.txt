@@ -8060,7 +8060,7 @@ It leaves:
 保留：
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-这条规则让 Olo 能通过 USB 调整 Apple Studio Display、Pro Display XDR 和 LG UltraFine 等显示器的亮度。当前没有连接相应的显示器。修复操作会安装 /etc/udev/rules.d/70-olo-displays.rules。
+在电脑前操作的用户可以通过 USB 调节 Apple Studio Display、Pro Display XDR 和 LG UltraFine 等显示器的亮度。当前未连接此类显示器。修复时会安装 /etc/udev/rules.d/70-olo-displays.rules。
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 它可能在记录之外的另一个对话中，但无法证明：{}。
@@ -13527,6 +13527,9 @@ Quit, dropping the touches
 
 Quota Left
 剩余配额
+
+Quota unavailable
+配额不可用
 
 Quotas:
 额度：
@@ -26770,6 +26773,18 @@ Unknown format. Update Olo.
 Resume change in Providers
 在“提供商”中继续更改
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+无法启动 {}。config.toml 中的 Armada 设置已更改。请恢复原来的 tui.status_line 列表，将 five-hour-limit 和 weekly-limit 放在最前面。
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+无法启动 {}。settings.json 中的 Armada 设置已更改。请将 statusLine.type 和 statusLine.command 恢复为 Armada 设置的值。
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+无法启动 {}。.gemini/antigravity-cli/settings.json 中的 Armada 设置已更改。请将 statusLine.command 和 usageIndicators 恢复为 Armada 设置的值。
+
+Restore status line
+恢复状态行
+
 Update Armada for Account Pool
 更新 Armada 以支持 Account Pool
 
@@ -27549,3 +27564,1029 @@ Apply {}
 
 At {}
 {} 时的记录
+
+Sharing expired for Vault item {}.
+保险库项目 {} 的共享已过期。
+
+Vault item {} is no longer shared. The service refused a request from {}.
+保险库项目 {} 已停止共享。服务拒绝了来自 {} 的请求。
+
+{} signed {} {} with the {} key ({}).
+{0} 已使用 {3} 密钥（{4}）为 {1} {2} 签名。
+
+Host updated to {} · {}
+主机已更新到 {} · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+请用 Olo Agent Armada 连接一次主机，以便将智能体屏幕更新到 {}。
+
+Agent Screens will update to {} when the running screens stop.
+正在运行的屏幕停止后，智能体屏幕将更新到 {}。
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+无法将智能体屏幕更新到 {}（{}）。请在 Olo Agent Armada 中按“更新”重试。
+
+this release
+此版本
+
+{} started · {}
+{} 启动时 · {}
+
+Olo settings before an import ({})
+导入前的 Olo 设置（{}）
+
+This account's processes
+此账户的进程
+
+Asking for the password…
+正在请求密码…
+
+Full: every process, every setting
+可访问所有进程和设置
+
+{n} cores
+other: {n} 核
+
+I/O
+输入/输出
+
+Resource Pressure
+资源压力
+
+some: {}
+部分：{}
+
+all: {}
+全部：{}
+
+Set {}
+设置{}
+
+Double-click one to change it (with full access)
+有完全访问权限时，双击即可更改
+
+Double-click one to change it
+双击即可更改
+
+How readily memory is swapped out (0 to 200)
+内存换出倾向（0 至 200）
+
+How readily file metadata caches are freed
+文件元数据缓存释放倾向
+
+Memory that may wait to be written before writers wait (%)
+阻塞写入前待写内存占比（%）
+
+Memory that may wait before writing starts (%)
+开始写入前待写内存占比（%）
+
+Memory overcommit (0 guess, 1 always, 2 never)
+内存超量分配（0 自动，1 总是，2 从不）
+
+Pages read from swap at once (2ⁿ)
+每次读入的交换页数（2ⁿ）
+
+Memory kept free (KB)
+保留的空闲内存（KB）
+
+Group a session's tasks for fairness
+按会话分组任务以公平分配资源
+
+The highest process ID
+最大进程 ID
+
+The most threads at once
+最大并发线程数
+
+The most open files at once
+同时打开的文件数上限
+
+Files a user may watch for changes
+每位用户可监视的文件数
+
+Connections waiting to be accepted, at most
+待接受的连接数上限
+
+TCP congestion control
+TCP 拥塞控制
+
+Process {} · {} · {}
+进程 {} · {} · {}
+
+Process {}
+进程 {}
+
+{n} dropped
+other: 丢 {n} 帧
+
+{n} gaps
+other: 中断 {n} 次
+
+{}{} · load {}
+{}{} · 负载 {}
+
+Busy
+忙碌
+
+I/O wait
+I/O 等待
+
+Used
+已用
+
+Cached
+已缓存
+
+Network In
+接收
+
+Network Out
+发送
+
+Charge
+电量
+
+{} taken
+已采纳 {}
+
+under 1 µs
+不到 1 微秒
+
+without SIMD
+无 SIMD
+
+Yes ({} before)
+是（之前为 {}）
+
+Each suggestion, from the question to the answer sent
+每条建议从请求到发出回复所需的时间
+
+Slower than brush waits: some hints are brush’s own
+回复超时，部分提示由 brush 自行提供
+
+Disk Read
+读取
+
+Disk Written
+写入
+
+Electrical Power
+功率
+
+Charging
+正在充电
+
+Discharging
+正在放电
+
+Full
+已充满
+
+Not charging
+未充电
+
+Hottest: {}
+温度最高：{}
+
+Hit
+命中
+
+Hit (remote)
+命中（远程）
+
+Miss
+未命中
+
+Not cacheable
+无法缓存
+
+Miss: {}
+未命中：{}
+
+not supported by kache
+kache 不支持
+
+not a compile
+非编译任务
+
+kache's own reason
+kache 自身原因
+
+not recorded
+未记录
+
+flags or features
+标志或功能
+
+first build here
+首次在此构建
+
+a new compiler
+新编译器
+
+the environment
+环境
+
+a dependency changed
+依赖项已更改
+
+its source changed
+源代码已更改
+
+build settings
+构建设置
+
+evicted from the store
+已从缓存中移除
+
+{n} builds
+other: {n} 次构建
+
+{}, {}% hits
+{}，命中率 {}%
+
+Its provider refused the sign-in.
+提供商拒绝了登录请求。
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` 正在运行。请先停止此智能体（oa stop {} {}）。
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` 正在启动。请先停止此智能体（oa stop {} {}）。
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+还有一项作业未结束（{}）。请用 oa job cancel {} 取消该作业，或等待作业结束。
+
+the host said no more
+主机未提供更多信息
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+还有 {} 项作业未结束（{}）。请用 oa job cancel ID 逐一取消，或等待作业结束。
+
+Restored from {}
+已恢复 {} 的内容
+
+Signature {} · {}
+签名 {} · {}
+
+GNOME Shell ({})
+GNOME Shell（{}）
+
+Mutter ({})
+Mutter（{}）
+
+KWin ({})
+KWin（{}）
+
+GNOME's keyboard settings daemon ({})
+GNOME 键盘设置服务（{}）
+
+GNOME's media keys daemon ({})
+GNOME 媒体键服务（{}）
+
+GNOME's power daemon ({})
+GNOME 电源服务（{}）
+
+GNOME's XSettings daemon ({})
+GNOME XSettings 服务（{}）
+
+GNOME's colour daemon ({})
+GNOME 色彩服务（{}）
+
+GNOME's dconf service ({}), where olo-dconf answers
+GNOME 的 dconf 服务（{}），由 olo-dconf 响应
+
+GNOME's portal backend ({}), where olo-portal is the backend
+GNOME 门户后端（{}），由 olo-portal 接管
+
+GTK's portal backend ({}), where olo-portal is the backend
+GTK 门户后端（{}），由 olo-portal 接管
+
+GNOME Keyring ({}), where Olo's keyring answers
+GNOME 密钥环（{}），由 Olo 密钥环响应
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs（{}），Olo 启动的程序使用 GIO 自己的文件
+
+gvfs's FUSE folder ({})
+gvfs 的 FUSE 文件夹（{}）
+
+gvfs's metadata ({})
+gvfs 元数据（{}）
+
+gvfs's disk monitor ({})
+gvfs 磁盘监视器（{}）
+
+gvfs's phone monitor ({})
+gvfs 手机监视器（{}）
+
+gvfs's camera monitor ({})
+gvfs 相机监视器（{}）
+
+gvfs's iPhone monitor ({})
+gvfs iPhone 监视器（{}）
+
+gvfs's online accounts monitor ({})
+gvfs 在线账户监视器（{}）
+
+GNOME Online Accounts ({})
+GNOME 在线账户（{}）
+
+for {n} days
+other: {n} 天
+
+for {n} hours
+other: {n} 小时
+
+for over an hour
+超过一小时
+
+“{}” has run {}
+“{}”已运行{}
+
+“{}” {}
+“{}”已运行{}
+
+and {n} more for over an hour
+other: 另有 {n} 个也已运行超过一小时
+
+A test desktop is still running
+一个测试桌面仍在运行
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+Olo 开发工具启动了独立的测试桌面，测试后没有关闭。即使无人查看，仍在绘图并占用内存。{}。结束测试桌面不会影响您自己的桌面。
+
+{n} test desktops are still running
+other: 仍有 {n} 个测试桌面在运行
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+Olo 开发工具启动了独立的测试桌面，测试后没有关闭。即使无人查看，仍在绘图并占用内存。{}。结束测试桌面不会影响您自己的桌面。
+
+Nothing is backed up
+尚未备份任何内容
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+尚未设置 DiskBackup。请打开 DiskBackup，选择专用磁盘或 Google 云端硬盘。此后，每小时都会以空闲优先级加密备份主文件夹，密钥保存在 Passwords 中。
+
+DiskBackup isn't running
+DiskBackup 未运行
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+随会话启动的服务（olo-diskbackup --service）未运行。启动前不会备份到{}。
+
+Start It
+启动
+
+Backups are paused
+备份已暂停
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackup 的备份目标是{}，但备份已关闭。当前的更改不会备份。
+
+Not backed up for {n} days
+other: 已有 {n} 天未备份
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackup 仅在您要求时备份到{}，距上次备份已有一段时间。
+
+Nothing backed up for {n} days
+other: 已有 {n} 天未完成备份
+
+Nothing backed up yet
+尚未完成过备份
+
+yet
+至今
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackup {1}备份到{0}，但{2}没有完成备份。
+
+The last didn't finish: {}.
+上次备份未完成（{}）。
+
+Your files are backed up
+文件已备份
+
+DiskBackup last backed up to {} {}.
+DiskBackup 上次备份到{0}是在{1}。
+
+DiskBackup's key is only on this computer
+DiskBackup 的密钥仅保存在此计算机上
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+加密备份的密钥只在本机密钥环中。如果计算机丢失，将无法读取备份。请将密钥也保存到 Passwords 中，这样 1Password 也会保存密钥，您就可以从任意计算机恢复备份。
+
+The last backup isn't whole
+上次备份不完整
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+备份后检查发现缺少数据（{}），部分文件无法按原样恢复。损坏的部分会被丢弃，下次备份会尽可能重新发送。
+
+a key remapping daemon
+按键映射服务
+
+a key remapper
+按键映射程序
+
+Input Remapper's daemon
+Input Remapper 的后台服务
+
+Input Remapper's reader
+Input Remapper 的读取程序
+
+a keyboard remapper
+键盘映射程序
+
+Interception Tools' daemon
+Interception Tools 的后台服务
+
+No input remapper is running
+没有运行输入映射程序
+
+Olo reads the keyboards and mice itself.
+Olo 直接读取键盘和鼠标输入。
+
+{} is running and starts at boot
+{} 正在运行且开机自启
+
+{} is running
+{} 正在运行
+
+{} starts at boot
+{} 开机自启
+
+Stop and Uninstall {}
+停止并卸载 {}
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+程序是手动安装的（/usr/local/bin/{}）。修复会停止程序、取消开机自启并移除程序，保留 /etc 下的配置。
+
+Stop {}
+停止 {}
+
+The fix stops it and takes it off the boot.
+修复会停止程序并取消开机自启。
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{} 是{}。它独占所有键盘及通过同一设备节点报告按键和移动的鼠标（如 Logitech G309），通过虚拟键盘{}输入。Olo 自行映射 Mac 键和大写锁定键（偏好设置 ▸ 键盘）。如果无法直接访问鼠标，Olo 的速度和加速度设置就不会生效。{}
+
+No other desktop's daemons run in this session
+此会话没有运行其他桌面的服务
+
+Nothing fights Olo for the keys or the power settings.
+没有其他服务与 Olo 争用按键或电源设置。
+
+A program of another desktop runs in this session
+此会话中有一个其他桌面的程序在运行
+
+{n} programs of another desktop run in this session
+other: 此会话中有 {n} 个其他桌面的程序在运行
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}。这些程序响应本应由 Olo 处理的按键和电源事件，有些还会独占设备。Olo 自行处理这些事件，将退出多余的程序。
+
+Quit Them
+全部退出
+
+{}, process {}
+{}，进程 {}
+
+{}, processes {} and {}
+{}，进程 {} 和 {}
+
+Nothing of GNOME's runs
+没有运行 GNOME 服务
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+Olo 自行响应 dconf、门户和密钥环请求，启动的程序使用 GIO 自己的文件。
+
+One of GNOME's services runs
+一个 GNOME 服务正在运行
+
+{n} of GNOME's services run
+other: {n} 个 GNOME 服务正在运行
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}。会话启动时或更新前启动的程序在 Olo 接管前启动了这些服务。现在 dconf、门户和密钥环请求都由 Olo 处理，可以安全退出这些服务。
+
+Programs started before keep asking gvfs for network folders until they're started again.
+已启动的程序在重启前仍会通过 gvfs 访问网络文件夹。
+
+Names: {}, {}
+{}、{}
+
+Descriptions: {}; {}
+{}；{}
+
+Sentences: {} {}
+{}{}
+
+{} (host time)
+{}（主机时间）
+
+This power mode is unavailable.
+此电源模式不可用。
+
+The power service has stopped.
+电源服务已停止。
+
+Display {} is no longer available.
+显示器 {} 已不可用。
+
+{} doesn’t support the resolution {}.
+{} 不支持 {} 分辨率。
+
+You can’t change the brightness of {} here.
+无法在此处更改 {} 的亮度。
+
+{} doesn’t support variable refresh rates.
+{} 不支持可变刷新率。
+
+You can’t change the resolution of {}.
+无法更改 {} 的分辨率。
+
+{} doesn’t support that display mode.
+{} 不支持该显示模式。
+
+This connection to {} doesn’t support HDR.
+当前与 {} 的连接不支持 HDR。
+
+Olo couldn’t set HDR on {}.
+Olo 无法为 {} 设置 HDR。
+
+Olo couldn’t apply the change. {}
+Olo 无法应用更改。{}
+
+Olo can’t control display {} directly.
+Olo 无法直接控制显示器 {}。
+
+Show Olo's start-up screen as the computer starts
+开机时显示 Olo 启动画面
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+从开机到登录，屏幕上显示系统标志。你可以改为按屏幕比例（{}）显示 Olo 字样和依次点亮的图标，并在 Olo 的输入框中输入磁盘密码。将画面加入启动映像需要一两分钟。Olo Doctor 可以恢复原来的映像。
+
+Use Olo's Start-Up Screen
+使用 Olo 启动画面
+
+Olo's start-up screen is out of date
+Olo 启动画面已过时
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+绘制时的比例是 {}，目前内置屏幕在 Olo 中的比例是 {}。重新绘制即可恢复清晰度。
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+画面由旧版 Olo 绘制。可用当前版本重新绘制。
+
+Update It
+更新
+
+Olo's start-up screen isn't in the start-up image yet
+启动映像中还没有 Olo 启动画面
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+画面已安装，但启动映像（initramfs）生成得更早，开机时仍显示旧画面。重新生成映像需要一两分钟。
+
+Make It Again
+重新生成
+
+Olo's start-up screen shows as the computer starts
+开机时显示 Olo 启动画面
+
+Drawn at {}, in the start-up image.
+已按 {} 绘制并加入启动映像。
+
+Use the One Before
+恢复原画面
+
+Play Olo's chime as the computer starts
+开机时播放 Olo 提示音
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+目前在登录时播放。也可以像 Mac 一样，在显示启动画面时通过内置扬声器按上次的音量播放。静音时不播放。可在“{}”中选取提示音。如果这台电脑上有人关闭了开机声音，就不会播放。
+
+Play It as the Computer Starts
+开机时播放
+
+and this one's is newer
+当前版本的副本较新
+
+and its service isn't set up as this version sets it up
+服务配置与当前版本不同
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+开机时使用独立副本（{}），升级时不会替换。{}。修复后将使用最新版本。
+
+Olo's start-up chime is an older version
+Olo 开机提示音使用旧版程序
+
+Olo's chime plays as the computer starts
+开机时会播放 Olo 提示音
+
+From the computer's own speakers, while the start-up screen shows.
+在显示启动画面时通过内置扬声器播放。
+
+Play It as You Log In
+登录时播放
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+尚未安装系统软件源中的 {}。Olo 程序需要这个软件包，不带桌面的系统默认不安装它。
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+尚未安装系统软件源中的 {}。Olo 程序需要这些软件包，不带桌面的系统默认不安装它们。
+
+Olo needs {}
+Olo 需要 {}
+
+Olo needs {n} packages that aren't installed
+other: 缺少 Olo 所需的 {n} 个软件包
+
+Open Kache
+打开 Kache
+
+The build cache isn't running
+构建缓存未运行
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+kache 守护进程（kache.service）未运行。在它启动前，仍可构建，但每次都要重新编译全部内容，缓存也可能超过容量限制。
+
+The build cache is running
+构建缓存正在运行
+
+kache's daemon is running.
+kache 守护进程正在运行。
+
+The build cache can't keep under its limit
+构建缓存超出上限
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+构建目标文件夹仍与 kache 共享 {}（{} 项），超过了 {} 的上限。只有移除这些文件夹才能释放空间。请在“{}”中提前清理，或删除旧项目的目标文件夹。
+
+kache's daemon is running, and its store can keep under its {} limit.
+kache 守护进程正在运行，缓存可以保持在 {} 以内。
+
+kache skips syncing its index to disk
+kache 跳过索引写盘同步
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+cache.index_mode 已关闭（SQLite synchronous=OFF），无需每次构建都同步文件系统。
+
+its default (auto / SQLite synchronous=NORMAL)
+默认值（auto / SQLite synchronous=NORMAL）
+
+The fix updates {} and restarts kache.
+修复将更新 {} 并重启 kache。
+
+The fix updates {}.
+修复将更新 {}。
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+cache.index_mode 为 {}，因此 SQLite 在检查点调用 fsync()，每次构建都要提交整个文件系统的更改，尤其在 Btrfs 配合 LUKS 时较慢。设置 cache.index_mode = {} 可避免等待。由于 index.db 可以重建，在笔记本电脑上风险也很小。
+
+kache syncs its SQLite index on every build
+kache 每次构建都同步 SQLite 索引
+
+Skip Index Sync
+跳过索引同步
+
+kache's index avoids Btrfs fragmentation
+kache 的索引可避免 Btrfs 碎片
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+index.db 已关闭写时复制（NOCOW），kache 存储区仍启用写时复制以支持 reflink。
+
+{} ({}, 1 extent)
+{}（{}，1 个区段）
+
+{} ({}, {} extents)
+{}（{}，{} 个区段）
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+修复将暂停 kache，以 NOCOW 重写 index.db，然后重新启动 kache。
+
+The fix rewrites index.db with NOCOW.
+修复将以 NOCOW 重写 index.db。
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+kache 的 SQLite 索引 {} 在 Btrfs 上启用了写时复制。随机写入 4 KB 的页面会将索引分成数万个区段，拖慢清理速度。只对 index.db 关闭写时复制即可避免碎片，存储区仍可使用无需复制数据的 reflink。
+
+kache's index uses copy-on-write on Btrfs
+kache 的索引在 Btrfs 上使用写时复制
+
+Disable Copy-on-Write
+关闭写时复制
+
+Programs' “Show in folder” opens Tracker
+“在文件夹中显示”会打开 Tracker
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+在 Olo 中，程序请求文件管理器且尚无文件管理器运行时，D-Bus 会按 Olo 会话在 {} 中的指定启动 Tracker。
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+程序请求文件管理器且尚无文件管理器运行时，D-Bus 会启动 Tracker（{}）。
+
+Programs may open GNOME's Files instead of Tracker
+程序可能打开 GNOME 文件而非 Tracker
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+D-Bus 会启动 GNOME 文件（Nautilus），它会占用服务名，让 Tracker 等待
+
+Programs may open {} instead of Tracker
+程序可能打开 {} 而非 Tracker
+
+D-Bus starts {} for it
+D-Bus 会启动 {}
+
+Programs' “Show in folder” can go nowhere
+“在文件夹中显示”可能没有反应
+
+nothing answers it
+没有程序响应
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+在 Tracker 尚未响应时（例如升级重启后），如果程序请求显示文件所在的文件夹（如 Chrome 的“在文件夹中显示”），{}。修复将安装 {}，让 D-Bus 始终启动 Tracker。仅适用于你的账户，在其他桌面会话中也生效。删除该文件即可撤销。
+
+Always Use Tracker
+始终使用 Tracker
+
+Temporary files are kept on disk
+临时文件保存在磁盘上
+
+Programs keep them in {} (TMPDIR), not in memory.
+程序将临时文件保存在 {}（TMPDIR），不占用内存。
+
+/tmp is on disk here.
+这里的 /tmp 位于磁盘上。
+
+TMPDIR is {}, in memory too
+TMPDIR 指向的 {} 也在内存中
+
+TMPDIR isn't set, so they go to /tmp
+未设置 TMPDIR，程序使用 /tmp
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+/tmp 位于内存中，程序在此保存临时文件（{}）。构建、下载和复制大文件都会占用内存，直到删除文件。修复会将新启动程序的 TMPDIR、TMP 和 TEMP 指向磁盘上的 {}。已运行的程序需重启。每次登录时通过 {} 应用设置，删除该文件即可撤销。
+
+Temporary files take memory
+临时文件占用内存
+
+Keep Temporary Files on Disk
+将临时文件保存在磁盘上
+
+Olo's input rule is installed
+已安装 Olo 输入规则
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+USB 鼠标、键盘、接收器和安全密钥不会休眠（95-olo-input.rules）。
+
+1 USB input device stays awake
+1 台 USB 输入设备保持唤醒
+
+{n} USB input devices stay awake
+other: {n} 台 USB 输入设备保持唤醒
+
+The fix keeps it on.
+修复将让设备保持唤醒。
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+修复将唤醒设备并安装 Olo 输入规则，使其保持唤醒。
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+USB 电源管理会自动挂起设备（USB 端口 {1} 的 power/control 为“{0}”）。接收器在休眠时会漏掉最初的移动信号，指针会短暂停顿。
+
+{} may be put to sleep
+{} 可能会休眠
+
+Keep It Awake
+保持唤醒
+
+Olo's display rule is installed
+已安装 Olo 显示规则
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+本机用户可以调节 USB 控制的显示器亮度（70-olo-displays.rules）。
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+Olo 的恢复服务通常会自动处理，但这次尚未成功。
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+安装 Olo 恢复服务后，可预防此故障并自动恢复。
+
+Olo's healer, once installed, does it by itself the moment it happens.
+安装 Olo 恢复服务后，故障一出现就会自动处理。
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+控制器（{}、{}）无法处理任何请求，AirPods 等设备停在“正在连接…”状态。开关蓝牙无效。重启硬件后，驱动程序会释放设备，尽可能将其重置，然后重新绑定。
+
+Restart Bluetooth
+重启蓝牙
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+控制器（{}、{}）未绑定驱动程序，蓝牙不可用。常见原因是重置硬件时无法分配连续内存。重启时会按需整理内存并绑定驱动程序。
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+控制器（{}）未绑定驱动程序。重启电脑或加载内核驱动程序即可恢复蓝牙。
+
+Bluetooth's hardware has no driver
+蓝牙硬件缺少驱动程序
+
+Olo's healer watches {} and Bluetooth
+Olo 恢复服务正在监控 {} 和蓝牙
+
+Olo's healer watches {}
+Olo 恢复服务正在监控 {}
+
+Olo's healer watches Bluetooth
+Olo 恢复服务正在监控蓝牙
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+Wi-Fi 芯片固件无法连接网络或蓝牙控制器停止响应时，服务会自动重启相应硬件。
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+未安装 Olo 的 Wi-Fi 和蓝牙恢复服务
+
+Install the Healer
+安装恢复服务
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+Olo 的 Wi-Fi 和蓝牙恢复服务已过时
+
+Update the Healer
+更新恢复服务
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+Olo 的 Wi-Fi 和蓝牙恢复服务未运行
+
+Start the Healer
+启动恢复服务
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+连接失败后，这台 Mac 的 Wi-Fi 芯片（{}、{}）固件可能卡住。在重启芯片前，每次连接都会失败，看起来像是密码错误。
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+蓝牙控制器可能停止响应，驱动程序的所有请求都会失败，重启硬件前无法连接任何设备。
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+Olo 的恢复服务检测到故障后会重启硬件、重新连接网络并通知你。
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+修复将把服务安装到只有管理员能修改的位置（{}），并让 NetworkManager 在搜索网络时保留芯片原有的地址。
+
+The fix installs it as a program only the administrator can change ({}).
+修复将把服务安装到只有管理员能修改的位置（{}）。
+
+rtkit isn't installed
+未安装 rtkit
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+性能监控程序通过 rtkit 提高 app_server、会话和 Deskbar 的优先级。没有该软件包（在 Fedora、Debian 和 Ubuntu 上均为 rtkit）时，它们以普通优先级运行。
+
+rtkit isn't running
+rtkit 未运行
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+性能监控程序通过 rtkit 提高 app_server、会话和 Deskbar 的优先级。服务停止时，它们以普通优先级运行。修复将立即启动服务并设置开机自启。
+
+Start rtkit
+启动 rtkit
+
+rtkit is running
+rtkit 正在运行
+
+The Performance supervisor can raise Olo's threads.
+性能监控程序可以提高 Olo 线程的优先级。
+
+Doctor summary: {}.
+{}。
+
+{} and {}.
+{}和{}。
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+在电脑前操作的用户可以通过 USB 调节 Apple Studio Display、Pro Display XDR 和 LG UltraFine 等显示器的亮度。当前连接的显示器：{}。修复时会安装 /etc/udev/rules.d/70-olo-displays.rules。
+
+Programs know their language
+程序的语言已设置
+
+They start with {}.
+程序使用 {} 启动。
+
+Programs started on demand don't know their language
+按需启动的程序未设置语言
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+在这里打开的程序使用 {} 启动，但会话应其他程序要求启动的服务没有设置 LANG。它们按 {} 区域设置排序、显示日期和数字。根据区域设置确定文本编码的程序会使用 ASCII。修复后，LANG 会一直生效到注销。下次登录起，会话会自动设置 LANG。
+
+Set the Language
+设置语言
+
+Programs here don't know their language
+当前会话的程序未设置语言
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+当前会话中的程序启动时没有 LANG。它们按 {} 区域设置排序、显示日期和数字。根据区域设置确定文本编码的程序会使用 ASCII。电脑已在 /etc/locale.conf 中设置语言（{}），但当前会话开始时 Olo 还不会读取这项设置，Deskbar 也还是旧版。请从 Deskbar 托盘升级 Olo 或重新登录，之后启动的程序就能使用这项设置。
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+当前会话中的程序启动时没有 LANG。它们按 {} 区域设置排序、显示日期和数字。根据区域设置确定文本编码的程序会使用 ASCII。/etc/locale.conf 中没有 LANG。修复时会将电脑的语言设为 {}，之后打开的程序和按需启动的服务都会使用这项设置。
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+Deskbar 仍是旧版。从托盘升级 Olo 后，Deskbar 会将语言设置传给它启动的程序。
+
+The window server may keep any number open, and has some.
+窗口服务器打开文件的数量不限，目前已打开一些文件。
+
+The window server may keep any number open, and has {}.
+窗口服务器打开文件的数量不限，目前已打开 {} 个。
+
+The window server may keep {} open, and has some.
+窗口服务器最多可以打开 {} 个文件，目前已打开一些文件。
+
+The window server may keep {} open, and has {}.
+窗口服务器最多可以打开 {} 个文件，目前已打开 {} 个。
+
+Olo's programs may keep the files they need open
+Olo 程序可以打开所需的全部文件
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+“提高上限”立即对正在运行的程序及其之后启动的程序生效。系统在读取 Olo 设置后还会读取 {}，该文件为此账户设置了更低的上限。每次登录和启动服务时都会恢复较低的上限。Olo Doctor 不会修改该文件。
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+“提高上限”让每个程序最多可以打开 {} 个文件。对 Olo 程序及其之后启动的程序立即生效，对账户服务和系统服务在各自下次启动时生效，对新会话从下次登录起生效。
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+“提高上限”立即对正在运行的程序及其之后启动的程序生效。
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Olo 将每个程序可打开的文件数上限保存在 /{} 和 systemd 设置中。登录和启动服务时会读取这些设置。此处的上限低于当前版本的 Olo，下次登录时又会恢复较低的上限。
+
+Olo's limits on open files are an older Olo's
+打开文件数上限沿用了旧版 Olo 的设置
+
+Raise the Limit
+提高上限
+
+Olo's window server may keep only {} files open
+Olo 的窗口服务器只能同时打开 {} 个文件
+
+{} may keep only {} files open
+{} 只能同时打开 {} 个文件
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+对窗口服务器来说，每幅窗口图像、每个程序连接和每块与屏幕共享的缓冲区都算一个打开的文件。终端的 shell 和文件夹中的文件在各自的程序中也这样计算。
+
+It has {} open now.
+目前已打开 {} 个。
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+超过上限后，程序发送的消息可能丢失，导致窗口消失，或程序无法打开指定的文件。
+
+One other Olo program is held the same.
+另有一个 Olo 程序受同样的限制。
+
+{n} other Olo programs are held the same.
+other: 另有 {n} 个 Olo 程序受同样的限制。
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+Olo 程序启动时会自行将上限提高到电脑允许的最大值。
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+程序可以监视所需的全部文件，每个程序最多可以积压 {} 条更改通知。
+
+Programs may follow as many files as they need as they change.
+程序可以监视所需的全部文件。
+
+Programs may follow the files they need
+程序可以监视所需的文件
+
+Only {} programs may follow files at once
+只能有 {} 个程序同时监视文件
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+监视文件更改的每个程序（包括 Tracker、偏好设置、日历、DiskBackup、Chrome 以及各智能体屏幕上的程序）会占用此账户的一个监视名额。共有 {} 个名额，已用 {} 个。名额用完后，新启动的程序无法监视文件，也就无法察觉文件更改。
+
+Programs may follow only {} files and folders at once
+只能同时监视 {} 个文件和文件夹
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Tracker、偏好设置、日历、DiskBackup、Chrome 以及各智能体屏幕上的程序每监视一个文件或文件夹，就会占用此账户的 {} 个名额之一。名额用完后，程序无法察觉其他文件和文件夹的更改。
+
+Only {} changes may wait for a program that follows files
+每个程序只能积压 {} 条更改通知
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+程序监视的文件每次发生更改时，程序都会收到通知。未读通知超过 {} 条后，程序就得重新检查所有文件。
+
+Only {} files may be open at once on this computer
+此电脑只能同时打开 {} 个文件
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+所有程序打开的文件都计入此电脑的 {} 个文件上限。达到上限后，任何程序都无法再打开文件。
+
+Olo's limits on following files are an older Olo's
+文件监视上限沿用了旧版 Olo 的设置
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+Olo 在 /{} 中指定可以监视文件的程序数和可以监视的文件数。电脑启动时会读取该文件。其中的上限低于当前版本的 Olo，下次启动时又会恢复较低的上限。
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+“提高上限”让程序从现在起和每次启动后都能监视所需的全部文件，每个程序最多可以积压 {} 条更改通知。只有在监视文件时，每个文件才会占用少量内核内存。

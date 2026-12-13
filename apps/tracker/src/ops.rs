@@ -31,6 +31,7 @@ use std::{
 };
 
 use crate::fs;
+use olo_files::trash::Receipt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -95,6 +96,20 @@ impl Job {
     }
 }
 
+/// An Undo of a Trash move needs the original pair, even when its
+/// slot has the same name as the item there today.
+#[derive(Debug, PartialEq)]
+pub enum Targets {
+    Paths(Vec<PathBuf>),
+    Trashed(Vec<Receipt>),
+}
+
+impl From<Vec<PathBuf>> for Targets {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self::Paths(paths)
+    }
+}
+
 /// What a finished job did.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -102,6 +117,9 @@ pub struct Outcome {
     pub created: Vec<PathBuf>,
     /// What was moved (moved, put back, trashed, restored): from, to.
     pub moved: Vec<(PathBuf, PathBuf)>,
+    pub trashed: Vec<Receipt>,
+    /// Drop this entry from Undo even if something else occupies its slot.
+    pub stale_trash: bool,
     pub error: Option<String>,
     pub cancelled: bool,
     /// An archive wants a password: none was given (false), or the one
@@ -142,15 +160,16 @@ fn finished(kind: Kind, sources: &[PathBuf], dest: Option<&Path>) -> String {
     format!("Finished {first}{}", lower.as_str())
 }
 
-/// Start a job on a worker thread (`targets`: each source's own, for
-/// `Kind::PutBack`); `done` runs on that thread when it ends.
+/// Start a job on a worker thread. Targets hold paths for Put Back or
+/// receipts for Undo. The worker calls `done` when the job ends.
 #[cfg(test)]
-pub fn start(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: Vec<PathBuf>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+pub fn start(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: impl Into<Targets>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
     start_with(id, kind, sources, dest, targets, None, done)
 }
 
 /// `start`, with an archive's password (Compress, Extract).
-pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: Vec<PathBuf>, password: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: impl Into<Targets>, password: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+    let targets = targets.into();
     let job = Job {
         id,
         kind,
@@ -169,9 +188,13 @@ pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathB
         .spawn(move || {
             let w = Worker { p: &progress, cancel: &cancel, cancel_wake: &cancel_wake };
             let mut out = Outcome::default();
+            let (targets, receipts) = match targets {
+                Targets::Paths(paths) => (paths, None),
+                Targets::Trashed(items) => (Vec::new(), Some(items)),
+            };
             let r = match kind {
                 Kind::Compress(_) | Kind::Extract => w.archive(kind, &sources, dest.as_deref(), targets.first().map(PathBuf::as_path), password.as_deref(), &mut out),
-                _ => w.run(kind, &sources, dest.as_deref(), &targets, &mut out),
+                _ => w.run(kind, &sources, dest.as_deref(), &targets, receipts.as_deref(), &mut out),
             };
             match r {
                 Ok(()) => {}
@@ -299,7 +322,7 @@ impl Worker<'_> {
         if self.cancel.load(Ordering::Relaxed) { Err(cancelled()) } else { Ok(()) }
     }
 
-    fn run(&self, kind: Kind, sources: &[PathBuf], dest: Option<&Path>, targets: &[PathBuf], out: &mut Outcome) -> io::Result<()> {
+    fn run(&self, kind: Kind, sources: &[PathBuf], dest: Option<&Path>, targets: &[PathBuf], receipts: Option<&[Receipt]>, out: &mut Outcome) -> io::Result<()> {
         let created = &mut out.created;
         let moved = &mut out.moved;
         let any_remote = sources.iter().any(|s| fs::is_remote(s)) || dest.is_some_and(fs::is_remote) || targets.iter().any(|t| fs::is_remote(t));
@@ -382,34 +405,44 @@ impl Worker<'_> {
                 for (s, origin) in items {
                     self.check()?;
                     self.p.set_current(fs::leaf_name(origin));
-                    let name = origin.file_name().unwrap_or_default();
                     // (A copy across volumes is staged in the Trash's own folder,
                     // out of `files` and `info`, so an Empty Trash can't retire
                     // the copy; its record is in `info`, which one running
                     // alongside can still retire — BUG-22.)
                     let mut mover = Moving::new(self, s, &trash);
-                    let went = fs::move_to_trash_in(&trash, s, name, origin, || self.check(), |_, to| mover.to(to)).map_err(|e| context(e, origin));
-                    let target = moved_or(went, &mut mover, origin, &mut out.stayed)?;
+                    let receipt = olo_files::trash::move_to_trash_recorded(&trash, s, origin, || self.check(), |_, to| mover.publish_to_trash(to)).map_err(|e| context(e, origin))?;
+                    let target = moved_or(Ok(receipt.at.clone()), &mut mover, origin, &mut out.stayed)?;
                     moved.push((origin.clone(), target));
+                    out.trashed.push(receipt);
                     self.p.done_items.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Kind::Restore => {
-                // (Where each goes back to, by its record; one without is met
-                // below, and said there.)
-                self.measure_moves(sources.iter().map(|s| (s.as_path(), fs::trash_origin(s).ok().and_then(|(origin, _)| origin.parent().map(standing)).unwrap_or_else(|| s.to_path_buf()))))?;
-                for s in sources {
+                if let Some(items) = receipts {
+                    if items.iter().map(|r| &r.at).ne(sources) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Undo needs one receipt per Trash item"));
+                    }
+                    self.measure_moves(items.iter().map(|r| (r.at.as_path(), r.origin.parent().map(standing).unwrap_or_else(|| r.at.clone()))))?;
+                } else {
+                    self.measure_moves(sources.iter().map(|s| (s.as_path(), fs::trash_origin(s).ok().and_then(|(origin, _)| origin.parent().map(standing)).unwrap_or_else(|| s.to_path_buf()))))?;
+                }
+                for (i, s) in sources.iter().enumerate() {
                     self.check()?;
                     self.p.set_current(fs::leaf_name(s));
-                    // (Emptied, or put back by hand, since: an undo said so.)
-                    if sfs::symlink_metadata(s).is_err() {
-                        return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", s.file_name().unwrap_or_default().to_string_lossy())));
-                    }
-                    // (Held for this restore alone, with its record: another
-                    // window's Put Back of it, or an undo's, waits its end
-                    // and finds it gone, never something newly deleted that
-                    // took its place.)
-                    let claim = fs::claim(s)?;
+                    // Hold the claim through publication and removal of the record.
+                    // No destination folder is made for a stale Undo.
+                    let claim = if let Some(items) = receipts {
+                        let Some(claim) = items[i].claim()? else {
+                            out.stale_trash = true;
+                            return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", fs::leaf_name(&items[i].origin))));
+                        };
+                        claim
+                    } else {
+                        if sfs::symlink_metadata(s).is_err() {
+                            return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", s.file_name().unwrap_or_default().to_string_lossy())));
+                        }
+                        fs::claim(s)?
+                    };
                     let origin = claim.origin().to_owned();
                     let dir = origin.parent().ok_or_else(|| io::Error::other("no folder to restore into"))?;
                     // Its folder may have gone too; something new in its
@@ -984,6 +1017,15 @@ struct Staged {
     child: OsString,
 }
 
+fn sync_volume(dir: &File) {
+    // SAFETY: the directory stays open for the call.
+    let _result = unsafe { libc::syncfs(dir.as_raw_fd()) };
+    #[cfg(test)]
+    if _result == 0 {
+        tests::SYNCED_DEVICE.set(Some(dir.metadata().unwrap().dev()));
+    }
+}
+
 impl<'a, 'w> Moving<'a, 'w> {
     fn new(w: &'a Worker<'w>, from: &'a Path, stage_in: &'a Path) -> Self {
         Self { w, from, stage_in, manifest: None, staged: None, left: None }
@@ -994,9 +1036,38 @@ impl<'a, 'w> Moving<'a, 'w> {
     /// other failure, `There` where it is published and only part of the source
     /// could not be let go of.
     fn to(&mut self, to: &Path) -> Result<(), fs::Moved> {
+        self.publish(to, |_| Ok(()))
+    }
+
+    fn publish_to_trash(&mut self, to: &Path) -> Result<File, fs::Moved> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut held = None;
+        let from = self.from;
+        let result = self.publish(to, |stage| {
+            let child;
+            let at = match stage {
+                None => from,
+                Some(stage) => {
+                    child = PathBuf::from(format!("/proc/self/fd/{}", stage.fd.as_raw_fd())).join(&stage.child);
+                    &child
+                }
+            };
+            held = Some(sfs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(at)?);
+            Ok(())
+        });
+        // A whole copy reached the Trash even if part of the source
+        // stayed behind. Keep its receipt and report the leftovers.
+        match result {
+            Ok(()) | Err(fs::Moved::There(_)) => Ok(held.expect("opened before publication")),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn publish(&mut self, to: &Path, mut before: impl FnMut(Option<&Staged>) -> io::Result<()>) -> Result<(), fs::Moved> {
         // (Stop between names, before anything is committed.)
         self.w.check().map_err(fs::Moved::Nowhere)?;
         if self.staged.is_none() {
+            before(None)?;
             match fs::rename_new(self.from, to) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
@@ -1028,6 +1099,7 @@ impl<'a, 'w> Moving<'a, 'w> {
         // published, and before every publish after a name taken.)
         self.w.check().map_err(fs::Moved::Nowhere)?;
         let staged = self.staged.as_ref().expect("a stage");
+        before(Some(staged))?;
         match fs::rename_new_from(&staged.fd, &staged.child, to) {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(fs::Moved::Nowhere(io::Error::from_raw_os_error(libc::EEXIST))),
@@ -1049,8 +1121,7 @@ impl<'a, 'w> Moving<'a, 'w> {
         // (And on the disk, before any of the source goes: after a power cut
         // there is the copy or the source, never neither — BUG-25. One call
         // for the destination's file system, where the copy just went.)
-        // SAFETY: the stage's descriptor, open for as long as the call.
-        unsafe { libc::syncfs(staged.fd.as_raw_fd()) };
+        sync_volume(&staged.fd);
         self.finish();
         manifest.remove_verified().map_err(|e| {
             // (Where it is now, and why its source stayed: the move
@@ -1088,7 +1159,7 @@ impl<'a, 'w> Moving<'a, 'w> {
 /// moving" (it moved: QA 021). Any other failure is the caller's.
 fn moved_or(result: io::Result<PathBuf>, mover: &mut Moving, from: &Path, stayed: &mut Option<Leftovers>) -> io::Result<PathBuf> {
     match (result, mover.left.take()) {
-        (Err(_), Some((at, why))) => {
+        (_, Some((at, why))) => {
             stayed.get_or_insert_with(|| Leftovers {
                 title: "Tracker",
                 message: format!(
@@ -1935,13 +2006,21 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
 
-    /// How long a test waits for a worker before saying so.
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    // Each job has its own worker. Its completion callback reads the
+    // device that worker flushed, even when other moves run in parallel.
+    thread_local! {
+        pub(super) static SYNCED_DEVICE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn wait_for_worker<T>(kind: Kind, rx: mpsc::Receiver<T>) -> T {
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+        rx.recv_timeout(HANG_GUARD).unwrap_or_else(|e| panic!("{kind:?} worker: {e}"))
+    }
 
     fn run(kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>) -> Outcome {
         let (tx, rx) = mpsc::channel();
         start(1, kind, sources, dest, Vec::new(), move |o| tx.send(o).unwrap());
-        rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("{kind:?}: the worker didn't finish within {WAIT:?}"))
+        wait_for_worker(kind, rx)
     }
 
     #[test]
@@ -2469,10 +2548,8 @@ mod tests {
     /// ended with the copy made and all of the source left behind.)
     #[test]
     fn a_read_only_folder_moved_to_another_disk_leaves_nothing_behind() {
-        let scratch = crate::test_dir::new("ro-exdev-");
-        let dir = scratch.path().to_owned();
-        let Some(second) = on_another_volume("ro-exdev-", &dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("ro-exdev-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         let from = other.join("box");
         sfs::create_dir_all(from.join("ro")).unwrap();
         sfs::write(from.join("ro/mine.txt"), b"mine").unwrap();
@@ -2553,7 +2630,7 @@ mod tests {
     fn run_pw(kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, password: Option<&str>) -> Outcome {
         let (tx, rx) = mpsc::channel();
         start_with(1, kind, sources, dest, Vec::new(), password.map(str::to_owned), move |o| tx.send(o).unwrap());
-        rx.recv().unwrap()
+        wait_for_worker(kind, rx)
     }
 
     /// Compress beside, extract beside (into a folder named for it when
@@ -2691,19 +2768,20 @@ mod tests {
         v
     }
 
-    /// A folder of the test's own on /dev/shm (another file system here), made
-    /// new; None where it is missing or is this one, said.
-    fn on_another_volume(prefix: &str, here: &Path) -> Option<tempfile::TempDir> {
-        use std::os::unix::fs::MetadataExt as _;
+    /// Move from disk to tmpfs. Tracker calls syncfs on the destination
+    /// before removing the source. In the other direction even a four-byte
+    /// move waits for unrelated writes on the build disk.
+    fn move_folders(prefix: &str) -> Option<(tempfile::TempDir, tempfile::TempDir)> {
+        let disk = crate::test_dir::new(prefix);
         let shm = Path::new("/dev/shm");
-        match (sfs::metadata(shm), sfs::metadata(here)) {
+        match (sfs::metadata(shm), sfs::metadata(disk.path())) {
             (Ok(a), Ok(b)) if a.dev() != b.dev() => {}
             _ => {
                 eprintln!("{prefix}: skipped, /dev/shm is not another file system here");
                 return None;
             }
         }
-        Some(crate::test_dir::create(shm, prefix, 6))
+        Some((disk, crate::test_dir::create(shm, prefix, 6)))
     }
 
     /// A move across file systems counts what was chosen, and knows its
@@ -2713,10 +2791,8 @@ mod tests {
     /// read "3 of 4 items" and the bar went backwards. QA 019.)
     #[test]
     fn a_move_across_file_systems_counts_what_was_chosen() {
-        let scratch = crate::test_dir::new("counts-");
-        let dir = scratch.path().to_owned();
-        let Some(second) = on_another_volume("counts-", &dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("counts-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         for (name, bytes) in [("clip", 3000), ("shots", 5000)] {
             sfs::create_dir_all(other.join(name).join("in")).unwrap();
             sfs::write(other.join(name).join("in/a.bin"), vec![1u8; bytes]).unwrap();
@@ -2724,7 +2800,7 @@ mod tests {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let job = start(1, Kind::Move, vec![other.join("clip"), other.join("shots")], Some(dir.clone()), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv().unwrap();
+        let o = wait_for_worker(Kind::Move, rx);
         let p = &job.progress;
         let read = |n: &AtomicU64| n.load(Ordering::Relaxed);
         let counts = ((read(&p.done_items), read(&p.total_items)), (read(&p.done_bytes), read(&p.total_bytes)));
@@ -2739,10 +2815,8 @@ mod tests {
     /// person was told the source "couldn't all be removed".)
     #[test]
     fn hard_links_moved_to_another_disk_leave_nothing_and_say_nothing() {
-        let scratch = crate::test_dir::new("links-");
-        let dir = scratch.path().to_owned();
-        let Some(second) = on_another_volume("links-", &dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("links-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         let from = other.join("pair");
         sfs::create_dir_all(&from).unwrap();
         sfs::write(from.join("a.bin"), b"same").unwrap();
@@ -2769,7 +2843,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let (tx, rx) = std::sync::mpsc::channel();
         let _job = start(1, Kind::Copy, vec![dir.join("box")], Some(dir.join("into")), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the copy ends");
+        let o = wait_for_worker(Kind::Copy, rx);
         assert!(o.error.is_none(), "{o:?}");
         assert!(sfs::symlink_metadata(dir.join("into/box/pipe")).unwrap().file_type().is_fifo(), "the pipe is in the copy");
         assert_eq!(sfs::read_to_string(dir.join("into/box/a.txt")).unwrap(), "a");
@@ -2782,10 +2856,8 @@ mod tests {
     /// and all, while the move was said to have failed.)
     #[test]
     fn across_file_systems_into_a_taken_name_keeps_both() {
-        let scratch = crate::test_dir::new("exdev-");
-        let dir = scratch.path();
-        let Some(second) = on_another_volume("exdev-", dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("exdev-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         sfs::create_dir_all(other.join("photos")).unwrap();
@@ -2802,20 +2874,19 @@ mod tests {
         assert_eq!(sfs::read_to_string(dest.join("photos 2/ours.txt")).unwrap(), "ours");
         assert!(!other.join("photos").exists(), "the source went with its copy");
         assert_eq!(entries(&dest).len(), 2, "and nothing of the copy is left beside it");
-        // (And back: a Trash on this volume, the folder it came from on the
-        // other, with something new of its own name there.)
-        let (files, info) = (dir.join("Trash/files"), dir.join("Trash/info"));
+        // Restore from the disk into a taken name on tmpfs too.
+        let (files, info) = (other.join("Trash/files"), other.join("Trash/info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
         sfs::write(files.join("kept.txt"), "kept").unwrap();
-        let origin = other.join("kept.txt");
+        let origin = dir.join("kept.txt");
         sfs::write(&origin, "new").unwrap();
         sfs::write(info.join("kept.txt.trashinfo"), format!("[Trash Info]\nPath={}\nDeletionDate=2026-11-30T10:00:00\n", origin.display())).unwrap();
         let o = run(Kind::Restore, vec![files.join("kept.txt")], None);
         assert!(o.error.is_none(), "{o:?}");
-        assert_eq!(o.created, [other.join("kept 2.txt")]);
+        assert_eq!(o.created, [dir.join("kept 2.txt")]);
         assert_eq!(sfs::read_to_string(&origin).unwrap(), "new", "what came since is untouched");
-        assert_eq!(sfs::read_to_string(other.join("kept 2.txt")).unwrap(), "kept");
+        assert_eq!(sfs::read_to_string(dir.join("kept 2.txt")).unwrap(), "kept");
         assert!(!files.join("kept.txt").exists(), "the Trash's copy is gone");
         assert_eq!(entries(&info).len(), 0, "and its record");
     }
@@ -2827,10 +2898,9 @@ mod tests {
     /// copy.)
     #[test]
     fn a_copy_that_fails_leaves_no_stage_of_its_own() {
-        let scratch = crate::test_dir::new("stage-");
-        let dir = scratch.path();
-        let Some(second) = on_another_volume("stage-", dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("stage-") else { return };
+        // The copy fails before publication. Keep the socket path short.
+        let (other, dir) = (shm.path(), disk.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         // (A lookalike stage, which isn't this move's: it and its file stay.)
@@ -2857,10 +2927,8 @@ mod tests {
     /// reported it as a source that had changed.)
     #[test]
     fn a_retry_publishes_the_stage_never_the_source_again() {
-        let scratch = crate::test_dir::new("retry-");
-        let dir = scratch.path();
-        let Some(second) = on_another_volume("retry-", dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("retry-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         // (Two names taken where it is going.)
@@ -2907,10 +2975,8 @@ mod tests {
     /// beside ten taken names copying the whole thing eleven times.)
     #[test]
     fn one_copy_for_three_taken_names() {
-        let scratch = crate::test_dir::new("copy-once-");
-        let dir = scratch.path();
-        let Some(second) = on_another_volume("copy-once-", dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("copy-once-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         for name in ["big", "big 2", "big 3"] {
@@ -2919,9 +2985,10 @@ mod tests {
         let size = 1 << 20;
         sfs::write(other.join("big"), vec![7u8; size]).unwrap();
         let (tx, rx) = mpsc::channel();
-        let job = start(1, Kind::Move, vec![other.join("big")], Some(dest.clone()), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv_timeout(WAIT).expect("the move");
+        let job = start(1, Kind::Move, vec![other.join("big")], Some(dest.clone()), Vec::new(), move |o| tx.send((o, SYNCED_DEVICE.take())).unwrap());
+        let (o, synced) = wait_for_worker(Kind::Move, rx);
         assert!(o.error.is_none(), "{o:?}");
+        assert_eq!(synced, Some(sfs::metadata(&dest).unwrap().dev()), "the move must flush the destination");
         assert_eq!(o.moved, [(other.join("big"), dest.join("big 4"))]);
         let (done, total) = (job.progress.done_bytes.load(Ordering::Relaxed), job.progress.total_bytes.load(Ordering::Relaxed));
         assert_eq!((done, total), (size as u64, size as u64), "one copy of it, counted once");
@@ -2940,10 +3007,8 @@ mod tests {
             eprintln!("olo-tracker: root removes from a read-only folder too; this case needs a plain user");
             return;
         }
-        let scratch = crate::test_dir::new("there-");
-        let dir = scratch.path();
-        let Some(second) = on_another_volume("there-", dir) else { return };
-        let other = second.path();
+        let Some((disk, shm)) = move_folders("there-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let trash = dir.join("Trash");
         sfs::create_dir_all(&trash).unwrap();
         // (A folder in one that can't be written to: it copies, and what is

@@ -8105,7 +8105,7 @@ It leaves:
 Es bleibt:
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-Mit dieser Regel kann Olo die Helligkeit von Monitoren wie Apple Studio Display, Pro Display XDR und LG UltraFine über USB einstellen. Derzeit ist kein solcher Monitor angeschlossen. Die Korrektur installiert /etc/udev/rules.d/70-olo-displays.rules.
+Wer am Rechner sitzt, kann damit die Helligkeit von Monitoren mit USB-Steuerung einstellen (Apple Studio Display, Pro Display XDR, LG UltraFine). Derzeit ist kein solcher Monitor angeschlossen. Die Reparatur installiert /etc/udev/rules.d/70-olo-displays.rules.
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 Es ist vielleicht in einer anderen Unterhaltung als der aufgezeichneten, und das ließ sich nicht belegen: {}.
@@ -13577,6 +13577,9 @@ Beenden, Berührungen verwerfen
 Quota Left
 Verbleibendes Kontingent
 
+Quota unavailable
+Kontingent nicht verfügbar
+
 Quotas:
 Kontingente:
 
@@ -18649,7 +18652,7 @@ Time tasks waited for disks
 Wartezeit von Aufgaben auf Datenträger
 
 Time tasks waited for each, over 10 s, 1 min and 5 min
-Wartezeit von Aufgaben auf jedes, über 10 s, 1 min und 5 min
+Wartezeiten der Prozesse in den letzten 10 s, 1 min und 5 min
 
 Time tasks waited for memory: 10 s, 1 min, 5 min
 Wartezeit von Aufgaben auf Speicher: 10 s, 1 min, 5 min
@@ -20524,7 +20527,7 @@ Why
 Warum
 
 Why misses missed
-Warum Fehltreffer fehlten
+Gründe für Fehltreffer
 
 Wi-Fi
 WLAN
@@ -24802,7 +24805,7 @@ Kontingent von {}
 {}: {} Anwendungen. Klicken, um sie zu zeigen.
 
 {}: {} examples, {} steps, {} ms on the {}
-{}: {} Beispiele, {} Schritte, {} ms auf der {}
+{}: {} Beispiele, {} Schritte, {} ms auf dem {}
 
 {}: {}. {}. {}
 {}: {}. {}. {}
@@ -27031,6 +27034,18 @@ Unbekanntes Format. Olo aktualisieren
 Resume change in Providers
 Wechsel unter „Anbieter“ fortsetzen
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+{} kann nicht starten. Die Einstellungen von Armada in config.toml wurden geändert. Stellen Sie die bisherige Liste tui.status_line mit five-hour-limit und weekly-limit am Anfang wieder her.
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+{} kann nicht starten. Die Einstellungen von Armada in settings.json wurden geändert. Stellen Sie für statusLine.type und statusLine.command die von Armada gesetzten Werte wieder her.
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+{} kann nicht starten. Die Einstellungen von Armada in .gemini/antigravity-cli/settings.json wurden geändert. Stellen Sie für statusLine.command und usageIndicators die von Armada gesetzten Werte wieder her.
+
+Restore status line
+Statuszeile wiederherstellen
+
 Update Armada for Account Pool
 Armada für Konten aktualisieren
 
@@ -27810,3 +27825,1044 @@ Apply {}
 
 At {}
 Um {}
+
+Sharing expired for Vault item {}.
+Die Freigabe für den Tresoreintrag {} ist abgelaufen.
+
+Vault item {} is no longer shared. The service refused a request from {}.
+Der Tresoreintrag {} ist nicht mehr freigegeben. Der Dienst hat eine Anfrage von {} abgelehnt.
+
+{} signed {} {} with the {} key ({}).
+{0} hat {1} {2} mit dem Schlüssel für {3} ({4}) signiert.
+
+Host updated to {} · {}
+Host auf {} aktualisiert · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+Verbinden Sie sich einmal über Olo Agent Armada mit dem Host, um die Agenten-Bildschirme auf {} zu aktualisieren.
+
+Agent Screens will update to {} when the running screens stop.
+Die Agenten-Bildschirme werden auf {} aktualisiert, sobald die laufenden Bildschirme beendet sind.
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+Die Agenten-Bildschirme konnten nicht auf {} aktualisiert werden ({}). Klicken Sie in Olo Agent Armada auf „Aktualisieren“, um es erneut zu versuchen.
+
+this release
+diese Version
+
+{} started · {}
+Start von {} · {}
+
+Olo settings before an import ({})
+Olo-Einstellungen vor dem Import ({})
+
+This account's processes
+Prozesse dieses Kontos
+
+Asking for the password…
+Passwort wird angefordert …
+
+Full: every process, every setting
+Vollzugriff auf alle Prozesse und Einstellungen
+
+{n} cores
+one: {n} Kern
+other: {n} Kerne
+
+I/O
+E/A
+
+Resource Pressure
+Ressourcendruck
+
+some: {}
+einige: {}
+
+all: {}
+alle: {}
+
+Set {}
+{} festlegen
+
+Double-click one to change it (with full access)
+Mit Vollzugriff per Doppelklick ändern
+
+Double-click one to change it
+Zum Ändern doppelklicken
+
+How readily memory is swapped out (0 to 200)
+Neigung zur Auslagerung (0 bis 200)
+
+How readily file metadata caches are freed
+Freigabe des Dateimetadaten-Caches
+
+Memory that may wait to be written before writers wait (%)
+Schreibpuffer bis zur Blockierung (%)
+
+Memory that may wait before writing starts (%)
+Schreibpuffer bis zum Schreibbeginn (%)
+
+Memory overcommit (0 guess, 1 always, 2 never)
+Überbuchung (0 Auto, 1 immer, 2 nie)
+
+Pages read from swap at once (2ⁿ)
+Auslagerungsseiten pro Lesevorgang (2ⁿ)
+
+Memory kept free (KB)
+Freizuhaltender Speicher (KB)
+
+Group a session's tasks for fairness
+Aufgaben je Sitzung fair gruppieren
+
+The highest process ID
+Höchste Prozess-ID
+
+The most threads at once
+Höchstzahl gleichzeitiger Threads
+
+The most open files at once
+Höchstzahl zugleich geöffneter Dateien
+
+Files a user may watch for changes
+Überwachte Dateien pro Benutzer
+
+Connections waiting to be accepted, at most
+Höchstzahl wartender Verbindungen
+
+TCP congestion control
+TCP-Überlaststeuerung
+
+Process {} · {} · {}
+Prozess {} · {} · {}
+
+Process {}
+Prozess {}
+
+{n} dropped
+one: {n} verworfen
+other: {n} verworfen
+
+{n} gaps
+one: {n} Lücke
+other: {n} Lücken
+
+{}{} · load {}
+{}{} · Last {}
+
+Busy
+Belegt
+
+I/O wait
+E/A-Wartezeit
+
+Used
+Belegt
+
+Cached
+Im Cache
+
+Network In
+Empfangen
+
+Network Out
+Gesendet
+
+Charge
+Ladestand
+
+{} taken
+{} übernommen
+
+under 1 µs
+unter 1 µs
+
+without SIMD
+ohne SIMD
+
+Yes ({} before)
+Ja (vorher {})
+
+Each suggestion, from the question to the answer sent
+Zeit von der Anfrage bis zum Versand des Vorschlags
+
+Slower than brush waits: some hints are brush’s own
+Die Antwort kommt zu spät. Manche Vorschläge stammen von brush selbst.
+
+Disk Read
+Gelesen
+
+Disk Written
+Geschrieben
+
+Electrical Power
+Leistung
+
+Charging
+Wird geladen
+
+Discharging
+Wird entladen
+
+Full
+Voll
+
+Not charging
+Wird nicht geladen
+
+Hottest: {}
+Am heißesten: {}
+
+Hit
+Treffer
+
+Hit (remote)
+Treffer (entfernt)
+
+Miss
+Fehltreffer
+
+Not cacheable
+Nicht speicherbar
+
+Miss: {}
+Fehltreffer: {}
+
+not supported by kache
+von kache nicht unterstützt
+
+not a compile
+kein Kompiliervorgang
+
+kache's own reason
+interner Grund von kache
+
+not recorded
+nicht erfasst
+
+flags or features
+Flags oder Funktionen
+
+first build here
+erster Build hier
+
+a new compiler
+neuer Compiler
+
+the environment
+Umgebung
+
+a dependency changed
+Abhängigkeit geändert
+
+its source changed
+Quelltext geändert
+
+build settings
+Build-Einstellungen
+
+evicted from the store
+aus Cache entfernt
+
+{n} builds
+one: {n} Build
+other: {n} Builds
+
+{}, {}% hits
+{}, {} % Treffer
+
+Its provider refused the sign-in.
+Der Anbieter hat die Anmeldung abgelehnt.
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` läuft noch. Stoppen Sie den Agenten zuerst (oa stop {} {})
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` wird gerade gestartet. Stoppen Sie den Agenten zuerst (oa stop {} {})
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+Ein Job ist noch nicht beendet ({}). Brechen Sie ihn mit oa job cancel {} ab oder warten Sie, bis er beendet ist
+
+the host said no more
+Der Host hat keine weiteren Angaben gemacht
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+{} Jobs sind noch nicht beendet ({}). Brechen Sie sie einzeln mit oa job cancel ID ab oder warten Sie, bis sie beendet sind
+
+Restored from {}
+Wiederhergestellt vom {}
+
+Signature {} · {}
+Unterschrift {} · {}
+
+GNOME Shell ({})
+GNOME Shell ({})
+
+Mutter ({})
+Mutter ({})
+
+KWin ({})
+KWin ({})
+
+GNOME's keyboard settings daemon ({})
+GNOME-Dienst für Tastatureinstellungen ({})
+
+GNOME's media keys daemon ({})
+GNOME-Dienst für Medientasten ({})
+
+GNOME's power daemon ({})
+GNOME-Energiedienst ({})
+
+GNOME's XSettings daemon ({})
+GNOME-Dienst für XSettings ({})
+
+GNOME's colour daemon ({})
+GNOME-Farbdienst ({})
+
+GNOME's dconf service ({}), where olo-dconf answers
+GNOMEs dconf-Dienst ({}), für den olo-dconf antwortet
+
+GNOME's portal backend ({}), where olo-portal is the backend
+Portal-Dienst von GNOME ({}), den olo-portal ersetzt
+
+GTK's portal backend ({}), where olo-portal is the backend
+Portal-Dienst von GTK ({}), den olo-portal ersetzt
+
+GNOME Keyring ({}), where Olo's keyring answers
+GNOME-Schlüsselbund ({}), für den Olos Schlüsselbund antwortet
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs ({}), für das von Olo gestartete Programme die Dateien von GIO verwenden
+
+gvfs's FUSE folder ({})
+FUSE-Ordner von gvfs ({})
+
+gvfs's metadata ({})
+Metadaten von gvfs ({})
+
+gvfs's disk monitor ({})
+Datenträgerüberwachung von gvfs ({})
+
+gvfs's phone monitor ({})
+Telefonüberwachung von gvfs ({})
+
+gvfs's camera monitor ({})
+Kameraüberwachung von gvfs ({})
+
+gvfs's iPhone monitor ({})
+iPhone-Überwachung von gvfs ({})
+
+gvfs's online accounts monitor ({})
+Überwachung der Online-Konten durch gvfs ({})
+
+GNOME Online Accounts ({})
+GNOME-Online-Konten ({})
+
+for {n} days
+one: seit {n} Tag
+other: seit {n} Tagen
+
+for {n} hours
+one: seit {n} Stunde
+other: seit {n} Stunden
+
+for over an hour
+seit über einer Stunde
+
+“{}” has run {}
+„{}“ läuft {}
+
+“{}” {}
+„{}“ {}
+
+and {n} more for over an hour
+one: und {n} weiterer seit über einer Stunde
+other: und {n} weitere seit über einer Stunde
+
+A test desktop is still running
+Ein Testdesktop läuft noch
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+Olos Entwicklungswerkzeuge haben für einen Test einen eigenen Desktop gestartet und nicht beendet. Er zeichnet weiter und belegt Speicher, obwohl niemand zusieht. {}. Wenn Sie ihn beenden, bleibt Ihr eigener Desktop unverändert.
+
+{n} test desktops are still running
+one: {n} Testdesktop läuft noch
+other: {n} Testdesktops laufen noch
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+Olos Entwicklungswerkzeuge haben für Tests eigene Desktops gestartet und nicht beendet. Sie zeichnen weiter und belegen Speicher, obwohl niemand zusieht. {}. Wenn Sie sie beenden, bleibt Ihr eigener Desktop unverändert.
+
+Nothing is backed up
+Nichts wird gesichert
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+DiskBackup ist nicht eingerichtet. Öffnen Sie DiskBackup und wählen Sie eine eigene Festplatte oder Google Drive als Ziel. DiskBackup sichert Ihren persönlichen Ordner dann stündlich mit Leerlaufpriorität. Die Sicherungen sind verschlüsselt. Passwords verwahrt den Schlüssel.
+
+DiskBackup isn't running
+DiskBackup läuft nicht
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+Der Dienst (olo-diskbackup --service) sollte mit Ihrer Sitzung starten. Solange er nicht läuft, wird auf {} nichts gesichert.
+
+Start It
+Starten
+
+Backups are paused
+Sicherungen pausiert
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackup ist für Sicherungen auf {} eingerichtet, aber ausgeschaltet. Änderungen werden derzeit nicht gesichert.
+
+Not backed up for {n} days
+one: Seit {n} Tag keine Sicherung
+other: Seit {n} Tagen keine Sicherung
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackup sichert nur auf Wunsch auf {}. Die letzte Sicherung liegt schon länger zurück.
+
+Nothing backed up for {n} days
+one: Seit {n} Tag nichts gesichert
+other: Seit {n} Tagen nichts gesichert
+
+Nothing backed up yet
+Noch keine Sicherung
+
+yet
+bisher
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackup sichert {1} auf {0}, aber {2} wurde keine Sicherung abgeschlossen.
+
+The last didn't finish: {}.
+Die letzte Sicherung ist fehlgeschlagen ({}).
+
+Your files are backed up
+Ihre Dateien sind gesichert
+
+DiskBackup last backed up to {} {}.
+DiskBackup hat zuletzt {1} auf {0} gesichert.
+
+DiskBackup's key is only on this computer
+Der Schlüssel von DiskBackup liegt nur auf diesem Computer
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+Nur der Schlüsselbund dieses Computers enthält den Schlüssel für die verschlüsselten Sicherungen. Geht der Computer verloren, sind die Sicherungen nicht mehr lesbar. Speichern Sie den Schlüssel auch in Passwords und damit in 1Password. Dann können Sie die Sicherungen auf jedem Computer wiederherstellen.
+
+The last backup isn't whole
+Die letzte Sicherung ist unvollständig
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+Bei der Prüfung fehlten Daten ({}). Einige Dateien lassen sich daher nicht vollständig wiederherstellen. DiskBackup verwirft die beschädigten Teile und überträgt bei der nächsten Sicherung alle verfügbaren Daten erneut.
+
+a key remapping daemon
+ein Dienst zur Tastenbelegung
+
+a key remapper
+ein Programm zur Tastenbelegung
+
+Input Remapper's daemon
+der Dienst von Input Remapper
+
+Input Remapper's reader
+der Lesedienst von Input Remapper
+
+a keyboard remapper
+ein Programm zur Tastaturbelegung
+
+Interception Tools' daemon
+der Dienst von Interception Tools
+
+No input remapper is running
+Kein Programm zur Tastenbelegung läuft
+
+Olo reads the keyboards and mice itself.
+Olo liest Tastaturen und Mäuse selbst aus.
+
+{} is running and starts at boot
+{} läuft und startet beim Hochfahren
+
+{} is running
+{} läuft
+
+{} starts at boot
+{} startet beim Hochfahren
+
+Stop and Uninstall {}
+{} beenden und deinstallieren
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+Das Programm wurde von Hand installiert (/usr/local/bin/{}). Die Reparatur beendet es, entfernt es aus dem Systemstart und löscht es. Die Konfiguration unter /etc bleibt erhalten.
+
+Stop {}
+{} beenden
+
+The fix stops it and takes it off the boot.
+Die Reparatur beendet das Programm und entfernt es aus dem Systemstart.
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{} ist {}. Das Programm übernimmt alle Tastaturen. Es übernimmt auch Mäuse, die Tasten und Bewegungen über dasselbe Gerät melden, etwa die Logitech G309. Es gibt die Eingaben über eine virtuelle Tastatur{} weiter. Olo belegt die Mac-Tasten und die Feststelltaste selbst (Einstellungen ▸ Tastatur). Ohne direkten Zugriff auf die Maus kann Olo deren Geschwindigkeit und Beschleunigung nicht einstellen. {}
+
+No other desktop's daemons run in this session
+In dieser Sitzung laufen keine Dienste anderer Desktops
+
+Nothing fights Olo for the keys or the power settings.
+Kein anderer Dienst greift auf die Tasten oder Energieeinstellungen zu.
+
+A program of another desktop runs in this session
+In dieser Sitzung läuft ein Programm eines anderen Desktops
+
+{n} programs of another desktop run in this session
+one: In dieser Sitzung läuft {n} Programm eines anderen Desktops
+other: In dieser Sitzung laufen {n} Programme eines anderen Desktops
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}. Programme anderer Desktops reagieren auf Tasten und Energieereignisse, die für Olo bestimmt sind. Manche übernehmen Geräte. Olo erledigt das selbst und beendet die überflüssigen Programme.
+
+Quit Them
+Alle beenden
+
+{}, process {}
+{}, Prozess {}
+
+{}, processes {} and {}
+{}, Prozesse {} und {}
+
+Nothing of GNOME's runs
+Keine GNOME-Dienste aktiv
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+Olo antwortet selbst für dconf, Portale und Schlüsselbund. Die von Olo gestarteten Programme verwenden die Dateien von GIO.
+
+One of GNOME's services runs
+Ein GNOME-Dienst läuft
+
+{n} of GNOME's services run
+one: {n} GNOME-Dienst läuft
+other: {n} GNOME-Dienste laufen
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}. GNOME-Dienste können beim Sitzungsstart oder vor einem Update starten, bevor Olo ihre Aufgaben übernimmt. Sie können sie gefahrlos beenden. Anfragen an dconf, Portale oder den Schlüsselbund erreichen Olo.
+
+Programs started before keep asking gvfs for network folders until they're started again.
+Bereits laufende Programme nutzen für Netzwerkordner bis zum nächsten Start weiter gvfs.
+
+Names: {}, {}
+{}, {}
+
+Descriptions: {}; {}
+{}; {}
+
+Sentences: {} {}
+{} {}
+
+{} (host time)
+{} (Hostzeit)
+
+This power mode is unavailable.
+Dieser Energiemodus ist nicht verfügbar.
+
+The power service has stopped.
+Der Energiedienst wurde beendet.
+
+Display {} is no longer available.
+Bildschirm {} ist nicht mehr verfügbar.
+
+{} doesn’t support the resolution {}.
+{} unterstützt die Auflösung {} nicht.
+
+You can’t change the brightness of {} here.
+Hier können Sie die Helligkeit von {} nicht ändern.
+
+{} doesn’t support variable refresh rates.
+{} unterstützt keine variable Bildwiederholrate.
+
+You can’t change the resolution of {}.
+Sie können die Auflösung von {} nicht ändern.
+
+{} doesn’t support that display mode.
+{} unterstützt diesen Anzeigemodus nicht.
+
+This connection to {} doesn’t support HDR.
+Diese Verbindung zu {} unterstützt kein HDR.
+
+Olo couldn’t set HDR on {}.
+Olo konnte HDR auf {} nicht einstellen.
+
+Olo couldn’t apply the change. {}
+Olo konnte die Änderung nicht übernehmen. {}
+
+Olo can’t control display {} directly.
+Olo kann Bildschirm {} nicht direkt steuern.
+
+Show Olo's start-up screen as the computer starts
+Beim Hochfahren den Startbildschirm von Olo zeigen
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+Bis zur Anmeldung erscheinen die Logos des Systems. Stattdessen kann Olo seinen Schriftzug und eine Reihe nach und nach aufleuchtender Symbole im Maßstab des Bildschirms ({}) zeigen. Das Laufwerkspasswort geben Sie dann in Olos Passwortfeld ein. Der Einbau ins Startabbild dauert ein bis zwei Minuten. Olo Doctor kann das vorige Abbild wiederherstellen.
+
+Use Olo's Start-Up Screen
+Olos Startbildschirm verwenden
+
+Olo's start-up screen is out of date
+Olos Startbildschirm ist veraltet
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+Er wurde für {} gezeichnet. Olo verwendet jetzt {} für den eingebauten Bildschirm. Neu gezeichnet erscheint er wieder scharf.
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+Eine ältere Version von Olo hat ihn gezeichnet. Die aktuelle Version kann ihn neu zeichnen.
+
+Update It
+Aktualisieren
+
+Olo's start-up screen isn't in the start-up image yet
+Olos Startbildschirm fehlt noch im Startabbild
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+Er ist installiert, aber das Startabbild (initramfs) ist älter. Daher erscheint noch der vorige Bildschirm. Ein neues Abbild braucht ein bis zwei Minuten.
+
+Make It Again
+Neu erstellen
+
+Olo's start-up screen shows as the computer starts
+Beim Hochfahren erscheint Olos Startbildschirm
+
+Drawn at {}, in the start-up image.
+Für {} gezeichnet und im Startabbild enthalten.
+
+Use the One Before
+Vorigen wiederherstellen
+
+Play Olo's chime as the computer starts
+Olos Startton beim Hochfahren abspielen
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+Olos Startton erklingt beim Anmelden. Wie bei einem Mac kann er schon beim Hochfahren über die eingebauten Lautsprecher erklingen, solange der Startbildschirm zu sehen ist. Es gilt die zuletzt eingestellte Lautstärke, auch die Stummschaltung. Den Ton wählen Sie unter {}. Hat jemand auf diesem Rechner den Startton ausgeschaltet, bleibt er aus.
+
+Play It as the Computer Starts
+Beim Hochfahren abspielen
+
+and this one's is newer
+enthält die aktuelle Version eine neuere Kopie
+
+and its service isn't set up as this version sets it up
+ist der Dienst anders eingerichtet als in der aktuellen Version
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+Beim Hochfahren spielt eine eigene Kopie ({}) den Ton ab. Updates ersetzen sie nicht. Allerdings {}. Die Reparatur bringt sie auf den neuesten Stand.
+
+Olo's start-up chime is an older version
+Olos Startton verwendet eine ältere Version
+
+Olo's chime plays as the computer starts
+Olos Startton erklingt beim Hochfahren
+
+From the computer's own speakers, while the start-up screen shows.
+Über die eingebauten Lautsprecher, während der Startbildschirm zu sehen ist.
+
+Play It as You Log In
+Beim Anmelden abspielen
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+Das Paket {} aus den Paketquellen des Systems fehlt. Olos Programme brauchen es. Bei einer Installation ohne Desktop fehlt es oft.
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+Die Pakete {} aus den Paketquellen des Systems fehlen. Olos Programme brauchen sie. Bei einer Installation ohne Desktop fehlen sie oft.
+
+Olo needs {}
+Olo braucht {}
+
+Olo needs {n} packages that aren't installed
+one: Olo fehlt {n} Paket
+other: Olo fehlen {n} Pakete
+
+Open Kache
+Kache öffnen
+
+The build cache isn't running
+Der Build-Cache läuft nicht
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+Der Dienst von kache (kache.service) läuft nicht. Builds kompilieren alles neu und der Speicher von kache kann sein Limit überschreiten, bis der Dienst wieder läuft.
+
+The build cache is running
+Der Build-Cache läuft
+
+kache's daemon is running.
+Der Dienst von kache läuft.
+
+The build cache can't keep under its limit
+Der Build-Cache kann sein Limit nicht einhalten
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+Die Zielordner der Builds teilen sich noch {} mit kache ({} Einträge). Das übersteigt das Limit von {}. Erst wenn diese Ordner weg sind, kann kache den Platz freigeben. Lassen Sie kache ungenutzte Zielordner früher aufräumen ({}) oder löschen Sie die Zielordner alter Projekte.
+
+kache's daemon is running, and its store can keep under its {} limit.
+Der Dienst von kache läuft und kann das Limit von {} einhalten.
+
+kache skips syncing its index to disk
+kache synchronisiert den Index nicht mit dem Datenträger
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+cache.index_mode ist aus (SQLite synchronous=OFF). So entfällt die Synchronisierung des Dateisystems bei jedem Build.
+
+its default (auto / SQLite synchronous=NORMAL)
+dem Standardwert (auto / SQLite synchronous=NORMAL)
+
+The fix updates {} and restarts kache.
+Die Reparatur aktualisiert {} und startet kache neu.
+
+The fix updates {}.
+Die Reparatur aktualisiert {}.
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+cache.index_mode steht auf {}. Deshalb ruft SQLite an Prüfpunkten fsync() auf und schreibt bei jedem Build alle Änderungen des Dateisystems, was besonders bei Btrfs mit LUKS dauert. Mit cache.index_mode = {} entfallen diese Pausen. Da sich index.db neu aufbauen lässt, ist das Risiko auf einem Laptop gering.
+
+kache syncs its SQLite index on every build
+kache synchronisiert den SQLite-Index bei jedem Build
+
+Skip Index Sync
+Synchronisierung auslassen
+
+kache's index avoids Btrfs fragmentation
+Der Index von kache bleibt auf Btrfs unfragmentiert
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+Für index.db ist Copy-on-Write abgeschaltet (NOCOW). Für Reflinks im Speicher von kache bleibt es an.
+
+{} ({}, 1 extent)
+{} ({}, 1 Extent)
+
+{} ({}, {} extents)
+{} ({}, {} Extents)
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+Die Reparatur hält kache kurz an, schreibt index.db mit NOCOW neu und startet kache wieder.
+
+The fix rewrites index.db with NOCOW.
+Die Reparatur schreibt index.db mit NOCOW neu.
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+Der SQLite-Index von kache in {} nutzt Copy-on-Write auf Btrfs. Verstreute Schreibzugriffe auf 4-KB-Seiten verteilen ihn auf Zehntausende Extents und bremsen das Aufräumen. Schalten Sie Copy-on-Write nur für index.db ab, um das zu verhindern. Im Speicher von kache funktionieren Reflinks dann weiter ohne Kopien.
+
+kache's index uses copy-on-write on Btrfs
+Der Index von kache nutzt Copy-on-Write auf Btrfs
+
+Disable Copy-on-Write
+Copy-on-Write abschalten
+
+Programs' “Show in folder” opens Tracker
+„Im Ordner zeigen“ öffnet Tracker
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+Fragt ein Programm nach dem Dateimanager, während keiner läuft, startet D-Bus Tracker. Die Olo-Sitzung legt ihn in {} fest.
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+Fragt ein Programm nach dem Dateimanager, während keiner läuft, startet D-Bus Tracker ({}).
+
+Programs may open GNOME's Files instead of Tracker
+Programme öffnen möglicherweise GNOME Dateien statt Tracker
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+D-Bus startet GNOME Dateien (Nautilus), das den Namen belegt und Tracker warten lässt
+
+Programs may open {} instead of Tracker
+Programme öffnen möglicherweise {} statt Tracker
+
+D-Bus starts {} for it
+D-Bus startet dafür {}
+
+Programs' “Show in folder” can go nowhere
+„Im Ordner zeigen“ kann ohne Wirkung bleiben
+
+nothing answers it
+Niemand antwortet
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+Fordert ein Programm den Dateimanager an (etwa „Im Ordner zeigen“ in Chrome), während Tracker noch nicht antwortet, etwa beim Neustart nach einem Update, passiert Folgendes. {}. Die Reparatur installiert {}, damit D-Bus immer Tracker startet. Die Datei gilt nur für Ihr Konto, auch auf anderen Desktops. Löschen Sie sie, um die Änderung rückgängig zu machen.
+
+Always Use Tracker
+Immer Tracker verwenden
+
+Temporary files are kept on disk
+Temporäre Dateien liegen auf dem Datenträger
+
+Programs keep them in {} (TMPDIR), not in memory.
+Programme speichern sie in {} (TMPDIR) außerhalb des Arbeitsspeichers.
+
+/tmp is on disk here.
+/tmp liegt hier auf dem Datenträger.
+
+TMPDIR is {}, in memory too
+TMPDIR verweist auf {}, ebenfalls im Arbeitsspeicher
+
+TMPDIR isn't set, so they go to /tmp
+TMPDIR ist nicht gesetzt, daher landen sie in /tmp
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+/tmp liegt im Arbeitsspeicher. Programme legen dort temporäre Dateien ab ({}). Builds, Downloads und große Kopien belegen Speicher, bis Sie diese Dateien löschen. Die Reparatur setzt TMPDIR, TMP und TEMP für neu gestartete Programme auf {} auf dem Datenträger. Für laufende Programme gilt das erst beim Neustart. Bei jeder Anmeldung gilt die Einstellung aus {}. Löschen der Datei hebt sie auf.
+
+Temporary files take memory
+Temporäre Dateien belegen Arbeitsspeicher
+
+Keep Temporary Files on Disk
+Temporäre Dateien auf dem Datenträger ablegen
+
+Olo's input rule is installed
+Die Olo-Eingaberegel ist installiert
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+USB-Mäuse, Tastaturen, Empfänger und Sicherheitsschlüssel bleiben aktiv (95-olo-input.rules).
+
+1 USB input device stays awake
+1 USB-Eingabegerät bleibt aktiv
+
+{n} USB input devices stay awake
+one: {n} USB-Eingabegerät bleibt aktiv
+other: {n} USB-Eingabegeräte bleiben aktiv
+
+The fix keeps it on.
+Die Reparatur hält das Gerät aktiv.
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+Die Reparatur hält das Gerät aktiv und installiert dafür dauerhaft die Olo-Eingaberegel.
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+Die USB-Energieverwaltung versetzt das Gerät in den Ruhezustand (power/control steht auf „{}“ am USB-Anschluss {}). Ein schlafender Empfänger verpasst die ersten Bewegungen. Der Zeiger bleibt kurz stehen.
+
+{} may be put to sleep
+{} kann in den Ruhezustand wechseln
+
+Keep It Awake
+Aktiv halten
+
+Olo's display rule is installed
+Die Olo-Bildschirmregel ist installiert
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+Wer am Rechner sitzt, kann die Helligkeit von USB-gesteuerten Monitoren einstellen (70-olo-displays.rules).
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+Olos Reparaturdienst erledigt das von selbst. Hier ist es ihm bisher nicht gelungen.
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+Nach der Installation beugt Olos Reparaturdienst dem vor und stellt die Verbindung automatisch wieder her.
+
+Olo's healer, once installed, does it by itself the moment it happens.
+Nach der Installation greift Olos Reparaturdienst in diesem Fall sofort ein.
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+Der Controller ({}, {}) meldet bei jeder Anfrage einen Fehler. AirPods und andere Geräte bleiben bei „Verbinden …“ hängen. Aus- und Einschalten von Bluetooth hilft nicht. Beim Neustart der Hardware gibt der Treiber das Gerät frei und bindet es neu ein. Wenn möglich, wird es zurückgesetzt.
+
+Restart Bluetooth
+Bluetooth neu starten
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+Der Controller ({}, {}) ist nicht an seinen Treiber gebunden. Bluetooth ist daher nicht verfügbar. Das passiert oft, wenn beim Zurücksetzen zusammenhängender Speicher fehlte. Ein Neustart des Controllers verdichtet bei Bedarf den Speicher und bindet den Treiber ein.
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+Dem Controller ({}) fehlt die Treiberbindung. Bluetooth funktioniert wieder, wenn Sie den Rechner neu starten oder den Kerneltreiber laden.
+
+Bluetooth's hardware has no driver
+Der Bluetooth-Hardware fehlt der Treiber
+
+Olo's healer watches {} and Bluetooth
+Olos Reparaturdienst überwacht {} und Bluetooth
+
+Olo's healer watches {}
+Olos Reparaturdienst überwacht {}
+
+Olo's healer watches Bluetooth
+Olos Reparaturdienst überwacht Bluetooth
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+Verbindet sich der WLAN-Chip nicht mehr oder antwortet der Bluetooth-Controller nicht, startet der Dienst die betroffene Hardware neu.
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+Olos Reparaturdienst für WLAN und Bluetooth fehlt
+
+Install the Healer
+Reparaturdienst installieren
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+Olos Reparaturdienst für WLAN und Bluetooth ist veraltet
+
+Update the Healer
+Reparaturdienst aktualisieren
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+Olos Reparaturdienst für WLAN und Bluetooth läuft nicht
+
+Start the Healer
+Reparaturdienst starten
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+Nach fehlgeschlagenen Verbindungen kann sich die Firmware des WLAN-Chips in diesem Mac ({}, {}) aufhängen. Bis der Chip neu startet, scheitert jede Verbindung wie bei einem falschen Passwort.
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+Antwortet ein Bluetooth-Controller nicht mehr, meldet sein Treiber nur noch Fehler. Erst nach einem Neustart der Hardware sind Verbindungen wieder möglich.
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+Olos Reparaturdienst erkennt das, startet die Hardware neu, verbindet sich wieder mit dem Netzwerk und benachrichtigt Sie.
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+Die Reparatur installiert den Dienst so, dass nur die Systemverwaltung ihn ändern kann ({}). NetworkManager behält bei der Netzsuche die Adresse des Chips bei.
+
+The fix installs it as a program only the administrator can change ({}).
+Die Reparatur installiert den Dienst so, dass nur die Systemverwaltung ihn ändern kann ({}).
+
+rtkit isn't installed
+rtkit ist nicht installiert
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+Die Leistungsüberwachung gibt app_server, der Sitzung und Deskbar über rtkit Vorrang vor anderen Programmen. Ohne das Paket rtkit (Fedora, Debian und Ubuntu) laufen sie mit normaler Priorität.
+
+rtkit isn't running
+rtkit läuft nicht
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+Die Leistungsüberwachung gibt app_server, der Sitzung und Deskbar über rtkit Vorrang. Solange der Dienst fehlt, gilt die normale Priorität. Die Reparatur startet ihn jetzt und bei jedem Hochfahren.
+
+Start rtkit
+rtkit starten
+
+rtkit is running
+rtkit läuft
+
+The Performance supervisor can raise Olo's threads.
+Die Leistungsüberwachung kann Olos Threads Vorrang geben.
+
+Doctor summary: {}.
+{}.
+
+{} and {}.
+{} und {}.
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+Wer am Rechner sitzt, kann damit die Helligkeit von Monitoren mit USB-Steuerung einstellen (Apple Studio Display, Pro Display XDR, LG UltraFine). Angeschlossen sind folgende Monitore: {}. Die Reparatur installiert /etc/udev/rules.d/70-olo-displays.rules.
+
+Programs know their language
+Die Sprache der Programme ist festgelegt
+
+They start with {}.
+Sie starten mit {}.
+
+Programs started on demand don't know their language
+Bei Bedarf gestarteten Programmen fehlt die Spracheinstellung
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+Programme, die Sie hier öffnen, starten mit {}. Bei Diensten, die die Sitzung auf Anfrage anderer Programme startet, fehlt LANG. Sie sortieren und schreiben Datumsangaben und Zahlen wie in der Sprachumgebung {}. Programme, die daraus die Zeichenkodierung ableiten, verwenden ASCII. Die Reparatur setzt LANG bis zur Abmeldung. Ab der nächsten Anmeldung setzt die Sitzung LANG selbst.
+
+Set the Language
+Sprache festlegen
+
+Programs here don't know their language
+Den Programmen dieser Sitzung fehlt die Spracheinstellung
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+Programme in dieser Sitzung starten ohne LANG. Sie sortieren und schreiben Datumsangaben und Zahlen wie in der Sprachumgebung {}. Programme, die daraus die Zeichenkodierung ableiten, verwenden ASCII. Der Rechner hat eine Spracheinstellung ({} in /etc/locale.conf). Diese Sitzung und die laufende Deskbar stammen noch aus der Zeit, als Olo sie nicht übernahm. Aktualisieren Sie Olo über die Statusleiste der Deskbar oder melden Sie sich ab und wieder an. Danach starten Programme mit der richtigen Einstellung.
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+Programme in dieser Sitzung starten ohne LANG. Sie sortieren und schreiben Datumsangaben und Zahlen wie in der Sprachumgebung {}. Programme, die daraus die Zeichenkodierung ableiten, verwenden ASCII. Auf diesem Rechner fehlt LANG in /etc/locale.conf. Die Reparatur setzt die Sprache auf {}. Das gilt auch für Programme, die die Sitzung von nun an bei Bedarf startet.
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+Die laufende Deskbar ist noch die alte Version. Aktualisieren Sie Olo über die Statusleiste der Deskbar, damit sie die Sprache an neue Programme weitergibt.
+
+The window server may keep any number open, and has some.
+Der Fensterserver darf beliebig viele Dateien offen halten. Einige sind geöffnet.
+
+The window server may keep any number open, and has {}.
+Der Fensterserver darf beliebig viele Dateien offen halten. Derzeit sind es {}.
+
+The window server may keep {} open, and has some.
+Der Fensterserver darf bis zu {} Dateien offen halten. Einige sind geöffnet.
+
+The window server may keep {} open, and has {}.
+Der Fensterserver darf bis zu {} Dateien offen halten. Derzeit sind es {}.
+
+Olo's programs may keep the files they need open
+Olo-Programme dürfen alle benötigten Dateien offen halten
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+„Grenze erhöhen“ gilt sofort für laufende Programme und alle, die sie künftig starten. Nach Olos Einstellungen wird {} gelesen. Diese Datei erlaubt dem Konto weniger offene Dateien. Bei der nächsten Anmeldung und für neu gestartete Dienste gilt wieder die niedrigere Grenze. Olo Doctor ändert diese Datei nicht.
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+„Grenze erhöhen“ erlaubt jedem Programm {} offene Dateien. Für Olo-Programme und alle, die sie künftig starten, gilt das sofort. Für Benutzer- und Systemdienste gilt es ab dem nächsten Start und für neue Sitzungen ab der nächsten Anmeldung.
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+„Grenze erhöhen“ gilt sofort für laufende Programme und alle, die sie künftig starten.
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Olo legt die Zahl der offenen Dateien pro Programm in /{} und in den Einstellungen von systemd fest. Sie werden bei jeder Anmeldung und beim Start von Diensten gelesen. Hier erlauben sie weniger Dateien als die aktuelle Version von Olo. Bei der nächsten Anmeldung würde wieder die niedrigere Grenze gelten.
+
+Olo's limits on open files are an older Olo's
+Die Grenze für offene Dateien stammt aus einer älteren Olo-Version
+
+Raise the Limit
+Grenze erhöhen
+
+Olo's window server may keep only {} files open
+Olos Fensterserver darf nur {} Dateien offen halten
+
+{} may keep only {} files open
+{} darf nur {} Dateien offen halten
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+Für den Fensterserver zählt jedes Fensterbild, jede Programmverbindung und jeder mit dem Bildschirm geteilte Puffer als offene Datei. Für das Terminal zählen die Shells, für Ordnerfenster die Dateien im Ordner.
+
+It has {} open now.
+Derzeit sind {} geöffnet.
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+Über der Grenze gehen Nachrichten an den Fensterserver verloren. Programme verlieren dann ihre Fenster oder können Dateien nicht mehr öffnen.
+
+One other Olo program is held the same.
+Für ein weiteres Olo-Programm gilt dieselbe Grenze.
+
+{n} other Olo programs are held the same.
+one: Für {n} weiteres Olo-Programm gilt dieselbe Grenze.
+other: Für {n} weitere Olo-Programme gilt dieselbe Grenze.
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+Olo-Programme erhöhen die Grenze beim Start selbst, so weit es dieser Rechner zulässt.
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+Programme können beliebig viele Dateien auf Änderungen überwachen. Pro Programm können bis zu {} Änderungen auf die Verarbeitung warten.
+
+Programs may follow as many files as they need as they change.
+Programme können beliebig viele Dateien auf Änderungen überwachen.
+
+Programs may follow the files they need
+Programme können alle benötigten Dateien überwachen
+
+Only {} programs may follow files at once
+Nur {} Programme können gleichzeitig Dateien überwachen
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+Jedes Programm, das Dateien auf Änderungen überwacht, belegt einen der {} Plätze dieses Kontos. Dazu gehören Tracker, Einstellungen, Kalender, DiskBackup, Chrome und die Programme jedes Agentenbildschirms. {} davon sind belegt. Ist kein Platz mehr frei, bemerken neu gestartete Programme keine Änderungen an ihren Dateien.
+
+Programs may follow only {} files and folders at once
+Programme können nur {} Dateien und Ordner gleichzeitig überwachen
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Für jede überwachte Datei und jeden Ordner belegen Tracker, Einstellungen, Kalender, DiskBackup, Chrome und die Programme jedes Agentenbildschirms einen der {} Plätze dieses Kontos. Sind alle belegt, bleiben Änderungen an weiteren Dateien und Ordnern unbemerkt.
+
+Only {} changes may wait for a program that follows files
+Nur {} Änderungen können auf die Verarbeitung durch ein Programm warten
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+Programme erhalten für jede Änderung an einer überwachten Datei eine Nachricht. Bis zu {} Nachrichten können auf das Lesen warten. Danach muss das Programm alle Dateien erneut prüfen.
+
+Only {} files may be open at once on this computer
+Auf diesem Rechner dürfen nur {} Dateien gleichzeitig geöffnet sein
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+Die offenen Dateien aller Programme zählen zur Grenze von {} Dateien auf diesem Rechner. Ist sie erreicht, kann kein Programm eine weitere Datei öffnen.
+
+Olo's limits on following files are an older Olo's
+Die Grenzen für die Dateiüberwachung stammen aus einer älteren Olo-Version
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+In /{} legt Olo fest, wie viele Programme Dateien überwachen können und wie viele Dateien sie überwachen dürfen. Der Rechner liest die Datei beim Start. Sie enthält niedrigere Grenzen als die aktuelle Version von Olo. Beim nächsten Start würden wieder die niedrigeren Grenzen gelten.
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+Mit „Grenze erhöhen“ können Programme jetzt und nach jedem Neustart alle benötigten Dateien überwachen. Bis zu {} Änderungen können pro Programm warten. Jede Datei belegt nur während der Überwachung etwas Speicher im Kernel.

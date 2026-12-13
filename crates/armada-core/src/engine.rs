@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,8 @@ use olo_sync::Mutex;
 
 #[path = "account_holds.rs"]
 mod account_holds;
+#[path = "status.rs"]
+pub mod status;
 #[path = "account_login.rs"]
 mod account_login;
 #[path = "access.rs"]
@@ -392,6 +394,7 @@ pub struct ArmadaEngine {
     /// What the daemon keeps of each agent's run, from its start to its next: never
     /// dropped by a look ([`RunMarks`]).
     runs: Mutex<HashMap<(String, String), RunMarks>>,
+    status_dropped: AtomicU64,
     /// Keep It Going's count of each agent's nudges (`keep_going`), from `daemon_meta` the
     /// first time each is asked for.
     keep_going: Mutex<HashMap<(String, String), keep_going::Count>>,
@@ -462,6 +465,7 @@ pub struct ArmadaEngine {
 /// alone, and the daemon said yes to it).
 #[derive(Clone, Debug)]
 struct RunMarks {
+    status: Option<Arc<status::Binding>>,
     /// The last key sent to its folder-trust dialog, by the watch or a person's answer, and
     /// whether that dialog is a person's: nothing more is sent to it until what that key
     /// did is seen; once a person's, a person's for the rest of the run.
@@ -582,6 +586,7 @@ impl RunMarks {
     /// A run just started.
     fn new() -> Self {
         RunMarks {
+            status: None,
             trust: None,
             prompt_seen: false,
             since: Instant::now(),
@@ -1261,6 +1266,7 @@ impl ArmadaEngine {
             #[cfg(test)]
             tell_hold: deliver::AgentHold::default(),
             runs: Mutex::new(HashMap::new()),
+            status_dropped: AtomicU64::new(0),
             pin_changes: Arc::default(),
             dismissals: Arc::default(),
             pin_draws: pin_draw::PinDraws::default(),
@@ -4954,13 +4960,23 @@ impl ArmadaEngine {
             Request::SlowMenuAction { tree_id, handle, keep_waiting } => {
                 self.require_lead_or_operator(Some(&tree_id), caller, "slow_menu")?;
                 let mut ag = self.db.get_agent(&tree_id, &handle).map_err(dbe)?;
+                let no_menu = || ("no_slow_menu".to_owned(), format!("No matching slow-response menu is visible for `{handle}`. No keys were sent."));
                 let AgentState::SlowResponseMenu { ref options, .. } = ag.state else {
-                    return Err(("no_slow_menu".into(), format!("`{handle}` is not on a slow-response menu")));
+                    return Err(no_menu());
                 };
-                // Choose option strictly by its on-screen label — NEVER guess digit 1 vs 2!
-                let choice_idx = find_slow_menu_choice(options, keep_waiting).map_err(|e| ("ambiguous_slow_menu".into(), e))?;
-                if let Some(sess) = self.ptys.get(&tree_id, &handle) {
-                    let _ = sess.write_input(format!("{choice_idx}\r").into_bytes());
+                if ag.manifest.cli != CliKind::Codex || options.len() != 2 {
+                    return Err(no_menu());
+                }
+                let sess = self.ptys.get(&tree_id, &handle).filter(|s| s.is_alive()).ok_or_else(no_menu)?;
+                let choice_idx = find_slow_menu_choice(options, keep_waiting).map_err(|_| no_menu())?;
+                // The watch can be a frame behind. Check the order again in the
+                // PTY writer so neither key can go to a different choice or a prompt.
+                let allows: olo_armada_pty::session::ScreenAllowsInput = match (choice_idx, keep_waiting) {
+                    (1, true) | (2, false) => |screen, _| crate::harness::slow_menu_wait_first(screen) == Some(true),
+                    _ => |screen, _| crate::harness::slow_menu_wait_first(screen) == Some(false),
+                };
+                if !sess.write_checked_input(format!("{choice_idx}\r").into_bytes(), allows, sess.human_input()).map_err(|e| ("pty_write_err".into(), e.to_string()))? {
+                    return Err(no_menu());
                 }
                 ag.state = AgentState::Working;
                 self.db.save_agent(&mut ag).map_err(dbe)?;
@@ -17891,7 +17907,7 @@ exec cat"#;
             for host in hosts {
                 let d = short_test_dir("pool");
                 let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--ignored", "--exact", &format!("engine::tests::{test}")])
                     .env_clear()
                     .env("PATH", "/usr/bin:/bin")
@@ -17906,9 +17922,21 @@ exec cat"#;
                     .env("PI_CODING_AGENT_DIR", d.join("pi"))
                     .env("CODEX_HOME", d.join("home/.codex"))
                     .env("CLAUDE_CONFIG_DIR", d.join("home/.claude"))
-                    .status()
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
                     .unwrap();
-                assert!(status.success());
+                let guard = std::time::Instant::now() + Duration::from_secs(75);
+                while child.try_wait().unwrap().is_none() {
+                    if std::time::Instant::now() >= guard {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("{test} exceeded the 75 s hang guard");
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let output = child.wait_with_output().unwrap();
+                let log = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && log.contains("1 passed"), "{test} did not pass in the child: {log}");
                 if host == &"private" {
                     proxy.set_nonblocking(true).unwrap();
                     assert!(matches!(proxy.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
@@ -21641,8 +21669,10 @@ exec cat > "$PWD/keys""#;
         assert!(hooked(serde_json::json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": "make deploy-three" } })).ok);
         show(&work, 2, &codex_box("make deploy-three"));
         until("its rule's Yes typed", 30, &|| keys() == "1");
-        let pressed = events_of(&eng, EventKind::ApprovalResolved).into_iter().filter(|e| e.payload["by"] == "policy_rule").count();
-        assert_eq!((pressed, left().len()), (1, 2));
+        // The terminal can receive the key before the watch records the approval.
+        let pressed = || events_of(&eng, EventKind::ApprovalResolved).into_iter().filter(|e| e.payload["by"] == "policy_rule").count();
+        until("the rule's approval recorded", 30, &|| pressed() > 0);
+        assert_eq!((pressed(), left().len()), (1, 2));
         let _ = eng.handle(RpcEnvelope { id: 5, caller: CallerContext::operator(), request: Request::AgentStop { tree_id: "site".into(), handle: "cx".into(), tree_subtree: false } });
         ended(eng);
     }

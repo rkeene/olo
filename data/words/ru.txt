@@ -8195,7 +8195,7 @@ It leaves:
 Останется:
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-Это правило позволяет Olo менять по USB яркость мониторов, таких как Apple Studio Display, Pro Display XDR и LG UltraFine. Подходящих мониторов сейчас нет. Исправление устанавливает /etc/udev/rules.d/70-olo-displays.rules.
+За этим компьютером можно менять по USB яркость мониторов Apple Studio Display, Pro Display XDR и LG UltraFine. Сейчас ни один из них не подключён. При исправлении устанавливается /etc/udev/rules.d/70-olo-displays.rules.
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 Возможно, он в другой беседе, а не в записанной, и подтвердить это не удалось: {}.
@@ -13674,6 +13674,9 @@ Quit, dropping the touches
 
 Quota Left
 Остаток квоты
+
+Quota unavailable
+Квота недоступна
 
 Quotas:
 Квоты:
@@ -25277,7 +25280,7 @@ The histories and pictures of {} will be deleted. Each screen’s Chrome profile
 {}: приложений: {}. Нажмите, чтобы показать их.
 
 {}: {} examples, {} steps, {} ms on the {}
-{0}: примеров — {1}, шагов — {2}, время на {4} — {3} мс
+{0}: примеров {1}, шагов {2}, {4}: {3} мс
 
 {}: {}. {}. {}
 {}: {}. {}. {}
@@ -27556,6 +27559,18 @@ Unknown format. Update Olo.
 Resume change in Providers
 Продолжите в «Провайдерах»
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+Не удаётся запустить {}. Настройки Armada в файле config.toml изменены. Восстановите прежний список tui.status_line с five-hour-limit и weekly-limit в начале.
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+Не удаётся запустить {}. Настройки Armada в файле settings.json изменены. Восстановите значения statusLine.type и statusLine.command, заданные Armada.
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+Не удаётся запустить {}. Настройки Armada в файле .gemini/antigravity-cli/settings.json изменены. Восстановите значения statusLine.command и usageIndicators, заданные Armada.
+
+Restore status line
+Восстановить строку состояния
+
 Update Armada for Account Pool
 Обновите Armada для Account Pool
 
@@ -28335,3 +28350,1074 @@ Apply {}
 
 At {}
 В {}
+
+Sharing expired for Vault item {}.
+Срок общего доступа к записи {} в Сейфе истёк.
+
+Vault item {} is no longer shared. The service refused a request from {}.
+Общий доступ к записи {} в Сейфе закрыт. Служба отклонила запрос от {}.
+
+{} signed {} {} with the {} key ({}).
+{0} подписал {1} {2} ключом {3} ({4}).
+
+Host updated to {} · {}
+Узел обновлён до {} · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+Подключитесь к узлу один раз через Olo Agent Armada, чтобы обновить Экраны агентов до {}.
+
+Agent Screens will update to {} when the running screens stop.
+Экраны агентов обновятся до {}, когда остановятся работающие экраны.
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+Не удалось обновить Экраны агентов до {} ({}). Нажмите «Обновить» в Olo Agent Armada, чтобы повторить попытку.
+
+this release
+этой версии
+
+{} started · {}
+Запуск {} · {}
+
+Olo settings before an import ({})
+Настройки Olo до импорта ({})
+
+This account's processes
+Процессы этой учётной записи
+
+Asking for the password…
+Запрос пароля…
+
+Full: every process, every setting
+Полный доступ ко всем процессам и настройкам
+
+{n} cores
+one: {n} ядро
+few: {n} ядра
+many: {n} ядер
+other: {n} ядра
+
+I/O
+Ввод-вывод
+
+Resource Pressure
+Нагрузка на ресурсы
+
+some: {}
+часть: {}
+
+all: {}
+все: {}
+
+Set {}
+Задать {}
+
+Double-click one to change it (with full access)
+При полном доступе дважды нажмите, чтобы изменить значение
+
+Double-click one to change it
+Дважды нажмите, чтобы изменить значение
+
+How readily memory is swapped out (0 to 200)
+Склонность к подкачке (от 0 до 200)
+
+How readily file metadata caches are freed
+Частота очистки кеша метаданных файлов
+
+Memory that may wait to be written before writers wait (%)
+Порог блокировки записи (%)
+
+Memory that may wait before writing starts (%)
+Порог начала записи (%)
+
+Memory overcommit (0 guess, 1 always, 2 never)
+Сверхвыделение (0 авто, 1 да, 2 нет)
+
+Pages read from swap at once (2ⁿ)
+Страниц подкачки за чтение (2ⁿ)
+
+Memory kept free (KB)
+Запас свободной памяти (КБ)
+
+Group a session's tasks for fairness
+Группировка по сеансам для равных долей
+
+The highest process ID
+Наибольший ID процесса
+
+The most threads at once
+Максимум одновременных потоков
+
+The most open files at once
+Максимум одновременно открытых файлов
+
+Files a user may watch for changes
+Отслеживаемых файлов на пользователя
+
+Connections waiting to be accepted, at most
+Максимум ожидающих соединений
+
+TCP congestion control
+Управление перегрузкой TCP
+
+Process {} · {} · {}
+Процесс {} · {} · {}
+
+Process {}
+Процесс {}
+
+{n} dropped
+one: {n} пропуск
+few: {n} пропуска
+many: {n} пропусков
+other: {n} пропуска
+
+{n} gaps
+one: {n} пауза
+few: {n} паузы
+many: {n} пауз
+other: {n} паузы
+
+{}{} · load {}
+{}{} · нагрузка {}
+
+Busy
+Занято
+
+I/O wait
+Ожидание ввода-вывода
+
+Used
+Занято
+
+Cached
+В кеше
+
+Network In
+Входящие
+
+Network Out
+Исходящие
+
+Charge
+Заряд
+
+{} taken
+Принято {}
+
+under 1 µs
+менее 1 мкс
+
+without SIMD
+без SIMD
+
+Yes ({} before)
+Да (до этого {})
+
+Each suggestion, from the question to the answer sent
+Время от запроса до отправки каждой подсказки
+
+Slower than brush waits: some hints are brush’s own
+Ответ запаздывает. Часть подсказок даёт сам brush.
+
+Disk Read
+Чтение
+
+Disk Written
+Запись
+
+Electrical Power
+Мощность
+
+Charging
+Заряжается
+
+Discharging
+Разряжается
+
+Full
+Заряжена
+
+Not charging
+Не заряжается
+
+Hottest: {}
+Самый горячий датчик: {}
+
+Hit
+Попадание
+
+Hit (remote)
+Попадание (удалённое)
+
+Miss
+Промах
+
+Not cacheable
+Кеширование невозможно
+
+Miss: {}
+Промах: {}
+
+not supported by kache
+kache не поддерживает
+
+not a compile
+не компиляция
+
+kache's own reason
+внутренняя причина kache
+
+not recorded
+нет записи
+
+flags or features
+флаги или функции
+
+first build here
+первая сборка здесь
+
+a new compiler
+новый компилятор
+
+the environment
+окружение
+
+a dependency changed
+изменилась зависимость
+
+its source changed
+изменился код
+
+build settings
+параметры сборки
+
+evicted from the store
+вытеснено из кеша
+
+{n} builds
+one: {n} сборка
+few: {n} сборки
+many: {n} сборок
+other: {n} сборки
+
+{}, {}% hits
+{}, попаданий {} %
+
+Its provider refused the sign-in.
+Поставщик отклонил запрос на вход.
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` работает. Сначала остановите агента (oa stop {} {})
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` запускается. Сначала остановите агента (oa stop {} {})
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+Одно задание агента ещё не завершено ({}). Отмените его командой oa job cancel {} или дождитесь завершения
+
+the host said no more
+Узел не сообщил подробностей
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+Количество незавершённых заданий агента: {} ({}). Отмените их по одному командой oa job cancel ID или дождитесь завершения
+
+Restored from {}
+Восстановлено из сеанса от {}
+
+Signature {} · {}
+Подпись {} · {}
+
+GNOME Shell ({})
+GNOME Shell ({})
+
+Mutter ({})
+Mutter ({})
+
+KWin ({})
+KWin ({})
+
+GNOME's keyboard settings daemon ({})
+Служба настройки клавиатуры GNOME ({})
+
+GNOME's media keys daemon ({})
+Служба мультимедийных клавиш GNOME ({})
+
+GNOME's power daemon ({})
+Служба питания GNOME ({})
+
+GNOME's XSettings daemon ({})
+Служба XSettings GNOME ({})
+
+GNOME's colour daemon ({})
+Служба цвета GNOME ({})
+
+GNOME's dconf service ({}), where olo-dconf answers
+Служба dconf GNOME ({}), вместо которой отвечает olo-dconf
+
+GNOME's portal backend ({}), where olo-portal is the backend
+Портал GNOME ({}), который заменяет olo-portal
+
+GTK's portal backend ({}), where olo-portal is the backend
+Портал GTK ({}), который заменяет olo-portal
+
+GNOME Keyring ({}), where Olo's keyring answers
+Связка ключей GNOME ({}), вместо которой отвечает связка ключей Olo
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs ({}), вместо которого запущенные из Olo программы используют файлы GIO
+
+gvfs's FUSE folder ({})
+Папка FUSE в gvfs ({})
+
+gvfs's metadata ({})
+Метаданные gvfs ({})
+
+gvfs's disk monitor ({})
+Монитор дисков gvfs ({})
+
+gvfs's phone monitor ({})
+Монитор телефонов gvfs ({})
+
+gvfs's camera monitor ({})
+Монитор камер gvfs ({})
+
+gvfs's iPhone monitor ({})
+Монитор iPhone в gvfs ({})
+
+gvfs's online accounts monitor ({})
+Монитор сетевых учётных записей gvfs ({})
+
+GNOME Online Accounts ({})
+Сетевые учётные записи GNOME ({})
+
+for {n} days
+one: {n} день
+few: {n} дня
+many: {n} дней
+other: {n} дня
+
+for {n} hours
+one: {n} час
+few: {n} часа
+many: {n} часов
+other: {n} часа
+
+for over an hour
+больше часа
+
+“{}” has run {}
+«{}» работает уже {}
+
+“{}” {}
+«{}» уже {}
+
+and {n} more for over an hour
+one: ещё {n} работает больше часа
+few: ещё {n} работают больше часа
+many: ещё {n} работают больше часа
+other: ещё {n} работают больше часа
+
+A test desktop is still running
+Тестовый рабочий стол ещё работает
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+Средства разработки Olo запустили отдельный рабочий стол для проверки и не закрыли его. Он продолжает отрисовку и занимает память, хотя никто на него не смотрит. {}. Его закрытие не затронет ваш рабочий стол.
+
+{n} test desktops are still running
+one: Ещё работает {n} тестовый рабочий стол
+few: Ещё работают {n} тестовых рабочих стола
+many: Ещё работают {n} тестовых рабочих столов
+other: Ещё работают {n} тестового рабочего стола
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+Средства разработки Olo запустили отдельные рабочие столы для проверок и не закрыли их. Они продолжают отрисовку и занимают память, хотя никто на них не смотрит. {}. Их закрытие не затронет ваш рабочий стол.
+
+Nothing is backed up
+Резервное копирование не настроено
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+Откройте DiskBackup и выберите отдельный диск или Google Диск. Каждый час с минимальным приоритетом будет создаваться зашифрованная копия домашней папки. Ключ сохранится в приложении Passwords.
+
+DiskBackup isn't running
+DiskBackup не работает
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+Служба (olo-diskbackup --service) должна запускаться в начале сеанса. До её запуска копии в {} не создаются.
+
+Start It
+Запустить
+
+Backups are paused
+Копирование приостановлено
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackup настроен на копирование в {}, но отключён. Текущие изменения в копию не попадут.
+
+Not backed up for {n} days
+one: Нет копий уже {n} день
+few: Нет копий уже {n} дня
+many: Нет копий уже {n} дней
+other: Нет копий уже {n} дня
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackup копирует в {} только по запросу. С последнего копирования прошло много времени.
+
+Nothing backed up for {n} days
+one: Копии не создавались {n} день
+few: Копии не создавались {n} дня
+many: Копии не создавались {n} дней
+other: Копии не создавались {n} дня
+
+Nothing backed up yet
+Копий пока нет
+
+yet
+пока
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackup создаёт копии в {} {}, но {} ни одна копия не завершена.
+
+The last didn't finish: {}.
+Последнее копирование не завершилось ({}).
+
+Your files are backed up
+Файлы скопированы
+
+DiskBackup last backed up to {} {}.
+DiskBackup создал последнюю копию в {} {}.
+
+DiskBackup's key is only on this computer
+Ключ DiskBackup есть только на этом компьютере
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+Ключ зашифрованных копий хранится только в местной связке ключей. Если вы потеряете компьютер, копии нельзя будет прочесть. Сохраните ключ также в Passwords и тем самым в 1Password, чтобы восстановить данные на любом компьютере.
+
+The last backup isn't whole
+Последняя копия неполная
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+При проверке не хватило данных ({}). Часть файлов нельзя восстановить в исходном виде. Повреждённые части будут удалены, при следующем копировании все доступные данные будут отправлены повторно.
+
+a key remapping daemon
+служба переназначения клавиш
+
+a key remapper
+программа переназначения клавиш
+
+Input Remapper's daemon
+служба Input Remapper
+
+Input Remapper's reader
+модуль чтения Input Remapper
+
+a keyboard remapper
+программа изменения раскладки
+
+Interception Tools' daemon
+служба Interception Tools
+
+No input remapper is running
+Программы переназначения ввода не запущены
+
+Olo reads the keyboards and mice itself.
+Olo сам считывает ввод с клавиатур и мышей.
+
+{} is running and starts at boot
+{} работает и запускается при загрузке
+
+{} is running
+{} работает
+
+{} starts at boot
+{} запускается при загрузке
+
+Stop and Uninstall {}
+Остановить и удалить {}
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+Программа установлена вручную (/usr/local/bin/{}). Исправление остановит программу, исключит её из автозагрузки и удалит. Настройки в /etc останутся.
+
+Stop {}
+Остановить {}
+
+The fix stops it and takes it off the boot.
+Исправление остановит программу и исключит её из автозагрузки.
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{} ({}). Программа перехватывает ввод со всех клавиатур. Она также перехватывает ввод с мышей, которые передают нажатия и перемещения через один узел, например Logitech G309. Ввод идёт через виртуальную клавиатуру{}. Olo сам назначает клавиши Mac и Caps Lock (Настройки ▸ Клавиатура). Без прямого доступа к мыши Olo не может задать скорость и ускорение. {}
+
+No other desktop's daemons run in this session
+В сеансе нет служб других рабочих столов
+
+Nothing fights Olo for the keys or the power settings.
+Ничто не мешает Olo обрабатывать клавиши и управлять питанием.
+
+A program of another desktop runs in this session
+В сеансе работает программа другого рабочего стола
+
+{n} programs of another desktop run in this session
+one: Работает {n} программа другого рабочего стола
+few: Работают {n} программы другого рабочего стола
+many: Работают {n} программ другого рабочего стола
+other: Работают {n} программы другого рабочего стола
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}. Эти программы реагируют на нажатия клавиш и события питания, предназначенные для Olo. Некоторые захватывают устройства. Olo справляется сам и завершит лишние программы.
+
+Quit Them
+Завершить все
+
+{}, process {}
+{}, процесс {}
+
+{}, processes {} and {}
+{}, процессы {} и {}
+
+Nothing of GNOME's runs
+Службы GNOME не запущены
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+Olo отвечает за dconf, порталы и связку ключей. Запущенные им программы используют файлы GIO.
+
+One of GNOME's services runs
+Работает одна служба GNOME
+
+{n} of GNOME's services run
+one: Работает {n} служба GNOME
+few: Работают {n} службы GNOME
+many: Работают {n} служб GNOME
+other: Работают {n} службы GNOME
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}. Службы запустились в начале сеанса или из программы, открытой до обновления. Их можно безопасно завершить. Olo уже обрабатывает запросы к dconf, порталам и связке ключей.
+
+Programs started before keep asking gvfs for network folders until they're started again.
+Ранее запущенные программы используют gvfs для сетевых папок до перезапуска.
+
+Names: {}, {}
+{}, {}
+
+Descriptions: {}; {}
+{}; {}
+
+Sentences: {} {}
+{} {}
+
+{} (host time)
+{} (время сервера)
+
+This power mode is unavailable.
+Этот режим питания недоступен.
+
+The power service has stopped.
+Служба управления питанием остановлена.
+
+Display {} is no longer available.
+Экран {} больше недоступен.
+
+{} doesn’t support the resolution {}.
+{} не поддерживает разрешение {}.
+
+You can’t change the brightness of {} here.
+Здесь нельзя изменить яркость экрана {}.
+
+{} doesn’t support variable refresh rates.
+{} не поддерживает переменную частоту обновления.
+
+You can’t change the resolution of {}.
+Нельзя изменить разрешение экрана {}.
+
+{} doesn’t support that display mode.
+{} не поддерживает этот режим отображения.
+
+This connection to {} doesn’t support HDR.
+Это подключение к {} не поддерживает HDR.
+
+Olo couldn’t set HDR on {}.
+Olo не удалось настроить HDR на экране {}.
+
+Olo couldn’t apply the change. {}
+Olo не удалось применить изменение. {}
+
+Olo can’t control display {} directly.
+Olo не может управлять экраном {} напрямую.
+
+Show Olo's start-up screen as the computer starts
+Показывать заставку Olo при включении компьютера
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+До входа в систему видны её логотипы. Вместо них можно показать название Olo и ряд загорающихся по очереди значков в масштабе экрана ({}). Пароль диска можно будет ввести в поле Olo. Добавление заставки в загрузочный образ занимает одну-две минуты. Olo Doctor может вернуть прежний образ.
+
+Use Olo's Start-Up Screen
+Использовать заставку Olo
+
+Olo's start-up screen is out of date
+Заставка Olo устарела
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+Заставка создана в масштабе {}, а встроенный экран теперь использует в Olo масштаб {}. Если нарисовать её заново, она станет чёткой.
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+Заставка создана в старой версии Olo. Текущая версия нарисует её заново.
+
+Update It
+Обновить
+
+Olo's start-up screen isn't in the start-up image yet
+В загрузочном образе ещё нет заставки Olo
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+Заставка установлена, но загрузочный образ (initramfs) создан раньше. Поэтому видна прежняя заставка. На пересборку образа уйдёт одна-две минуты.
+
+Make It Again
+Создать заново
+
+Olo's start-up screen shows as the computer starts
+При включении компьютера видна заставка Olo
+
+Drawn at {}, in the start-up image.
+Заставка создана в масштабе {} и добавлена в загрузочный образ.
+
+Use the One Before
+Вернуть прежнюю
+
+Play Olo's chime as the computer starts
+Воспроизводить звук Olo при включении компьютера
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+Сейчас звук слышен при входе. Как на Mac, он может звучать уже во время заставки через встроенные динамики с последней заданной громкостью, если звук не выключен. Выберите звук в разделе «{}». Если кто-то отключил звук запуска на этом компьютере, он не прозвучит.
+
+Play It as the Computer Starts
+При включении компьютера
+
+and this one's is newer
+в текущей версии есть более новая копия
+
+and its service isn't set up as this version sets it up
+служба настроена иначе, чем в текущей версии
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+При запуске используется отдельная копия ({}), которая не меняется при обновлении системы. Сейчас {}. Исправление обновит копию.
+
+Olo's start-up chime is an older version
+Звук запуска Olo воспроизводит старая версия программы
+
+Olo's chime plays as the computer starts
+Звук Olo слышен при включении компьютера
+
+From the computer's own speakers, while the start-up screen shows.
+Через встроенные динамики во время показа заставки.
+
+Play It as You Log In
+При входе в систему
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+Не установлен пакет {} из системных репозиториев. Он нужен программам Olo, но в системе без рабочего стола его нет.
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+Не установлены пакеты {} из системных репозиториев. Они нужны программам Olo, но в системе без рабочего стола их нет.
+
+Olo needs {}
+Для Olo требуется {}
+
+Olo needs {n} packages that aren't installed
+one: Для Olo нужен ещё {n} пакет
+few: Для Olo нужны ещё {n} пакета
+many: Для Olo нужно ещё {n} пакетов
+other: Для Olo нужно ещё {n} пакета
+
+Open Kache
+Открыть Kache
+
+The build cache isn't running
+Кеш сборки не работает
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+Служба kache (kache.service) остановлена. До её запуска сборки будут компилировать всё заново, а размер кеша может превысить лимит.
+
+The build cache is running
+Кеш сборки работает
+
+kache's daemon is running.
+Служба kache работает.
+
+The build cache can't keep under its limit
+Кеш сборки превышает лимит
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+Папки сборки по-прежнему делят с хранилищем kache {0} (записей: {1}) при лимите {2}. Пока папки на месте, очистка не освободит это место. Сократите срок хранения неактивных папок в разделе «{3}» или удалите папки сборки старых проектов.
+
+kache's daemon is running, and its store can keep under its {} limit.
+Служба kache работает и может удерживать размер хранилища в пределах {}.
+
+kache skips syncing its index to disk
+kache не синхронизирует индекс с диском
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+Параметр cache.index_mode выключен (SQLite synchronous=OFF). Синхронизировать файловую систему при каждой сборке не требуется.
+
+its default (auto / SQLite synchronous=NORMAL)
+значение по умолчанию (auto / SQLite synchronous=NORMAL)
+
+The fix updates {} and restarts kache.
+Исправление обновит {} и перезапустит kache.
+
+The fix updates {}.
+Исправление обновит {}.
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+Значение cache.index_mode настроено на {}. В контрольных точках SQLite вызывает fsync(), поэтому каждая сборка записывает все изменения файловой системы. Особенно много времени это занимает на Btrfs с LUKS. Параметр cache.index_mode = {} устраняет задержки с небольшим риском даже на ноутбуке, поскольку index.db можно создать заново.
+
+kache syncs its SQLite index on every build
+kache синхронизирует индекс SQLite при каждой сборке
+
+Skip Index Sync
+Пропускать синхронизацию
+
+kache's index avoids Btrfs fragmentation
+Индекс kache защищён от фрагментации на Btrfs
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+Копирование при записи отключено для index.db (NOCOW), но работает в хранилище kache для поддержки reflink.
+
+{} ({}, 1 extent)
+{} ({}, 1 экстент)
+
+{} ({}, {} extents)
+{} ({}, экстентов: {})
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+Исправление ненадолго остановит kache, перезапишет index.db с NOCOW и снова запустит kache.
+
+The fix rewrites index.db with NOCOW.
+Исправление перезапишет index.db с NOCOW.
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+Индекс SQLite в {} использует копирование при записи на Btrfs. Запись страниц по 4 КБ вразброс дробит индекс на десятки тысяч экстентов и замедляет очистку. Отключение копирования при записи только для index.db устраняет фрагментацию и сохраняет работу reflink без копирования в хранилище.
+
+kache's index uses copy-on-write on Btrfs
+Индекс kache использует копирование при записи на Btrfs
+
+Disable Copy-on-Write
+Отключить копирование при записи
+
+Programs' “Show in folder” opens Tracker
+Команда «Показать в папке» открывает Tracker
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+Когда программа запрашивает файловый менеджер, а он ещё не запущен, D-Bus запускает Tracker согласно настройке сеанса Olo в {}.
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+Когда программа запрашивает файловый менеджер, а он ещё не запущен, D-Bus запускает Tracker ({}).
+
+Programs may open GNOME's Files instead of Tracker
+Программы могут открыть «Файлы» GNOME вместо Tracker
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+D-Bus запускает «Файлы» GNOME (Nautilus), и Tracker ждёт освобождения имени
+
+Programs may open {} instead of Tracker
+Программы могут открыть {} вместо Tracker
+
+D-Bus starts {} for it
+D-Bus запускает {}
+
+Programs' “Show in folder” can go nowhere
+Команда «Показать в папке» может не сработать
+
+nothing answers it
+никто не отвечает
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+Если программа просит показать папку, пока Tracker ещё не отвечает, например из Chrome после обновления, {}. Исправление установит {}, чтобы D-Bus всегда запускал Tracker. Это действует только для вашей учётной записи, в том числе на других рабочих столах. Для отмены удалите файл.
+
+Always Use Tracker
+Всегда использовать Tracker
+
+Temporary files are kept on disk
+Временные файлы хранятся на диске
+
+Programs keep them in {} (TMPDIR), not in memory.
+Программы хранят их в {} (TMPDIR), вне оперативной памяти.
+
+/tmp is on disk here.
+/tmp находится на диске.
+
+TMPDIR is {}, in memory too
+TMPDIR указывает на {}, тоже в памяти
+
+TMPDIR isn't set, so they go to /tmp
+TMPDIR не задан, используется /tmp
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+Каталог /tmp находится в памяти. Программы хранят там временные файлы ({}). Сборки, загрузки и большие копии занимают оперативную память до удаления файлов. Исправление направит TMPDIR, TMP и TEMP в {} на диске для вновь запущенных программ. Уже открытые программы нужно перезапустить. Файл {} применяет настройку при каждом входе. Для отмены удалите его.
+
+Temporary files take memory
+Временные файлы занимают оперативную память
+
+Keep Temporary Files on Disk
+Хранить временные файлы на диске
+
+Olo's input rule is installed
+Правило Olo для устройств ввода установлено
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+Мыши, клавиатуры, приёмники и ключи безопасности USB не засыпают (95-olo-input.rules).
+
+1 USB input device stays awake
+1 устройство ввода USB остаётся активным
+
+{n} USB input devices stay awake
+one: {n} устройство ввода USB остаётся активным
+few: {n} устройства ввода USB остаются активными
+many: {n} устройств ввода USB остаются активными
+other: {n} устройства ввода USB остаются активными
+
+The fix keeps it on.
+Исправление не даст устройству засыпать.
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+Исправление разбудит устройство и установит правило Olo, чтобы оно не засыпало.
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+Управление питанием USB автоматически усыпляет устройство (значение power/control «{}» на порту USB {}). Приёмник пропускает первые движения, и указатель на мгновение замирает.
+
+{} may be put to sleep
+{} может перейти в спящий режим
+
+Keep It Awake
+Не давать засыпать
+
+Olo's display rule is installed
+Правило Olo для мониторов установлено
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+Местный пользователь может регулировать яркость мониторов с управлением по USB (70-olo-displays.rules).
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+Обычно это делает служба восстановления Olo. В этот раз ей пока не удалось.
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+После установки служба восстановления Olo предотвратит сбой и автоматически восстановит работу.
+
+Olo's healer, once installed, does it by itself the moment it happens.
+После установки служба восстановления Olo сразу отреагирует на сбой.
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+Контроллер ({}, {}) отклоняет все запросы. AirPods и другие устройства остаются в состоянии «Подключение…». Выключение и включение Bluetooth не помогает. При перезапуске оборудования драйвер освобождает устройство, по возможности сбрасывает его и подключает заново.
+
+Restart Bluetooth
+Перезапустить Bluetooth
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+Контроллер ({}, {}) не связан с драйвером, поэтому Bluetooth недоступен. Часто это бывает, когда при сбросе не удалось выделить непрерывный участок памяти. При перезапуске память при необходимости уплотняется и драйвер подключается.
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+Контроллер ({}) не связан с драйвером. Чтобы вернуть Bluetooth, перезапустите компьютер или загрузите драйвер ядра.
+
+Bluetooth's hardware has no driver
+У оборудования Bluetooth нет драйвера
+
+Olo's healer watches {} and Bluetooth
+Служба восстановления Olo следит за {} и Bluetooth
+
+Olo's healer watches {}
+Служба восстановления Olo следит за {}
+
+Olo's healer watches Bluetooth
+Служба восстановления Olo следит за Bluetooth
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+Служба автоматически перезапускает чип Wi-Fi, если прошивка не может подключиться к сети, или контроллер Bluetooth, если он не отвечает.
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+Служба восстановления Wi-Fi и Bluetooth в Olo не установлена
+
+Install the Healer
+Установить службу
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+Служба восстановления Wi-Fi и Bluetooth в Olo устарела
+
+Update the Healer
+Обновить службу
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+Служба восстановления Wi-Fi и Bluetooth в Olo не работает
+
+Start the Healer
+Запустить службу
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+После неудачных подключений прошивка чипа Wi-Fi этого Mac ({}, {}) может зависнуть. До перезапуска чипа каждая попытка завершается ошибкой, как при неверном пароле.
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+Если контроллер Bluetooth перестаёт отвечать, все запросы к драйверу завершаются ошибкой. Подключения невозможны до перезапуска оборудования.
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+Служба восстановления Olo обнаружит сбой, перезапустит оборудование, снова подключится к сети и сообщит вам.
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+Служба будет установлена туда, где её может изменить только администратор ({}). При поиске сетей NetworkManager сохранит собственный адрес чипа.
+
+The fix installs it as a program only the administrator can change ({}).
+Служба будет установлена туда, где её может изменить только администратор ({}).
+
+rtkit isn't installed
+rtkit не установлен
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+Диспетчер производительности повышает приоритет app_server, сеанса и Deskbar через rtkit. Без этого пакета (rtkit в Fedora, Debian и Ubuntu) они работают с обычным приоритетом.
+
+rtkit isn't running
+rtkit не работает
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+Диспетчер производительности повышает приоритет app_server, сеанса и Deskbar через rtkit. Пока служба остановлена, приоритет обычный. Исправление запустит её сейчас и при каждом включении.
+
+Start rtkit
+Запустить rtkit
+
+rtkit is running
+rtkit работает
+
+The Performance supervisor can raise Olo's threads.
+Диспетчер производительности может повышать приоритет потоков Olo.
+
+Doctor summary: {}.
+{}.
+
+{} and {}.
+{} и {}.
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+За этим компьютером можно менять по USB яркость мониторов Apple Studio Display, Pro Display XDR и LG UltraFine. Подключённые мониторы: {}. При исправлении устанавливается /etc/udev/rules.d/70-olo-displays.rules.
+
+Programs know their language
+Для программ задан язык
+
+They start with {}.
+При запуске они получают настройку {}.
+
+Programs started on demand don't know their language
+Для программ, запускаемых по запросу, не задан язык
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+Открываемые здесь программы получают настройку {}, а службы, которые сеанс запускает по запросу других программ, не получают LANG. Они сортируют данные и выводят даты и числа по правилам локали {}. Программы, которые определяют кодировку текста по локали, используют ASCII. Исправление задаст LANG до выхода из системы. При следующем входе это сделает сам сеанс.
+
+Set the Language
+Задать язык
+
+Programs here don't know their language
+Для программ в этом сеансе не задан язык
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+В этом сеансе программы запускаются без LANG. Они сортируют данные и выводят даты и числа по правилам локали {}. Программы, которые определяют кодировку текста по локали, используют ASCII. На компьютере задан язык ({} в /etc/locale.conf), но сеанс начался до того, как Olo стал учитывать эту настройку. У вас ещё старая версия Deskbar. Обновите Olo через трей Deskbar или войдите в систему заново. При запуске программы будут получать настройку языка.
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+В этом сеансе программы запускаются без LANG. Они сортируют данные и выводят даты и числа по правилам локали {}. Программы, которые определяют кодировку текста по локали, используют ASCII. В /etc/locale.conf нет LANG. Исправление задаст для компьютера язык {}. Его получат все программы при запуске, в том числе по запросу.
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+Сейчас работает прежняя версия Deskbar. Обновите Olo через её трей, чтобы Deskbar передавал настройку языка запускаемым программам.
+
+The window server may keep any number open, and has some.
+Число открытых файлов оконного сервера не ограничено. Сейчас открыто несколько файлов.
+
+The window server may keep any number open, and has {}.
+Число открытых файлов оконного сервера не ограничено. Сейчас открыто {}.
+
+The window server may keep {} open, and has some.
+Оконный сервер может открыть до {} файлов. Сейчас открыто несколько файлов.
+
+The window server may keep {} open, and has {}.
+Оконный сервер может открыть до {} файлов. Сейчас открыто {}.
+
+Olo's programs may keep the files they need open
+Программы Olo могут держать открытыми все нужные файлы
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+«Поднять лимит» сразу повышает лимит для работающих программ и тех, которые они запустят. После настроек Olo система читает файл {}, где для этой учётной записи задан меньший лимит. При входе и запуске служб снова будет действовать меньший лимит. Olo Doctor не меняет этот файл.
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+«Поднять лимит» разрешает каждой программе держать открытыми до {} файлов. Для программ Olo и тех, что они запускают, это действует сразу, для пользовательских и системных служб при их следующем запуске, а для новых сеансов при следующем входе.
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+«Поднять лимит» сразу повышает лимит для работающих программ и тех, которые они запустят.
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Olo хранит лимит открытых файлов для каждой программы в /{} и настройках systemd. Система читает их при входе и запуске служб. Здесь лимит ниже, чем в текущей версии Olo. При следующем входе он снова снизится.
+
+Olo's limits on open files are an older Olo's
+Лимит открытых файлов остался от прежней версии Olo
+
+Raise the Limit
+Поднять лимит
+
+Olo's window server may keep only {} files open
+Оконный сервер Olo может держать открытыми лишь {} файлов
+
+{} may keep only {} files open
+{} может держать открытыми лишь {} файлов
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+Для оконного сервера каждое изображение окна, подключение программы и общий с экраном буфер считается открытым файлом. Так же учитываются оболочки в терминале и файлы в папке в соответствующих программах.
+
+It has {} open now.
+Сейчас открыто {}.
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+При превышении лимита сообщения теряются, и программы лишаются окон или не могут открыть нужные файлы.
+
+One other Olo program is held the same.
+Такой же лимит действует ещё для одной программы Olo.
+
+{n} other Olo programs are held the same.
+one: Такой же лимит имеет ещё {n} программа Olo.
+few: Такой же лимит имеют ещё {n} программы Olo.
+many: Такой же лимит имеют ещё {n} программ Olo.
+other: Такой же лимит имеют ещё {n} программы Olo.
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+При запуске программы Olo сами повышают лимит до максимума, разрешённого на этом компьютере.
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+Программы могут следить за всеми нужными файлами. В очереди каждой программы может ждать до {} изменений.
+
+Programs may follow as many files as they need as they change.
+Программы могут следить за всеми нужными файлами.
+
+Programs may follow the files they need
+Программы могут следить за нужными файлами
+
+Only {} programs may follow files at once
+Лишь {} программ могут одновременно следить за файлами
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+Каждая программа, которая следит за файлами (Tracker, Настройки, Календарь, DiskBackup, Chrome и программы каждого экрана агента), занимает одно из {} мест этой учётной записи. Занято {}. Когда свободных мест нет, новые программы не замечают изменений в своих файлах.
+
+Programs may follow only {} files and folders at once
+Можно следить одновременно лишь за {} файлами и папками
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Tracker, Настройки, Календарь, DiskBackup, Chrome и программы каждого экрана агента используют одно из {} мест этой учётной записи для каждого файла и каждой папки под наблюдением. Когда места заканчиваются, программы не замечают изменений в остальных файлах и папках.
+
+Only {} changes may wait for a program that follows files
+В очереди программы может ждать лишь {} изменений
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+Программа получает уведомление о каждом изменении в файлах под наблюдением. Если накопится больше {} непрочитанных уведомлений, ей придётся проверить все файлы заново.
+
+Only {} files may be open at once on this computer
+На этом компьютере можно открыть одновременно лишь {} файлов
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+Все открытые файлы программ учитываются в общем лимите компьютера ({}). Когда лимит исчерпан, ни одна программа не может открыть новый файл.
+
+Olo's limits on following files are an older Olo's
+Лимиты наблюдения за файлами остались от прежней версии Olo
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+В /{} Olo указывает, сколько программ могут следить за файлами и за сколькими файлами. Компьютер читает этот файл при запуске. Лимиты в нём ниже, чем в текущей версии Olo. При следующем запуске они снова снизятся.
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+«Поднять лимит» позволяет следить за всеми нужными файлами сейчас и после каждого запуска. В очереди каждой программы может ждать до {} изменений. Каждый файл занимает немного памяти ядра только на время наблюдения.

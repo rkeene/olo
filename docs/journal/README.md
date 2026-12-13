@@ -6,6 +6,60 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-13
 
+### A Japanese alert keeps the comma with the preceding kana
+
+*19:42* — At the same width, the kit moves て with the comma to the second line. Japanese and Chinese text also keeps an opening bracket with the text that follows it.
+
+![A Japanese alert keeps the comma with the preceding kana](2026-12-13/194210-a-japanese-alert-keeps-the-comma-with-the-preced.png)
+
+### A Japanese alert before the line break fix
+
+*19:42* — In this sample Tracker alert, the kit left the comma at the start of the second line.
+
+![A Japanese alert before the line break fix](2026-12-13/194210-a-japanese-alert-before-the-line-break-fix.png)
+
+### Armada names the status settings to restore
+
+*18:14* — In this Account Pool test, a change to each program’s status line blocks its next start. Activity names the file and the settings. Armada leaves the edits in place.
+
+![Armada names the status settings to restore](2026-12-13/181431-armada-names-the-status-settings-to-restore.png)
+
+### Preferences explains a refused resolution change
+
+*18:06* — Display says in German why the screen cannot switch to 3840×2160. Preferences sends the change once and dismisses the Keep alert.
+
+![Preferences explains a refused resolution change](2026-12-13/180600-preferences-explains-a-refused-resolution-change.png)
+
+### Rex marks the host’s time in the server log
+
+*18:01* — Rex groups log lines by the day they occurred on the host. Logs shows local dates and keeps milliseconds when you copy a line.
+
+![Rex marks the host’s time in the server log](2026-12-13/180146-rex-marks-the-host-s-time-in-the-server-log.png)
+
+### File dates follow the desktop clock
+
+*17:07* — Tracker shows the date in Japanese and puts 午後 before the time. Changing the clock in Preferences updates the Modified column even when the files have not changed. Terminal uses the same format when it restores scrollback.
+
+![File dates follow the desktop clock](2026-12-13/170702-file-dates-follow-the-desktop-clock.png)
+
+### Tracker leaves a replacement in the Trash
+
+*15:50* — Undo checks the item, its Trash record and the original path. If another file took the same place, Tracker leaves it there and says the original is gone.
+
+![Tracker leaves a replacement in the Trash](2026-12-13/155032-tracker-leaves-a-replacement-in-the-trash.png)
+
+### Notification history follows Deskbar’s clock
+
+*15:43* — The list groups notices under local dates and shows the time in the clock style you chose. On January 1, December 31 is Yesterday.
+
+![Notification history follows Deskbar’s clock](2026-12-13/154315-notification-history-follows-deskbar-s-clock.png)
+
+### Armada explains host updates in your language
+
+*15:22* — Activity shows why an Agent Screens update failed and how to retry it. Vault notices, Codex menu choices and the settings an agent uses at startup follow your language choice too.
+
+![Armada explains host updates in your language](2026-12-13/152206-armada-explains-host-updates-in-your-language.png)
+
 ### Kache follows Deskbar’s clock
 
 *14:47* — Kache shows build times down to the second. When you change clocks, Kache updates the list and its chart even if no new build has started. Activity Monitor uses the same clock for process starts and graph readings.

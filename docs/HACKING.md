@@ -1355,10 +1355,23 @@ network:
   request)`, or by hand with `generation()` taken before it (DiskBackup's
   Drive, the Token Pool's gateway, both before anything of the answer is
   passed on);
-- a download goes on where it broke off (`http::Download`: `Range` from
-  where it got to, `If-Range` so it's the same file, the whole file again
-  passed over to there from a server that takes no ranges), Chrome's,
-  the Installer's and Doctor's;
+- `olo_net::http::request` and `Download::start` try once even without a
+  public route. A local mirror may answer. If the request started offline
+  and failed, the caller gets the error at once. An HTTP status such as
+  404 goes back to the caller even if the route changed. Loopback URLs
+  with a numeric address never wait for a route or pause between tries.
+  Doctor can try the next mirror straight away.
+- Chrome's quiet update and Armada's automatic Agent Screens install
+  allow up to ten minutes for a route before asking for release metadata.
+  Armada passes `--wait-for-network` to the helper and ends it on shutdown.
+  Styled Edit gives a background picture fetch the same allowance.
+  Starting an install by hand skips that wait.
+- A download that loses its route can wait up to ten minutes for it to
+  return. Set the stop flag and call `olo_net::nudge()` to cancel the wait.
+  `http::Download` asks for the rest with `Range` and checks the version
+  with `If-Range`. If the server sends the whole file again, the reader
+  skips the bytes it already has. A 429 or 5xx on a range request counts
+  against the eight retries. It calls for backoff but no route wait.
 - a wait for a network is `wait_online(until, stop)`, woken by a change
   or `nudge()` (call it after asking a worker to stop); say so while it
   waits (`waiting()`: DiskBackup's "Waiting for the network");
@@ -1366,6 +1379,14 @@ network:
   (Telegram's updates) is asked again on a change (`on_change`):
   Telegram's stream is handed its own "too many to send" (`updatesTooLong`)
   and catches up at once, on a new connection.
+
+Tests can call `olo_net::testing::seed_online()` or `seed_offline()` once,
+before any client starts the watcher. That process never reads the host's
+routes. Tests sharing the process must serialize route changes.
+`testing::wait_for_waiter()` lets a test reconnect or cancel once the
+worker has entered `wait_online`. DiskBackup's command and service run
+in separate processes. They can use a loopback `OLO_DISKBACKUP_GOOGLE_API`
+without a route and leave the watcher alone.
 
 `pretend_change(online, port)` does what a change does, for tests of what
 uses it (DiskBackup's `tests/network.rs`, the Token Pool's
@@ -2534,7 +2555,11 @@ from the calendar, as do `when::day` for conversation headings and
 for an English copy of a conversation or for an agent.
 `when::date_and_time` shows the time today and adds a localized month
 and day for other dates. For a reset use `when::ahead`, which also
-gives the year when it differs from today's.
+gives the year when it differs from today's. For records such as
+backups, `when::full` always includes the year and time. Use
+`when::local_day` for the local date of a Unix timestamp. For a date
+without a time zone, such as a birthday, `when::calendar` takes the
+`NaiveDate` as it stands.
 
 `when::time` takes a Unix timestamp. Use `when::clock_time` for a
 `NaiveTime` and `when::civil_time` for an hour, minute and optional
@@ -2551,6 +2576,19 @@ at startup and when their settings watch refreshes the language.
 A body must avoid `settings::current()` for the clock because it makes
 a round trip to app_server on every draw.
 Keep the time itself so a change also reaches earlier events.
+
+Use `files::format_time` for file dates. It leaves a missing date blank.
+Include `files::time_format()` in a row key when the row has a file date.
+Only a change of language or clock style requires new text for the same file.
+Terminal reads these two choices from the settings file on its client
+thread before restoring scrollback. It can restore a shell while app_server
+is restarting. A missing or unreadable file gives the default clock and language.
+
+Use `clock::time_with_millis` for a time with milliseconds. Logs compares
+local calendar days to decide which rows need a date. Details and Copy
+include the year. The plain and JSON reports keep their command-line
+formats. Rex keeps the server’s calendar day because its log records
+carry the host’s local date and time without a UTC offset.
 
 For a calendar date use `Day::written`, or `Day::named` to include
 the weekday. `Day::month_year` makes a calendar heading. The catalogs
@@ -5385,6 +5423,16 @@ it.
   spaces is found at the first one the line meets, so text without one
   pays nothing for it (measured: 15,791 instructions a 158-glyph
   paragraph before, 16,773 after; 33,966 with no-break spaces in it).
+- **Japanese and Chinese punctuation stays with its text.** The kit
+  measures an alert and lays out its lines with the same rule in
+  `LineWrapper::opportunity`. Keep opening brackets with what follows
+  them. Keep closing punctuation, small kana and fullwidth ！ and ？
+  with what precedes them. For example, with room for two characters,
+  the first line of `日本。` holds `日` and the second holds `本。`.
+  The sets in `kinsoku` follow Unicode
+  [line breaking](https://www.unicode.org/reports/tr14/) rules LB13,
+  LB14 and LB21, with small kana treated as nonstarters (CJ as NS).
+  If no allowed break fits, both paths still break at the width limit.
 - **A paragraph's last line is never one word alone** where the word
   before can come down to it (`WrappedLine::keep_last_words_together`:
   both fit the last line, and the line they leave stays the longer, so
@@ -9668,7 +9716,12 @@ lint at a time).
   thread follows `SettingsChanged` / `OutputsChanged`, a writer thread sends
   `SetSettings` (collapsed to the newest) and `ConfigureOutput`. A control's
   change goes to `Prefs::edit`, which sends the settings and draws every
-  panel again; nothing blocks.
+  panel again. The writer retries once if the connection closes. When
+  app_server refuses a change, the pane that asked gets the original
+  English reason and shows it in the current language. If the pane
+  closed in the meantime, Preferences shows the warning. A refusal
+  cancels the Display countdown only if the server refused every change
+  that shared it.
 * **Undo and Redo** (undo.rs, `olo_kit::undo`): every change made with a
   panel's control is a step, kept as the settings it changed (each by its
   JSON path, what it was and what it became), named for the control
@@ -13960,6 +14013,12 @@ position with a 1 kHz mouse: measured, `{"type":"pointer_trace",
 vblank, real and drawn position, the last report's age and interval).
 Hit-testing, focus and what clients get use the real position.
 `OLO_POINTER_AHEAD=0` draws the real position.
+
+With Preferences' "Focus follows the pointer" on, pointer motion gives
+the window under it keyboard focus without raising it. Its frame and
+subsurfaces count too; empty desktop and layers leave focus where it is.
+Grabs, the lock screen, the window switcher and overview keep their
+focus. A window moving under a stationary pointer does not take focus.
 
 What the pointer is in follows what is under it, not only its moves
 (Smithay looks again only on motion): a window that opens, closes,
@@ -18736,7 +18795,17 @@ Where a window shows a service's words, the service marks them
 `words::en("turned off")` or `olo_kit::en!("the keyring can't be read:
 {}", e)`: English as before, but gathered into the catalogs, and the
 window gives them in the person's language with `words::of_said(text)`.
-An exact match wins. Otherwise the kit looks for two words together
+
+The protocol, armada-core, armada-proto and pool crates send English
+to apps without depending on the kit. In these crates, put `/* words */`
+immediately before a string literal that the app translates. For example,
+`format!(/* words */ "{handle} is ready")` gives `tools/dev/words gather`
+the key `{} is ready`. Each occurrence of a field gets its own `{}` in
+display order. The command line and the wire keep the original English.
+Run `tools/dev/words self-test` to check that each marker still touches
+its literal after formatting.
+
+An exact match wins in `of_said`. Otherwise the kit looks for two words together
 in the template, words at both ends, or a verb with a quoted value
 like `Move “{}”`. A lone word at one end needs a figure next to it,
 as in `3 backups`, `tree, git, unzip and 2 more` or `1.2 GB freed`.
@@ -26694,6 +26763,13 @@ deferred so the Tracker can update the window back):
   name being edited keeps ⌘Z for its text (a menu's keys reach the
   window only when nothing in it took them). Emptying the Trash isn't
   undone.
+  For each move to the Trash, Tracker keeps the original path and the
+  identities of the item and its `.trashinfo` record in Undo history.
+  It keeps no files open. Before restoring, the worker claims the record
+  and checks the path, device, inode, creation time where available and
+  change time. If another item took that place, Undo leaves it alone.
+  Even a permission change can make Undo refuse. Use Put Back on the
+  current item after checking it. A busy record can be retried with Undo.
 - `quicklook.rs`: olo-preview's `PreviewView` with the footer and keys;
   its window opens when the preview comes (or after 120 ms with a
   spinner) and has the keyboard.
@@ -33955,11 +34031,57 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     the saved operation and syncs the directory without writing a
     second revision. A pending receipt blocks an ownership change.
     The daemon never receives a credential through this socket.
-  - Account Pool reserves version 1 for the local quota report and the
-    managed status settings record. The quota readers in
-    `armada-core/src/quota.rs` currently run only in fixtures. They
-    decide whether to pause, stop or check a reading. They start no
-    program and send no messages. No personal settings change.
+  - Only fixtures select managed launches so far. No personal settings
+    change. The quota readers in `armada-core/src/quota.rs` decide
+    whether to pause, stop or check a reading. They start no program
+    and send no messages.
+  - After other writers exit and the host grants the managed writer
+    lease, the preparation worker checks the launch flags and updates
+    that account's settings. It never follows a settings path from a
+    manifest. Keep Claude Code's single inline settings argument with
+    its hooks and Antigravity's workspace file for this run.
+  - The 0600 file `.armada-status` beside the managed settings records
+    version 1, the program, which file or section Armada created, the
+    original and last applied keys and any pending edit. Sync it before
+    replacing the settings. A retry accepts the values before or after
+    the write. A different edit or unknown version blocks installation.
+    If a managed key changed, leave the file alone. The daemon names
+    the file and the keys to restore in Activity, `oa status` and the
+    agent's details. A successful retry clears that program's warning.
+    Older readers show an unknown reason for these holds on wire 4.
+    Restore only owned keys under the lease before a planned rollback.
+    Older daemons ignore the record.
+  - In managed Codex `config.toml`, move `five-hour-limit` and
+    `weekly-limit` to the front of an existing `tui.status_line` list.
+    Leave an absent list alone. Codex 0.177.4 lists the IDs and key
+    without an example of the value. In managed `settings.json`, set
+    Claude Code's `statusLine.type` to `command` and install the local
+    command in `statusLine.command` for Claude Code and Antigravity.
+    Keep Antigravity's type and remove only duplicate `quota` and
+    `reset` entries from its existing `usageIndicators` list.
+  - Claude Code and Antigravity call `olo-armadad hook quota-v1` with
+    `claude` or `agy`. The helper reads up to 256 KiB of JSON and
+    shows the lowest percentage first, or “Quota unavailable”. The
+    managed launch supplies Antigravity's `OLO_ARMADA_QUOTA_BUCKET`.
+    The helper allows 50 ms in all, including up to 15 ms for one
+    exchange on the run socket. A missing reply leaves the reading
+    visible. The helper never tries the operator socket or a provider.
+  - The local report uses `AgentHook` with `CliKind::Command` on wire
+    4. In version 1, `quota_v1` names the program, `bucket` holds a
+    SHA-256 digest and `readings` carries at most two windows with
+    unrounded percentages and optional reset times in Unix milliseconds.
+    The daemon checks the socket principal, the live run and its
+    pinned program, the helper executable and its direct parent.
+    It supplies the account, generation, sign-in and observation time.
+    It counts rejected reports without recording their contents.
+    Older daemons ignore this hook. No report renews a credential.
+  - A custom line needs explicit approval for that managed folder
+    and command. The daemon returns their digests. The helper checks
+    the daemon executable and compares both digests with the folder
+    and the original command in its receipt. Neither the input nor
+    the reply supplies a command. The reply and custom output each
+    have a 4 KiB limit. The helper drops a failed or late command's
+    output and fits the line to the terminal, up to 512 columns.
   - The first managed observation creates SQLite table
     `account_quota_v1`. Ordinary startup never creates it. Each program
     and opaque account ID has one row. The generation and sign-in number
@@ -33975,7 +34097,9 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     transcript or StopFailure must pair a rate-limit error with an
     account-limit message. Antigravity reports the fraction left for
     an enabled model bucket. Its own limit screen can confirm zero.
-    A status command alone cannot trigger a pause or stop.
+    A status report can request a recheck. It cannot trigger or prevent
+    a pause or stop. Use its percentage for display only when the window
+    has no independent reading.
   - For each bucket and window the row retains the last sample per
     source and whether a recheck was requested. A sample records the
     percentage left before display rounding, its source, observation
@@ -34919,7 +35043,10 @@ minutes old (the cache shared: whichever fetched, the other uses it),
 5 minutes after an unreachable try and 15 after other fetch errors.
 When Passwords is locked, the widget asks you to unlock it and sets
 no retry timer. It watches the unlock counter before asking for the
-key and tries again when the counter or the key source changes. A
+key and tries again when the counter or the key source changes. If
+Passwords was not running, the same counter lets the widget try again
+as soon as Passwords unlocks. The 15-minute retry still covers a missed
+notification. Unlocking does not shorten the wait after a denial. A
 fresh forecast from the app still appears immediately. Tests can use
 the "demo" provider for a forecast without a key.
 
@@ -43211,7 +43338,14 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   card says so: "b-api · Sam · 14:02", with Sam's mark.
 - **Activity in the reader's language.** After checking access and
   choosing a page, the daemon gives the app `ActivityItem.wording` for
-  people's actions, files, pins, requests, agent states and jobs.
+  people's actions, files, pins, requests, agent states, jobs, Vault
+  notices and host updates. For Codex's rate limit menu the app uses
+  the recorded outcome. For startup settings it uses the same sentences
+  as the Agent tab. Each row covers either the folder or the account.
+  It names at most five entries per group and counts the rest. The
+  page carries no file hashes, hidden server names or signing audit
+  details. A refusal records who asked. A successful Agent Screens
+  update records the previous version when known.
   The app translates the sentence around the names, model IDs and
   quoted words. A reminder edit saves the short excerpt with its
   event, so another edit cannot change yesterday's row. Use only what
@@ -43693,6 +43827,11 @@ Seen on Codex 0.174 against `tools/dev/mock-openai` and on Antigravity
   `kept_because: persons_dialog` ("a dialog that is a person's to
   answer stands on its terminal"), which the app's status line says as
   "waits on you at its terminal", not as an approval to give.
+- **Codex's two-choice slow menu.** Armada holds messages only while
+  "Taking longer than expected..." and both numbered choices replace
+  the composer. The PTY writer checks their order again before sending
+  the digit and Return. If the menu has changed or gone, `oa slow-menu`
+  returns `no_slow_menu` and sends no keys.
 - **Codex's faster-model picker.** When Codex shows "Giving this
   request a little extra thought", Armada checks the complete picker,
   including all three choices and the footer, then presses `2`

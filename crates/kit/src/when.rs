@@ -4,7 +4,7 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, TimeZone, Timelike};
 
 use crate::widgets::month::Day;
-pub use crate::clock::{compact_time, time as civil_time, twenty_four_hour, with_time};
+pub use crate::clock::{compact_time, full, time as civil_time, twenty_four_hour, with_time};
 pub(crate) use crate::clock::set_twenty_four_hour;
 
 fn local(unix: i64) -> DateTime<Local> {
@@ -21,8 +21,14 @@ pub fn time(unix: i64, h24: bool) -> String {
     clock_time(local(unix).time(), h24, false)
 }
 
-fn calendar(date: NaiveDate) -> Day {
+/// A calendar date such as a birthday has no time zone.
+pub fn calendar(date: NaiveDate) -> Day {
     Day::new(date.year(), date.month() as u8, date.day() as u8)
+}
+
+/// The local day of a timestamp.
+pub fn local_day(unix: i64) -> Day {
+    calendar(local(unix).date_naive())
 }
 
 /// Today's clock time, with the month and day for other dates.

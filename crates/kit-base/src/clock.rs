@@ -224,6 +224,13 @@ pub fn compact_time(hour: u32, minute: u32, h24: bool) -> String {
     }
 }
 
+/// A local date with year, hour and minutes for a saved file or record.
+pub fn full(unix: i64, h24: bool) -> String {
+    let t = local(unix);
+    let date = written_date(t.year, (t.month + 1) as u8, t.day as u8, true, true);
+    with_time(&date, &time(t.hour as u32, t.minute as u32, None, h24))
+}
+
 /// A tick on an hourly chart. Keep the minutes for a half-hour slot
 /// or a bucket that starts between hours in the viewer's time zone.
 pub fn tick_time(hour: u32, minute: u32, h24: bool) -> String {
@@ -233,10 +240,23 @@ pub fn tick_time(hour: u32, minute: u32, h24: bool) -> String {
 /// A clock reading in the caller's time zone. The preview in Preferences
 /// uses the pending choice, even before it reaches other apps.
 pub fn time(hour: u32, minute: u32, second: Option<u32>, h24: bool) -> String {
+    clock_text(hour, minute, second, None, h24)
+}
+
+/// A log time with the fraction beside the seconds, inside the language's
+/// morning or afternoon marker.
+pub fn time_with_millis(hour: u32, minute: u32, second: u32, millis: u32, h24: bool) -> String {
+    clock_text(hour, minute, Some(second), Some(millis), h24)
+}
+
+fn clock_text(hour: u32, minute: u32, second: Option<u32>, millis: Option<u32>, h24: bool) -> String {
     let mut text = if h24 { format!("{hour:02}:{minute:02}") } else { format!("{}:{minute:02}", (hour + 11) % 12 + 1) };
     if let Some(second) = second {
         use std::fmt::Write;
         let _ = write!(text, ":{:02}", second.min(59));
+        if let Some(ms) = millis {
+            let _ = write!(text, ".{ms:03}");
+        }
     }
     if h24 { text } else { words::fill(half_day(hour >= 12), &[&text]) }
 }

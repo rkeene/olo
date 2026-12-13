@@ -8060,7 +8060,7 @@ It leaves:
 残るもの：
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-このルールにより、Olo は Apple Studio Display、Pro Display XDR、LG UltraFine などの明るさを USB で調整できます。現在、対象のディスプレイは接続されていません。修正すると /etc/udev/rules.d/70-olo-displays.rules がインストールされます。
+本体の利用者がUSB経由でモニター（Apple Studio Display、Pro Display XDR、LG UltraFine）の明るさを調整できます。現在、対象のモニターは接続されていません。修復すると/etc/udev/rules.d/70-olo-displays.rulesをインストールします。
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 記録された会話とは別の会話にいる可能性がありますが、それを証明できませんでした: {}。
@@ -12008,16 +12008,16 @@ Olo's boot splash
 Oloの起動画面
 
 Olo's display rule is out of date
-Olo のディスプレイルールが古くなっています
+Oloのディスプレイルールが古くなっています
 
 Olo's display rule isn't installed
-Olo のディスプレイルールがインストールされていません
+Oloのディスプレイルールがインストールされていません
 
 Olo's input rule is out of date
-Olo の入力ルールが古くなっています
+Oloの入力ルールが古くなっています
 
 Olo's input rule isn't installed
-Olo の入力ルールがインストールされていません
+Oloの入力ルールがインストールされていません
 
 Olo's login screen
 Oloのログイン画面
@@ -13527,6 +13527,9 @@ Quit, dropping the touches
 
 Quota Left
 残りクォータ
+
+Quota unavailable
+残りの利用枠を取得できません
 
 Quotas:
 利用枠:
@@ -19154,7 +19157,7 @@ URL:
 URL:
 
 USB input devices can miss events as they wake up. The smart-card rule can also put some security keys to sleep. Install the Rule writes /etc/udev/rules.d/95-olo-input.rules and applies it to devices already connected.
-USB 入力機器がスリープから復帰するときに、入力を取りこぼすことがあります。スマートカードのルールにより、一部のセキュリティキーもスリープします。「ルールをインストール」は /etc/udev/rules.d/95-olo-input.rules に書き込み、接続済みの機器にも適用します。
+USB入力機器がスリープから復帰するときに、入力を取りこぼすことがあります。スマートカードのルールにより、一部のセキュリティキーもスリープします。「ルールをインストール」は/etc/udev/rules.d/95-olo-input.rulesに書き込み、接続済みの機器にも適用します。
 
 USB power management may put it to sleep, and then it loses the first movement when the hand moves again.
 USBの省電力機能で機器が休止すると、次に手を動かした際に最初の動きを取りこぼすことがあります。
@@ -26770,6 +26773,18 @@ Unknown format. Update Olo.
 Resume change in Providers
 「プロバイダ」で変更を再開
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+{} を起動できません。config.toml の Armada の設定が変更されました。tui.status_line を元のリストに戻し、先頭に five-hour-limit と weekly-limit を置いてください。
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+{} を起動できません。settings.json の Armada の設定が変更されました。statusLine.type と statusLine.command の値を Armada が設定した値に戻してください。
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+{} を起動できません。.gemini/antigravity-cli/settings.json の Armada の設定が変更されました。statusLine.command と usageIndicators の値を Armada が設定した値に戻してください。
+
+Restore status line
+ステータス行を元に戻す
+
 Update Armada for Account Pool
 Account Pool 用に Armada を更新
 
@@ -27549,3 +27564,1029 @@ Apply {}
 
 At {}
 {}時点
+
+Sharing expired for Vault item {}.
+保管庫の項目 {} の共有期限が切れました。
+
+Vault item {} is no longer shared. The service refused a request from {}.
+保管庫の項目 {} は共有されていません。サービスは {} からの要求を拒否しました。
+
+{} signed {} {} with the {} key ({}).
+{0} が {3} 鍵（{4}）で {1} {2} に署名しました。
+
+Host updated to {} · {}
+ホストを {} にアップデートしました · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+エージェント画面を {} にアップデートするには、Olo Agent Armada で一度ホストに接続してください。
+
+Agent Screens will update to {} when the running screens stop.
+実行中の画面が停止すると、エージェント画面が {} にアップデートされます。
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+エージェント画面を {} にアップデートできませんでした（{}）。Olo Agent Armada で「アップデート」を押して再試行してください。
+
+this release
+このバージョン
+
+{} started · {}
+{} の起動時 · {}
+
+Olo settings before an import ({})
+読み込み前のOloの設定（{}）
+
+This account's processes
+このアカウントのプロセス
+
+Asking for the password…
+パスワードを要求中…
+
+Full: every process, every setting
+すべてのプロセスと設定にアクセス可能
+
+{n} cores
+other: {n}コア
+
+I/O
+入出力
+
+Resource Pressure
+リソースの負荷
+
+some: {}
+一部：{}
+
+all: {}
+すべて：{}
+
+Set {}
+{}を設定
+
+Double-click one to change it (with full access)
+フルアクセス時はダブルクリックで変更
+
+Double-click one to change it
+ダブルクリックで変更
+
+How readily memory is swapped out (0 to 200)
+メモリのスワップのしやすさ（0～200）
+
+How readily file metadata caches are freed
+ファイルのメタデータキャッシュの解放傾向
+
+Memory that may wait to be written before writers wait (%)
+書き込み元を待機させるメモリ使用率（%）
+
+Memory that may wait before writing starts (%)
+書き込みを開始するメモリ使用率（%）
+
+Memory overcommit (0 guess, 1 always, 2 never)
+メモリの過剰割当（0 自動、1 常時、2 無効）
+
+Pages read from swap at once (2ⁿ)
+スワップから一度に読むページ数（2ⁿ）
+
+Memory kept free (KB)
+空けておくメモリ（KB）
+
+Group a session's tasks for fairness
+公平な配分のためセッションごとにタスクをまとめる
+
+The highest process ID
+プロセスIDの上限
+
+The most threads at once
+同時スレッド数の上限
+
+The most open files at once
+同時に開けるファイル数の上限
+
+Files a user may watch for changes
+ユーザーごとに変更を監視できるファイル数
+
+Connections waiting to be accepted, at most
+受付待ちの接続数の上限
+
+TCP congestion control
+TCPの輻輳制御
+
+Process {} · {} · {}
+プロセス {} · {} · {}
+
+Process {}
+プロセス {}
+
+{n} dropped
+other: {n}枚落ち
+
+{n} gaps
+other: 中断{n}回
+
+{}{} · load {}
+{}{} · 負荷 {}
+
+Busy
+使用中
+
+I/O wait
+入出力待ち
+
+Used
+使用中
+
+Cached
+キャッシュ
+
+Network In
+受信
+
+Network Out
+送信
+
+Charge
+充電量
+
+{} taken
+{}採用
+
+under 1 µs
+1 µs 未満
+
+without SIMD
+SIMD なし
+
+Yes ({} before)
+はい（変更前は{}）
+
+Each suggestion, from the question to the answer sent
+候補の要求から応答を送るまでの時間
+
+Slower than brush waits: some hints are brush’s own
+応答が間に合わないため、brush が一部の候補を表示します
+
+Disk Read
+読み取り
+
+Disk Written
+書き込み
+
+Electrical Power
+電力
+
+Charging
+充電中
+
+Discharging
+放電中
+
+Full
+満充電
+
+Not charging
+充電停止中
+
+Hottest: {}
+最高温度：{}
+
+Hit
+ヒット
+
+Hit (remote)
+ヒット（リモート）
+
+Miss
+ミス
+
+Not cacheable
+キャッシュ不可
+
+Miss: {}
+ミス：{}
+
+not supported by kache
+kache 未対応
+
+not a compile
+コンパイル対象外
+
+kache's own reason
+kache 固有の理由
+
+not recorded
+記録なし
+
+flags or features
+フラグまたは機能
+
+first build here
+ここで初のビルド
+
+a new compiler
+新しいコンパイラ
+
+the environment
+環境
+
+a dependency changed
+依存関係の変更
+
+its source changed
+ソースの変更
+
+build settings
+ビルド設定
+
+evicted from the store
+キャッシュから削除
+
+{n} builds
+other: ビルド{n}回
+
+{}, {}% hits
+{}、ヒット率{}%
+
+Its provider refused the sign-in.
+プロバイダがサインインを拒否しました。
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` は実行中です。先にエージェントを停止してください（oa stop {} {}）。
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` は起動中です。先にエージェントを停止してください（oa stop {} {}）。
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+ジョブが 1 件終了していません（{}）。oa job cancel {} でキャンセルするか、終了するまでお待ちください。
+
+the host said no more
+ホストからの追加情報はありません
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+ジョブが {} 件終了していません（{}）。oa job cancel ID で 1 件ずつキャンセルするか、終了するまでお待ちください。
+
+Restored from {}
+{} の内容を復元しました
+
+Signature {} · {}
+署名 {} · {}
+
+GNOME Shell ({})
+GNOME Shell（{}）
+
+Mutter ({})
+Mutter（{}）
+
+KWin ({})
+KWin（{}）
+
+GNOME's keyboard settings daemon ({})
+GNOMEのキーボード設定デーモン（{}）
+
+GNOME's media keys daemon ({})
+GNOMEのメディアキーデーモン（{}）
+
+GNOME's power daemon ({})
+GNOMEの電源管理デーモン（{}）
+
+GNOME's XSettings daemon ({})
+GNOMEのXSettingsデーモン（{}）
+
+GNOME's colour daemon ({})
+GNOMEの色管理デーモン（{}）
+
+GNOME's dconf service ({}), where olo-dconf answers
+GNOMEのdconfサービス（{}）。olo-dconfが応答します
+
+GNOME's portal backend ({}), where olo-portal is the backend
+GNOMEのポータルバックエンド（{}）。olo-portalが担当します
+
+GTK's portal backend ({}), where olo-portal is the backend
+GTKのポータルバックエンド（{}）。olo-portalが担当します
+
+GNOME Keyring ({}), where Olo's keyring answers
+GNOMEキーリング（{}）。Oloのキーリングが応答します
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs（{}）。Oloから起動したプログラムはGIOのファイルを使います
+
+gvfs's FUSE folder ({})
+gvfsのFUSEフォルダ（{}）
+
+gvfs's metadata ({})
+gvfsのメタデータ（{}）
+
+gvfs's disk monitor ({})
+gvfsのディスク監視（{}）
+
+gvfs's phone monitor ({})
+gvfsの電話監視（{}）
+
+gvfs's camera monitor ({})
+gvfsのカメラ監視（{}）
+
+gvfs's iPhone monitor ({})
+gvfsのiPhone監視（{}）
+
+gvfs's online accounts monitor ({})
+gvfsのオンラインアカウント監視（{}）
+
+GNOME Online Accounts ({})
+GNOMEオンラインアカウント（{}）
+
+for {n} days
+other: {n}日間
+
+for {n} hours
+other: {n}時間
+
+for over an hour
+1時間以上
+
+“{}” has run {}
+「{}」は{}稼働中
+
+“{}” {}
+「{}」は{}稼働中
+
+and {n} more for over an hour
+other: ほか{n}件も1時間以上稼働中
+
+A test desktop is still running
+テスト用デスクトップがまだ動作しています
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+Oloの開発ツールがテスト用に独立したデスクトップを起動したままです。誰も見ていなくても描画を続け、メモリを使います。{}。終了してもお使いのデスクトップには影響しません。
+
+{n} test desktops are still running
+other: テスト用デスクトップが{n}件まだ動作しています
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+Oloの開発ツールがテスト用に独立したデスクトップを起動したままです。誰も見ていなくても描画を続け、メモリを使います。{}。終了してもお使いのデスクトップには影響しません。
+
+Nothing is backed up
+バックアップされていません
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+DiskBackupが未設定です。DiskBackupを開き、専用ディスクかGoogleドライブを選んでください。以降は毎時、ホームフォルダをアイドル優先度で暗号化してバックアップし、鍵をPasswordsに保存します。
+
+DiskBackup isn't running
+DiskBackupが動作していません
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+セッション開始時に起動するサービス（olo-diskbackup --service）が停止しています。起動するまで{}にバックアップされません。
+
+Start It
+起動
+
+Backups are paused
+バックアップを一時停止中
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackupの保存先は{}ですが、無効になっています。現在の変更はバックアップされません。
+
+Not backed up for {n} days
+other: {n}日間バックアップされていません
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackupは手動で{}にバックアップする設定です。前回から時間が経っています。
+
+Nothing backed up for {n} days
+other: {n}日間バックアップが完了していません
+
+Nothing backed up yet
+まだバックアップがありません
+
+yet
+まだ
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackupは{0}へ{1}にバックアップしますが、{2}完了していません。
+
+The last didn't finish: {}.
+前回は失敗しました（{}）。
+
+Your files are backed up
+ファイルはバックアップ済みです
+
+DiskBackup last backed up to {} {}.
+DiskBackupが前回{0}にバックアップしたのは{1}です。
+
+DiskBackup's key is only on this computer
+DiskBackupの鍵がこのコンピュータにしかありません
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+暗号化したバックアップの鍵はこのコンピュータのキーリングにしかありません。紛失するとバックアップを読めません。鍵をPasswordsにも保存すると1Passwordにも保存され、どのコンピュータからでも復元できます。
+
+The last backup isn't whole
+前回のバックアップは不完全です
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+作成後の検査で必要なデータの欠落（{}）が見つかり、一部のファイルは元どおりに復元できません。破損部分を破棄し、次回のバックアップで可能な限り再送します。
+
+a key remapping daemon
+キー割り当て変更デーモン
+
+a key remapper
+キー割り当て変更プログラム
+
+Input Remapper's daemon
+Input Remapperのデーモン
+
+Input Remapper's reader
+Input Remapperの読み取りプログラム
+
+a keyboard remapper
+キーボード配列変更プログラム
+
+Interception Tools' daemon
+Interception Toolsのデーモン
+
+No input remapper is running
+キー割り当て変更プログラムは動作していません
+
+Olo reads the keyboards and mice itself.
+Oloがキーボードとマウスの入力を直接読み取ります。
+
+{} is running and starts at boot
+{}は動作中で起動時にも実行されます
+
+{} is running
+{}が動作中です
+
+{} starts at boot
+{}は起動時に実行されます
+
+Stop and Uninstall {}
+{}を停止してアンインストール
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+手動でインストールされた /usr/local/bin/{} を停止し、自動起動から外して削除します。/etc の設定は残ります。
+
+Stop {}
+{}を停止
+
+The fix stops it and takes it off the boot.
+プログラムを停止して自動起動から外します。
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{}は{}です。キーボードと、移動とボタンを同じデバイスから送るマウス（Logitech G309など）を占有し、仮想キーボード{}経由で入力します。OloはMacキーとCaps Lockを独自に割り当てます（設定 ▸ キーボード）。Oloから直接扱えないマウスには速度と加速度の設定が効きません。{}
+
+No other desktop's daemons run in this session
+このセッションに別のデスクトップのデーモンはありません
+
+Nothing fights Olo for the keys or the power settings.
+キーや電源設定の競合はありません。
+
+A program of another desktop runs in this session
+別のデスクトップのプログラムが動作しています
+
+{n} programs of another desktop run in this session
+other: 別のデスクトップのプログラムが{n}件動作しています
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}。Olo宛てのキーや電源イベントに反応し、機器を占有することもあります。Oloが処理するため終了します。
+
+Quit Them
+すべて終了
+
+{}, process {}
+{}、プロセス{}
+
+{}, processes {} and {}
+{}、プロセス{}と{}
+
+Nothing of GNOME's runs
+GNOMEのサービスは動作していません
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+dconf、ポータル、キーリングにはOloが応答し、Oloから起動したプログラムはGIOのファイルを使います。
+
+One of GNOME's services runs
+GNOMEのサービスが1件動作しています
+
+{n} of GNOME's services run
+other: GNOMEのサービスが{n}件動作しています
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}。ログイン時や更新前に起動したサービスです。dconf、ポータル、キーリングへの要求は今はOloに届くため、安全に終了できます。
+
+Programs started before keep asking gvfs for network folders until they're started again.
+起動済みのプログラムは再起動するまでネットワークフォルダにgvfsを使います。
+
+Names: {}, {}
+{}、{}
+
+Descriptions: {}; {}
+{}、{}
+
+Sentences: {} {}
+{}{}
+
+{} (host time)
+{}（ホスト時刻）
+
+This power mode is unavailable.
+この電源モードは利用できません。
+
+The power service has stopped.
+電源サービスが停止しました。
+
+Display {} is no longer available.
+ディスプレイ {} は利用できなくなりました。
+
+{} doesn’t support the resolution {}.
+{} は解像度 {} に対応していません。
+
+You can’t change the brightness of {} here.
+ここでは {} の明るさを変更できません。
+
+{} doesn’t support variable refresh rates.
+{} は可変リフレッシュレートに対応していません。
+
+You can’t change the resolution of {}.
+{} の解像度は変更できません。
+
+{} doesn’t support that display mode.
+{} はその表示モードに対応していません。
+
+This connection to {} doesn’t support HDR.
+{} へのこの接続は HDR に対応していません。
+
+Olo couldn’t set HDR on {}.
+Olo は {} の HDR を設定できませんでした。
+
+Olo couldn’t apply the change. {}
+Olo は変更を適用できませんでした。{}
+
+Olo can’t control display {} directly.
+Olo はディスプレイ {} を直接制御できません。
+
+Show Olo's start-up screen as the computer starts
+起動時にOloの起動画面を表示する
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+起動からログインまでシステムのロゴが表示されます。代わりに画面の倍率（{}）に合わせたOloのロゴと順に点灯するアイコンを表示し、ディスクのパスワードもOloの入力欄で受け取れます。起動イメージへの組み込みには1、2分かかります。Olo Doctorで元に戻せます。
+
+Use Olo's Start-Up Screen
+Oloの起動画面を使う
+
+Olo's start-up screen is out of date
+Oloの起動画面が古くなっています
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+描画時の倍率は{}ですが、現在の内蔵画面の倍率は{}です。描き直すと鮮明になります。
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+以前のOloで描いた画面を現在の版で描き直します。
+
+Update It
+更新
+
+Olo's start-up screen isn't in the start-up image yet
+Oloの起動画面がまだ起動イメージに入っていません
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+インストール済みですが、起動イメージ（initramfs）がそれより古いため、以前の画面が表示されます。イメージの再作成には1、2分かかります。
+
+Make It Again
+再作成
+
+Olo's start-up screen shows as the computer starts
+起動時にOloの起動画面が表示されます
+
+Drawn at {}, in the start-up image.
+倍率{}で描画し、起動イメージに組み込みました。
+
+Use the One Before
+以前の画面に戻す
+
+Play Olo's chime as the computer starts
+起動時にOloの起動音を鳴らす
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+今はログイン時に鳴ります。Macのように起動画面の表示中に内蔵スピーカーで鳴らすこともできます。前回の音量を使い、消音中は鳴りません。音は{}で選べます。このコンピューターで誰かが起動音をオフにすると鳴りません。
+
+Play It as the Computer Starts
+起動時に鳴らす
+
+and this one's is newer
+現在の版のほうが新しくなっています
+
+and its service isn't set up as this version sets it up
+サービスの設定が現在の版と異なります
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+起動時に使うコピー（{}）はアップグレードで置き換わりません。{}。修復すると最新版になります。
+
+Olo's start-up chime is an older version
+Oloの起動音のプログラムが古くなっています
+
+Olo's chime plays as the computer starts
+起動時にOloの起動音が鳴ります
+
+From the computer's own speakers, while the start-up screen shows.
+起動画面の表示中に内蔵スピーカーから鳴ります。
+
+Play It as You Log In
+ログイン時に鳴らす
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+システムのリポジトリにある{}が未インストールです。Oloのプログラムに必要ですが、デスクトップなしの構成には含まれません。
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+システムのリポジトリにある{}が未インストールです。いずれもOloのプログラムに必要ですが、デスクトップなしの構成には含まれません。
+
+Olo needs {}
+Oloには{}が必要です
+
+Olo needs {n} packages that aren't installed
+other: Oloに必要なパッケージが{n}個ありません
+
+Open Kache
+Kacheを開く
+
+The build cache isn't running
+ビルドキャッシュが停止しています
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+kacheのデーモン（kache.service）が停止しています。再開するまでビルドのたびにすべてを再コンパイルし、保存容量の上限も守れません。
+
+The build cache is running
+ビルドキャッシュが動作中です
+
+kache's daemon is running.
+kacheのデーモンが動作中です。
+
+The build cache can't keep under its limit
+ビルドキャッシュが上限を超えています
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+ビルドの出力フォルダーがkacheと共有する領域は{}（{}件）で、上限の{}を超えています。フォルダーが残る限り解放できません。{}で削除までの期間を短くするか、古いプロジェクトの出力フォルダーを削除してください。
+
+kache's daemon is running, and its store can keep under its {} limit.
+kacheのデーモンが動作し、保存容量を上限の{}以内に保てます。
+
+kache skips syncing its index to disk
+kacheの索引をディスクに同期しない設定です
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+cache.index_modeがオフ（SQLite synchronous=OFF）なので、ビルドごとのファイルシステム同期を省けます。
+
+its default (auto / SQLite synchronous=NORMAL)
+既定値（auto / SQLite synchronous=NORMAL）
+
+The fix updates {} and restarts kache.
+{}を更新してkacheを再起動します。
+
+The fix updates {}.
+{}を更新します。
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+cache.index_modeが{}のため、SQLiteがチェックポイントでfsync()を呼び、ビルドのたびにファイルシステム全体の変更を書き込みます。特にBtrfsとLUKSの併用時に時間がかかります。cache.index_mode = {}にすると待ち時間がなくなります。index.dbは再作成できるため、ノートパソコンでもリスクは小さく済みます。
+
+kache syncs its SQLite index on every build
+kacheがビルドごとにSQLiteの索引を同期しています
+
+Skip Index Sync
+索引の同期を省く
+
+kache's index avoids Btrfs fragmentation
+kacheの索引はBtrfsでの断片化を防いでいます
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+index.dbのコピーオンライトは無効（NOCOW）ですが、kacheの保存領域ではreflinkのため有効です。
+
+{} ({}, 1 extent)
+{}（{}、1エクステント）
+
+{} ({}, {} extents)
+{}（{}、{}エクステント）
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+kacheを一時停止し、NOCOWでindex.dbを書き直してからkacheを再開します。
+
+The fix rewrites index.db with NOCOW.
+NOCOWでindex.dbを書き直します。
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+kacheのSQLite索引（{}）はBtrfsのコピーオンライトを使っています。4 KB単位のランダム書き込みで数万のエクステントに分かれ、整理が遅くなります。index.dbだけコピーオンライトを無効にすれば、保存領域のreflinkでデータを複製せずに済み、断片化も防げます。
+
+kache's index uses copy-on-write on Btrfs
+kacheの索引がBtrfsのコピーオンライトを使っています
+
+Disable Copy-on-Write
+コピーオンライトを無効にする
+
+Programs' “Show in folder” opens Tracker
+「フォルダーに表示」でTrackerが開きます
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+Oloの実行中にファイルマネージャーの要求があり、まだ起動していない場合、D-BusがTrackerを起動します。Oloのセッションが{}で指定しています。
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+ファイルマネージャーの要求があり、まだ起動していない場合、D-BusがTrackerを起動します（{}）。
+
+Programs may open GNOME's Files instead of Tracker
+Trackerの代わりにGNOMEのファイルが開くことがあります
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+D-BusがGNOMEのファイル（Nautilus）を起動し、名前を保持するためTrackerが待たされます
+
+Programs may open {} instead of Tracker
+Trackerの代わりに{}が開くことがあります
+
+D-Bus starts {} for it
+D-Busが{}を起動します
+
+Programs' “Show in folder” can go nowhere
+「フォルダーに表示」が反応しないことがあります
+
+nothing answers it
+応答がありません
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+更新後の再起動中などTrackerがまだ応答できないときにChromeの「フォルダーに表示」などを使うと、{}。修復すると{}をインストールし、D-Busが常にTrackerを起動します。この設定はこのアカウントだけに適用され、別のデスクトップでも有効です。ファイルを消すと元に戻ります。
+
+Always Use Tracker
+常にTrackerを使う
+
+Temporary files are kept on disk
+一時ファイルはディスクにあります
+
+Programs keep them in {} (TMPDIR), not in memory.
+プログラムはメモリーを使わず、{}（TMPDIR）に保存します。
+
+/tmp is on disk here.
+この環境では/tmpはディスク上にあります。
+
+TMPDIR is {}, in memory too
+TMPDIRの{}もメモリー上です
+
+TMPDIR isn't set, so they go to /tmp
+TMPDIRが未設定なので/tmpを使います
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+/tmpはメモリー上にあり、プログラムが一時ファイルを置いています（{}）。ビルド、ダウンロード、大きなコピーが削除までメモリーを使います。修復すると新しく起動するプログラムはディスク上の{}を使います（TMPDIR、TMP、TEMP）。実行中のものには再起動後に反映されます。ログイン時に読み込む{}を削除すれば元に戻ります。
+
+Temporary files take memory
+一時ファイルがメモリーを使っています
+
+Keep Temporary Files on Disk
+一時ファイルをディスクに保存
+
+Olo's input rule is installed
+Oloの入力ルールがインストールされています
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+USBマウス、キーボード、受信機、セキュリティキーはスリープしません（95-olo-input.rules）。
+
+1 USB input device stays awake
+USB入力機器1台が常に動作します
+
+{n} USB input devices stay awake
+other: USB入力機器{n}台が常に動作します
+
+The fix keeps it on.
+修復すると常に動作します。
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+修復するとスリープを解除し、Oloの入力ルールで今後もスリープを防ぎます。
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+USBの電源管理が自動的に機器を休止させます（USBポート{1}のpower/controlは「{0}」）。受信機が最初の動きを取りこぼし、ポインターが一瞬止まります。
+
+{} may be put to sleep
+{}がスリープすることがあります
+
+Keep It Awake
+スリープを防ぐ
+
+Olo's display rule is installed
+Oloのディスプレイルールがインストールされています
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+本体の利用者はUSB制御のモニターの明るさを調整できます（70-olo-displays.rules）。
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+通常はOloの復旧サービスが対処しますが、今回はまだ復旧していません。
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+Oloの復旧サービスをインストールすると、障害を防ぎ、自動で復旧します。
+
+Olo's healer, once installed, does it by itself the moment it happens.
+Oloの復旧サービスをインストールすると、発生時にすぐ対処します。
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+コントローラー（{}、{}）がすべての要求に失敗し、AirPodsなどが「接続中…」のままになります。Bluetoothのオンとオフでは直りません。ハードウェアを再起動するとドライバーが機器を解放し、可能ならリセットして接続し直します。
+
+Restart Bluetooth
+Bluetoothを再起動
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+コントローラー（{}、{}）がドライバーに接続されず、Bluetoothを使えません。リセット時に連続したメモリーを確保できないとよく起きます。再起動すると必要に応じてメモリーを集約し、ドライバーを接続します。
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+コントローラー（{}）にドライバーが接続されていません。コンピューターを再起動するかカーネルドライバーを読み込むとBluetoothが使えます。
+
+Bluetooth's hardware has no driver
+Bluetooth機器にドライバーがありません
+
+Olo's healer watches {} and Bluetooth
+Oloの復旧サービスが{}とBluetoothを監視しています
+
+Olo's healer watches {}
+Oloの復旧サービスが{}を監視しています
+
+Olo's healer watches Bluetooth
+Oloの復旧サービスがBluetoothを監視しています
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+Wi-Fiチップのファームウェアが接続できなくなった場合やBluetoothコントローラーが応答しなくなった場合に自動で再起動します。
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+OloのWi-FiとBluetoothの復旧サービスがありません
+
+Install the Healer
+復旧サービスをインストール
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+OloのWi-FiとBluetoothの復旧サービスが古くなっています
+
+Update the Healer
+復旧サービスを更新
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+OloのWi-FiとBluetoothの復旧サービスが停止しています
+
+Start the Healer
+復旧サービスを開始
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+このMacのWi-Fiチップ（{}、{}）は接続失敗後にファームウェアが停止することがあります。チップを再起動するまでパスワードを間違えたように毎回失敗します。
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+Bluetoothコントローラーが応答しなくなるとドライバーの処理がすべて失敗し、機器を再起動するまで接続できません。
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+Oloの復旧サービスが検出して機器を再起動し、ネットワークに再接続して通知します。
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+修復すると管理者だけが変更できる場所（{}）にインストールし、NetworkManagerが検索中もチップ本来のアドレスを使うようにします。
+
+The fix installs it as a program only the administrator can change ({}).
+修復すると管理者だけが変更できる場所（{}）にインストールします。
+
+rtkit isn't installed
+rtkitがインストールされていません
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+パフォーマンス監視機能はrtkitでapp_server、セッション、Deskbarの優先度を上げます。rtkit（Fedora、Debian、Ubuntuでのパッケージ名）がないと通常の優先度になります。
+
+rtkit isn't running
+rtkitが停止しています
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+パフォーマンス監視機能はrtkitでapp_server、セッション、Deskbarの優先度を上げます。停止中は通常の優先度になります。修復すると今すぐ起動し、次回から自動で起動します。
+
+Start rtkit
+rtkitを起動
+
+rtkit is running
+rtkitが動作中です
+
+The Performance supervisor can raise Olo's threads.
+パフォーマンス監視機能がOloのスレッドの優先度を上げられます。
+
+Doctor summary: {}.
+{}。
+
+{} and {}.
+{}と{}。
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+本体の利用者がUSB経由でモニター（Apple Studio Display、Pro Display XDR、LG UltraFine）の明るさを調整できます。接続中のモニターは{}です。修復すると/etc/udev/rules.d/70-olo-displays.rulesをインストールします。
+
+Programs know their language
+プログラムの言語が設定されています
+
+They start with {}.
+{}で起動します。
+
+Programs started on demand don't know their language
+必要に応じて起動するプログラムの言語が未設定です
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+ここで開くプログラムは{}で起動しますが、ほかのプログラムの要求でセッションが起動するサービスにはLANGがありません。並べ替えや日付、数値の表記には{}ロケールが使われ、ロケールに従う文字コードはASCIIになります。修復するとログアウトまでLANGを設定します。次回のログインからはセッションが設定します。
+
+Set the Language
+言語を設定
+
+Programs here don't know their language
+このセッションのプログラムの言語が未設定です
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+このセッションで起動するプログラムにはLANGがありません。並べ替えや日付、数値の表記には{}ロケールが使われ、ロケールに従う文字コードはASCIIになります。コンピューターには{}が設定されています（/etc/locale.conf）。このセッションはOloがその設定を読み込むようになる前から続いており、Deskbarも更新前のものです。DeskbarのトレイでOloを更新するか、再度ログインすると、以降に起動するプログラムに設定が反映されます。
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+このセッションで起動するプログラムにはLANGがありません。並べ替えや日付、数値の表記には{}ロケールが使われ、ロケールに従う文字コードはASCIIになります。/etc/locale.confにLANGがありません。修復するとコンピューターの言語を{}に設定します。以降に開くプログラムと、必要に応じて起動するサービスに反映されます。
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+実行中のDeskbarは更新前のものです。トレイからOloを更新すると、以降に起動するプログラムに言語が引き継がれます。
+
+The window server may keep any number open, and has some.
+ウィンドウサーバーが開けるファイル数に上限はありません。現在いくつか開いています。
+
+The window server may keep any number open, and has {}.
+ウィンドウサーバーが開けるファイル数に上限はありません。現在{}個開いています。
+
+The window server may keep {} open, and has some.
+ウィンドウサーバーはファイルを{}個まで開けます。現在いくつか開いています。
+
+The window server may keep {} open, and has {}.
+ウィンドウサーバーはファイルを{}個まで開けます。現在{}個開いています。
+
+Olo's programs may keep the files they need open
+Oloのプログラムは必要なファイルをすべて開けます
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+「上限を引き上げる」は実行中のプログラムとそこから起動するプログラムにすぐに反映されます。Oloの設定の後に読み込まれる{}では、このアカウントの上限が低く設定されています。次回のログインやサービスの起動時には低い上限に戻ります。Olo Doctorはこのファイルを変更しません。
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+「上限を引き上げる」で各プログラムが開けるファイル数を{}個にします。Oloのプログラムとそこから起動するものにはすぐに、ユーザーとシステムのサービスにはそれぞれの次回起動時に、新しいセッションには次回ログイン時に反映されます。
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+「上限を引き上げる」は実行中のプログラムとそこから起動するプログラムにすぐに反映されます。
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Oloは/{}とsystemdの設定で、各プログラムが開けるファイル数を指定します。ログイン時やサービスの起動時に読み込むこれらの設定には、現在のOloより低い上限が残っています。次回ログインすると低い上限に戻ります。
+
+Olo's limits on open files are an older Olo's
+開けるファイル数の上限が古いOloのままです
+
+Raise the Limit
+上限を引き上げる
+
+Olo's window server may keep only {} files open
+Oloのウィンドウサーバーはファイルを{}個しか開けません
+
+{} may keep only {} files open
+{}はファイルを{}個しか開けません
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+ウィンドウサーバーはウィンドウの画像、プログラムとの接続、画面と共有するバッファをそれぞれ開いているファイルとして数えます。ターミナルのシェルやフォルダー内のファイルも、各プログラムで同様に数えます。
+
+It has {} open now.
+現在{}個開いています。
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+上限を超えると、プログラムが送ったデータが届かずウィンドウが消えたり、指定したファイルを開けなくなったりします。
+
+One other Olo program is held the same.
+ほかのOloプログラム1本にも同じ上限が適用されます。
+
+{n} other Olo programs are held the same.
+other: ほかのOloプログラム{n}本にも同じ上限が適用されます。
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+Oloのプログラムは起動時にコンピューターが許す範囲でこの上限を引き上げます。
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+必要な数のファイルを監視でき、各プログラムで{}件まで変更を保留できます。
+
+Programs may follow as many files as they need as they change.
+プログラムは必要な数のファイルを監視できます。
+
+Programs may follow the files they need
+プログラムは必要なファイルをすべて監視できます
+
+Only {} programs may follow files at once
+同時にファイルを監視できるプログラムは{}本だけです
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+ファイルの変更を監視するプログラム（Tracker、環境設定、カレンダー、DiskBackup、Chrome、各エージェント画面のプログラムなど）は、このアカウントの監視枠{}個のうち1個を使います。現在{}個が使用中です。空きがなくなると、新しく起動したプログラムはファイルを監視できず、変更に気づけません。
+
+Programs may follow only {} files and folders at once
+同時に監視できるファイルとフォルダーは{}個だけです
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Tracker、環境設定、カレンダー、DiskBackup、Chromeや各エージェント画面のプログラムは、ファイルやフォルダーを1つ監視するごとに、このアカウントの監視枠{}個のうち1個を使います。空きがなくなると、それ以上のファイルやフォルダーの変更を検知できません。
+
+Only {} changes may wait for a program that follows files
+ファイルを監視するプログラムが保留できる変更は{}件だけです
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+ファイルを監視するプログラムには変更のたびに通知が届きます。未読の通知が{}件を超えると、すべてのファイルを再確認する必要があります。
+
+Only {} files may be open at once on this computer
+このコンピューターで同時に開けるファイルは{}個だけです
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+すべてのプログラムが開いているファイルの合計が上限の{}個に達すると、どのプログラムも新たにファイルを開けません。
+
+Olo's limits on following files are an older Olo's
+ファイル監視の上限が古いOloのままです
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+Oloは/{}で、ファイルを監視できるプログラム数と監視できるファイル数を指定します。コンピューターの起動時に読み込むこのファイルには、現在のOloより低い上限が残っています。次回起動すると低い上限に戻ります。
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+「上限を引き上げる」で今すぐ、また次回以降の起動時にも、必要な数のファイルを監視し、プログラムごとに{}件まで変更を保留できます。ファイルの監視中だけカーネルのメモリを少し使います。

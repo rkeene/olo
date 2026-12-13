@@ -20,6 +20,11 @@ mod airplay;
 mod airpods;
 mod appearance;
 mod backup;
+
+#[cfg(test)]
+#[path = "../../../tools/dev/test_language.rs"]
+mod test_language;
+
 mod bluetooth;
 mod caldav;
 mod chrome;
@@ -87,6 +92,7 @@ use panel::Panel;
 const APP_ID: &str = "olo.preferences";
 
 pub enum Msg {
+    Refused(server::Refusal),
     Settings(Box<Settings>),
     Outputs(Vec<OutputInfo>),
     Power(PowerStatus),
@@ -384,6 +390,10 @@ impl Prefs {
 
     fn message(&mut self, msg: Msg) {
         match msg {
+            Msg::Refused(refusal) => {
+                olo_kit::widgets::open_app_alert("Preferences", "warning", &refusal.text(), &["OK"], |_| {});
+                return;
+            }
             Msg::Settings(mut s) => {
                 // Undo must send Off when the previous settings omitted the
                 // field, or the server keeps the key the user just chose.
@@ -458,6 +468,7 @@ struct Kept {
 
 /// What a panel's window is told.
 pub enum PanelMsg {
+    Refused(server::Warning),
     /// What it shows changed (the settings, what a worker found).
     Redraw,
     RestorePower(power::Saved),
@@ -624,6 +635,16 @@ impl View for PanelView {
     fn message(&mut self, message: PanelMsg, cx: &mut Cx<Self>) {
         match message {
             PanelMsg::Redraw => {}
+            PanelMsg::Refused(mut warning) => {
+                if let Some(refusal) = &warning.refusal {
+                    if let Some(preview) = &refusal.preview {
+                        display::refused(self, cx, preview);
+                    }
+                    if olo_kit::widgets::open_alert(cx, &self.panel.window_title(), "warning", &refusal.text(), &["OK"], |_, _| {}).is_some() {
+                        warning.refusal = None;
+                    }
+                }
+            }
             PanelMsg::RestorePower(saved) => {
                 if let panel::State::Power(st) = &mut self.state {
                     st.restore(saved);

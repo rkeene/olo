@@ -8105,7 +8105,7 @@ It leaves:
 Blijft staan:
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-Met deze regel kan Olo via USB de helderheid regelen van onder meer Apple Studio Display, Pro Display XDR en LG UltraFine. Er is geen geschikt scherm aangesloten. De correctie installeert /etc/udev/rules.d/70-olo-displays.rules.
+Wie achter de computer zit, kan via USB de helderheid van beeldschermen als de Apple Studio Display, Pro Display XDR en LG UltraFine regelen. Er is nu geen geschikt scherm aangesloten. De correctie installeert /etc/udev/rules.d/70-olo-displays.rules.
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 Het is misschien in een ander gesprek dan het vastgelegde, en dat kon niet worden aangetoond: {}.
@@ -13576,6 +13576,9 @@ Afsluiten en aanrakingen verwerpen
 
 Quota Left
 Resterend quotum
+
+Quota unavailable
+Quotum niet beschikbaar
 
 Quotas:
 Quota:
@@ -27031,6 +27034,18 @@ Onbekend formaat. Werk Olo bij.
 Resume change in Providers
 Hervat in Aanbieders
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+{} kan niet starten. De instellingen van Armada in config.toml zijn gewijzigd. Herstel de vorige lijst tui.status_line met five-hour-limit en weekly-limit vooraan.
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+{} kan niet starten. De instellingen van Armada in settings.json zijn gewijzigd. Herstel de waarden die Armada heeft ingesteld voor statusLine.type en statusLine.command.
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+{} kan niet starten. De instellingen van Armada in .gemini/antigravity-cli/settings.json zijn gewijzigd. Herstel de waarden die Armada heeft ingesteld voor statusLine.command en usageIndicators.
+
+Restore status line
+Statusregel herstellen
+
 Update Armada for Account Pool
 Werk Armada bij voor Account Pool
 
@@ -27810,3 +27825,1044 @@ Apply {}
 
 At {}
 Om {}
+
+Sharing expired for Vault item {}.
+Het delen van kluisitem {} is verlopen.
+
+Vault item {} is no longer shared. The service refused a request from {}.
+Kluisitem {} wordt niet meer gedeeld. De dienst heeft een verzoek van {} geweigerd.
+
+{} signed {} {} with the {} key ({}).
+{0} heeft {1} {2} ondertekend met de sleutel voor {3} ({4}).
+
+Host updated to {} · {}
+Host bijgewerkt naar {} · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+Maak één keer verbinding met de host via Olo Agent Armada om Agentschermen bij te werken naar {}.
+
+Agent Screens will update to {} when the running screens stop.
+Agentschermen wordt bijgewerkt naar {} zodra de actieve schermen zijn gestopt.
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+Agentschermen kon niet worden bijgewerkt naar {} ({}). Druk in Olo Agent Armada op ‘Bijwerken’ om het opnieuw te proberen.
+
+this release
+deze versie
+
+{} started · {}
+{} is gestart · {}
+
+Olo settings before an import ({})
+Olo-instellingen vóór het importeren ({})
+
+This account's processes
+Processen van dit account
+
+Asking for the password…
+Wachtwoord opvragen…
+
+Full: every process, every setting
+Volledige toegang tot alle processen en instellingen
+
+{n} cores
+one: {n} kern
+other: {n} kernen
+
+I/O
+I/O
+
+Resource Pressure
+Druk op bronnen
+
+some: {}
+sommige: {}
+
+all: {}
+alle: {}
+
+Set {}
+{} instellen
+
+Double-click one to change it (with full access)
+Met volledige toegang kunt u dubbelklikken om een waarde te wijzigen
+
+Double-click one to change it
+Dubbelklik om een waarde te wijzigen
+
+How readily memory is swapped out (0 to 200)
+Neiging om te wisselen (0 tot 200)
+
+How readily file metadata caches are freed
+Neiging om metadatacache vrij te geven
+
+Memory that may wait to be written before writers wait (%)
+Schrijfbuffer tot blokkering (%)
+
+Memory that may wait before writing starts (%)
+Schrijfbuffer tot schrijven begint (%)
+
+Memory overcommit (0 guess, 1 always, 2 never)
+Overboeking (0 auto, 1 altijd, 2 nooit)
+
+Pages read from swap at once (2ⁿ)
+Wisselpagina’s per leesbewerking (2ⁿ)
+
+Memory kept free (KB)
+Vrij te houden geheugen (KB)
+
+Group a session's tasks for fairness
+Taken per sessie groeperen voor eerlijke verdeling
+
+The highest process ID
+Hoogste proces-ID
+
+The most threads at once
+Maximaal aantal gelijktijdige threads
+
+The most open files at once
+Maximaal aantal tegelijk geopende bestanden
+
+Files a user may watch for changes
+Bewaakte bestanden per gebruiker
+
+Connections waiting to be accepted, at most
+Maximaal aantal wachtende verbindingen
+
+TCP congestion control
+Congestiebeheer van TCP
+
+Process {} · {} · {}
+Proces {} · {} · {}
+
+Process {}
+Proces {}
+
+{n} dropped
+one: {n} gemist
+other: {n} gemist
+
+{n} gaps
+one: {n} pauze
+other: {n} pauzes
+
+{}{} · load {}
+{}{} · belasting {}
+
+Busy
+Bezet
+
+I/O wait
+I/O-wachttijd
+
+Used
+In gebruik
+
+Cached
+In cache
+
+Network In
+Inkomend
+
+Network Out
+Uitgaand
+
+Charge
+Lading
+
+{} taken
+{} overgenomen
+
+under 1 µs
+minder dan 1 µs
+
+without SIMD
+zonder SIMD
+
+Yes ({} before)
+Ja (voorheen {})
+
+Each suggestion, from the question to the answer sent
+Tijd van de aanvraag tot het verzenden van elk voorstel
+
+Slower than brush waits: some hints are brush’s own
+Het antwoord komt te laat. Sommige voorstellen komen van brush zelf.
+
+Disk Read
+Gelezen
+
+Disk Written
+Geschreven
+
+Electrical Power
+Vermogen
+
+Charging
+Wordt opgeladen
+
+Discharging
+Wordt ontladen
+
+Full
+Vol
+
+Not charging
+Laadt niet op
+
+Hottest: {}
+Warmst: {}
+
+Hit
+Treffer
+
+Hit (remote)
+Treffer (extern)
+
+Miss
+Misser
+
+Not cacheable
+Niet te cachen
+
+Miss: {}
+Misser: {}
+
+not supported by kache
+niet ondersteund door kache
+
+not a compile
+geen compilatie
+
+kache's own reason
+eigen reden van kache
+
+not recorded
+niet vastgelegd
+
+flags or features
+vlaggen of functies
+
+first build here
+eerste build hier
+
+a new compiler
+nieuwe compiler
+
+the environment
+omgeving
+
+a dependency changed
+afhankelijkheid gewijzigd
+
+its source changed
+broncode gewijzigd
+
+build settings
+buildinstellingen
+
+evicted from the store
+uit cache verwijderd
+
+{n} builds
+one: {n} build
+other: {n} builds
+
+{}, {}% hits
+{}, {}% treffers
+
+Its provider refused the sign-in.
+De aanbieder heeft de aanmelding geweigerd.
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` is actief. Stop eerst de agent (oa stop {} {})
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` wordt gestart. Stop eerst de agent (oa stop {} {})
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+Een van de jobs is nog niet klaar ({}). Annuleer de job met oa job cancel {} of wacht tot die klaar is
+
+the host said no more
+De host heeft geen verdere informatie gegeven
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+{} jobs zijn nog niet klaar ({}). Annuleer ze een voor een met oa job cancel ID of wacht tot ze klaar zijn
+
+Restored from {}
+Hersteld van {}
+
+Signature {} · {}
+Handtekening {} · {}
+
+GNOME Shell ({})
+GNOME Shell ({})
+
+Mutter ({})
+Mutter ({})
+
+KWin ({})
+KWin ({})
+
+GNOME's keyboard settings daemon ({})
+GNOME-dienst voor toetsenbordinstellingen ({})
+
+GNOME's media keys daemon ({})
+GNOME-dienst voor mediatoetsen ({})
+
+GNOME's power daemon ({})
+GNOME-energiedienst ({})
+
+GNOME's XSettings daemon ({})
+GNOME-dienst voor XSettings ({})
+
+GNOME's colour daemon ({})
+GNOME-kleurendienst ({})
+
+GNOME's dconf service ({}), where olo-dconf answers
+dconf-dienst van GNOME ({}), waarvoor olo-dconf antwoordt
+
+GNOME's portal backend ({}), where olo-portal is the backend
+Portaalbackend van GNOME ({}), vervangen door olo-portal
+
+GTK's portal backend ({}), where olo-portal is the backend
+Portaalbackend van GTK ({}), vervangen door olo-portal
+
+GNOME Keyring ({}), where Olo's keyring answers
+GNOME-sleutelbos ({}), waarvoor de sleutelbos van Olo antwoordt
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs ({}), waarvoor programma’s die Olo start de bestanden van GIO gebruiken
+
+gvfs's FUSE folder ({})
+FUSE-map van gvfs ({})
+
+gvfs's metadata ({})
+Metagegevens van gvfs ({})
+
+gvfs's disk monitor ({})
+Schijfbewaking van gvfs ({})
+
+gvfs's phone monitor ({})
+Telefoonbewaking van gvfs ({})
+
+gvfs's camera monitor ({})
+Camerabewaking van gvfs ({})
+
+gvfs's iPhone monitor ({})
+iPhone-bewaking van gvfs ({})
+
+gvfs's online accounts monitor ({})
+Bewaking van onlineaccounts door gvfs ({})
+
+GNOME Online Accounts ({})
+Onlineaccounts van GNOME ({})
+
+for {n} days
+one: al {n} dag
+other: al {n} dagen
+
+for {n} hours
+one: al {n} uur
+other: al {n} uur
+
+for over an hour
+al meer dan een uur
+
+“{}” has run {}
+‘{}’ draait {}
+
+“{}” {}
+‘{}’ {}
+
+and {n} more for over an hour
+one: en nog {n} langer dan een uur
+other: en nog {n} langer dan een uur
+
+A test desktop is still running
+Er draait nog een testbureaublad
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+De ontwikkelhulpmiddelen van Olo hebben een apart bureaublad voor een test gestart en niet afgesloten. Het blijft tekenen en geheugen gebruiken terwijl niemand kijkt. {}. Afsluiten heeft geen invloed op uw eigen bureaublad.
+
+{n} test desktops are still running
+one: Er draait nog {n} testbureaublad
+other: Er draaien nog {n} testbureaubladen
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+De ontwikkelhulpmiddelen van Olo hebben aparte bureaubladen voor tests gestart en niet afgesloten. Ze blijven tekenen en geheugen gebruiken terwijl niemand kijkt. {}. Afsluiten heeft geen invloed op uw eigen bureaublad.
+
+Nothing is backed up
+Er worden geen reservekopieën gemaakt
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+Open DiskBackup en kies een aparte schijf of Google Drive. Daarna maakt DiskBackup elk uur met de laagste prioriteit een versleutelde reservekopie van uw persoonlijke map. De sleutel wordt bewaard in Passwords.
+
+DiskBackup isn't running
+DiskBackup draait niet
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+De dienst (olo-diskbackup --service) hoort tegelijk met de sessie te starten. Tot die tijd wordt er geen reservekopie gemaakt op {}.
+
+Start It
+Starten
+
+Backups are paused
+Reservekopieën gepauzeerd
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackup is ingesteld op {}, maar staat uit. Wijzigingen worden nu niet opgeslagen.
+
+Not backed up for {n} days
+one: Al {n} dag geen reservekopie
+other: Al {n} dagen geen reservekopie
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackup maakt alleen op verzoek een reservekopie op {}. Dat is al een tijd geleden.
+
+Nothing backed up for {n} days
+one: Al {n} dag geen reservekopie voltooid
+other: Al {n} dagen geen reservekopie voltooid
+
+Nothing backed up yet
+Nog geen reservekopie
+
+yet
+tot nu toe
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackup maakt {1} een reservekopie op {0}, maar heeft er {2} geen voltooid.
+
+The last didn't finish: {}.
+De laatste reservekopie is mislukt ({}).
+
+Your files are backed up
+Er is een reservekopie van uw bestanden
+
+DiskBackup last backed up to {} {}.
+DiskBackup maakte de laatste reservekopie op {} {}.
+
+DiskBackup's key is only on this computer
+De sleutel van DiskBackup staat alleen op deze computer
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+Alleen de lokale sleutelbos bevat de sleutel van de versleutelde reservekopieën. Als u deze computer kwijtraakt, kunt u ze niet meer lezen. Bewaar de sleutel ook in Passwords en daarmee in 1Password om ze op elke computer te kunnen terugzetten.
+
+The last backup isn't whole
+De laatste reservekopie is onvolledig
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+Bij controle bleken gegevens te ontbreken ({}). Sommige bestanden kunnen niet volledig worden hersteld. Beschadigde delen worden verwijderd en bij de volgende reservekopie waar mogelijk opnieuw verzonden.
+
+a key remapping daemon
+een dienst voor toetstoewijzing
+
+a key remapper
+een programma voor toetstoewijzing
+
+Input Remapper's daemon
+de dienst van Input Remapper
+
+Input Remapper's reader
+de lezer van Input Remapper
+
+a keyboard remapper
+een programma voor toetsenbordindeling
+
+Interception Tools' daemon
+de dienst van Interception Tools
+
+No input remapper is running
+Er draait geen programma voor invoertoewijzing
+
+Olo reads the keyboards and mice itself.
+Olo leest zelf toetsenborden en muizen uit.
+
+{} is running and starts at boot
+{} draait en start bij het opstarten
+
+{} is running
+{} draait
+
+{} starts at boot
+{} start bij het opstarten
+
+Stop and Uninstall {}
+{} stoppen en verwijderen
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+Het programma is handmatig geïnstalleerd in /usr/local/bin/{}. Het wordt gestopt, uit de opstartlijst gehaald en verwijderd. De instellingen in /etc blijven behouden.
+
+Stop {}
+{} stoppen
+
+The fix stops it and takes it off the boot.
+Het programma wordt gestopt en uit de opstartlijst gehaald.
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{} is {}. Het neemt alle toetsenborden over en ook muizen die knoppen en bewegingen via hetzelfde apparaat doorgeven, zoals de Logitech G309. Het typt via een virtueel toetsenbord{}. Olo wijst de Mac-toetsen en Caps Lock zelf toe (Voorkeuren ▸ Toetsenbord). Zonder toegang tot de muis kan Olo snelheid en versnelling niet instellen. {}
+
+No other desktop's daemons run in this session
+Geen diensten van andere bureaubladen in deze sessie
+
+Nothing fights Olo for the keys or the power settings.
+Niets hindert de toets- of energie-instellingen van Olo.
+
+A program of another desktop runs in this session
+Er draait een programma van een ander bureaublad
+
+{n} programs of another desktop run in this session
+one: Er draait {n} programma van een ander bureaublad
+other: Er draaien {n} programma’s van een ander bureaublad
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}. Deze programma’s reageren op toetsen en energiegebeurtenissen die voor Olo bestemd zijn. Sommige nemen apparaten over. Olo handelt dit zelf af en sluit de overbodige programma’s.
+
+Quit Them
+Alle afsluiten
+
+{}, process {}
+{}, proces {}
+
+{}, processes {} and {}
+{}, processen {} en {}
+
+Nothing of GNOME's runs
+Er draaien geen GNOME-diensten
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+Olo antwoordt voor dconf, de portalen en de sleutelbos. Gestarte programma’s gebruiken de bestanden van GIO.
+
+One of GNOME's services runs
+Er draait een GNOME-dienst
+
+{n} of GNOME's services run
+one: Er draait {n} GNOME-dienst
+other: Er draaien {n} GNOME-diensten
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}. Deze diensten zijn bij het begin van de sessie of door een programma van vóór een update gestart. U kunt ze veilig afsluiten. Olo behandelt nu vragen aan dconf, portalen en de sleutelbos.
+
+Programs started before keep asking gvfs for network folders until they're started again.
+Al geopende programma’s gebruiken gvfs voor netwerkmappen totdat ze opnieuw worden gestart.
+
+Names: {}, {}
+{}, {}
+
+Descriptions: {}; {}
+{}; {}
+
+Sentences: {} {}
+{} {}
+
+{} (host time)
+{} (hosttijd)
+
+This power mode is unavailable.
+Deze energiemodus is niet beschikbaar.
+
+The power service has stopped.
+De energieservice is gestopt.
+
+Display {} is no longer available.
+Beeldscherm {} is niet meer beschikbaar.
+
+{} doesn’t support the resolution {}.
+{} ondersteunt de resolutie {} niet.
+
+You can’t change the brightness of {} here.
+U kunt hier de helderheid van {} niet wijzigen.
+
+{} doesn’t support variable refresh rates.
+{} ondersteunt geen variabele verversingssnelheid.
+
+You can’t change the resolution of {}.
+U kunt de resolutie van {} niet wijzigen.
+
+{} doesn’t support that display mode.
+{} ondersteunt deze weergavemodus niet.
+
+This connection to {} doesn’t support HDR.
+Deze verbinding met {} ondersteunt geen HDR.
+
+Olo couldn’t set HDR on {}.
+Olo kon HDR op {} niet instellen.
+
+Olo couldn’t apply the change. {}
+Olo kon de wijziging niet toepassen. {}
+
+Olo can’t control display {} directly.
+Olo kan beeldscherm {} niet rechtstreeks aansturen.
+
+Show Olo's start-up screen as the computer starts
+Bij het opstarten het startscherm van Olo tonen
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+Tot u inlogt ziet u de systeemlogo’s. In plaats daarvan kan Olo op de schaal van uw scherm ({}) zijn naam tonen met pictogrammen die een voor een oplichten. Olo vraagt dan ook het schijfwachtwoord in een eigen veld. Opname in het opstartbestand duurt een of twee minuten. Olo Doctor kan het vorige bestand terugzetten.
+
+Use Olo's Start-Up Screen
+Startscherm van Olo gebruiken
+
+Olo's start-up screen is out of date
+Het startscherm van Olo is verouderd
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+Het is getekend op {}. Het ingebouwde scherm staat nu in Olo op {}. Opnieuw tekenen maakt het weer scherp.
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+Een oudere versie van Olo heeft het getekend. Deze versie kan het opnieuw tekenen.
+
+Update It
+Bijwerken
+
+Olo's start-up screen isn't in the start-up image yet
+Het startscherm van Olo ontbreekt nog in het opstartbestand
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+Het is geïnstalleerd, maar het opstartbestand (initramfs) is ouder. Daarom ziet u nog het vorige scherm. Opnieuw aanmaken duurt een of twee minuten.
+
+Make It Again
+Opnieuw aanmaken
+
+Olo's start-up screen shows as the computer starts
+Het startscherm van Olo verschijnt bij het opstarten
+
+Drawn at {}, in the start-up image.
+Getekend op {} en opgenomen in het opstartbestand.
+
+Use the One Before
+Vorige terugzetten
+
+Play Olo's chime as the computer starts
+Het geluid van Olo bij het opstarten afspelen
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+Het geluid klinkt nu bij het inloggen. Net als op een Mac kan het ook op het startscherm klinken, via de ingebouwde luidsprekers op het laatst gekozen volume, tenzij ze gedempt zijn. Kies het geluid bij {}. Als iemand op deze computer het opstartgeluid heeft uitgezet, blijft het stil.
+
+Play It as the Computer Starts
+Bij het opstarten afspelen
+
+and this one's is newer
+de huidige versie een nieuwer exemplaar bevat
+
+and its service isn't set up as this version sets it up
+de dienst in deze versie anders is ingesteld
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+Bij het opstarten wordt een aparte kopie ({}) gebruikt die een upgrade niet vervangt. Hier geldt dat {}. De reparatie werkt de kopie bij.
+
+Olo's start-up chime is an older version
+Het opstartgeluid van Olo gebruikt een oudere versie
+
+Olo's chime plays as the computer starts
+Het geluid van Olo klinkt bij het opstarten
+
+From the computer's own speakers, while the start-up screen shows.
+Via de ingebouwde luidsprekers terwijl het startscherm zichtbaar is.
+
+Play It as You Log In
+Bij het inloggen afspelen
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+Het pakket {} uit de pakketbronnen van het systeem ontbreekt. Olo heeft het nodig, maar een installatie zonder bureaublad bevat het niet.
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+De pakketten {} uit de pakketbronnen van het systeem ontbreken. Olo heeft ze nodig, maar een installatie zonder bureaublad bevat ze niet.
+
+Olo needs {}
+Olo heeft {} nodig
+
+Olo needs {n} packages that aren't installed
+one: Olo mist {n} pakket
+other: Olo mist {n} pakketten
+
+Open Kache
+Kache openen
+
+The build cache isn't running
+De bouwcache staat stil
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+De dienst van kache (kache.service) draait niet. Tot die start wordt alles opnieuw gecompileerd en kan de opslag de limiet overschrijden.
+
+The build cache is running
+De bouwcache werkt
+
+kache's daemon is running.
+De dienst van kache draait.
+
+The build cache can't keep under its limit
+De bouwcache overschrijdt de limiet
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+De doelmappen delen nog {} met kache ({} vermeldingen), meer dan de limiet van {}. De ruimte komt pas vrij als de mappen weg zijn. Laat Kache ongebruikte doelen eerder opruimen via {} of verwijder de doelmappen van oude projecten.
+
+kache's daemon is running, and its store can keep under its {} limit.
+De dienst van kache draait en kan de limiet van {} aanhouden.
+
+kache skips syncing its index to disk
+kache synchroniseert de index niet met de schijf
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+cache.index_mode staat uit (SQLite synchronous=OFF). Het bestandssysteem hoeft niet bij elke bouw te synchroniseren.
+
+its default (auto / SQLite synchronous=NORMAL)
+de standaardwaarde (auto / SQLite synchronous=NORMAL)
+
+The fix updates {} and restarts kache.
+De reparatie werkt {} bij en herstart kache.
+
+The fix updates {}.
+De reparatie werkt {} bij.
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+Met cache.index_mode op {} roept SQLite bij controlepunten fsync() aan. Elke bouw schrijft dan alle wijzigingen van het bestandssysteem weg, wat vooral op Btrfs met LUKS tijd kost. Met cache.index_mode = {} vervalt die wachttijd. Het risico op een laptop is klein omdat index.db opnieuw kan worden opgebouwd.
+
+kache syncs its SQLite index on every build
+kache synchroniseert de SQLite-index bij elke bouw
+
+Skip Index Sync
+Synchronisatie overslaan
+
+kache's index avoids Btrfs fragmentation
+De index van kache voorkomt fragmentatie op Btrfs
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+Kopiëren bij schrijven staat uit voor index.db (NOCOW) en blijft aan voor reflinks in de opslag van kache.
+
+{} ({}, 1 extent)
+{} ({}, 1 extent)
+
+{} ({}, {} extents)
+{} ({}, {} extents)
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+De reparatie stopt kache kort, herschrijft index.db met NOCOW en start kache weer.
+
+The fix rewrites index.db with NOCOW.
+De reparatie herschrijft index.db met NOCOW.
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+De SQLite-index van kache in {} gebruikt kopiëren bij schrijven op Btrfs. Verspreide schrijfacties van 4 KB verdelen de index over tienduizenden extents en vertragen het opruimen. Door dit alleen voor index.db uit te schakelen voorkomt u fragmentatie en blijven reflinks zonder kopieën werken.
+
+kache's index uses copy-on-write on Btrfs
+De index van kache gebruikt kopiëren bij schrijven op Btrfs
+
+Disable Copy-on-Write
+Kopiëren bij schrijven uitzetten
+
+Programs' “Show in folder” opens Tracker
+‘Tonen in map’ opent Tracker
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+Vraagt een programma om bestandsbeheer terwijl er geen bestandsbeheerder draait, dan start D-Bus Tracker. De Olo-sessie legt dit vast in {}.
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+Vraagt een programma om bestandsbeheer terwijl er geen bestandsbeheerder draait, dan start D-Bus Tracker ({}).
+
+Programs may open GNOME's Files instead of Tracker
+Programma’s openen mogelijk GNOME Bestanden in plaats van Tracker
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+start D-Bus GNOME Bestanden (Nautilus), dat de naam vasthoudt en Tracker laat wachten
+
+Programs may open {} instead of Tracker
+Programma’s openen mogelijk {} in plaats van Tracker
+
+D-Bus starts {} for it
+start D-Bus {}
+
+Programs' “Show in folder” can go nowhere
+‘Tonen in map’ kan zonder gevolg blijven
+
+nothing answers it
+antwoordt er niets
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+Als een programma om een map vraagt terwijl Tracker nog niet reageert, bijvoorbeeld vanuit Chrome na een upgrade, {}. De reparatie installeert {} zodat D-Bus altijd Tracker start. Dit geldt alleen voor uw account, ook in andere bureaubladomgevingen. Verwijder het bestand om dit ongedaan te maken.
+
+Always Use Tracker
+Altijd Tracker gebruiken
+
+Temporary files are kept on disk
+Tijdelijke bestanden staan op schijf
+
+Programs keep them in {} (TMPDIR), not in memory.
+Programma’s bewaren ze in {} (TMPDIR) buiten het werkgeheugen.
+
+/tmp is on disk here.
+/tmp staat hier op schijf.
+
+TMPDIR is {}, in memory too
+TMPDIR verwijst naar {}, ook in het geheugen
+
+TMPDIR isn't set, so they go to /tmp
+TMPDIR is niet ingesteld, dus programma’s gebruiken /tmp
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+/tmp staat in het geheugen en programma’s bewaren er tijdelijke bestanden ({}). Bouwtaken, downloads en grote kopieën nemen geheugen in tot u ze wist. De reparatie stelt TMPDIR, TMP en TEMP in op {} op schijf voor nieuw gestarte programma’s. Herstart de programma’s die al draaien. Het bestand {} past dit bij elke aanmelding toe. Verwijder het om dit ongedaan te maken.
+
+Temporary files take memory
+Tijdelijke bestanden nemen geheugen in
+
+Keep Temporary Files on Disk
+Tijdelijke bestanden op schijf bewaren
+
+Olo's input rule is installed
+De invoerregel van Olo is geïnstalleerd
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+USB-muizen, toetsenborden, ontvangers en beveiligingssleutels blijven actief (95-olo-input.rules).
+
+1 USB input device stays awake
+1 USB-invoerapparaat blijft actief
+
+{n} USB input devices stay awake
+one: {n} USB-invoerapparaat blijft actief
+other: {n} USB-invoerapparaten blijven actief
+
+The fix keeps it on.
+De reparatie houdt het apparaat actief.
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+De reparatie activeert het apparaat en installeert de invoerregel van Olo zodat het actief blijft.
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+USB-energiebeheer zet het apparaat automatisch in slaapstand (power/control staat op ‘{}’ voor USB-poort {}). De ontvanger mist dan de eerste bewegingen en de aanwijzer staat even stil.
+
+{} may be put to sleep
+{} kan in slaapstand gaan
+
+Keep It Awake
+Actief houden
+
+Olo's display rule is installed
+De beeldschermregel van Olo is geïnstalleerd
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+De lokale gebruiker kan de helderheid van via USB bestuurde schermen aanpassen (70-olo-displays.rules).
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+De hersteldienst van Olo doet dit automatisch. Hier is dat nog niet gelukt.
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+Na installatie voorkomt de hersteldienst van Olo dit en herstelt de verbinding automatisch.
+
+Olo's healer, once installed, does it by itself the moment it happens.
+Na installatie grijpt de hersteldienst van Olo meteen in.
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+De controller ({}, {}) weigert alle verzoeken. AirPods en andere apparaten blijven op ‘Verbinden…’ staan. Bluetooth uit- en aanzetten helpt niet. Bij een herstart van de hardware geeft het stuurprogramma het apparaat vrij, stelt het zo mogelijk opnieuw in en koppelt het weer.
+
+Restart Bluetooth
+Bluetooth herstarten
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+De controller ({}, {}) is los van het stuurprogramma en Bluetooth werkt niet. Dit komt vaak door gebrek aan aaneengesloten geheugen na een reset. Een herstart voegt zo nodig vrij geheugen samen en koppelt het stuurprogramma.
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+De controller ({}) heeft geen stuurprogramma gekoppeld. Herstart de computer of laad het kernelstuurprogramma om Bluetooth te herstellen.
+
+Bluetooth's hardware has no driver
+Bluetooth-hardware heeft geen stuurprogramma
+
+Olo's healer watches {} and Bluetooth
+De hersteldienst van Olo bewaakt {} en Bluetooth
+
+Olo's healer watches {}
+De hersteldienst van Olo bewaakt {}
+
+Olo's healer watches Bluetooth
+De hersteldienst van Olo bewaakt Bluetooth
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+De dienst herstart de wifi-chip als de firmware geen verbinding meer maakt of de Bluetooth-controller als die niet reageert.
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+De hersteldienst van Olo voor wifi en Bluetooth ontbreekt
+
+Install the Healer
+Hersteldienst installeren
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+De hersteldienst van Olo voor wifi en Bluetooth is verouderd
+
+Update the Healer
+Hersteldienst bijwerken
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+De hersteldienst van Olo voor wifi en Bluetooth draait niet
+
+Start the Healer
+Hersteldienst starten
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+De firmware van de wifi-chip van deze Mac ({}, {}) kan vastlopen na mislukte verbindingen. Tot de chip herstart mislukt elke poging alsof het wachtwoord fout is.
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+Als de Bluetooth-controller niet reageert, mislukt elk verzoek en kan niets verbinding maken tot de hardware herstart.
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+De hersteldienst van Olo merkt dit, herstart de hardware, maakt opnieuw verbinding en meldt dit aan u.
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+De reparatie installeert de dienst waar alleen de beheerder hem kan wijzigen ({}). NetworkManager behoudt het adres van de chip bij het zoeken naar netwerken.
+
+The fix installs it as a program only the administrator can change ({}).
+De reparatie installeert de dienst waar alleen de beheerder hem kan wijzigen ({}).
+
+rtkit isn't installed
+rtkit is niet geïnstalleerd
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+Prestatiebeheer geeft app_server, de sessie en Deskbar via rtkit voorrang. Zonder het pakket rtkit (Fedora, Debian en Ubuntu) geldt de normale prioriteit.
+
+rtkit isn't running
+rtkit draait niet
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+Prestatiebeheer geeft app_server, de sessie en Deskbar via rtkit voorrang. Zolang de dienst stilstaat geldt de normale prioriteit. De reparatie start rtkit nu en bij elke systeemstart.
+
+Start rtkit
+rtkit starten
+
+rtkit is running
+rtkit draait
+
+The Performance supervisor can raise Olo's threads.
+Prestatiebeheer kan de prioriteit van Olo-threads verhogen.
+
+Doctor summary: {}.
+{}.
+
+{} and {}.
+{} en {}.
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+Wie achter de computer zit, kan via USB de helderheid van beeldschermen als de Apple Studio Display, Pro Display XDR en LG UltraFine regelen. Aangesloten: {}. De correctie installeert /etc/udev/rules.d/70-olo-displays.rules.
+
+Programs know their language
+De taal van programma’s is ingesteld
+
+They start with {}.
+Ze starten met {}.
+
+Programs started on demand don't know their language
+Programma’s die op verzoek starten hebben geen taalinstelling
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+Programma’s die u hier opent starten met {}, maar diensten die de sessie op verzoek van andere programma’s start hebben geen LANG. Ze sorteren en schrijven datums en getallen volgens de regels van {}. Als ze daar de tekstcodering aan ontlenen, gebruiken ze ASCII. De correctie stelt LANG in tot u zich afmeldt. Vanaf de volgende aanmelding doet de sessie dat zelf.
+
+Set the Language
+Taal instellen
+
+Programs here don't know their language
+Programma’s in deze sessie hebben geen taalinstelling
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+Programma’s in deze sessie starten zonder LANG. Ze sorteren en schrijven datums en getallen volgens de regels van {}. Als ze daar de tekstcodering aan ontlenen, gebruiken ze ASCII. De computer heeft een taalinstelling ({} in /etc/locale.conf), maar de sessie en de Deskbar dateren van voordat Olo deze overnam. Werk Olo bij via het systeemvak van de Deskbar of meld u opnieuw aan. Programma’s die daarna starten krijgen de instelling mee.
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+Programma’s in deze sessie starten zonder LANG. Ze sorteren en schrijven datums en getallen volgens de regels van {}. Als ze daar de tekstcodering aan ontlenen, gebruiken ze ASCII. LANG ontbreekt in /etc/locale.conf. De correctie stelt {} in voor deze computer. Dat geldt ook voor programma’s die voortaan op verzoek starten.
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+De Deskbar draait nog op de vorige versie. Werk Olo bij via het systeemvak om de taal door te geven aan de programma’s die de Deskbar start.
+
+The window server may keep any number open, and has some.
+De vensterserver mag onbeperkt bestanden openen. Er zijn er enkele open.
+
+The window server may keep any number open, and has {}.
+De vensterserver mag onbeperkt bestanden openen. Er zijn er nu {} open.
+
+The window server may keep {} open, and has some.
+De vensterserver mag tot {} bestanden openhouden. Er zijn er enkele open.
+
+The window server may keep {} open, and has {}.
+De vensterserver mag tot {} bestanden openhouden. Er zijn er nu {} open.
+
+Olo's programs may keep the files they need open
+Olo-programma’s mogen de nodige bestanden openhouden
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+‘Limiet verhogen’ geldt meteen voor actieve programma’s en de programma’s die ze starten. Na de instellingen van Olo leest het systeem {}. Dit bestand staat voor dit account minder open bestanden toe. De lagere limiet geldt weer bij de volgende aanmelding en bij de start van elke dienst. Olo Doctor wijzigt dit bestand niet.
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+‘Limiet verhogen’ staat {} open bestanden per programma toe. Dit geldt meteen voor Olo-programma’s en wat ze starten, bij de volgende start van elke gebruikers- en systeemdienst en vanaf de volgende aanmelding voor nieuwe sessies.
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+‘Limiet verhogen’ geldt meteen voor actieve programma’s en de programma’s die ze starten.
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Olo bewaart de limiet voor open bestanden per programma in /{} en in de instellingen van systemd. Het systeem leest die bij aanmelding en bij het starten van diensten. Ze staan minder bestanden toe dan de huidige versie van Olo. Bij de volgende aanmelding zou de lagere limiet weer gelden.
+
+Olo's limits on open files are an older Olo's
+De limiet voor open bestanden komt uit een oudere versie van Olo
+
+Raise the Limit
+Limiet verhogen
+
+Olo's window server may keep only {} files open
+De vensterserver van Olo mag maar {} bestanden openhouden
+
+{} may keep only {} files open
+{} mag maar {} bestanden openhouden
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+Voor de vensterserver telt elke vensterafbeelding, verbinding met een programma en buffer die hij met het scherm deelt als een open bestand. Hetzelfde geldt in de bijbehorende programma’s voor shells in een terminal en bestanden in een map.
+
+It has {} open now.
+Er zijn er nu {} open.
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+Boven de limiet gaan berichten verloren. Programma’s verliezen dan hun vensters of kunnen de gevraagde bestanden niet openen.
+
+One other Olo program is held the same.
+Voor één ander Olo-programma geldt dezelfde limiet.
+
+{n} other Olo programs are held the same.
+one: Voor {n} ander Olo-programma geldt dezelfde limiet.
+other: Voor {n} andere Olo-programma’s geldt dezelfde limiet.
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+Olo-programma’s verhogen de limiet bij het starten zo ver als de computer toestaat.
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+Programma’s kunnen alle nodige bestanden volgen. Per programma kunnen tot {} wijzigingen wachten.
+
+Programs may follow as many files as they need as they change.
+Programma’s kunnen alle nodige bestanden volgen.
+
+Programs may follow the files they need
+Programma’s kunnen de nodige bestanden volgen
+
+Only {} programs may follow files at once
+Slechts {} programma’s kunnen tegelijk bestanden volgen
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+Elk programma dat bestanden op wijzigingen controleert (Tracker, Voorkeuren, Agenda, DiskBackup, Chrome en de programma’s van elk agentscherm) gebruikt een van de {} plaatsen van dit account. Er zijn er {} bezet. Als ze op zijn, zien nieuwe programma’s geen wijzigingen in hun bestanden.
+
+Programs may follow only {} files and folders at once
+Er kunnen maar {} bestanden en mappen tegelijk worden gevolgd
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Tracker, Voorkeuren, Agenda, DiskBackup, Chrome en de programma’s van elk agentscherm gebruiken voor elk bestand en elke map die ze volgen een van de {} plaatsen van dit account. Als ze op zijn, zien ze geen wijzigingen in andere bestanden of mappen.
+
+Only {} changes may wait for a program that follows files
+Er kunnen maar {} wijzigingen per programma wachten
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+Een programma krijgt bericht van elke wijziging in een bestand dat het volgt. Als er meer dan {} ongelezen berichten zijn, moet het alle bestanden opnieuw controleren.
+
+Only {} files may be open at once on this computer
+Op deze computer mogen maar {} bestanden tegelijk open zijn
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+De open bestanden van alle programma’s tellen mee voor de limiet van {} bestanden op deze computer. Zodra die bereikt is, kan geen programma nog een bestand openen.
+
+Olo's limits on following files are an older Olo's
+De limieten voor het volgen van bestanden komen uit een oudere versie van Olo
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+In /{} legt Olo vast hoeveel programma’s bestanden mogen volgen en hoeveel bestanden ze mogen volgen. De computer leest dit bestand bij het starten. De limieten zijn lager dan die van de huidige versie van Olo en zouden bij de volgende start weer gelden.
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+Met ‘Limiet verhogen’ kunnen programma’s nu en na elke start alle nodige bestanden volgen. Per programma kunnen tot {} wijzigingen wachten. Een bestand gebruikt alleen wat kernelgeheugen zolang het wordt gevolgd.

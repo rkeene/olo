@@ -14,6 +14,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[path = "managed_status.rs"]
+pub(crate) mod settings;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
     Waiting,
@@ -21,6 +24,7 @@ pub(crate) enum State {
     Retry,
     Incomplete,
     Conflict,
+    SettingsChanged,
     Override,
     Uncertain,
     Saved,
@@ -223,7 +227,7 @@ fn check_flags(cli: CliKind, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn configure(cli: CliKind, root: &Path, cfg: &mut PtySpawnConfig, store: &mut Store, carried: &[skills::Skill]) -> Result<()> {
+fn configure(cli: CliKind, root: &Path, cfg: &mut PtySpawnConfig, store: &mut Store, carried: &[skills::Skill], bucket: Option<&str>) -> Result<()> {
     if cfg.env.keys().any(|k| override_key(k)) || cfg.personal || cfg.inherit == Inherit::Whole
         || cfg.env.get("HOME").is_none_or(|home| Path::new(home) != store.home)
     {
@@ -241,7 +245,12 @@ fn configure(cli: CliKind, root: &Path, cfg: &mut PtySpawnConfig, store: &mut St
     let mut env = cfg.environment();
     env.retain(|k, _| !override_key(k));
     env.insert(variable(cli).into(), root.to_str().ok_or(Override)?.to_owned());
+    const BUCKET: &str = "OLO_ARMADA_QUOTA_BUCKET";
+    env.remove(BUCKET);
     if cli == CliKind::Antigravity {
+        if let Some(name) = bucket.filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)) {
+            env.insert(BUCKET.into(), name.into());
+        }
         for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
             env.remove(key);
         }
@@ -314,12 +323,16 @@ pub(crate) struct Launch<'a> {
     pub pool: &'a PoolAt,
     pub home: &'a Path,
     pub carried: &'a [skills::Skill],
+    // Only the trustedWorkspaces file Armada made for this run.
+    pub workspace: Option<&'a Path>,
+    pub bucket: Option<&'a str>,
 }
 
 impl Launch<'_> {
     #[cfg(not(test))]
     pub fn prepare(
         &self,
+        engine: Arc<crate::ArmadaEngine>,
         mut cfg: PtySpawnConfig,
         mut store: Store,
         roots: Vec<i32>,
@@ -329,11 +342,14 @@ impl Launch<'_> {
         let Selection { cli, generation, id, operation } = self.selection;
         let (id, operation) = (id.to_owned(), operation.to_owned());
         let (pool, home, carried) = (self.pool.clone(), self.home.to_owned(), self.carried.to_vec());
+        let workspace = self.workspace.map(Path::to_owned);
+        let bucket = self.bucket.map(str::to_owned);
         thread::Builder::new().name("prepare-account".into()).spawn(move || {
             let selection = Selection { cli, generation, id: &id, operation: &operation };
-            let launch = Launch { selection, pool: &pool, home: &home, carried: &carried };
+            let launch = Launch { selection, pool: &pool, home: &home, carried: &carried, workspace: workspace.as_deref(), bucket: bucket.as_deref() };
             let socket = pool.host().ok_or(Retry)?;
-            let session = launch.prepare_with(&mut cfg, &mut store, stop.clone(), report, move || {
+            let install = |root: &Path, program: &Path| engine.install_status(cli, root, program);
+            let session = launch.prepare_with(&mut cfg, &mut store, stop.clone(), report, install, move || {
                 let host = UnixStream::connect(&socket).map_err(|_| Retry)?;
                 let (pid, _) = crate::endpoints::peer_cred(&host).ok_or(Uncertain)?;
                 let mut pids = processes(&roots)?;
@@ -351,9 +367,11 @@ impl Launch<'_> {
         store: &mut Store,
         stop: Cancel,
         report: impl Fn(State) + Send + 'static,
+        install: impl FnOnce(&Path, &Path) -> Result<()>,
         candidates: impl Fn() -> Result<Vec<i32>> + Send + 'static,
     ) -> Result<Session> {
         let cli = self.selection.cli;
+        settings::check(cli, &cfg.argv, self.workspace)?;
         let root = self.selection.root(self.pool, self.home)?;
         if root.try_exists().map_err(|_| Uncertain)? {
             wait_for_writers(&root, cli, &stop, &candidates, &report)?;
@@ -361,7 +379,8 @@ impl Launch<'_> {
         stop.wait(None)?;
         let mut stream = self.selection.open(self.pool)?;
         let (host, _) = crate::endpoints::peer_cred(&stream).ok_or(Uncertain)?;
-        configure(cli, &root, cfg, store, self.carried)?;
+        configure(cli, &root, cfg, store, self.carried, self.bucket)?;
+        install(&root, cfg.init.as_deref().ok_or(Override)?)?;
         let dir = if cli == CliKind::Antigravity { root.join(".gemini/antigravity-cli") } else { root.clone() };
         let (tx, rx) = mpsc::sync_channel(1);
         let events = tx.clone();

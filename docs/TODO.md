@@ -13,6 +13,258 @@ something nobody here has is in "Blocked", with what it waits for.
 
 ## Working on now
 
+### 19:54 UTC, 2026-12-13: Tracker's move tests no longer wait on the build disk (TRACKER-OPS-WAIT, P2); Agent Screens repairs an old release tag (AGENT-SCREENS-STALE-TAG, P3); Doctor's findings in the person's language, batch two (the start-up screen and chime, packages, rtkit, Kache, Tracker, temporary files, USB, displays, Bluetooth and Wi-Fi) and batch three's first part (language settings, open files and file watches); Japanese and Chinese lines keep their punctuation (KIT-KINSOKU, P2)
+
+- Tracker's move tests: a move to another disk calls `syncfs` on the
+  destination before it removes the source, and on the shared build
+  disk under load that flush took 11.4 s for 1 MiB, so the tests ran
+  past their 20 s wait. The tests now move from disk to a memory-backed
+  folder (still another file system, so the cross-disk copy path runs)
+  and check that the worker flushed the destination's device. The
+  product's flush is unchanged. Each wait has a 75 s hang guard.
+- Agent Screens: `screen install` skips an install only when both the
+  version and the release tag match the release asked for, so an
+  install a handoff stopped between writing the version and the tag is
+  repaired at the next request, once, and held while screens run. An
+  install from before release tags were kept gets the same repair.
+- Doctor, batch two of five: the findings for the start-up screen and
+  chime, packages, rtkit, Kache, Tracker as file manager, temporary
+  files, USB input, displays, Bluetooth and Wi-Fi are in the window's
+  language. Controls are named as Preferences and Kache show them
+  (Preferences ▸ Sound; Kache's "Idle target folders", which Kache
+  itself still shows in English); the report keeps its English titles,
+  paths and IDs. The English Kache and Bluetooth details lose their long
+  dashes.
+- Doctor, batch three, part one: the language, open files and file
+  watch findings, their buttons and their Fine rows are in the window's
+  language, each monitor state is a whole sentence, and the summary
+  uses the catalog's own list and full stop ("問題 1 件と推奨事項 2
+  件。"); it used to add an English "." in every language. Doctor's older
+  Japanese lines join Olo, USB and paths to the text around them. The
+  report, its fix labels and the titles Undo uses stay English.
+- Japanese and Chinese wrapping: the kit no longer breaks before closing
+  punctuation, small kana, ー or a fullwidth ！ or ？, nor after an
+  opening bracket (Unicode's line breaking rules LB13, LB14 and LB21,
+  strict for Japanese). Measuring and drawing use the same rule; where
+  no allowed break fits, the line still breaks at its width. Doctor's
+  chime card, Kache's card, Preferences in Chinese and an alert no
+  longer start a line with 。 or 、.
+- Checked: each commit read whole against its review diff; the Tracker
+  test failed with the flush removed and passed in 20 of 20 parallel
+  runs, with the before and after flush times traced; the Agent Screens
+  test failed on main (the old tag kept) and drives the real installer
+  on a scratch folder; Doctor's two new tests failed before the change;
+  Doctor's cards in German and Japanese in light, dark and night at 1×,
+  1.5× and 2×; batch three's two tests failed before it (an ASCII
+  comma and full stop in the Japanese summary, an English button in
+  German); the wrapping test failed before the fix through both the
+  measuring and the drawing path, and the pictures in Japanese,
+  Simplified and Traditional Chinese at three scales, with English and
+  German lint unchanged; every catalog has every key; the words self-test;
+  stay-home, test-changed and clippy; the gate.
+- Next: Armada's message bar that stops taking typing (ARMADA-BAR-TYPING,
+  P1, builder-15); dates stage five, Armada (builder-18); Doctor batch
+  three's second part (builder-24); Armada's Screens tabs in a short
+  tile (builder-22); Account Pool's private check (pool-1, in review);
+  #73's fix (pr-agent-4); names for window tabs (Ben's request, a design
+  spike by design-1); #64's F7 looked at again (pr-agent-2), then DK1;
+  #69's closed lid (LD1) and #71 (PG1) wait on Ben; #59, #69, #70 and
+  #72 wait on their authors.
+
+### 18:55 UTC, 2026-12-13: dates and times stage four, part two (Logs and Rex's panels); tests and downloads that need no network route; Preferences shows a refusal once; Weather asks again when Passwords starts; Account Pool's two findings before a managed status line
+
+- Dates, stage four, part two: Logs' rows show the time alone for
+  today and the date for other days, counted in calendar days so a 23
+  or 25 hour day changes nothing, with milliseconds in the language's
+  own clock; the detail pane and Copy carry the year. The plain and JSON
+  reports keep their bytes. Rex's Started column says Yesterday across
+  a clock change and dates in the person's language, and each day of a
+  server's log is headed in the person's language and marked "(host
+  time)", since the host's records carry no offset. Logs' Time column
+  is 194 points, wide enough for the widest of the 13 languages.
+- Network routes: a request whose server answers (a 404, say) gets that
+  answer at once, a request that starts with no route tries once (a
+  local mirror may answer), and only a route lost during a transfer
+  waits for one, up to ten minutes, which a stop ends. A 429 or 5xx on
+  a resumed download backs off without waiting for a route, and a
+  numeric loopback address never waits. Chrome's daily quiet update,
+  Styled Edit's background pictures and Armada's automatic Agent
+  Screens install give a route ten minutes at login; the install's
+  helper ends with the daemon. Doctor's sources and DiskBackup's Drive
+  tests no longer need a route to 1.1.1.1, and Olo's network library
+  lets a test start online or offline.
+- Preferences retries a change only when the connection to app_server
+  closed, and shows a refusal once, in the person's language, in the
+  pane that asked (or as an alert of its own if the pane closed). A
+  refused display change closes the Keep countdown only when every
+  change under it was refused.
+- Weather's widget, after finding Passwords not running, asks again as
+  soon as Passwords unlocks, not 15 minutes later; a denial still waits.
+- Account Pool: a status report can ask for one recheck but can neither
+  start nor prevent the 5% pause, and a person's edit to a managed
+  program's status keys is left in place and named in Activity, `oa
+  status` and Agent Details with the file and keys to restore. Still
+  only for test fixtures; Ben's checks remain.
+- Checked: each commit read whole against its review diff; every new
+  test failed before its change and passed after (the helper outliving
+  its daemon, a 503 and a 429 on resume, a nudge in backoff, Preferences
+  sending a refusal twice, Weather waiting 15 minutes, a status report
+  holding back a pause, an edit refused as an upgrade); no test judged
+  by the clock; the Logs and Rex widths in all 13 languages; pictures of
+  Logs, Screens and the server log in German and Japanese with both
+  clocks, the refusal warnings in English and German, and Agent Details
+  in English and German, in light, dark and night at 1×, 1.5× and 2×;
+  every catalog has every key; the words self-test; stay-home,
+  test-changed, clippy and the lint; the gate.
+- Next: dates stage five, Armada (builder-18, plan accepted); Doctor's
+  findings, batch two (builder-24); Tracker's move tests under load
+  (builder-15, plan accepted); two tiles cut at 3024 × 1890 (builder-22,
+  plan accepted); Account Pool's private check (pool-1); #73's fix
+  (pr-agent-4); #69's closed lid (LD1), #71 (PG1) and #64's F7 (DK1)
+  wait on Ben; #59, #69, #70 and #72 wait on their authors.
+
+### 18:16 UTC, 2026-12-13: dates and times stage four, part one (file times in Tracker and the file panels, Terminal's restore line); Doctor's findings in the person's language, batch one (test desktops, key remappers, other desktops' services and DiskBackup); Get Info fits the rows it shows; Terminal's and Viewer's tests keep their files private
+
+- Dates, stage four, part one: file times in Tracker's list and
+  columns, Get Info, the Trash, Find, the archive view and the file
+  panels follow the desktop language and clock, through the shared
+  `clock::full` (moved into `kit-base`). Each entry keeps its time and
+  repaints its Modified cell when the language or clock changes. The
+  Modified column is measured for the translated date in each language
+  and Name takes the rest (Spanish is widest, leaving Name 152 points).
+  Terminal's "Restored from …" line reads the saved clock choices before
+  taking the shell lock, opening no connection, so a restore goes on
+  while app_server restarts. Viewer's signature line is a catalog
+  template.
+- Get Info grows when the Trash sends the original folder and deletion
+  time after it opens, so Modified and Permissions stay in view; the
+  Open panel measures its translated Home button before giving the path
+  the rest of the row.
+- Terminal's and Viewer's tests keep their files in private temporary
+  folders, out of `/var/tmp`.
+- Doctor, batch one of five: the cards for test desktops left running,
+  key remappers such as keyd, other desktops' services and DiskBackup
+  are translated in the window: titles, explanations and actions. Names,
+  paths and system errors stay as reported, and lists join with each
+  language's own punctuation (Japanese and Chinese with 、). A finding
+  built from several parts keeps them until the next scan, so the window
+  can change language; reports and the titles Doctor uses for Undo stay
+  English. The kit's word tests use examples that aren't catalog keys.
+- Checked: each commit read whole against its review diff; both new
+  dates tests failed before the change and passed after, and Doctor's
+  failed on the English test desktop card and on English punctuation in
+  the Japanese window; the Modified width in
+  all 13 languages; pictures of the list, the columns, Get Info, the
+  Trash, the panel, Find, the preview, the archive, the signature and
+  Terminal, before and after, and Doctor's cards in German and Japanese
+  with one and two test desktops in light, dark and night at 1×, 1.5× and
+  2×; the remapper sentence in all 13 languages; every catalog has every key; the words
+  self-test; stay-home, test-changed, clippy and the German and Japanese
+  lint; the gate.
+- Next: Logs and the Rex panels (dates stage four, part two;
+  builder-18, plan accepted); Doctor's findings, batch two
+  (builder-24); tests that need no network route (builder-15);
+  Account Pool's next part (pool-1, findings first); #69's closed lid
+  (LD1), #71 (PG1) and #64's F7 (DK1) wait on Ben; #59, #69, #70 and #72
+  wait on their authors.
+
+### 17:50 UTC, 2026-12-13: Account Pool shows quota in a managed run's status line (stage four, part two); an allow rule's test waits for the approval it counts (ALLOW-RULE-PRESS-RACE, P2); the words tool gathers Armada's, the pool's and Phone's messages (ARMADA-WORDS-GATHER, P3)
+
+- Account Pool, stage four's second part, for a managed account only
+  (only test fixtures select one so far): once other writers have left
+  and the host grants the writer lease, the launch puts the five hour
+  and weekly limits first in Codex's existing status line and installs
+  `olo-armadad hook quota-v1` as Claude Code's and Antigravity's status
+  command, recording in a private receipt what it changed so a person's
+  later edits survive an undo. The helper shows the lowest remaining
+  quota (or "Quota unavailable") within 50 ms, sends one typed reading
+  on the run's own socket, and never tries the operator socket or a
+  provider. The daemon takes a reading only from the helper that is a
+  direct child of this run's own program, and a reading alone never
+  pauses or stops a run. Settings keys come from the installed
+  programs' own files. A host that doesn't use Account Pool sees no
+  change.
+- Armada: `an_allow_rule_presses_only_a_codex_box_its_hook_reported`
+  waits for the engine to record the approval before counting
+  `ApprovalResolved`, which it recorded only after the press returned.
+- Translation: `tools/dev/words` gathers templates marked `/* words */`
+  in `protocol`, `armada-core`, `armada-proto` and `pool`, whose
+  messages the apps translate as other programs say them. Six missing
+  sentences are in all 13 catalogs: the four refusals of `oa prune`,
+  "Its provider refused the sign-in." and "the host said no more". In
+  German, a pool refusal relayed by Armada is translated whole, its
+  agent and stop command kept.
+- Checked: each commit read whole against its review diff; Account
+  Pool's red runs (settings, interruption, binding, consent, the helper,
+  a late reply and the lease) and its window pictures in English and
+  German at 1×, 1.5× and 2×; the allow rule test failed before the
+  change and passed 20 runs in a row; the old gatherer missed the
+  producers and German showed the pool's refusal in English before the
+  change; every catalog has every key; the words self-test; stay-home,
+  test-changed and clippy; the gate.
+- Next: dates stage four (file times and Terminal first; builder-18);
+  Doctor's findings in five batches (builder-24); tests that need no
+  network route (builder-15, plan first); Account Pool's next part
+  (pool-1); pull request #69's closed lid (LD1) and #71 (PG1) wait on
+  Ben; #59, #69 and #70 wait on their authors.
+
+### 16:36 UTC, 2026-12-13: dates and times stage three, part two (Notifications, Passwords, OS Updates, Screenshot, DiskBackup and Preferences); Activity Monitor, Kache and Weather's widget in the person's language; a pin source's test waits for the run's end (PIN-SOURCE-REST-PUSH, P2)
+
+- Dates, stage three, part two: Notifications' list and cards,
+  Passwords, OS Updates, Screenshot, DiskBackup and Preferences (Backup,
+  quiet hours, Security Keys, Services, Touchpad) show dates and times
+  in the person's language and Deskbar's clock, through the kit's
+  `when` helpers. On January 1 something from December 31 says
+  Yesterday. Notifications' tests keep their files in a temporary
+  folder of their own.
+- Activity Monitor: System's facts, pressure, the tunables'
+  descriptions and the Tune dialog, process states, durations, the
+  Overview cards' captions and legends, the battery's state and the AI
+  page's labels, counts and percentages are in all 13 catalogs. Words
+  that mean something else elsewhere have keys of their own ("Resource
+  Pressure", "Network In", "Disk Read", "Electrical Power").
+- Kache: build results and why a miss missed are translated as they
+  are drawn; the reasons stay English underneath. "{n} builds" counts
+  in each language.
+- Weather: Deskbar's daily high and low come from the catalog.
+- Armada: the test of a pin source at rest waits for the run's end on
+  the sources' own condition (a 75 s guard) and counts push requests:
+  exactly one after the first data.
+- Checked: each commit read whole against its review diff; red runs
+  for each new test; German and Japanese pictures of Notifications,
+  Passwords, OS Updates, Preferences, Activity Monitor, Kache and
+  Deskbar's weather in light, dark and night at 1×, 1.5× and 2×; the
+  gate.
+- Next: dates stage four (file times and Terminal, then Logs and the
+  Rex panels; builder-18); Doctor's findings in five batches
+  (builder-24); an allow rule's test that waits for its event
+  (builder-15); Account Pool stage four, part two (pool-1); pull
+  request #71 waits on Ben; #59, #69 and #70 wait on their authors.
+
+### 15:59 UTC, 2026-12-13: Activity in the person's language, stage B; Tracker's Undo leaves a replacement in the Trash (TRASH-UNDO, P2); Armada reads Codex's slow-response menu only at the screen's foot (ARMADA-SLOW-MENU-PROSE, P2)
+
+- Activity, stage B: the Vault's rows, the host's updates of Agent
+  Screens, startup notices, Codex's rate-limit menu and what a folder's
+  settings bring are said in the person's language in all 13 catalogs.
+  The daemon sends the parts; older apps keep the English line.
+- Tracker: Undo of a move to the Trash keeps the original path and the
+  identities of the item and its `.trashinfo` record. Before restoring,
+  the worker claims the record and checks both again. If another file
+  took the same place, Undo leaves it there and says the original is
+  gone, and makes no folder. A busy record can be tried again.
+- Armada: a Codex agent's own words "taking longer than expected" no
+  longer raise the slow-response menu, so messages to it are no longer
+  held. The menu is read only at the screen's foot, with its heading and
+  exactly two numbered choices, and the label is checked before a press.
+- Checked: each commit read whole against the review diff; red runs for
+  each new test; German and Japanese pictures of Activity and of
+  Tracker's refusal in light, dark and night at 1×, 1.5× and 2×; the
+  gate.
+- Next: dates stage three, part two (builder-18); Activity Monitor,
+  Kache and Weather words (builder-24); the pin source test that waits
+  on events (builder-15); Account Pool stage four, part two (pool-1);
+  pull requests #59, #69 and #70 wait on their authors.
+
 ### 15:27 UTC, 2026-12-13: dates and times stage three, part one (Weather, the timeline, Activity Monitor and Kache); a sentence with no entry stays whole in English (WORDS-PATTERN, P2); Account Pool reads managed quota (stage four, part one)
 
 - Weather shows the forecast place's hours and days in the desktop's
@@ -19287,7 +19539,8 @@ spaces when another filter changes. Four tests, each failing on main
   (P3, after issue #61)**: the widget's read fails with "Passwords can't
   be reached" and tries again a quarter of an hour later, even when
   Passwords starts and unlocks meanwhile. The unlock counter Passwords
-  writes since #61 could end that wait too.
+  writes since #61 could end that wait too. Accepted; goes to main
+  with the batch of 18:55 UTC (builder-22).
 - **Dates and times in the person's language and clock (DATES-ONE-ROAD,
   P2)**: builder-18, plan accepted, in five stages: the shared clock,
   Deskbar, Preferences, the lock screen and the greeter; Calendar, To
@@ -19302,93 +19555,238 @@ spaces when another filter changes. Four tests, each failing on main
   the batch of 14:22 UTC. Stage three is in two parts: Weather, the
   timeline, Activity Monitor and Kache first, then Notifications,
   Passwords, OS Updates, Screenshot, DiskBackup and Preferences. Part
-  one was accepted at 7:24 AM and goes to main with the batch of
-  15:27 UTC; part two is being built. Notifications' history misses
-  Yesterday on January 1 for something from December 31; that fix is
-  its own commit with a test, and so is moving its tests' scratch
-  folders out of `/var/tmp`.
-- **Activity Monitor's System section is half English (P2)**: found in
-  builder-18's German pictures of 2026-12-13, on main. "This computer"
-  (Model, Name, Kernel, Processor, Memory, Access, the account's
-  processes, uptime, cores, bytes and open files) is drawn from plain
-  strings in `apps/activity/src/sections.rs` (~1713), though most have
-  catalog entries; the Tuning hint has none. The shared key "Pressure"
-  is Weather's air pressure in German ("Luftdruck"), where Activity
-  Monitor means time waiting under load, and "Tuning" reads as a vote
-  ("Abstimmung"). The pictures of stage three show more: durations
-  ("0 seconds前" in Japanese), process states ("Sleeping"), the busiest
-  moment's CPU and Disk headings, the Learning section's labels and
-  values (Weights, Last, Kept, Waiting, "Yes (84.1% before)") and
-  English digit grouping in German ("1,206"). Activity Monitor gets
-  keys of its own, with German and Japanese pictures. builder-24, with
-  the two entries below.
-- **Kache's build list is English in German (P2)**: found in
-  builder-18's pictures of 2026-12-13. The results ("Hit", "Miss:
-  first build here", "Built incrementally"), the reasons for a miss
-  ("Its source changed", "A dependency changed") and "{} builds, {}%
-  hits" have no German. The card title "Warum Fehltreffer fehlten"
-  says the misses were missing. builder-24, with Activity Monitor's.
+  one was accepted at 7:24 AM and is on main since the batch of
+  15:27 UTC; part two was accepted at 8:30 AM and goes to main with the
+  batch of 16:36 UTC. Stage four is in two parts: file times and
+  Terminal's restore line, then Logs and the Rex panels. Part one
+  was accepted at 9:45 AM and is on main since the batch of 18:16 UTC;
+  part two was accepted at 10:43 AM and is on main since the batch of
+  18:55 UTC. Stage five, Armada, is being built.
 - **Doctor's findings are English in every language (P2)**: the titles
   and explanations (the NVIDIA driver, keyd, file limits, codecs, the
   start-up screen and chime, and the rest) are `format!` strings in
   `apps/doctor/src/checks.rs` and literals in `demo.rs`, with no catalog
   entries. Make them templates whose values are parts, numbers in the
   kit's own forms, in the 13 catalogs, with German and Japanese
-  pictures. builder-24, after Kache's; a plan first.
-- **Armada holds a Codex agent's messages for a menu that isn't there
-  (ARMADA-SLOW-MENU-PROSE, P2)**: reported by another project's lead on
-  2026-12-13 at 14:52 UTC. `classify_screen` in
-  `crates/armada-core/src/harness.rs` takes "taking longer than
-  expected" or "switch to a faster model" anywhere on a Codex screen as
-  the slow-response menu, so an agent's own words raise it, and
-  messages to it wait behind it. Read the menu only at the screen's
-  foot, with its heading and its numbered Keep waiting and Switch
-  choices; check the label before pressing; a stale press does nothing.
-  A test where the words stay on screen and a message is still given.
-  builder-15.
-- **A pin source's test can see a push after the source rests
-  (PIN-SOURCE-REST-PUSH, P2)**:
-  `a_source_unchanged_and_unwatched_for_ten_minutes_rests_and_its_period_is_pushed`
-  failed once in `crates/armada-core/src/engine/pin_source.rs`: a push
-  came within 1.5 s of a run at rest that changed nothing. Either a run
-  at rest pushes (work and wakeups at rest) or the rest's own push was
-  queued twice. Find which, and make the test wait on the run's end,
-  with no clock. builder-15, after the entry above.
-- **Tracker's Undo can take another item out of the Trash (TRASH-UNDO,
-  P2)**: found reading pull request #66; the File menu's Move to Trash
-  has it today. Undo of a move to the Trash keeps only where the file
-  went in the Trash (`apps/tracker/src/undo.rs`) and reads the Trash's
-  record as it stands when Undo runs (`ops.rs`). If another program put
-  the file back and a different file of the same name was trashed into
-  the free place, Undo restores that one. Keep the moved file's and its
-  record's identity and the original path in the Undo step, check them
-  on the worker before restoring, refuse a mismatch and say the original
-  is no longer there. A test with two same-named files of different
-  bytes, and one where only the record is replaced.
-- **Armada's Activity in the person's language (ACTIVITY-WORDS, P2)**:
-  builder-22, plan accepted, in two stages: the agents' and jobs' lines,
-  then the Vault's and the host's rows, Codex's rate-limit menu and a
-  folder's changed settings. Stage A was accepted at 5:57 AM and goes to
-  main with the batch of 14:22 UTC; stage B is being built. See the
-  entry below on the daemon's lines.
+  pictures. builder-24: plan accepted on 2026-12-13, in five batches,
+  each read on its own; Deskbar's tip, which shows the first title,
+  comes with the last.
+  Batch one (test desktops, key remappers, other desktops' services and
+  DiskBackup) was sent back at 9:58 AM on 2026-12-13 for its list
+  punctuation and one sentence's meaning, accepted at 10:13 AM, and is on
+  main since the batch of 18:16 UTC. Batch two (the start-up screen and
+  chime, packages, rtkit, Kache, Tracker, temporary files, USB, displays,
+  Bluetooth and Wi-Fi) was accepted at 11:11 AM, and batch three's first
+  part (language settings, open files and file watches, with the
+  summary's punctuation, one Japanese spacing style and whole sentences
+  for batch two's fragments) was sent back at 11:46 AM for one German
+  word and blank lines and accepted at 11:51 AM; both go to main with
+  the batch of 19:54 UTC. Batch three's second part (memory, voice, phone,
+  scheduling and desktop priority) is being built.
 - **Activity Monitor's empty Tuning table runs past its header (P3)**:
   with no readable tunables the table is 6 points wider than its header,
   and in a vertical third its horizontal scroll bar covers the headings
   (`apps/activity/src/sections.rs:1760`; builder-18, 2026-12-13).
-- **Weather's widget says "High" and "low" in English (P3)**:
-  `apps/weather/src/glance.rs` formats "High {}, low {}" without a
-  catalog entry ("Leichter Regen · High…" in German). builder-24, with
-  Kache's words.
 - **The picture review measures a splitter that draws nothing (P3)**:
   `tsession review` reports a 4.5-point gap at 1.5× between a time and
   Activity's preview splitter, which draws nothing
   (`crates/kit/src/widgets/split.rs:156`). The review should measure
-  only what is drawn.
-- **The words tool skips four crates whose messages people read (P3)**:
-  `tools/dev/words` gathers apps, the kit and the folder view, but not
-  `protocol`, `armada-core`, `armada-proto` or `pool`, whose messages
-  reach the apps' translation of what other programs say. Gather them
-  too, or mark their templates where they are made.
+  only what is drawn. The same review flags the folder's Undo and Redo
+  items in German and Japanese ("Widerrufen"): `crates/kit/src/app_menu.rs:428`
+  checks the translated label (`crates/kit/src/undo.rs:198`) against an
+  English prefix. The labels are right; the check should look at the
+  key.
+- **Numbers in the person's language (KIT-THOUSANDS-LOCALE, P3)**:
+  the kit's `style::thousands` shows "1,206" in German in Activity
+  Monitor's Displays and Inputs and in Kache's counters, and Activity
+  Monitor's figures keep English decimals: the German sidebar shows
+  "7%" for CPU beside "23,7 %" for the AI page, whose own helpers group
+  and space numbers by language. `format_size` says "0 bytes" in
+  German. Move those helpers into the kit and use them for every figure
+  (Activity Monitor's units and sidebar, Kache's "67%"), with tests in
+  German and Japanese and a picture of the whole sidebar. Doctor's own
+  `thousands()` (`apps/doctor/src/checks.rs`) too: its window shows
+  "524,288" in German, while its English report keeps its digits.
+  builder-24, after Kache's settings.
+- **Activity Monitor's tabs and inspector are English in German
+  (ACTIVITY-MONITOR-TABS-WORDS, P2)**: German `--check-words` lists 41
+  English labels on the Supervisor, CPU, Memory, Disks, Network, GPU,
+  Displays, Inputs and Sensors tabs (the battery card's Charging, Now,
+  Cycles, Power and Voltage). The process inspector's tabs and facts
+  (Open Files, Environment, Resources, Parent, Scheduling, Switches,
+  "Needs full access") are English too, and System's "Tuning" reads as
+  a vote ("Abstimmung"). builder-24, after Doctor's findings; a plan
+  first.
+- **Kache's Settings are English in German (KACHE-SETTINGS-WORDS,
+  P3)**: 17 labels and help texts. builder-24, after Activity Monitor's
+  tabs.
+- **Weather's Days tip says "now" in English (WEATHER-TIP-NOW, P3)**:
+  in `apps/weather/src/glance.rs`. In German the Days glance is cut at
+  Deskbar's width ("Regen · Max. 12°, m…", whole in its tip): leave
+  out the condition when it won't fit. builder-24.
+- **English left in German after dates stage three (SMALL-WORDS-LEFT,
+  P3)**: Backup's import and export notes, the counts in Notifications
+  and Screenshot ("2 notifications"), Passwords' Apps Allowed,
+  DiskBackup's actions and Touchpad's Train Again.
+- **Japanese and Chinese lines can start with 。 or 、 (KIT-KINSOKU, P2)**:
+  `crates/interface/src/text_system/line_wrapper.rs:287` allows a break
+  before any CJK character, closing punctuation included, so a wrapped
+  line can start with 。 or 、 (Doctor's chime and Kache details in
+  Japanese), and a long unbroken file name can leave a single kana on a
+  line of its own (Tracker's る). Follow the line-breaking rules: no
+  break before closing punctuation or small kana, none after an opening
+  bracket. Every Japanese and Chinese window wraps this way. Fixed in
+  the kit's line wrapper; goes to main with the batch of {B} UTC
+  (builder-15). A lone kana at the end of a long name is left for later.
+- **Tracker's move tests overrun their 20 s wait under load
+  (TRACKER-OPS-WAIT, P2)**: the tests in `apps/tracker/src/ops.rs` wait
+  20 s (`WAIT`) for the worker, and on a loaded host a move to another
+  disk takes longer:
+  `hard_links_moved_to_another_disk_leave_nothing_and_say_nothing`,
+  `one_copy_for_three_taken_names` and
+  `a_read_only_folder_moved_to_another_disk_leaves_nothing_behind` each
+  failed once on main on 2026-12-13 and passed when run again. Find why
+  a 1 MiB move takes 20 s under load, and raise the guard to the 75 s
+  hang limit at most. Fixed: the flush to the shared disk under load
+  was the wait; goes to main with the batch of 19:54 UTC (builder-15).
+- **Preferences sends a refused request twice (PREFS-RETRIES-REFUSAL,
+  P3)**: `send()` in `apps/preferences/src/server.rs` retries every
+  error once as a dropped connection, but the protocol's client returns
+  a server's refusal as an error too (`crates/protocol/src/lib.rs`), so
+  a refused request is sent again and its reason is never shown or
+  logged. Retry only a closed connection and show a refusal once. Pull
+  request #69 needs the same for a refused switch-off. Accepted; goes to
+  main with the batch of 18:55 UTC (builder-22).
+- **Deskbar's sharing and DiskBackup's progress lines aren't gathered
+  (DESKBAR-PRODUCER-WORDS, P3)**: `SharingState::said`
+  (`crates/protocol/src/sharing.rs:88`, shown at
+  `apps/deskbar/src/main.rs:2463` and `:3942`) and DiskBackup's
+  `Progress::lines` and `stage_lines`
+  (`crates/protocol/src/diskbackup.rs:663` and `:671`, shown at
+  `apps/deskbar/src/main.rs:2342`) reach Deskbar without `of_said`.
+  Mark them with `/* words */` as Armada's are and translate them where
+  Deskbar shows them.
+- **The words tool accepts a count key with no forms (WORDS-FORMS-CHECK,
+  P3)**: `tools/dev/words missing LANG` (`tools/dev/words:707`) reports
+  an absent key, but takes a plain line for a key such as "for {n}
+  days" in every target language, where Russian needs one, few, many
+  and other. Check each counted key's forms against the language's
+  plural rules, with a self-test case.
+- **Two tiles cut at 3024 × 1890 (UI-LINT-3024, P3)**: an outside
+  contributor's pre-push lint found, in apps their change didn't touch,
+  Armada's Screens window with its scroll bar 4 points past the window's
+  foot in a quarter tile, and Weather's Next 7 Days with two lines 2
+  points apart in a vertical half and third. Confirm with
+  `tools/dev/ui-lint --dev --tiles --screen 3024x1890` and fix both.
+  Reproduced at 3024 × 1890 at 2×: in a quarter, Armada's Screens view
+  leaves its History, Stats and Vault Passwords tabs 12 points tall and
+  blank; in German in a vertical third at 1.5×, its footer's last button
+  ends 2.7 points past the list. Weather's half wasn't reproduced (its
+  demo has no fixed clock). builder-22, fixing both.
+- **The pre-push checks can't build a release on ARM Linux
+  (PREPUSH-AARCH64, P3)**: their own checkout lacks
+  `vendor/ghostty-vt/lib/aarch64-linux-gnu/libghostty-vt.a`, which is
+  built locally and ignored by git, so the release build fails there
+  until it is copied in. Carry the built library into the checkout, or
+  build it there.
+- **Five rustfmt differences on main (FMT-BASELINE, P3)**: `rustfmt`
+  wants four folded lines in `prune.rs` and a module order swapped in
+  `ownership.rs`. Builders leave them out of their commits; fix them in
+  one commit of their own.
+- **Tracker's Get Info and preview labels are English
+  (TRACKER-INFO-WORDS, P3)**: in German and Japanese, Get Info's labels
+  (Size, Where, Came from, Deleted, Created, Modified, Permissions), the
+  column preview's Size, Created and Modified, the preview pane's
+  Document and Open, the status bar's "N GB free" and sizes in "bytes"
+  stay English (seen in dates stage four's pictures).
+- **Agent Screens' update waits for a person after a network failure
+  (HOST-SYNC-RETRY, P3)**: when the install fails,
+  `crates/armada-core/src/host_sync.rs` records `Failed` and tries again
+  only when a person presses Update or the release changes, by design;
+  a failure that was only the network stays failed after the route comes
+  back. Try once more when a route returns, for a network failure alone.
+- **Armada's message bar stops taking typing (ARMADA-BAR-TYPING, P1)**:
+  Ben, 2026-12-13, twice. A draft half typed in the Agent Pins tab's
+  message bar, then another app and back: the bar shows its focus ring
+  but inserts nothing more, though the window takes Super+A and Cut;
+  emptying the bar lets typing work again. builder-15, finding the
+  cause.
+- **Names for window tabs** (Ben, 2026-12-13): give a window's yellow
+  tab a name of one's own (one Terminal window per project, say), in
+  place of the program's title, perhaps with a small mark before it.
+  Bundles and Terminal's inner tabs can be renamed today; a window's
+  tab can't. A design spike by design-1 is on the pins for Ben.
+- **Armada's Board and Activity previews sit 4.5 points from their
+  splitter at 1.5× (P3)**: in German and Japanese, the selected count in
+  Board's list and the selected row's date in Activity's preview are
+  4.5 points from the splitter, which the kit's check flags. Both use
+  `split_under` in `apps/armada/src/board.rs` (builder-18, 2026-12-13).
+- **A held manual Agent Screens retry asks twice (HOST-SYNC-RETRY-TWICE,
+  P3)**: a retry that starts an idle host sync worker sets
+  `retry_requested` first; if a running screen holds that attempt, the
+  wait at `crates/armada-core/src/host_sync.rs:424` takes the same flag
+  and asks once more before it waits. One extra request, no loop.
+- **The tiled lint misses a panel collapsed to nothing (UI-LINT-HIDDEN-TEXT,
+  P3)**: in a quarter at 3024 × 1890 at 2× the lint flagged only a scroll
+  bar 4 points past Armada's Screens window while the tabs' panel was
+  12 points tall and blank, its text still in the tree. Flag text the
+  tree has that is laid out with no room to show it.
+- **Builders can't keep their board under Armada (AGENT-BOARD-TMPDIR,
+  P3)**: `tools/dev/agent-board` refuses a `--file` outside `/var/tmp`,
+  while an Armada agent keeps its scratch in its own `TMPDIR`
+  (`~/tmp/olo-armada/…`). Accept the agent's `TMPDIR` too.
+- **Rex's Started column has 2 points to spare in Hindi (P3, a note)**:
+  "12:00 अपराह्न" takes 78 of its 80 points. Widen the column if Started
+  ever gains words.
+- **Four Doctor SSH tests fail under umask 002
+  (DOCTOR-SSH-FIXTURE-UMASK, P3)**: their fixture files and folders come
+  out 0664 and 0775, which `apps/doctor/src/pqc/ssh.rs` (lines 150 and
+  292) rightly refuses as group-writable, so
+  `ssh_dropins_name_only_what_this_openssh_has`,
+  `a_stopped_server_checks_its_own_candidate_and_restores_the_file_on_failure`,
+  `a_failed_restart_starts_only_the_previous_server_after_restoring_its_file`
+  and `audit_detects_os_pqc_gaps_and_clears_when_hardened` (`pqc.rs`)
+  fail, and the local-edit and unusable-answer tests can pass for the
+  wrong reason. Give fixture files and folders explicit private modes
+  and leave the production checks as they are. (Reported with pull
+  request #72; found by reading the code, not by running it.)
+- **Agent Screens can keep an old release tag after a handoff
+  (AGENT-SCREENS-STALE-TAG, P3)**: `place_prefix` in
+  `crates/release/src/lib.rs` writes `share/olo/version`, then
+  `release.sha256`, then `release.json`, after copying the payload. The
+  daemon's handoff stops host sync, which sends the helper SIGTERM
+  (`host_sync.rs`), so a signal between the version and the JSON leaves
+  the new version beside the old tag. Host sync reads the two tags
+  (`crates/armada-proto/src/release.rs:61`) and asks for the install
+  again, and `screen install` (`crates/rex-link/src/screens.rs:4538`)
+  skips it on the version alone, so the old tag stays. Write the
+  metadata as one step, or check both before skipping. Fixed in
+  `screen install`, which now checks both; goes to main with the batch
+  of 19:54 UTC (builder-15).
+- **German ui-lint flags the Agent Screens icon in Armada's Activity and
+  Fleet in a horizontal third (P3)**: `tools/dev/ui-lint --dev --tiles`
+  in German marks the same icon in both, 21 points high in a 94 point
+  band, with no errors. Find what it marks, and fix the icon or the
+  lint.
+- **Logs' own words are English in German (LOGS-WORDS, P3)**: Level,
+  Time, Clear, Warning, "3 lines, 1 warning", Live and the Log Viewer
+  title, and Rex's hints on its Screens page (dates stage four's
+  pictures).
+- **Logs colours only part of a Japanese time (LOGS-DETAIL-DIGITS,
+  P3)**: the detail pane colours a run of digits only where it follows
+  a non-letter, so in "午後3:21:00.007" only "21:00.007" is coloured.
+  Colour the whole time.
+- **Preferences' pane names are English in other languages
+  (PREFS-PANE-NAMES, P3)**: the main window's grid draws `Panel::title()`
+  as given (`apps/preferences/src/main.rs:927`, also the agent button's
+  name at 928), and the titles are English literals (`panel.rs:514`),
+  though the catalogs have them ("Backgrounds" is "Hintergründe"); the
+  window title goes through the catalog.
+- **A Doctor test assumes root owns process 1 (DOCTOR-PID1-TEST, P3)**:
+  `an_accounts_processes_let_lock_memory` in `apps/doctor/src/fix.rs`
+  asserts that process 1 is root's, which fails in a private process
+  namespace where the test account owns it (the populated-home pass).
+  Check process 1's real owner.
 - **Armada builds need glibc 2.44 on a 2.44 host (GLIBC-244, P3)**: glibc
   2.44 gives `cosh` and `sinh` new versions, and
   `apps/armada/src/glibc_compat.rs` binds only six f32 functions to their
@@ -19407,12 +19805,14 @@ spaces when another filter changes. Four tests, each failing on main
   resume tests wait 600 s for a route before their deliberate
   disconnects count. Give tests an online and offline stand-in, one test
   each way, and look at the 10 minute wait for a machine with no such
-  route.
+  route. Accepted; goes to main with the batch of 18:55 UTC (builder-15).
 - **Tests that the populated-home pass found writing where they
   shouldn't (P3)**: To Do's demo and store tests make folders beside
   their test program, which is read-only on the release machine; Styled
   Edit's tests write two pictures to `~/.cache/olo/styled-edit`; the
-  compositor's tests leave a Mesa shader cache in `~/.cache`; Session's
+  compositor's tests and Smithay's library tests leave a Mesa shader
+  cache in `~/.cache` (software rendering could set
+  `MESA_SHADER_CACHE_DISABLE=true`); Session's
   leave `olo-state` and Rex's a bridge socket in the runtime folder.
   Each should use its test folder. Armada core's 42 socket tests build
   paths over 107 bytes under a 64-byte `TMPDIR` and should use shorter
@@ -19432,7 +19832,11 @@ spaces when another filter changes. Four tests, each failing on main
   from the harness itself, and agents hand off to fresh sessions on
   another account when one runs low. Seven stages, each read before it
   lands; it cannot be chosen in the app until the last. Token Pool stays
-  the default. pool-1.
+  the default. pool-1. Before a real launch selects stage four's status
+  line: the two findings (a status reading holding back the 5% pause,
+  and a person's edit to the managed status keys refused in words) are
+  fixed and go to main with the batch of 18:55 UTC; Ben checks Antigravity's status command with its existing type,
+  creating a missing Codex list, and the real programs' readings.
 - **Doctor's older "Try Again" and the Installer's progress lines are
   English in other languages (P3)**: seen while reading pull request
   #24.

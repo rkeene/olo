@@ -8060,7 +8060,7 @@ It leaves:
 남는 것:
 
 It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine); none is connected now. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
-이 규칙을 사용하면 Apple Studio Display, Pro Display XDR, LG UltraFine 등의 밝기를 Olo에서 USB로 조절할 수 있습니다. 해당 모니터가 연결되어 있지 않습니다. 수정하면 /etc/udev/rules.d/70-olo-displays.rules가 설치됩니다.
+컴퓨터 앞에 있는 사용자가 USB로 모니터(Apple Studio Display, Pro Display XDR, LG UltraFine)의 밝기를 조절할 수 있습니다. 현재 연결된 해당 모니터가 없습니다. 수정하면 /etc/udev/rules.d/70-olo-displays.rules를 설치합니다.
 
 It may be in another conversation than the one recorded, and that couldn’t be proven: {}.
 기록된 대화가 아닌 다른 대화에 있을 수 있지만, 이를 증명할 수 없었습니다: {}.
@@ -13527,6 +13527,9 @@ Quit, dropping the touches
 
 Quota Left
 남은 할당량
+
+Quota unavailable
+할당량을 확인할 수 없음
 
 Quotas:
 사용 한도:
@@ -26770,6 +26773,18 @@ Unknown format. Update Olo.
 Resume change in Providers
 제공자에서 변경 재개
 
+{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.
+{}을(를) 시작할 수 없습니다. config.toml 파일의 Armada 설정이 변경되었습니다. five-hour-limit 및 weekly-limit이 맨 앞에 오도록 기존 tui.status_line 목록을 복원하세요.
+
+{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.
+{}을(를) 시작할 수 없습니다. settings.json 파일의 Armada 설정이 변경되었습니다. statusLine.type 및 statusLine.command 값을 Armada가 지정한 값으로 복원하세요.
+
+{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.
+{}을(를) 시작할 수 없습니다. .gemini/antigravity-cli/settings.json 파일의 Armada 설정이 변경되었습니다. statusLine.command 및 usageIndicators 값을 Armada가 지정한 값으로 복원하세요.
+
+Restore status line
+상태 줄 복원
+
 Update Armada for Account Pool
 Account Pool용 Armada 업데이트
 
@@ -27549,3 +27564,1029 @@ Apply {}
 
 At {}
 {} 기준
+
+Sharing expired for Vault item {}.
+금고 항목 {}의 공유 기간이 만료되었습니다.
+
+Vault item {} is no longer shared. The service refused a request from {}.
+금고 항목 {}은 더 이상 공유되지 않습니다. 서비스가 {}의 요청을 거부했습니다.
+
+{} signed {} {} with the {} key ({}).
+{0} 님이 {3} 키({4})로 {1} {2}에 서명했습니다.
+
+Host updated to {} · {}
+호스트를 {} 버전으로 업데이트했습니다 · {}
+
+Connect to the host once with Olo Agent Armada to update Agent Screens to {}.
+에이전트 화면을 {} 버전으로 업데이트하려면 Olo Agent Armada로 호스트에 한 번 연결하세요.
+
+Agent Screens will update to {} when the running screens stop.
+실행 중인 화면이 멈추면 에이전트 화면이 {} 버전으로 업데이트됩니다.
+
+Agent Screens could not update to {} ({}). Press Update in Olo Agent Armada to try again.
+에이전트 화면을 {} 버전으로 업데이트하지 못했습니다 ({}). Olo Agent Armada에서 “업데이트”를 눌러 다시 시도하세요.
+
+this release
+이번
+
+{} started · {}
+{} 시작 · {}
+
+Olo settings before an import ({})
+가져오기 전 Olo 설정({})
+
+This account's processes
+이 계정의 프로세스
+
+Asking for the password…
+암호 요청 중…
+
+Full: every process, every setting
+모든 프로세스와 설정에 대한 전체 접근
+
+{n} cores
+other: 코어 {n}개
+
+I/O
+입출력
+
+Resource Pressure
+리소스 압력
+
+some: {}
+일부: {}
+
+all: {}
+전체: {}
+
+Set {}
+{} 설정
+
+Double-click one to change it (with full access)
+전체 접근 시 두 번 클릭하여 변경
+
+Double-click one to change it
+두 번 클릭하여 변경
+
+How readily memory is swapped out (0 to 200)
+메모리 스왑 경향(0~200)
+
+How readily file metadata caches are freed
+파일 메타데이터 캐시 해제 경향
+
+Memory that may wait to be written before writers wait (%)
+기록 차단 전 대기 메모리 비율(%)
+
+Memory that may wait before writing starts (%)
+기록 시작 전 대기 메모리 비율(%)
+
+Memory overcommit (0 guess, 1 always, 2 never)
+메모리 초과 할당(0 자동, 1 항상, 2 안 함)
+
+Pages read from swap at once (2ⁿ)
+한 번에 읽는 스왑 페이지 수(2ⁿ)
+
+Memory kept free (KB)
+비워 둘 메모리(KB)
+
+Group a session's tasks for fairness
+공정한 배분을 위해 세션별로 작업 그룹화
+
+The highest process ID
+최대 프로세스 ID
+
+The most threads at once
+최대 동시 스레드 수
+
+The most open files at once
+동시에 열 수 있는 최대 파일 수
+
+Files a user may watch for changes
+사용자별 감시 가능 파일 수
+
+Connections waiting to be accepted, at most
+최대 대기 연결 수
+
+TCP congestion control
+TCP 혼잡 제어
+
+Process {} · {} · {}
+프로세스 {} · {} · {}
+
+Process {}
+프로세스 {}
+
+{n} dropped
+other: {n}개 누락
+
+{n} gaps
+other: {n}회 끊김
+
+{}{} · load {}
+{}{} · 부하 {}
+
+Busy
+사용 중
+
+I/O wait
+입출력 대기
+
+Used
+사용 중
+
+Cached
+캐시됨
+
+Network In
+수신
+
+Network Out
+송신
+
+Charge
+충전량
+
+{} taken
+{} 채택
+
+under 1 µs
+1µs 미만
+
+without SIMD
+SIMD 없음
+
+Yes ({} before)
+예(이전 {})
+
+Each suggestion, from the question to the answer sent
+각 제안의 요청부터 응답 전송까지 걸린 시간
+
+Slower than brush waits: some hints are brush’s own
+응답이 늦어 일부 힌트는 brush가 직접 제공합니다
+
+Disk Read
+읽기
+
+Disk Written
+쓰기
+
+Electrical Power
+전력
+
+Charging
+충전 중
+
+Discharging
+방전 중
+
+Full
+충전 완료
+
+Not charging
+충전 안 함
+
+Hottest: {}
+최고 온도: {}
+
+Hit
+적중
+
+Hit (remote)
+적중(원격)
+
+Miss
+미적중
+
+Not cacheable
+캐시 불가
+
+Miss: {}
+미적중: {}
+
+not supported by kache
+kache 미지원
+
+not a compile
+컴파일 대상 아님
+
+kache's own reason
+kache 내부 사유
+
+not recorded
+기록 없음
+
+flags or features
+플래그 또는 기능
+
+first build here
+여기서 첫 빌드
+
+a new compiler
+새 컴파일러
+
+the environment
+환경
+
+a dependency changed
+의존성 변경
+
+its source changed
+소스 변경
+
+build settings
+빌드 설정
+
+evicted from the store
+캐시에서 제거됨
+
+{n} builds
+other: 빌드 {n}회
+
+{}, {}% hits
+{}, 적중률 {}%
+
+Its provider refused the sign-in.
+제공자가 로그인을 거부했습니다.
+
+`{}` is running: stop it first (oa stop {} {})
+`{}` 에이전트가 실행 중입니다. 먼저 에이전트를 중지하세요(oa stop {} {}).
+
+`{}` is starting: stop it first (oa stop {} {})
+`{}` 에이전트가 시작 중입니다. 먼저 에이전트를 중지하세요(oa stop {} {}).
+
+one of its jobs hasn’t ended: {}: cancel it (oa job cancel {}) or wait for its end
+아직 끝나지 않은 작업이 하나 있습니다({}). oa job cancel {} 명령으로 취소하거나 작업이 끝날 때까지 기다리세요.
+
+the host said no more
+호스트가 추가 정보를 제공하지 않았습니다
+
+{} of its jobs haven’t ended: {}: cancel them (oa job cancel ID) or wait for their end
+아직 끝나지 않은 작업이 {}개 있습니다({}). oa job cancel ID 명령으로 하나씩 취소하거나 작업이 끝날 때까지 기다리세요.
+
+Restored from {}
+{}의 내용을 복원했습니다
+
+Signature {} · {}
+서명 {} · {}
+
+GNOME Shell ({})
+GNOME Shell ({})
+
+Mutter ({})
+Mutter ({})
+
+KWin ({})
+KWin ({})
+
+GNOME's keyboard settings daemon ({})
+GNOME 키보드 설정 데몬 ({})
+
+GNOME's media keys daemon ({})
+GNOME 미디어 키 데몬 ({})
+
+GNOME's power daemon ({})
+GNOME 전원 데몬 ({})
+
+GNOME's XSettings daemon ({})
+GNOME XSettings 데몬 ({})
+
+GNOME's colour daemon ({})
+GNOME 색상 데몬 ({})
+
+GNOME's dconf service ({}), where olo-dconf answers
+GNOME dconf 서비스 ({}), olo-dconf가 응답함
+
+GNOME's portal backend ({}), where olo-portal is the backend
+GNOME 포털 백엔드 ({}), olo-portal이 담당함
+
+GTK's portal backend ({}), where olo-portal is the backend
+GTK 포털 백엔드 ({}), olo-portal이 담당함
+
+GNOME Keyring ({}), where Olo's keyring answers
+GNOME 키 모음 ({}), Olo 키 모음이 응답함
+
+gvfs ({}), where programs Olo starts use GIO's own files
+gvfs ({}), Olo에서 시작한 프로그램은 GIO의 파일을 사용함
+
+gvfs's FUSE folder ({})
+gvfs FUSE 폴더 ({})
+
+gvfs's metadata ({})
+gvfs 메타데이터 ({})
+
+gvfs's disk monitor ({})
+gvfs 디스크 감시기 ({})
+
+gvfs's phone monitor ({})
+gvfs 휴대폰 감시기 ({})
+
+gvfs's camera monitor ({})
+gvfs 카메라 감시기 ({})
+
+gvfs's iPhone monitor ({})
+gvfs iPhone 감시기 ({})
+
+gvfs's online accounts monitor ({})
+gvfs 온라인 계정 감시기 ({})
+
+GNOME Online Accounts ({})
+GNOME 온라인 계정 ({})
+
+for {n} days
+other: {n}일 동안
+
+for {n} hours
+other: {n}시간 동안
+
+for over an hour
+한 시간 넘게
+
+“{}” has run {}
+“{}”에서 {} 실행 중
+
+“{}” {}
+“{}”에서 {} 실행 중
+
+and {n} more for over an hour
+other: 그 외 {n}개도 한 시간 넘게 실행 중
+
+A test desktop is still running
+테스트 데스크톱이 아직 실행 중입니다
+
+It is a whole desktop of its own, started by Olo's development tools to try something and never stopped. It still draws and holds memory with no one watching: {}. Ending it leaves your own desktop as it is.
+Olo 개발 도구가 테스트를 위해 별도 데스크톱을 시작하고 닫지 않았습니다. 보는 사람이 없어도 계속 화면을 그리고 메모리를 사용합니다. {}. 종료해도 현재 데스크톱에는 영향이 없습니다.
+
+{n} test desktops are still running
+other: 테스트 데스크톱 {n}개가 아직 실행 중입니다
+
+Each is a whole desktop of its own, started by Olo's development tools to try something and never stopped. They still draw and hold memory with no one watching: {}. Ending them leaves your own desktop as it is.
+Olo 개발 도구가 테스트를 위해 별도 데스크톱을 시작하고 닫지 않았습니다. 보는 사람이 없어도 계속 화면을 그리고 메모리를 사용합니다. {}. 종료해도 현재 데스크톱에는 영향이 없습니다.
+
+Nothing is backed up
+백업이 설정되지 않았습니다
+
+DiskBackup isn't set up. Open DiskBackup and choose where backups go (a disk of its own, or your Google Drive): from then on your home folder is backed up every hour, at the computer's idle priority, encrypted, its key kept in Passwords.
+DiskBackup을 열어 전용 디스크나 Google 드라이브를 선택하세요. 매시간 유휴 우선순위로 홈 폴더를 암호화해 백업하고 키는 Passwords에 저장합니다.
+
+DiskBackup isn't running
+DiskBackup이 실행 중이 아닙니다
+
+Its service (olo-diskbackup --service) starts with your session and isn't running: nothing is backed up to {} until it does.
+세션과 함께 시작해야 하는 서비스(olo-diskbackup --service)가 꺼져 있습니다. 시작할 때까지 {}에 백업하지 않습니다.
+
+Start It
+시작
+
+Backups are paused
+백업 일시 정지됨
+
+DiskBackup is set up to back up to {}, but turned off: what changes now isn't backed up.
+DiskBackup 백업 위치는 {}이지만 백업이 꺼져 있습니다. 지금 변경한 내용은 백업되지 않습니다.
+
+Not backed up for {n} days
+other: {n}일 동안 백업하지 않았습니다
+
+DiskBackup backs up to {} when you ask it to, and hasn't for a while.
+DiskBackup은 요청할 때만 {}에 백업합니다. 마지막 백업이 오래되었습니다.
+
+Nothing backed up for {n} days
+other: {n}일 동안 백업을 완료하지 못했습니다
+
+Nothing backed up yet
+아직 백업이 없습니다
+
+yet
+아직
+
+DiskBackup backs up to {} {}, and nothing has finished {}.
+DiskBackup은 {1} {0}에 백업하지만 {2} 백업을 완료하지 못했습니다.
+
+The last didn't finish: {}.
+마지막 백업에 실패했습니다({}).
+
+Your files are backed up
+파일이 백업되었습니다
+
+DiskBackup last backed up to {} {}.
+DiskBackup이 마지막으로 {0}에 백업한 때는 {1}입니다.
+
+DiskBackup's key is only on this computer
+DiskBackup 키가 이 컴퓨터에만 있습니다
+
+The backups are encrypted with a key kept in this computer's keyring alone: if this computer is lost, they can't be read. Keep it in Passwords too (and so in 1Password), and any computer can restore them.
+암호화한 백업의 키가 이 컴퓨터의 키 모음에만 있습니다. 컴퓨터를 잃으면 백업을 읽을 수 없습니다. Passwords에도 키를 저장하면 1Password에도 저장되어 어느 컴퓨터에서나 복원할 수 있습니다.
+
+The last backup isn't whole
+마지막 백업이 불완전합니다
+
+Checked once it was made, it was missing what some files need ({}): those can't be restored as they were. The damaged parts are let go of, and the next backup sends again what it can.
+백업 후 검사에서 일부 데이터가 누락되어({}) 일부 파일을 원래대로 복원할 수 없습니다. 손상된 부분은 버리고 다음 백업에서 가능한 데이터를 다시 보냅니다.
+
+a key remapping daemon
+키 재지정 데몬
+
+a key remapper
+키 재지정 프로그램
+
+Input Remapper's daemon
+Input Remapper의 데몬
+
+Input Remapper's reader
+Input Remapper의 입력 판독기
+
+a keyboard remapper
+키보드 재지정 프로그램
+
+Interception Tools' daemon
+Interception Tools의 데몬
+
+No input remapper is running
+실행 중인 입력 재지정 프로그램이 없습니다
+
+Olo reads the keyboards and mice itself.
+Olo가 키보드와 마우스 입력을 직접 읽습니다.
+
+{} is running and starts at boot
+{} 실행 중이며 부팅할 때 시작함
+
+{} is running
+{} 실행 중
+
+{} starts at boot
+{} 부팅할 때 시작함
+
+Stop and Uninstall {}
+{} 중지 및 제거
+
+It was installed by hand (/usr/local/bin/{}): the fix stops it, takes it off the boot and removes it; its configuration under /etc is left for you.
+수동으로 설치된 /usr/local/bin/{} 프로그램을 중지하고 자동 시작에서 빼고 삭제합니다. /etc 설정은 유지합니다.
+
+Stop {}
+{} 중지
+
+The fix stops it and takes it off the boot.
+프로그램을 중지하고 자동 시작에서 뺍니다.
+
+{} is {}: it grabs the keyboards (and any mouse with keys on its motion node, such as a Logitech G309) and types through a virtual one{}. Olo maps the Mac keys and Caps Lock itself (Preferences ▸ Keyboard), and a mouse it can't reach ignores Olo's speed and acceleration settings. {}
+{} 프로그램은 {}입니다. 모든 키보드와 Logitech G309처럼 같은 장치 노드에서 버튼과 움직임을 전달하는 마우스를 독점하고 가상 키보드{}를 통해 입력합니다. Olo는 Mac 키와 Caps Lock을 직접 지정합니다(환경설정 ▸ 키보드). 마우스에 직접 접근할 수 없으면 속도와 가속 설정이 적용되지 않습니다. {}
+
+No other desktop's daemons run in this session
+이 세션에서 다른 데스크톱의 데몬이 실행되지 않습니다
+
+Nothing fights Olo for the keys or the power settings.
+키와 전원 설정에 충돌이 없습니다.
+
+A program of another desktop runs in this session
+다른 데스크톱의 프로그램이 실행 중입니다
+
+{n} programs of another desktop run in this session
+other: 다른 데스크톱의 프로그램 {n}개가 실행 중입니다
+
+{}. They answer to keys and power events meant for Olo, and some grab devices. Olo does all of this itself; they aren't needed here and are quit.
+{}. 이 프로그램들은 Olo에 전달될 키와 전원 이벤트에 반응하고 일부는 장치를 독점합니다. Olo가 직접 처리하므로 불필요한 프로그램을 종료합니다.
+
+Quit Them
+모두 종료
+
+{}, process {}
+{}, 프로세스 {}
+
+{}, processes {} and {}
+{}, 프로세스 {} 및 {}
+
+Nothing of GNOME's runs
+실행 중인 GNOME 서비스가 없습니다
+
+Olo answers for dconf, the portals and the keyring itself, and programs it starts use GIO's own files.
+Olo가 dconf, 포털, 키 모음 요청에 응답하고 Olo에서 시작한 프로그램은 GIO의 파일을 사용합니다.
+
+One of GNOME's services runs
+GNOME 서비스 하나가 실행 중입니다
+
+{n} of GNOME's services run
+other: GNOME 서비스 {n}개가 실행 중입니다
+
+{}. Olo has its own in their place; something started these before Olo's took over (the start of the session, or a program started before an upgrade), and they aren't needed. Quitting them is safe: what asks for dconf, a portal or the keyring reaches Olo's.
+{}. 세션이 시작될 때나 업데이트 전에 열린 프로그램에서 Olo가 담당하기 전에 시작한 서비스입니다. Olo가 dconf, 포털, 키 모음 요청을 처리하므로 안전하게 종료할 수 있습니다.
+
+Programs started before keep asking gvfs for network folders until they're started again.
+이미 실행 중인 프로그램은 다시 시작할 때까지 네트워크 폴더에 gvfs를 사용합니다.
+
+Names: {}, {}
+{}, {}
+
+Descriptions: {}; {}
+{}; {}
+
+Sentences: {} {}
+{} {}
+
+{} (host time)
+{}(호스트 시간)
+
+This power mode is unavailable.
+이 전원 모드를 사용할 수 없습니다.
+
+The power service has stopped.
+전원 서비스가 중지되었습니다.
+
+Display {} is no longer available.
+디스플레이 {}을(를) 더 이상 사용할 수 없습니다.
+
+{} doesn’t support the resolution {}.
+{}에서 {} 해상도를 지원하지 않습니다.
+
+You can’t change the brightness of {} here.
+여기서는 {}의 밝기를 변경할 수 없습니다.
+
+{} doesn’t support variable refresh rates.
+{}에서 가변 주사율을 지원하지 않습니다.
+
+You can’t change the resolution of {}.
+{}의 해상도를 변경할 수 없습니다.
+
+{} doesn’t support that display mode.
+{}에서 해당 디스플레이 모드를 지원하지 않습니다.
+
+This connection to {} doesn’t support HDR.
+{}에 연결한 이 방식은 HDR을 지원하지 않습니다.
+
+Olo couldn’t set HDR on {}.
+Olo가 {}에서 HDR을 설정하지 못했습니다.
+
+Olo couldn’t apply the change. {}
+Olo가 변경 사항을 적용하지 못했습니다. {}
+
+Olo can’t control display {} directly.
+Olo가 디스플레이 {}을(를) 직접 제어할 수 없습니다.
+
+Show Olo's start-up screen as the computer starts
+컴퓨터를 켤 때 Olo 시작 화면 표시
+
+From the moment the computer starts until you log in, it shows the system's own logos. Olo's start-up screen (its wordmark and the row of icons lit as it starts) can show instead, at your screen's scale ({}), and asks a disk's password in Olo's field. It's made into the start-up image, which takes a minute or two; Olo Doctor can go back to the one before.
+로그인할 때까지 시스템 로고 대신 화면 배율({})에 맞춘 Olo 글자와 차례로 켜지는 아이콘을 표시할 수 있습니다. 디스크 암호도 Olo 입력란에서 받습니다. 부팅 이미지에 넣는 데 1~2분이 걸립니다. Olo Doctor에서 이전 이미지로 복원할 수 있습니다.
+
+Use Olo's Start-Up Screen
+Olo 시작 화면 사용
+
+Olo's start-up screen is out of date
+Olo 시작 화면이 오래되었습니다
+
+It was drawn at {}, and the computer's own screen is at {} in Olo now: drawn again, it's sharp at that scale.
+그릴 때 배율은 {}였지만 현재 Olo의 내장 화면 배율은 {}입니다. 다시 그리면 선명해집니다.
+
+It was drawn by an older version of Olo: drawn again as this one draws it.
+이전 버전의 Olo에서 그린 화면입니다. 현재 버전으로 다시 그립니다.
+
+Update It
+업데이트
+
+Olo's start-up screen isn't in the start-up image yet
+부팅 이미지에 Olo 시작 화면이 아직 없습니다
+
+It's installed, but the start-up image (initramfs) the computer starts from was made before it, so the computer starts with what was there. Making the image again takes a minute or two.
+시작 화면은 설치했지만 부팅 이미지(initramfs)가 더 오래되어 이전 화면이 나타납니다. 이미지를 다시 만드는 데 1~2분이 걸립니다.
+
+Make It Again
+다시 만들기
+
+Olo's start-up screen shows as the computer starts
+컴퓨터를 켜면 Olo 시작 화면이 나타납니다
+
+Drawn at {}, in the start-up image.
+{} 배율로 그려 부팅 이미지에 넣었습니다.
+
+Use the One Before
+이전 화면 사용
+
+Play Olo's chime as the computer starts
+컴퓨터를 켤 때 Olo 시작음 재생
+
+Olo's chime plays as you log in. It can play as the computer starts instead, as a Mac's does: from its own speakers while the start-up screen shows, at the volume they were last set to (none while they're muted). It plays the chime chosen in {}, and none if anyone on this computer turned the start-up sound off.
+지금은 로그인할 때 시작음이 납니다. Mac처럼 시작 화면이 보일 때 내장 스피커에서 마지막 음량으로 재생할 수 있습니다. 음소거 상태에서는 재생하지 않습니다. {}에서 소리를 고르세요. 이 컴퓨터에서 누군가 시작음을 끄면 소리가 나지 않습니다.
+
+Play It as the Computer Starts
+부팅할 때 재생
+
+and this one's is newer
+현재 버전의 복사본이 더 새롭습니다
+
+and its service isn't set up as this version sets it up
+서비스 설정이 현재 버전과 다릅니다
+
+It plays as the computer starts from a copy of its own ({}) that an upgrade doesn't replace, {}. The fix brings it up to date.
+부팅 시 별도 복사본({})을 사용하며 업그레이드해도 바뀌지 않습니다. {}. 복구하면 최신 버전으로 바뀝니다.
+
+Olo's start-up chime is an older version
+Olo 시작음 프로그램이 이전 버전입니다
+
+Olo's chime plays as the computer starts
+부팅할 때 Olo 시작음이 납니다
+
+From the computer's own speakers, while the start-up screen shows.
+시작 화면이 보일 때 내장 스피커로 재생합니다.
+
+Play It as You Log In
+로그인할 때 재생
+
+{} isn't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without it).
+시스템 저장소의 {} 패키지가 없습니다. Olo 프로그램에 필요하지만 데스크톱 없이 설치한 시스템에는 포함되지 않습니다.
+
+{} aren't installed from the system's repositories, which Olo's programs need to run (a computer set up without a desktop comes without them).
+시스템 저장소의 다음 패키지가 없습니다({}). Olo 프로그램에 필요하지만 데스크톱 없이 설치한 시스템에는 포함되지 않습니다.
+
+Olo needs {}
+Olo에 {} 필요
+
+Olo needs {n} packages that aren't installed
+other: Olo에 필요한 패키지 {n}개가 없습니다
+
+Open Kache
+Kache 열기
+
+The build cache isn't running
+빌드 캐시가 멈췄습니다
+
+kache's daemon (kache.service) isn't running: builds go on, but compile everything again, and nothing keeps kache's store under its limit until it starts.
+kache 데몬(kache.service)이 멈췄습니다. 다시 시작할 때까지 빌드할 때마다 모두 다시 컴파일하며 캐시가 용량 제한을 넘을 수 있습니다.
+
+The build cache is running
+빌드 캐시가 실행 중입니다
+
+kache's daemon is running.
+kache 데몬이 실행 중입니다.
+
+The build cache can't keep under its limit
+빌드 캐시가 용량 제한을 넘었습니다
+
+Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders.
+빌드 대상 폴더와 kache가 공유하는 {}({}개 항목)가 제한인 {}보다 큽니다. 폴더를 지우기 전에는 공간을 비울 수 없습니다. {}에서 정리 시점을 앞당기거나 이전 프로젝트의 대상 폴더를 지우세요.
+
+kache's daemon is running, and its store can keep under its {} limit.
+kache 데몬이 실행 중이며 저장 용량을 {} 이내로 유지할 수 있습니다.
+
+kache skips syncing its index to disk
+kache가 색인을 디스크에 동기화하지 않습니다
+
+cache.index_mode is off (SQLite synchronous=OFF), avoiding a filesystem sync on every build.
+cache.index_mode가 꺼져 있어(SQLite synchronous=OFF) 빌드마다 파일 시스템을 동기화하지 않습니다.
+
+its default (auto / SQLite synchronous=NORMAL)
+기본값(auto / SQLite synchronous=NORMAL)
+
+The fix updates {} and restarts kache.
+{} 업데이트 후 kache를 다시 시작합니다.
+
+The fix updates {}.
+{} 파일을 업데이트합니다.
+
+kache's cache.index_mode is {}, so SQLite checkpoints call fsync(), forcing full filesystem commits on every build (especially costly on Btrfs + LUKS). Because index.db is a rebuildable cache index, setting cache.index_mode = {} eliminates those sync stalls with low risk on a laptop.
+cache.index_mode가 {}이므로 SQLite가 체크포인트에서 fsync()를 호출해 빌드마다 파일 시스템 전체의 변경 사항을 기록합니다. 특히 Btrfs와 LUKS를 함께 쓰면 오래 걸립니다. cache.index_mode = {} 설정으로 대기를 없앨 수 있습니다. index.db를 다시 만들 수 있어 노트북에서도 위험이 낮습니다.
+
+kache syncs its SQLite index on every build
+kache가 빌드마다 SQLite 색인을 동기화합니다
+
+Skip Index Sync
+색인 동기화 건너뛰기
+
+kache's index avoids Btrfs fragmentation
+kache 색인이 Btrfs 조각화를 방지합니다
+
+index.db has copy-on-write disabled (NOCOW), while kache's store stays copy-on-write for reflinks.
+index.db는 쓰기 시 복사를 끄고(NOCOW) kache 저장소는 reflink를 위해 켜 둡니다.
+
+{} ({}, 1 extent)
+{}({}, 익스텐트 1개)
+
+{} ({}, {} extents)
+{}({}, 익스텐트 {}개)
+
+The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.
+kache를 잠시 멈추고 NOCOW로 index.db를 다시 쓴 다음 kache를 시작합니다.
+
+The fix rewrites index.db with NOCOW.
+NOCOW로 index.db를 다시 씁니다.
+
+kache's SQLite index at {} uses copy-on-write on Btrfs: random 4 KB page writes fragment it into tens of thousands of extents and slow clean-ups. Disabling copy-on-write on index.db alone, leaving kache's store copy-on-write so zero-copy reflinks keep working, stops that fragmentation.
+kache의 SQLite 색인 {}에 Btrfs 쓰기 시 복사가 켜져 있습니다. 4 KB 페이지를 임의 위치에 쓰면 익스텐트 수만 개로 쪼개져 정리가 느려집니다. index.db에서만 쓰기 시 복사를 끄면 조각화를 막고 저장소에서는 복사 없는 reflink를 계속 쓸 수 있습니다.
+
+kache's index uses copy-on-write on Btrfs
+kache 색인이 Btrfs 쓰기 시 복사를 사용합니다
+
+Disable Copy-on-Write
+쓰기 시 복사 끄기
+
+Programs' “Show in folder” opens Tracker
+“폴더에 표시”로 Tracker가 열립니다
+
+While Olo runs, D-Bus starts Tracker when a program asks for the file manager and none is running yet (Olo's session names it, in {}).
+Olo에서 프로그램이 파일 관리자를 요청할 때 실행 중인 관리자가 없으면 세션이 {}에 지정한 대로 D-Bus가 Tracker를 시작합니다.
+
+D-Bus starts Tracker when a program asks for the file manager and none is running yet ({}).
+프로그램이 파일 관리자를 요청할 때 실행 중인 관리자가 없으면 D-Bus가 Tracker를 시작합니다({}).
+
+Programs may open GNOME's Files instead of Tracker
+Tracker 대신 GNOME 파일이 열릴 수 있습니다
+
+D-Bus starts GNOME's Files (Nautilus) for it, which then keeps the name till Tracker waits it out
+D-Bus가 GNOME 파일(Nautilus)을 시작하고 이 프로그램이 이름을 점유해 Tracker가 기다립니다
+
+Programs may open {} instead of Tracker
+Tracker 대신 {} 프로그램이 열릴 수 있습니다
+
+D-Bus starts {} for it
+D-Bus가 {} 프로그램을 시작합니다
+
+Programs' “Show in folder” can go nowhere
+“폴더에 표시”가 동작하지 않을 수 있습니다
+
+nothing answers it
+응답이 없습니다
+
+When a program asks the file manager to show something (Chrome's Show in folder, an app's Open Containing Folder) while no Tracker is answering yet (as Olo restarts after an upgrade), {}. The fix installs {} so D-Bus always starts Tracker instead. It's yours alone, and also applies in another desktop's session on this account; removing it undoes it.
+업그레이드 후 다시 시작할 때처럼 Tracker가 아직 응답하지 못할 때 Chrome의 “폴더에 표시” 등을 사용하면 {}. 복구하면 {} 파일을 설치해 D-Bus가 항상 Tracker를 시작합니다. 이 계정에만 적용되며 다른 데스크톱에서도 유효합니다. 파일을 지우면 되돌릴 수 있습니다.
+
+Always Use Tracker
+항상 Tracker 사용
+
+Temporary files are kept on disk
+임시 파일이 디스크에 있습니다
+
+Programs keep them in {} (TMPDIR), not in memory.
+프로그램이 메모리 대신 {}(TMPDIR)에 저장합니다.
+
+/tmp is on disk here.
+/tmp가 디스크에 있습니다.
+
+TMPDIR is {}, in memory too
+TMPDIR이 가리키는 {}도 메모리에 있습니다
+
+TMPDIR isn't set, so they go to /tmp
+TMPDIR이 설정되지 않아 /tmp를 사용합니다
+
+/tmp is held in memory here, and programs keep their temporary files there ({}): a build, a download, a copy of something big all take RAM until they're removed. The fix tells programs to use {} instead (TMPDIR, TMP and TEMP), on disk: for everything started from now on (programs already running keep theirs until they start again), and from each login after, through {}. Removing that file undoes it.
+/tmp가 메모리에 있고 프로그램이 임시 파일을 여기에 둡니다({}). 빌드나 다운로드, 큰 파일 복사로 생긴 파일은 삭제할 때까지 RAM을 차지합니다. 복구하면 새로 실행하는 프로그램의 TMPDIR, TMP, TEMP가 디스크의 {} 경로를 가리킵니다. 이미 실행 중인 프로그램은 다시 시작해야 합니다. 로그인할 때마다 읽는 {} 파일을 지우면 되돌릴 수 있습니다.
+
+Temporary files take memory
+임시 파일이 메모리를 차지합니다
+
+Keep Temporary Files on Disk
+임시 파일을 디스크에 저장
+
+Olo's input rule is installed
+Olo 입력 규칙이 설치되었습니다
+
+USB mice, keyboards, receivers and security keys are never put to sleep (95-olo-input.rules).
+USB 마우스, 키보드, 수신기, 보안 키가 절전 모드로 바뀌지 않습니다(95-olo-input.rules).
+
+1 USB input device stays awake
+USB 입력 장치 1대가 깨어 있습니다
+
+{n} USB input devices stay awake
+other: USB 입력 장치 {n}대가 깨어 있습니다
+
+The fix keeps it on.
+복구하면 장치가 깨어 있습니다.
+
+The fix keeps it on and installs Olo's input rule so it stays on.
+복구하면 장치를 깨우고 Olo 입력 규칙을 설치해 계속 깨어 있게 합니다.
+
+USB power management autosuspends it (power/control is “{}” at USB port {}): a receiver asleep loses the first reports when the hand moves again, and the pointer sits still for a moment.
+USB 전원 관리가 장치를 자동으로 정지합니다(USB 포트 {1}의 power/control 값은 “{0}”). 수신기가 처음 움직임을 놓쳐 포인터가 잠시 멈춥니다.
+
+{} may be put to sleep
+{} 장치가 절전 모드로 바뀔 수 있습니다
+
+Keep It Awake
+절전 방지
+
+Olo's display rule is installed
+Olo 디스플레이 규칙이 설치되었습니다
+
+The brightness of USB-controlled monitors can be set from the seat (70-olo-displays.rules).
+컴퓨터 앞의 사용자가 USB로 제어하는 모니터의 밝기를 조절할 수 있습니다(70-olo-displays.rules).
+
+Olo's healer does this by itself; this one it couldn't, or not yet.
+보통 Olo 복구 서비스가 처리하지만 이번에는 아직 복구하지 못했습니다.
+
+Olo's healer, once installed, prevents this and recovers it automatically.
+Olo 복구 서비스를 설치하면 이 문제를 예방하고 자동으로 복구합니다.
+
+Olo's healer, once installed, does it by itself the moment it happens.
+Olo 복구 서비스를 설치하면 문제가 생기는 즉시 처리합니다.
+
+Its controller ({}, {}) fails everything it's asked, so nothing connects: AirPods and other devices stay at Connecting…. Turning Bluetooth off and on doesn't reach it; starting its hardware again does (its driver lets go of it and takes it up again, the device reset where it can be).
+컨트롤러({}, {})가 모든 요청에 실패해 AirPods 등의 장치가 “연결 중…”에 머뭅니다. Bluetooth를 껐다 켜도 해결되지 않습니다. 하드웨어를 다시 시작하면 드라이버가 장치를 해제하고 가능하면 초기화한 다음 다시 연결합니다.
+
+Restart Bluetooth
+Bluetooth 다시 시작
+
+Its controller ({}, {}) isn't attached to its driver, so Bluetooth is unavailable, commonly after a hardware reset couldn't allocate contiguous memory. Starting it again compacts memory if needed and attaches its driver.
+컨트롤러({}, {})가 드라이버와 분리되어 Bluetooth를 쓸 수 없습니다. 하드웨어 초기화 때 연속된 메모리를 확보하지 못하면 자주 발생합니다. 다시 시작하면 필요에 따라 메모리를 정리하고 드라이버를 연결합니다.
+
+Its controller ({}) isn't attached to a driver, so Bluetooth is unavailable. Restarting the computer or loading its kernel driver brings it back.
+컨트롤러({})에 드라이버가 연결되지 않았습니다. 컴퓨터를 다시 시작하거나 커널 드라이버를 불러오면 Bluetooth를 쓸 수 있습니다.
+
+Bluetooth's hardware has no driver
+Bluetooth 하드웨어에 드라이버가 없습니다
+
+Olo's healer watches {} and Bluetooth
+Olo 복구 서비스가 {} 및 Bluetooth를 감시합니다
+
+Olo's healer watches {}
+Olo 복구 서비스가 {} 인터페이스를 감시합니다
+
+Olo's healer watches Bluetooth
+Olo 복구 서비스가 Bluetooth를 감시합니다
+
+A Wi-Fi chip whose firmware stops joining, or a Bluetooth controller that stops answering, is started again by itself.
+Wi-Fi 칩의 펌웨어가 연결하지 못하거나 Bluetooth 컨트롤러가 응답하지 않으면 해당 장치를 자동으로 다시 시작합니다.
+
+Olo's Wi-Fi and Bluetooth healer isn't installed
+Olo Wi-Fi 및 Bluetooth 복구 서비스가 없습니다
+
+Install the Healer
+복구 서비스 설치
+
+Olo's Wi-Fi and Bluetooth healer is out of date
+Olo Wi-Fi 및 Bluetooth 복구 서비스가 오래되었습니다
+
+Update the Healer
+복구 서비스 업데이트
+
+Olo's Wi-Fi and Bluetooth healer isn't running
+Olo Wi-Fi 및 Bluetooth 복구 서비스가 멈췄습니다
+
+Start the Healer
+복구 서비스 시작
+
+This Mac's Wi-Fi chip ({}, {}) can get stuck in its firmware after failed joins: every join then fails, as if the password were wrong, until the chip is started again.
+이 Mac의 Wi-Fi 칩({}, {})은 연결에 실패한 뒤 펌웨어가 멈출 수 있습니다. 칩을 다시 시작할 때까지 암호가 틀린 것처럼 연결에 실패합니다.
+
+A Bluetooth controller can stop answering (its driver failing everything it's asked), and nothing connects until its hardware starts again.
+Bluetooth 컨트롤러가 응답을 멈추면 드라이버의 모든 요청이 실패해 하드웨어를 다시 시작할 때까지 연결할 수 없습니다.
+
+Olo's healer, a small system service, notices, starts it again (and joins the network again) and tells you.
+Olo 복구 서비스가 이를 감지해 하드웨어를 다시 시작하고 네트워크에 다시 연결한 뒤 알려 줍니다.
+
+The fix installs it as a program only the administrator can change ({}), and has NetworkManager keep the chip's own address while it scans.
+관리자만 변경할 수 있는 위치({})에 서비스를 설치하고 NetworkManager가 검색 중에도 칩의 원래 주소를 쓰도록 설정합니다.
+
+The fix installs it as a program only the administrator can change ({}).
+관리자만 변경할 수 있는 위치({})에 서비스를 설치합니다.
+
+rtkit isn't installed
+rtkit이 설치되지 않았습니다
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit (the package is rtkit on Fedora, rtkit on Debian and Ubuntu). Without it they run at the normal priority.
+성능 관리자는 rtkit으로 app_server, 세션, Deskbar의 우선순위를 높입니다. rtkit 패키지(Fedora, Debian, Ubuntu)가 없으면 일반 우선순위로 실행됩니다.
+
+rtkit isn't running
+rtkit이 멈췄습니다
+
+The Performance supervisor raises app_server, the session and Deskbar above other programs through rtkit; while it's down they run at the normal priority. The fix starts it and has it start at boot.
+성능 관리자는 rtkit으로 app_server, 세션, Deskbar의 우선순위를 높입니다. 서비스가 멈추면 일반 우선순위로 실행됩니다. 복구하면 지금 바로 시작하고 부팅 시 자동 실행합니다.
+
+Start rtkit
+rtkit 시작
+
+rtkit is running
+rtkit이 실행 중입니다
+
+The Performance supervisor can raise Olo's threads.
+성능 관리자가 Olo 스레드의 우선순위를 높일 수 있습니다.
+
+Doctor summary: {}.
+{}.
+
+{} and {}.
+{} 및 {}.
+
+It lets the person at the seat set the brightness of monitors that take it over USB (Apple Studio Display, Pro Display XDR, LG UltraFine): {}. The fix installs /etc/udev/rules.d/70-olo-displays.rules.
+컴퓨터 앞에 있는 사용자가 USB로 모니터(Apple Studio Display, Pro Display XDR, LG UltraFine)의 밝기를 조절할 수 있습니다. 연결된 모니터: {}. 수정하면 /etc/udev/rules.d/70-olo-displays.rules를 설치합니다.
+
+Programs know their language
+프로그램 언어가 설정되어 있습니다
+
+They start with {}.
+{} 설정으로 시작합니다.
+
+Programs started on demand don't know their language
+요청에 따라 시작하는 프로그램에 언어 설정이 없습니다
+
+The programs you open here start with {}, but what the session starts on demand (services other programs ask for) has no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. The fix gives it to them from now on, until you log out; from the next login the session sets it itself.
+여기에서 여는 프로그램은 {} 설정으로 시작하지만 다른 프로그램의 요청으로 세션이 시작하는 서비스에는 LANG이 없습니다. 정렬과 날짜 및 숫자 표시에 {} 로캘을 사용하며, 로캘에서 문자 인코딩을 가져오는 경우 ASCII를 사용합니다. 수정하면 로그아웃할 때까지 LANG을 설정합니다. 다음 로그인부터는 세션이 직접 설정합니다.
+
+Set the Language
+언어 설정
+
+Programs here don't know their language
+이 세션의 프로그램에 언어 설정이 없습니다
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer's is set ({}, /etc/locale.conf), but this session is from before Olo took it, and the Deskbar running is from before an upgrade: upgrade Olo from Deskbar's tray (or log out and in), and what's started from then on has it.
+이 세션에서 시작하는 프로그램에는 LANG이 없습니다. 정렬과 날짜 및 숫자 표시에 {} 로캘을 사용하며, 로캘에서 문자 인코딩을 가져오는 경우 ASCII를 사용합니다. 컴퓨터에는 언어가 설정되어 있지만(/etc/locale.conf의 {}), 이 세션은 Olo가 설정을 읽기 전부터 실행 중이며 Deskbar도 이전 버전입니다. Deskbar 트레이에서 Olo를 업그레이드하거나 다시 로그인하면 이후에 시작하는 프로그램에 언어 설정이 적용됩니다.
+
+Programs started in this session have no LANG: they sort, write dates and numbers as the bare {} locale does, and those that take their text's encoding from it take ASCII. This computer has none set (no LANG in /etc/locale.conf). The fix sets {} for the computer: what you open from now on has it, and so does what's started on demand.
+이 세션에서 시작하는 프로그램에는 LANG이 없습니다. 정렬과 날짜 및 숫자 표시에 {} 로캘을 사용하며, 로캘에서 문자 인코딩을 가져오는 경우 ASCII를 사용합니다. /etc/locale.conf에 LANG이 없습니다. 수정하면 컴퓨터 언어를 {}로 설정합니다. 이후에 여는 프로그램과 요청에 따라 시작하는 서비스에 적용됩니다.
+
+The Deskbar running is from before an upgrade: what it starts has it once Olo is upgraded from its tray.
+Deskbar가 아직 이전 버전입니다. 트레이에서 Olo를 업그레이드하면 Deskbar가 시작하는 프로그램에 언어 설정을 전달합니다.
+
+The window server may keep any number open, and has some.
+창 서버가 열 수 있는 파일 수에 제한이 없습니다. 현재 일부 파일이 열려 있습니다.
+
+The window server may keep any number open, and has {}.
+창 서버가 열 수 있는 파일 수에 제한이 없습니다. 현재 {}개가 열려 있습니다.
+
+The window server may keep {} open, and has some.
+창 서버는 파일을 {}개까지 열 수 있습니다. 현재 일부 파일이 열려 있습니다.
+
+The window server may keep {} open, and has {}.
+창 서버는 파일을 {}개까지 열 수 있습니다. 현재 {}개가 열려 있습니다.
+
+Olo's programs may keep the files they need open
+Olo 프로그램이 필요한 파일을 모두 열어 둘 수 있습니다
+
+Raise the Limit raises it now for those already running, and for what they start from now on. {} is read after Olo's own settings and allows this account fewer open files, so each login and each service started after it has fewer again. Olo Doctor doesn't change that file.
+“한도 늘리기”는 실행 중인 프로그램과 이 프로그램이 이후에 시작하는 프로그램에 바로 적용됩니다. Olo 설정 다음에 읽는 {} 파일이 이 계정에 더 낮은 한도를 설정합니다. 로그인하거나 서비스를 시작하면 낮은 한도가 다시 적용됩니다. Olo Doctor는 이 파일을 변경하지 않습니다.
+
+Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next.
+“한도 늘리기”로 프로그램마다 파일을 {}개까지 열 수 있습니다. Olo 프로그램과 이들이 시작하는 프로그램에는 즉시, 계정 및 시스템 서비스에는 각각 다음에 시작할 때, 새 세션에는 다음 로그인부터 적용됩니다.
+
+Raise the Limit raises it now for those already running, and for what they start from now on.
+“한도 늘리기”는 실행 중인 프로그램과 이 프로그램이 이후에 시작하는 프로그램에 바로 적용됩니다.
+
+Olo keeps how many files every program may keep open in /{} and in systemd's settings, which are read at each login and as services start. Those here give fewer than Olo gives now, so the next login would have fewer again.
+Olo는 프로그램마다 열 수 있는 파일 수를 /{} 및 systemd 설정에 저장합니다. 로그인하거나 서비스를 시작할 때 읽는 이 설정에는 현재 Olo보다 낮은 한도가 남아 있습니다. 다음에 로그인하면 낮은 한도가 다시 적용됩니다.
+
+Olo's limits on open files are an older Olo's
+열 수 있는 파일 수가 이전 Olo 버전의 설정을 따릅니다
+
+Raise the Limit
+한도 늘리기
+
+Olo's window server may keep only {} files open
+Olo 창 서버는 파일을 {}개만 열어 둘 수 있습니다
+
+{} may keep only {} files open
+{} 프로그램은 파일을 {}개만 열어 둘 수 있습니다
+
+Every window's pictures, every program's connection and every buffer shared with the screen is an open file to the window server, and a terminal's shells and a folder's files are to their programs.
+창 서버에는 창 이미지, 프로그램 연결, 화면과 공유하는 버퍼가 각각 열린 파일 하나로 계산됩니다. 터미널의 셸과 폴더의 파일도 각 프로그램에서 마찬가지로 계산됩니다.
+
+It has {} open now.
+현재 {}개가 열려 있습니다.
+
+Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to.
+한도를 넘으면 프로그램이 보낸 메시지가 사라져 창이 닫히거나 요청한 파일을 열지 못합니다.
+
+One other Olo program is held the same.
+다른 Olo 프로그램 하나에도 같은 한도가 적용됩니다.
+
+{n} other Olo programs are held the same.
+other: 다른 Olo 프로그램 {n}개에도 같은 한도가 적용됩니다.
+
+Olo's programs raise this limit themselves as they start, as far as this computer lets them.
+Olo 프로그램은 시작할 때 컴퓨터가 허용하는 만큼 한도를 늘립니다.
+
+Programs may follow as many files as they need as they change, with up to {} changes waiting for each.
+프로그램이 필요한 파일을 모두 감시하고 프로그램마다 변경 알림을 {}개까지 보류할 수 있습니다.
+
+Programs may follow as many files as they need as they change.
+프로그램이 필요한 파일을 모두 감시할 수 있습니다.
+
+Programs may follow the files they need
+프로그램이 필요한 파일을 감시할 수 있습니다
+
+Only {} programs may follow files at once
+프로그램 {}개만 동시에 파일을 감시할 수 있습니다
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change.
+파일 변경을 감시하는 프로그램(Tracker, 환경설정, 캘린더, DiskBackup, Chrome, 각 에이전트 화면의 프로그램 등)은 계정의 감시 슬롯 {}개 중 하나를 사용합니다. 현재 {}개를 사용 중입니다. 빈 슬롯이 없으면 새로 시작하는 프로그램이 파일을 감시하거나 변경을 알아차릴 수 없습니다.
+
+Programs may follow only {} files and folders at once
+파일과 폴더를 동시에 {}개만 감시할 수 있습니다
+
+Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow.
+Tracker, 환경설정, 캘린더, DiskBackup, Chrome 및 각 에이전트 화면의 프로그램은 파일이나 폴더를 하나 감시할 때마다 이 계정의 감시 슬롯 {}개 중 하나를 사용합니다. 빈 슬롯이 없으면 다른 파일과 폴더의 변경을 감지하지 못합니다.
+
+Only {} changes may wait for a program that follows files
+프로그램마다 변경 알림을 {}개만 보류할 수 있습니다
+
+A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again.
+프로그램은 감시 중인 파일이 바뀔 때마다 알림을 받습니다. 읽지 않은 알림이 {}개를 넘으면 모든 파일을 다시 확인해야 합니다.
+
+Only {} files may be open at once on this computer
+이 컴퓨터에서는 파일을 동시에 {}개만 열 수 있습니다
+
+Every program's open files count towards this computer's {}. With none left, no program can open a file.
+모든 프로그램에서 연 파일 수의 합이 이 컴퓨터의 한도인 {}개에 이르면 어떤 프로그램도 파일을 더 열 수 없습니다.
+
+Olo's limits on following files are an older Olo's
+파일 감시 한도가 이전 Olo 버전의 설정을 따릅니다
+
+Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again.
+Olo는 /{} 파일에 파일을 감시할 수 있는 프로그램 수와 감시할 수 있는 파일 수를 저장합니다. 컴퓨터가 시작할 때 읽는 이 파일에는 현재 Olo보다 낮은 한도가 남아 있습니다. 다음에 시작하면 낮은 한도가 다시 적용됩니다.
+
+Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed).
+“한도 늘리기”를 선택하면 지금부터 재시작 후에도 필요한 파일을 모두 감시하고 프로그램마다 변경 알림을 {}개까지 보류할 수 있습니다. 파일 하나당 감시하는 동안에만 커널 메모리를 조금 사용합니다.
