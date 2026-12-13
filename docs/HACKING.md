@@ -13202,6 +13202,12 @@ vblank, real and drawn position, the last report's age and interval).
 Hit-testing, focus and what clients get use the real position.
 `OLO_POINTER_AHEAD=0` draws the real position.
 
+With Preferences' "Focus follows the pointer" on, pointer motion gives
+the window under it keyboard focus without raising it. Its frame and
+subsurfaces count too; empty desktop and layers leave focus where it is.
+Grabs, the lock screen, the window switcher and overview keep their
+focus. A window moving under a stationary pointer does not take focus.
+
 What the pointer is in follows what is under it, not only its moves
 (Smithay looks again only on motion): a window that opens, closes,
 comes forward or moves under a still pointer (Space in Tracker opening
