@@ -945,6 +945,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if w == target || !self.groupable(w) || !self.groupable(target) || self.space.element_location(target).is_none() {
             return false;
         }
+        w.meta().late_title_restore.set(None);
+        target.meta().late_title_restore.set(None);
         self.hand_down(std::slice::from_ref(w));
         let mut mates = self.groups.mates(target);
         mates.retain(|o| o != w);
@@ -1007,6 +1009,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         if !self.take_out_of_group(w) {
             return false;
         }
+        w.meta().late_title_restore.set(None);
         {
             let mut d = w.decoration();
             d.tab_width = None;

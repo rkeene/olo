@@ -6381,6 +6381,21 @@ for a 3-second `sleep`.
   focused window, else on the active display, the one apps are told is
   in use: under the pointer if it's there, else in the middle), including
   a running app opening a window again.
+
+  On a new desktop login, app_server reads window places and tiling trees
+  from `$XDG_STATE_HOME/olo/desktop-layout.json`, replaced atomically with
+  mode 0600. A window with a restore key returns by app id and key, with
+  its workspace and grouping. An unkeyed window returns by app id and a
+  BLAKE3 fingerprint of its title when that identifies one saved window.
+  A title or app id arriving after the first frame can restore the window
+  for one minute, unless it has been moved or grouped by hand. Identical
+  or changed titles cannot identify windows reliably; a new window with
+  the same title as a saved window can take its place. Apps should supply
+  stable restore keys. Fingerprints are not encryption: someone who can
+  read the file can test guesses for a title. For an isolated
+  `tsession --session --home DIR` login test,
+  `OLO_TEST_PERSIST_LAYOUT=1 OLO_STARTUP_VEIL=1` enables the same storage
+  path in the private home.
 * Olo's apps notice the lost connection (olo-kit's
   `upgrade::lost_compositor`), save their state (`olo_kit::on_upgrade`),
   re-execute themselves (same pid and arguments) and read it back with
