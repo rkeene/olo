@@ -278,9 +278,11 @@ name = "app_server"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
+ "blake3",
  "cosmic-text",
  "drm-ffi 0.9.1",
  "fast_image_resize",
+ "getrandom 0.3.4",
  "half",
  "image",
  "input",

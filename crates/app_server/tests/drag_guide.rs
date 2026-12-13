@@ -35,7 +35,11 @@ use wayland_client::{
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
     shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+    toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1,
 };
+
+#[path = "drag_guide/layout_restore.rs"]
+mod layout_restore;
 
 const BTN_LEFT: u32 = 0x110;
 const KEY_ESC: u32 = 1;
@@ -71,7 +75,7 @@ struct TestServer {
 }
 
 fn mesa_egl_vendor_manifest() -> Option<PathBuf> {
-    for p in ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json"] {
+    for p in ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json", "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json"] {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return Some(pb);
@@ -82,6 +86,10 @@ fn mesa_egl_vendor_manifest() -> Option<PathBuf> {
 
 impl TestServer {
     fn start(size: &str) -> Self {
+        Self::start_desktop(size, None, None)
+    }
+
+    fn start_desktop(size: &str, settings: Option<&str>, previous: Option<Option<&[u8]>>) -> Self {
         static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir();
         let mut dir = None;
@@ -107,6 +115,7 @@ impl TestServer {
         cmd.args(["--headless", size])
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("LD_LIBRARY_PATH", std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default())
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -119,6 +128,19 @@ impl TestServer {
             .env("LP_NUM_THREADS", "2")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_file));
+        if let Some(settings) = settings {
+            let config = home.join(".config/olo");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("app_server.json"), settings).unwrap();
+        }
+        if let Some(previous) = previous {
+            cmd.env("OLO_REAL_SESSION", "1").env("OLO_STARTING", "1").env("OLO_SESSION_PID", "123").env("WAYLAND_DISPLAY", "wayland-1");
+            if let Some(saved) = previous {
+                let state = home.join(".local/state/olo");
+                std::fs::create_dir_all(&state).unwrap();
+                std::fs::write(state.join("desktop-layout.json"), saved).unwrap();
+            }
+        }
         if let Some(mesa) = mesa_egl_vendor_manifest() {
             cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
         }
@@ -223,6 +245,7 @@ impl TestServer {
 }
 
 struct ClientState {
+    tags: Option<XdgToplevelTagManagerV1>,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm: Option<xdg_wm_base::XdgWmBase>,
@@ -235,7 +258,7 @@ struct ClientState {
 
 impl ClientState {
     fn new() -> Self {
-        Self { compositor: None, shm: None, wm: None, deco: None, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
+        Self { tags: None, compositor: None, shm: None, wm: None, deco: None, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
     }
 }
 
@@ -243,6 +266,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
     fn event(app: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
+                "xdg_toplevel_tag_manager_v1" => app.tags = Some(registry.bind(name, 1, qh, ())),
                 "wl_compositor" => app.compositor = Some(registry.bind(name, version.min(4), qh, ())),
                 "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => app.wm = Some(registry.bind(name, version.min(2), qh, ())),
@@ -288,6 +312,7 @@ impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for ClientS
 }
 
 delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
+delegate_noop!(ClientState: ignore XdgToplevelTagManagerV1);
 delegate_noop!(ClientState: ignore wl_shm::WlShm);
 delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
@@ -352,6 +377,10 @@ struct DragWindow {
 
 impl DragWindow {
     fn open(server: &TestServer, title: &str, app_id: &str, w: i32, h: i32) -> Self {
+        Self::open_with_key(server, title, app_id, w, h, None)
+    }
+
+    fn open_with_key(server: &TestServer, title: &str, app_id: &str, w: i32, h: i32, key: Option<&str>) -> Self {
         let stream = UnixStream::connect(&server.wayland_socket).expect("connect wayland");
         let conn = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = conn.new_event_queue::<ClientState>();
@@ -371,6 +400,9 @@ impl DragWindow {
         });
         toplevel.set_title(title.to_string());
         toplevel.set_app_id(app_id.to_string());
+        if let Some(key) = key {
+            app.tags.as_ref().unwrap().set_toplevel_tag(&toplevel, format!("restore:{key}"));
+        }
         toplevel.set_min_size(120, 80);
         surface.commit();
 
@@ -448,6 +480,10 @@ impl DragWindow {
         self.xdg_surface.destroy();
         self.surface.destroy();
         let _ = self.conn.flush();
+    }
+
+    fn sync(&mut self, desc: &str) {
+        sync_client(&self.conn, &mut self.queue, &mut self.app, desc);
     }
 }
 
