@@ -96,6 +96,8 @@ pub struct WindowMeta {
     pub saved_location: Cell<Point<i32, Logical>>,
     /// Set on the first commit, once placement memory has been consulted.
     pub placed: Cell<bool>,
+    /// An unkeyed window waiting briefly for a title that identifies it.
+    pub late_title_restore: Cell<Option<(std::time::Instant, u32)>>,
     /// The displays changed before it had drawn anything: fitted to them
     /// as it shows (`refit`), not to a frame of its decoration alone.
     pub refit_on_map: Cell<bool>,
@@ -327,6 +329,7 @@ impl WindowElement {
             minimized: Cell::new(false),
             saved_location: Cell::new(Point::default()),
             placed: Cell::new(false),
+            late_title_restore: Cell::new(None),
             refit_on_map: Cell::new(false),
             restored_focus: Cell::new(None),
             focus_before: Default::default(),
