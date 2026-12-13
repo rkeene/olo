@@ -30,7 +30,7 @@ use std::{
 use olo_protocol::{Frame, ImageFormat, Reply, Request, SnapInfo, SyntheticEvent, Tile, WindowInfo};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
-    protocol::{wl_buffer, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
@@ -250,6 +250,8 @@ struct ClientState {
     shm: Option<wl_shm::WlShm>,
     wm: Option<xdg_wm_base::XdgWmBase>,
     deco: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    pressed_keys: Vec<u32>,
+    activated: bool,
     pending_size: Option<(i32, i32)>,
     commit_size: Option<(i32, i32)>,
     configured: u64,
@@ -258,7 +260,7 @@ struct ClientState {
 
 impl ClientState {
     fn new() -> Self {
-        Self { tags: None, compositor: None, shm: None, wm: None, deco: None, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
+        Self { tags: None, compositor: None, shm: None, wm: None, deco: None, pressed_keys: Vec::new(), activated: false, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
     }
 }
 
@@ -271,6 +273,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => app.wm = Some(registry.bind(name, version.min(2), qh, ())),
                 "zxdg_decoration_manager_v1" => app.deco = Some(registry.bind(name, 1, qh, ())),
+                "wl_seat" => {
+                    let seat: wl_seat::WlSeat = registry.bind(name, version.min(5), qh, ());
+                    seat.get_keyboard(qh, ());
+                }
                 _ => {}
             }
         }
@@ -287,8 +293,9 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for ClientState {
 
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
     fn event(app: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+        if let xdg_toplevel::Event::Configure { width, height, states } = event {
             app.pending_size = Some((width, height));
+            app.activated = states.as_chunks::<4>().0.iter().any(|s| u32::from_ne_bytes(*s) == xdg_toplevel::State::Activated as u32);
         }
     }
 }
@@ -318,8 +325,17 @@ delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 delegate_noop!(ClientState: ignore wl_output::WlOutput);
+delegate_noop!(ClientState: ignore wl_seat::WlSeat);
 delegate_noop!(ClientState: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(ClientState: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
+    fn event(app: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_keyboard::Event::Key { key, state: wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
+            app.pressed_keys.push(key);
+        }
+    }
+}
 
 fn pump_until(conn: &Connection, queue: &mut EventQueue<ClientState>, app: &mut ClientState, deadline: Instant, desc: &str, mut done: impl FnMut(&ClientState) -> bool) {
     loop {
@@ -591,6 +607,57 @@ fn open_pair(server: &TestServer) -> (DragWindow, DragWindow, u64, u64, Frame) {
     wait_settled(server, &mut [&mut a, &mut b], id_a);
     wait_settled(server, &mut [&mut a, &mut b], id_b);
     (a, b, id_a, id_b, area)
+}
+
+#[test]
+fn focus_follows_pointer_without_raising_or_interrupting_a_grab() {
+    for enabled in [false, true] {
+        let settings = format!(r#"{{"focus_follows_mouse":{enabled}}}"#);
+        let server = TestServer::start_desktop("1280x800", Some(&settings), None);
+        let (mut a, mut b, alpha, beta, area) = open_pair(&server);
+        let place = |id, x| {
+            assert_eq!(server.request(&Request::Place { id, frame: Frame { x, y: area.y + 120, width: 360, height: 240 } }), Reply::Ok);
+        };
+        place(beta, area.x + 40);
+        place(alpha, area.x + 240);
+        assert_eq!(server.request(&Request::Activate { id: alpha }), Reply::Ok);
+        let alpha_frame = wait_settled(&server, &mut [&mut a, &mut b], alpha).frame.unwrap();
+        let beta_frame = wait_settled(&server, &mut [&mut a, &mut b], beta).frame.unwrap();
+        let beta_point = (f64::from(beta_frame.x + 30), f64::from(beta_frame.y + 100));
+        let alpha_point = (f64::from(alpha_frame.x + alpha_frame.width - 30), f64::from(alpha_frame.y + 100));
+        let overlap = (f64::from(alpha_frame.x + 30), f64::from(alpha_frame.y + 100));
+        let move_to = |(x, y)| server.synth(vec![SyntheticEvent::Move { x, y }]);
+
+        move_to(beta_point);
+        assert_eq!(find_win(&server, beta).focused, enabled, "hovering an exposed window");
+        server.synth(vec![SyntheticEvent::Key { key: KEY_A, pressed: true }, SyntheticEvent::Key { key: KEY_A, pressed: false }]);
+        a.sync("Alpha keyboard and activation");
+        b.sync("Beta keyboard and activation");
+        assert_eq!(a.app.pressed_keys.contains(&KEY_A), !enabled);
+        assert_eq!(b.app.pressed_keys.contains(&KEY_A), enabled);
+        assert_eq!(a.app.activated, !enabled);
+        assert_eq!(b.app.activated, enabled);
+        if !enabled {
+            assert!(find_win(&server, alpha).focused);
+            continue;
+        }
+        move_to(overlap);
+        assert!(find_win(&server, alpha).focused, "hovering did not raise Beta above Alpha");
+        move_to(beta_point);
+        assert!(find_win(&server, beta).focused);
+        move_to((f64::from(area.x + area.width - 5), f64::from(area.y + area.height - 5)));
+        assert!(find_win(&server, beta).focused, "empty desktop keeps focus");
+        move_to(beta_point);
+        server.synth(vec![SyntheticEvent::Button { button: BTN_LEFT, pressed: true }]);
+        move_to(alpha_point);
+        assert!(find_win(&server, beta).focused, "a held button keeps keyboard focus");
+        server.synth(vec![SyntheticEvent::Button { button: BTN_LEFT, pressed: false }]);
+        move_to((alpha_point.0 - 1.0, alpha_point.1));
+        assert!(find_win(&server, alpha).focused, "focus moves after the grab ends");
+        let tab = find_win(&server, beta).tab_frame.unwrap();
+        move_to((f64::from(tab.x + 15), f64::from(tab.y + tab.height / 2)));
+        assert!(find_win(&server, beta).focused, "a window's decoration takes focus too");
+    }
 }
 
 /// Moving the pointer through every place a hotspot pad used to live (all
