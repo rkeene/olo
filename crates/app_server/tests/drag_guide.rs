@@ -84,7 +84,7 @@ struct TestServer {
 }
 
 fn mesa_egl_vendor_manifest() -> Option<PathBuf> {
-    for p in ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json"] {
+    for p in ["/usr/share/glvnd/egl_vendor.d/50_mesa.json", "/etc/glvnd/egl_vendor.d/50_mesa.json", "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json"] {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return Some(pb);
@@ -103,6 +103,10 @@ impl TestServer {
     }
 
     fn launch(size: &str, settings: Option<&str>, layout: Option<&[u8]>, tiles: Option<&[u8]>) -> Self {
+        Self::launch_desktop(size, settings, layout, tiles, None)
+    }
+
+    fn launch_desktop(size: &str, settings: Option<&str>, layout: Option<&[u8]>, tiles: Option<&[u8]>, previous: Option<Option<&[u8]>>) -> Self {
         static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir();
         let mut dir = None;
@@ -133,6 +137,7 @@ impl TestServer {
         cmd.args(["--headless", size])
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("LD_LIBRARY_PATH", std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default())
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -151,6 +156,14 @@ impl TestServer {
         }
         if let Some(saved) = tiles {
             std::fs::write(runtime.join(layout::FILE).with_extension("tiles.json"), saved).unwrap();
+        }
+        if let Some(previous) = previous {
+            cmd.env("OLO_REAL_SESSION", "1").env("OLO_STARTING", "1").env("OLO_SESSION_PID", "123").env("WAYLAND_DISPLAY", "wayland-1");
+            if let Some(saved) = previous {
+                let state = home.join(".local/state/olo");
+                std::fs::create_dir_all(&state).unwrap();
+                std::fs::write(state.join("desktop-layout.json"), saved).unwrap();
+            }
         }
         if let Some(mesa) = mesa_egl_vendor_manifest() {
             cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);

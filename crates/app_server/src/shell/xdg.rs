@@ -41,6 +41,14 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
         &mut self.xdg_shell_state
     }
 
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.restore_late_title(surface.wl_surface());
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.restore_late_title(surface.wl_surface());
+    }
+
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let t = std::time::Instant::now();
         // Do not send a configure here, the initial configure

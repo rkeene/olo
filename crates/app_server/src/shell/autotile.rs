@@ -314,6 +314,25 @@ pub struct SavedTree {
     pub locked: Vec<(u64, Tile)>,
 }
 
+impl SavedTree {
+    pub(crate) fn retain_slots(&mut self, slots: &std::collections::HashSet<u64>) {
+        fn retain(node: &mut SavedNode, slots: &std::collections::HashSet<u64>) {
+            match node {
+                SavedNode::Slots(ids) | SavedNode::Away(ids) => ids.retain(|id| slots.contains(id)),
+                SavedNode::Like { .. } => *node = SavedNode::Room { holds: false },
+                SavedNode::Room { .. } => {}
+                SavedNode::Split { a, b, .. } => {
+                    retain(a, slots);
+                    retain(b, slots);
+                }
+            }
+        }
+        retain(&mut self.tree, slots);
+        self.pinned = self.pinned.filter(|id| slots.contains(id));
+        self.locked.retain(|(id, _)| slots.contains(id));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SavedNode {
     /// A tile: the saved places of its window (or group).
@@ -3335,6 +3354,22 @@ impl<B: Backend + 'static> AnvilState<B> {
         info!(window = w.id(), app_id = w.app_id(), "a new window into its tile");
         // At once, so its first configure has its tile's size.
         self.auto_output(&output);
+    }
+
+    pub(crate) fn auto_claim_late(&mut self, window: &WindowElement) {
+        let Some(p) = window.meta().returning.borrow().clone() else { return };
+        let Some(output) = self.saved_display(&p) else { return };
+        let workspace = self.showing(&output);
+        if p.workspace != workspace || p.slot == 0 || p.tile.is_none() || p.floating.is_some() || p.minimized {
+            return;
+        }
+        let Some(tree) = self.auto.trees.get_mut(&(workspace, output.name())) else { return };
+        if !tree.any_leaf(&|node| matches!(node, Node::Kept(Kept { who: Who::Returning(slots), .. }) if slots.contains(&p.slot))) {
+            return;
+        }
+        let old = std::mem::replace(tree, Node::gap());
+        *tree = old.without(&|node| *node == Node::Window(window.id())).unwrap_or_else(Node::gap);
+        self.auto_claim_returning(window);
     }
 
     /// A window coming back from a restart (claimed at its first commit,

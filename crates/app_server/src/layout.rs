@@ -1,6 +1,6 @@
 //! Window placement memory, so windows come back where they were when
-//! app_server restarts in place (`olo-session reload`) or an app
-//! re-executes itself after an upgrade.
+//! app_server restarts in place (`olo-session reload`), an app
+//! re-executes itself, or the next desktop login starts.
 //!
 //! On exit app_server writes every window's place, and the workspace
 //! each display shows, to `$XDG_RUNTIME_DIR/olo-layout-$WAYLAND_DISPLAY.json`; a
@@ -14,12 +14,20 @@
 //! an hour and needs the key or an exact title match. A window Olo asked
 //! to close is gone.
 //!
+//! On a new login a window matches by its app id and unique restore key,
+//! or, without a key, a title fingerprint unique among saved windows.
 //! Anything else is a new window, and opens where new windows open: on
 //! the display in use (under the pointer, or beside the app's focused
 //! window). That includes a running app opening a window again.
 
 use std::{
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -204,6 +212,12 @@ pub struct Placement {
     /// then or however many have the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Fingerprint of an unkeyed window's title at the previous logout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_fingerprint: Option<String>,
+    /// A place from a previous login, not an in-place compositor reload.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previous_login: bool,
     /// Only a keyed window can take this part of a placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bundle: Option<Box<reload::SavedTab>>,
@@ -231,10 +245,67 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+fn title_fingerprint(title: &str) -> Option<String> {
+    (!title.is_empty()).then(|| blake3::hash(title.as_bytes()).to_hex().to_string())
+}
+
 fn path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     let display = std::env::var("WAYLAND_DISPLAY").ok()?;
     Some(olo_xdg::legacy::runtime_file(std::path::Path::new(&dir), &format!("olo-layout-{display}.json")))
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedDesktop {
+    version: u32,
+    windows: Vec<Placement>,
+    trees: Vec<crate::shell::autotile::SavedTree>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bundles: Option<reload::Login>,
+}
+
+static PREVIOUS_TREES: OnceLock<Vec<crate::shell::autotile::SavedTree>> = OnceLock::new();
+static SAVE_NUMBER: AtomicU64 = AtomicU64::new(0);
+
+fn desktop_path() -> PathBuf {
+    olo_xdg::state_dir().join("desktop-layout.json")
+}
+
+fn desktop_enabled() -> bool {
+    std::env::var_os("OLO_REAL_SESSION").is_some() || (std::env::var_os("OLO_TEST_DESKTOP").is_some() && std::env::var_os("OLO_TEST_PERSIST_LAYOUT").is_some())
+}
+
+fn save_desktop(windows: &[Placement], trees: &[crate::shell::autotile::SavedTree], bundles: Option<reload::Login>) -> std::io::Result<()> {
+    if !desktop_enabled() {
+        return Ok(());
+    }
+    let path = desktop_path();
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("desktop layout has no parent directory"))?;
+    std::fs::create_dir_all(dir)?;
+    let mut windows: Vec<_> = windows.iter().filter(|window| !window.transient).cloned().collect();
+    for window in &mut windows {
+        if window.key.as_ref().is_none_or(|key| key.is_empty()) && !window.previous_login {
+            window.key = None;
+            window.title_fingerprint = title_fingerprint(&window.title);
+        }
+        window.title.clear();
+    }
+    let saved = SavedDesktop { version: 1, windows, trees: trees.to_vec(), bundles };
+    let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
+    let number = SAVE_NUMBER.fetch_add(1, Ordering::Relaxed);
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+    let temporary = dir.join(format!(".desktop-layout-{}-{number}-{:016x}.tmp", std::process::id(), u64::from_ne_bytes(random)));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 // olo-session removes the layout at logout and before a new login.
@@ -253,6 +324,16 @@ pub(crate) fn load_bundles() -> Bundles {
             bundles.resume(&session, login);
         }
     }
+    if !layout.exists()
+        && desktop_enabled()
+        && std::env::var_os("OLO_STARTING").is_some()
+        && let Ok(bytes) = std::fs::read(desktop_path())
+        && let Ok(saved) = serde_json::from_slice::<SavedDesktop>(&bytes)
+        && saved.version == 1
+        && let Some(login) = saved.bundles
+    {
+        bundles.resume_desktop(login);
+    }
     bundles
 }
 
@@ -265,7 +346,7 @@ fn trees_path() -> Option<PathBuf> {
 /// ago (`load` comes first and says).
 pub fn load_trees() -> Vec<crate::shell::autotile::SavedTree> {
     let Some(p) = trees_path() else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(&p) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(&p) else { return PREVIOUS_TREES.get().cloned().unwrap_or_default() };
     let _ = std::fs::remove_file(&p);
     serde_json::from_str(&text).unwrap_or_default()
 }
@@ -273,15 +354,51 @@ pub fn load_trees() -> Vec<crate::shell::autotile::SavedTree> {
 /// Places saved by the previous app_server, if it exited moments ago.
 pub fn load() -> Vec<Placement> {
     let Some(p) = path() else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(&p) else { return Vec::new() };
-    let _ = std::fs::remove_file(&p);
-    let mut list: Vec<Placement> = serde_json::from_str(&text).unwrap_or_default();
+    let (mut list, previous_login): (Vec<Placement>, bool) = match std::fs::read_to_string(&p) {
+        Ok(text) => {
+            let _ = std::fs::remove_file(&p);
+            (serde_json::from_str(&text).unwrap_or_default(), false)
+        }
+        Err(_) if desktop_enabled() && std::env::var_os("OLO_STARTING").is_some() => {
+            let saved = match std::fs::read(desktop_path()) {
+                Ok(bytes) => match serde_json::from_slice::<SavedDesktop>(&bytes) {
+                    Ok(saved) if saved.version == 1 => saved,
+                    Ok(saved) => {
+                        warn!(version = saved.version, "unsupported saved desktop layout version");
+                        return Vec::new();
+                    }
+                    Err(e) => {
+                        warn!(?e, "could not decode the saved desktop layout");
+                        return Vec::new();
+                    }
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+                Err(e) => {
+                    warn!(?e, "could not read the saved desktop layout");
+                    return Vec::new();
+                }
+            };
+            // An unclaimed place belongs to the login before the last one.
+            let windows: Vec<_> = saved.windows.into_iter().filter(|window| !window.previous_login).collect();
+            let slots = windows.iter().map(|window| window.slot).filter(|slot| *slot != 0).collect();
+            let mut trees = saved.trees;
+            for tree in &mut trees {
+                tree.retain_slots(&slots);
+            }
+            let _ = PREVIOUS_TREES.set(trees);
+            (windows, true)
+        }
+        Err(_) => return Vec::new(),
+    };
     // Left by an app_server from before the rename (Tabula).
     for e in &mut list {
         e.app_id = olo_xdg::legacy::new_app_id(&e.app_id);
+        if previous_login {
+            e.previous_login = true;
+        }
     }
     reload::check_places(&mut list);
-    let fresh: Vec<Placement> = list.into_iter().filter(|e| now().saturating_sub(e.at) < RESTART_KEEP.as_secs()).collect();
+    let fresh: Vec<Placement> = list.into_iter().filter(|e| e.previous_login || now().saturating_sub(e.at) < RESTART_KEEP.as_secs()).collect();
     info!(windows = fresh.len(), "restoring window layout");
     // The groups made by hand that are coming back keep their numbers:
     // none given to a group formed before their windows show (an app's,
@@ -387,6 +504,8 @@ impl<B: Backend + 'static> AnvilState<B> {
             screen,
             screen_key,
             key: restore_key(w),
+            title_fingerprint: None,
+            previous_login: false,
             bundle: self.bundles.save_tab(w.id()).map(Box::new),
             floating: Self::float_override(w),
             slot: 0,
@@ -472,7 +591,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 p.depth = depth;
             }
             info!(window = w.id(), app_id = %p.app_id, depth = p.depth, under = ?p.stacking.as_ref().map(|s| s.0.clone()), "a window went: its place remembered");
-            self.layout.retain(|e| now().saturating_sub(e.at) < RESTART_KEEP.as_secs());
+            self.layout.retain(|e| e.previous_login || now().saturating_sub(e.at) < RESTART_KEEP.as_secs());
             if self.layout.len() >= MAX_REMEMBERED {
                 self.layout.remove(0);
             }
@@ -613,6 +732,9 @@ impl<B: Backend + 'static> AnvilState<B> {
                 p.title.clear();
             }
         }
+        if let Err(e) = save_desktop(&list, &trees, self.bundles.login(std::env::var("OLO_SESSION_PID").unwrap_or_default())) {
+            warn!(?e, "could not save the desktop layout for the next login");
+        }
         match serde_json::to_string(&list) {
             Ok(text) => {
                 if let Err(e) = std::fs::write(&path, text) {
@@ -641,24 +763,61 @@ impl<B: Backend + 'static> AnvilState<B> {
         let owner = window.meta().owner.borrow().clone();
         let age = |e: &Placement| now().saturating_sub(e.at);
         // The same process, reconnected or re-executed.
-        let same = |e: &Placement| age(e) < KEEP.as_secs() && owner.as_ref().is_none_or(|(pid, client)| (e.pid == 0 || e.pid == *pid) && e.client.as_ref() != Some(client));
+        let same = |e: &Placement| !e.previous_login && age(e) < KEEP.as_secs() && owner.as_ref().is_none_or(|(pid, client)| (e.pid == 0 || e.pid == *pid) && e.client.as_ref() != Some(client));
         // An alert or a dialog of an app started again is a new one: in
         // the middle of the screen or over its parent, not where the last
         // one was (which may have been on a screen of another size).
         let transient = Self::transient(window);
         // The app started again: its old process is gone.
         let restarted = |e: &Placement| {
-            !transient && age(e) < RESTART_KEEP.as_secs() && e.pid > 0 && owner.as_ref().is_some_and(|(pid, _)| e.pid != *pid) && !std::path::Path::new(&format!("/proc/{}", e.pid)).exists()
+            !e.previous_login
+                && !transient
+                && age(e) < RESTART_KEEP.as_secs()
+                && e.pid > 0
+                && owner.as_ref().is_some_and(|(pid, _)| e.pid != *pid)
+                && !std::path::Path::new(&format!("/proc/{}", e.pid)).exists()
         };
         // By the key its app gave it, if it gave one: that window's place,
         // and no other's.
-        let key = restore_key(window);
+        let key = restore_key(window).filter(|key| !key.is_empty());
         // (And a window's place is a window's, an alert's an alert's.)
         let theirs = |e: &Placement| (e.key.is_none() || e.key == key) && e.transient == transient;
-        let i = key.as_ref().and_then(|_| {
-            (0..self.layout.len()).rev().find(|&i| {
-                let e = &self.layout[i];
-                e.app_id == app_id && e.key == key && e.transient == transient && (same(e) || restarted(e))
+        let previous_key = key.as_ref().filter(|key| !key.is_empty()).and_then(|_| {
+            let mut matching = self.layout.iter().enumerate().filter(|(_, e)| e.previous_login && e.app_id == app_id && e.key == key && e.transient == transient);
+            let (i, _) = matching.next()?;
+            if matching.next().is_some() {
+                warn!(%app_id, "multiple saved windows have the same restore key");
+                None
+            } else {
+                Some(i)
+            }
+        });
+        let previous_title = if key.is_none() && !transient {
+            title_fingerprint(&title).and_then(|fingerprint| {
+                let mut matching = self
+                    .layout
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.previous_login && e.app_id == app_id && e.key.is_none() && e.title_fingerprint.as_deref() == Some(fingerprint.as_str()) && !e.transient);
+                let (i, _) = matching.next()?;
+                if matching.next().is_some()
+                    || self.all_windows().iter().any(|other| other != window && other.app_id() == window.app_id() && other.title() == title)
+                {
+                    warn!(%app_id, "multiple windows have the same title; not restoring an ambiguous place");
+                    None
+                } else {
+                    Some(i)
+                }
+            })
+        } else {
+            None
+        };
+        let i = previous_key.or(previous_title).or_else(|| {
+            key.as_ref().and_then(|_| {
+                (0..self.layout.len()).rev().find(|&i| {
+                    let e = &self.layout[i];
+                    e.app_id == app_id && e.key == key && e.transient == transient && (same(e) || restarted(e))
+                })
             })
         });
         // The newest first: the place it had last.
@@ -732,13 +891,23 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.layout.extend(claimed);
             return true;
         }
-        let Some(p) = claimed.or_else(|| self.take_placement(&window)) else { return true };
+        let Some(p) = claimed.or_else(|| self.take_placement(&window)) else {
+            let app = olo_xdg::legacy::new_app_id(&window.app_id());
+            if restore_key(&window).is_none_or(|key| key.is_empty())
+                && !Self::transient(&window)
+                && self.layout.iter().any(|p| p.previous_login && (app.is_empty() || p.app_id == app) && p.title_fingerprint.is_some())
+            {
+                meta.late_title_restore.set(Some((std::time::Instant::now(), meta.moves_by_hand.get())));
+            }
+            return true;
+        };
+        meta.late_title_restore.set(None);
         // An app started again whose windows are pinned (the window
         // menu's Pin ▸): its pin is where it goes, on the display and
         // workspace it opens on now, not where its window was
         // (`place_by_app_pin`). The same process coming back (app_server
         // restarted, the app re-executed for an upgrade) is as it was.
-        let started_again = p.pid > 0 && meta.owner.borrow().as_ref().is_some_and(|(pid, _)| *pid != p.pid);
+        let started_again = !p.previous_login && p.pid > 0 && meta.owner.borrow().as_ref().is_some_and(|(pid, _)| *pid != p.pid);
         if started_again && self.settings.tiling.app_pin(&window.app_id()).is_some() {
             info!(window = window.id(), app_id = window.app_id(), "started again and pinned: to its pin, not where it was");
             return true;
@@ -800,7 +969,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         // A window of an app started again is another window that only
         // has the same title ("Untitled 2"): its place, not a group it
         // was put in by hand (it would join another app's windows).
-        let restarted = p.pid > 0 && meta.owner.borrow().as_ref().is_some_and(|(pid, _)| *pid != p.pid);
+        let restarted = !p.previous_login && p.pid > 0 && meta.owner.borrow().as_ref().is_some_and(|(pid, _)| *pid != p.pid);
         let grouping = match &p.grouping {
             crate::shell::groups::Grouping::With(_) if restarted => crate::shell::groups::Grouping::Auto,
             g => g.clone(),
@@ -887,6 +1056,36 @@ impl<B: Backend + 'static> AnvilState<B> {
             self.restack_alone(&window, under, over);
         }
         false
+    }
+
+    /// Retry an unkeyed window when its first meaningful title arrives.
+    pub(crate) fn restore_late_title(&mut self, surface: &WlSurface) {
+        let Some(window) = self.all_windows().into_iter().find(|w| w.wl_surface().as_deref() == Some(surface)) else { return };
+        let meta = window.meta();
+        let Some((started, moves)) = meta.late_title_restore.get() else { return };
+        if started.elapsed() > KEEP || moves != meta.moves_by_hand.get() || meta.put_back.get() || meta.pip.get() {
+            meta.late_title_restore.set(None);
+            return;
+        }
+        let app = olo_xdg::legacy::new_app_id(&window.app_id());
+        let title = window.title();
+        let Some(fingerprint) = title_fingerprint(&title) else { return };
+        let matching = self.layout.iter().filter(|p| p.previous_login && p.app_id == app && p.key.is_none() && p.title_fingerprint.as_deref() == Some(fingerprint.as_str())).count();
+        if matching != 1 || self.all_windows().iter().any(|other| other != &window && other.app_id() == window.app_id() && other.title() == title) {
+            return;
+        }
+        meta.late_title_restore.set(None);
+        meta.placed.set(false);
+        self.claim_placement(surface);
+        if meta.returning.borrow().is_none() {
+            meta.placed.set(true);
+            return;
+        }
+        self.auto_claim_late(&window);
+        self.restore_placement(surface);
+        if let Some(toplevel) = window.0.toplevel() {
+            toplevel.send_pending_configure();
+        }
     }
 
     /// Put `window`, back on its own, where it was among the others (by

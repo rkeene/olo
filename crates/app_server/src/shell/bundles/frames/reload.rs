@@ -98,6 +98,10 @@ impl Bundles {
         }
     }
 
+    pub(crate) fn resume_desktop(&mut self, login: Login) {
+        self.session = Session { next_id: login.next_id, numbers: login.numbers.into_iter().collect(), masked: login.masked };
+    }
+
     pub(crate) fn save_tab(&self, id: u64) -> Option<SavedTab> {
         if let Some(waiting) = self.returns.waiting.get(&id) {
             return Some(waiting.clone());
@@ -313,6 +317,22 @@ mod tests {
         let live_keys = [1, 2, 1, 4, 4].into_iter().enumerate().map(|(i, n)| (11 + i as u64, identity("olo.terminal", Some(&format!("window-{n}"))))).collect();
         next.check_claims(live_keys);
         assert_eq!(next.of(12).unwrap().members(&live().frame).collect::<Vec<_>>(), [12]);
+    }
+
+    #[test]
+    fn a_new_login_restores_a_keyed_bundle() {
+        let (before, places) = saved();
+        let login = serde_json::to_vec(&before.login("old-session".into()).unwrap()).unwrap();
+        let mut next = Bundles::default();
+        next.resume_desktop(serde_json::from_slice(&login).unwrap());
+        for (i, p) in places.iter().enumerate() {
+            next.claim(11 + i as u64, &p.app_id, p.key.as_deref(), p);
+        }
+        next.reconcile(vec![stack(&[11, 12, 13, 14])]);
+        let live = stack(&[11, 12, 13, 14]);
+        let bundle = next.of(11).unwrap();
+        assert_eq!(bundle.name(str::to_owned, &[]), "Amber");
+        assert_eq!(bundle.members(&live.frame).collect::<Vec<_>>(), [11, 12, 14]);
     }
 
     #[test]

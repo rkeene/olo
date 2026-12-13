@@ -11021,6 +11021,24 @@ title changed, a reconnecting process can take the app's newest
 eligible unkeyed place, which may belong to another window. A new
 process needs the key or a matching title.
 
+On a new desktop login, app_server reads the previous desktop's window
+places and tiling trees from `$XDG_STATE_HOME/olo/desktop-layout.json`.
+The file is replaced atomically with mode 0600. A keyed window returns by
+its app id and key, including its workspace and grouping. For an
+unkeyed window, the file keeps a BLAKE3 fingerprint of its title instead
+of the title. A matching app id and title restores its place only when
+that fingerprint identifies one saved window. A title arriving after
+the first frame can restore the window for one minute, unless it has
+been moved or grouped by hand. Identical titles or titles that change
+across logins cannot identify windows reliably; those windows open in
+their normal places. A new window with the same title as a saved window
+can take that saved place. Apps should supply stable restore keys when
+they can. The fingerprint is not encryption: someone who can read the
+file can test guesses for a title.
+For an isolated `tsession --session --home DIR` login test,
+`OLO_TEST_PERSIST_LAYOUT=1 OLO_STARTUP_VEIL=1` enables the same storage
+path in that desktop's private home.
+
 Terminal keys each window by a number of its own (`TermWin::key`,
 `new_window_key`, kept in its saved state, whatever its tabs since);
 give a key to any window that can have a twin in its app. A window asking to fill the screen (`fullscreen_request`) fills the
