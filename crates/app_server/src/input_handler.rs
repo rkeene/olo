@@ -4,7 +4,10 @@ use crate::touch_screens::TouchDevice;
 
 use std::{convert::TryInto, process::Command, sync::atomic::Ordering};
 
-use crate::{AnvilState, focus::PointerFocusTarget};
+use crate::{
+    AnvilState,
+    focus::{KeyboardFocusTarget, PointerFocusTarget},
+};
 
 #[cfg(feature = "udev")]
 use crate::udev::UdevData;
@@ -32,6 +35,7 @@ use smithay::{
     wayland::{
         input_method::InputMethodSeat,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
+        seat::WaylandFocus,
         shell::wlr_layer::{KeyboardInteractivity, Layer as WlrLayer},
         virtual_keyboard::{VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent},
     },
@@ -58,7 +62,6 @@ use smithay::{
     reexports::wayland_server::DisplayHandle,
     wayland::{
         pointer_constraints::{PointerConstraint, with_pointer_constraint},
-        seat::WaylandFocus,
     },
 };
 
@@ -1039,6 +1042,64 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         pointer.gesture_hold_end(self, &GestureHoldEndEvent { serial, time: evt.time(), cancelled: evt.cancelled() });
     }
 
+    fn focus_follows_pointer(&mut self, old: Point<f64, Logical>, location: Point<f64, Logical>, under: Option<&PointerFocusTarget>, serial: Serial) {
+        if !self.settings.focus_follows_mouse
+            || old == location
+            || self.lock.locked()
+            || self.dragging
+            || self.tab_drag.is_some()
+            || self.pointer_constrained
+            || self.pointer.is_grabbed()
+            || self.twitch.is_some()
+            || self.overview.as_ref().is_some_and(|o| !o.leaving())
+            || self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+        {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else { return };
+        if keyboard.is_grabbed() {
+            return;
+        }
+        let current = keyboard.current_focus();
+        if matches!(current, Some(KeyboardFocusTarget::Popup(_))) {
+            return;
+        }
+        if let Some(KeyboardFocusTarget::LayerSurface(layer)) = &current
+            && layer.layer_surface().with_cached_state(|state| state.keyboard_interactivity == KeyboardInteractivity::Exclusive)
+        {
+            return;
+        }
+        let window = match under {
+            Some(PointerFocusTarget::SSD(ssd)) => Some(ssd.0.clone()),
+            Some(PointerFocusTarget::WlSurface(surface)) => {
+                let mut root = surface.clone();
+                for _ in 0..16 {
+                    if let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+                        root = parent;
+                    } else if let Some(parent) = self.popups.find_popup(&root).and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok()) {
+                        root = parent;
+                    } else {
+                        break;
+                    }
+                }
+                if current.as_ref().and_then(WaylandFocus::wl_surface).as_deref() == Some(&root) {
+                    return;
+                }
+                self.window_for_surface(&root)
+            }
+            None => None,
+        };
+        let Some(window) = window else { return };
+        let target = KeyboardFocusTarget::from(window.clone());
+        if current.as_ref() == Some(&target) {
+            return;
+        }
+        for w in self.space.elements() {
+            smithay::desktop::space::SpaceElement::set_activate(w, *w == window);
+        }
+        keyboard.set_focus(self, Some(target), serial);
+    }
+
     fn update_keyboard_focus(&mut self, location: Point<f64, Logical>, serial: Serial) {
         // A press on a display makes it the active one (while no window
         // has the keyboard: a workspace switched from there).
@@ -1949,6 +2010,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         let pointer = self.pointer.clone();
         let under = self.surface_under(pos);
+        let old = pointer.current_location();
+        self.focus_follows_pointer(old, pos, under.as_ref().map(|(target, _)| target), serial);
         self.pointer_track.note(std::time::Duration::from_micros(evt.time().micros()), pos);
         pointer.motion(self, under, &MotionEvent { location: pos, serial, time: evt.time() });
         pointer.frame(self);
@@ -2140,6 +2203,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 let pos: Point<f64, Logical> = (x, y).into();
                 self.pointer_moved();
                 let under = self.surface_under(pos);
+                let old = pointer.current_location();
+                self.focus_follows_pointer(old, pos, under.as_ref().map(|(target, _)| target), serial);
                 pointer.motion(self, under, &MotionEvent { location: pos, serial, time });
                 pointer.frame(self);
                 self.overview_pointer();
@@ -2470,6 +2535,7 @@ impl AnvilState<UdevData> {
         self.touch_hides_pointer = false;
         self.pointer_moved();
         let mut pointer_location = self.pointer.current_location();
+        let old = pointer_location;
         let serial = SCOUNTER.next_serial();
 
         let pointer = self.pointer.clone();
@@ -2545,6 +2611,7 @@ impl AnvilState<UdevData> {
         // this motion (a window just entered gets the pointer with this
         // motion, not the next).
         self.pointer_track.note(std::time::Duration::from_micros(evt.time().micros()), pointer_location);
+        self.focus_follows_pointer(old, pointer_location, new_under.as_ref().map(|(target, _)| target), serial);
         pointer.motion(self, new_under.clone(), &MotionEvent { location: pointer_location, serial, time: evt.time() });
         pointer.frame(self);
         self.overview_pointer();
@@ -2582,7 +2649,9 @@ impl AnvilState<UdevData> {
 
         let pointer = self.pointer.clone();
         let under = self.surface_under(pointer_location);
+        let old = pointer.current_location();
 
+        self.focus_follows_pointer(old, pointer_location, under.as_ref().map(|(target, _)| target), serial);
         pointer.motion(self, under, &MotionEvent { location: pointer_location, serial, time: evt.time() });
         pointer.frame(self);
         self.overview_pointer();
