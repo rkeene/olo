@@ -37,8 +37,8 @@ let
   githubSource = pkgs.fetchgit {
     url = "https://github.com/rkeene/olo.git";
     # rkeene-merge-target
-    rev = "9e8408641ad380c259ea39797d5555ab610288d1";
-    hash = "sha256-x1clJ2T7iVc71qJB5AwuQcLeSQrfd+oGH3zbXyrTxe8=";
+    rev = "c2c7fd1ad19b15d6f568968406071bfd67a0b8dd";
+    hash = "sha256-hPlhvZvKFnFycesyDAUPImM2VFAtiiZaZWr+Jt7Msh8=";
     fetchLFS = true;
   };
 
