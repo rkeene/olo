@@ -161,6 +161,15 @@ impl DeskbarSettings {
         }
     }
 
+    /// The pager needs a row, not a tray icon.
+    pub fn normalize_widgets(&mut self) {
+        for widget in &mut self.widgets {
+            if matches!(widget.measure, Measure::WorkspacePager) && widget.place == Place::Tray {
+                widget.place = Place::Top;
+            }
+        }
+    }
+
     /// An id no widget has.
     pub fn next_id(&self) -> u32 {
         self.widgets.iter().map(|w| w.id).max().map_or(1, |m| m + 1)
@@ -278,7 +287,7 @@ impl Widget {
                 let name = if provider == "copilot" { "Copilot".into() } else { crate::pool::provider_name(provider) };
                 if quotas.is_empty() { name } else { format!("{name} {}", quotas.iter().map(|q| short_quota(q)).collect::<Vec<_>>().join("/")) }
             }
-            Measure::App { .. } | Measure::Divider { .. } => self.default_label(),
+            Measure::App { .. } | Measure::Divider { .. } | Measure::WorkspacePager => self.default_label(),
         }
     }
 
@@ -309,6 +318,8 @@ fn short_quota(q: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Measure {
+    /// A map of the windows on each workspace of the display.
+    WorkspacePager,
     /// The processors: all together, or each core.
     Cpu { cores: bool },
     /// Memory in use (and swap's, a second series).
@@ -516,6 +527,7 @@ impl Measure {
             Measure::Network { .. } => "Network",
             Measure::Temperature { .. } => "Temperature",
             Measure::Power => "Power",
+            Measure::WorkspacePager => "Workspace Pager",
             Measure::Pool { .. } => "Token Pool",
             Measure::App { app, glance, .. } => crate::glance::kind(app, glance).map_or("App", |k| k.menu),
             Measure::Divider { .. } => "Divider",
@@ -540,7 +552,7 @@ impl Measure {
             Measure::Power => Hue::Yellow,
             Measure::Pool { provider, .. } if provider == "codex" => Hue::Teal,
             Measure::Pool { .. } => Hue::Brown,
-            Measure::App { .. } | Measure::Divider { .. } => Hue::Blue,
+            Measure::App { .. } | Measure::Divider { .. } | Measure::WorkspacePager => Hue::Blue,
         }
     }
 
@@ -555,6 +567,7 @@ impl Measure {
             Measure::Network { interface: None, down: true, up: true },
             Measure::Temperature { sensor: None },
             Measure::Power,
+            Measure::WorkspacePager,
             Measure::pool("claude", &[]),
         ]
         .into_iter()

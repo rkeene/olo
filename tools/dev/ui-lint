@@ -73,16 +73,16 @@ lint and what the lint runs beside them, `cargo build -p app_server -p
 olo-preview -p olo-fakesound -p PACKAGE` (and `-p olo-dnf-fake` for OS
 Updates' fake package service), not the whole workspace in release.
 """
-import hashlib, json, os, secrets, signal, socket, subprocess, sys, threading, time
+import hashlib, json, os, runpy, secrets, signal, socket, subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TSESSION = os.path.join(ROOT, "tools/dev/tsession")
-BASE = "/var/tmp/olo-dev"
+PATHS = runpy.run_path(os.path.join(ROOT, "tools/dev/tsession-paths"))
+BASE, RUNTIME = PATHS["paths"](os.getuid())
 # This run's own name, at random: its work folder's and its sessions'. (By its pid, two
 # lints in PID namespaces of their own had the same name, and one removed the other's
 # folder.)
 RUN = secrets.token_hex(4)
-RUNTIME = f"/run/user/{os.getuid()}"
 # Which builds it runs: release (the pre-push hook's, and what's ready),
 # or with --dev the dev profile's (target/debug), as it's being worked on.
 PROFILE = "debug" if "--dev" in sys.argv[1:] else "release"
@@ -291,7 +291,7 @@ def sh(*args, check=False):
     env["TSESSION_PROFILE"] = PROFILE
     # (The tree's own builds alone: never a program from the PATH.)
     env["TSESSION_TREE_ONLY"] = "1"
-    r = subprocess.run(["/usr/bin/python3", TSESSION, *args], capture_output=True, text=True, env=env)
+    r = subprocess.run([sys.executable, TSESSION, *args], capture_output=True, text=True, env=env)
     if check and r.returncode:
         raise RuntimeError(f"tsession {' '.join(args)}: {r.stderr or r.stdout}")
     return r.stdout
@@ -3514,6 +3514,7 @@ print(json.dumps({s[0]: [m.cache_key(s[0], *run, False, False), m.signature(s[1]
 
 
 def main():
+    PATHS["prepare"]()
     a = sys.argv[1:]
     if a[:1] == ["_watch"]:
         watch(int(a[1]), a[2], a[3:4] == ["keep"])
@@ -3709,8 +3710,8 @@ def main():
     # (Stopped, it ends what it started before it goes: end_started.)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, end_started)
-    env = dict(os.environ, PATH="/usr/bin:" + os.environ.get("PATH", ""))
-    made = subprocess.run([os.path.join(ROOT, "tools/dev/fixture-home"), master], capture_output=True, text=True, env=env)
+    env = dict(os.environ, PATH="/usr/bin:" + os.environ.get("PATH", ""), OLO_TEST_PYTHON=sys.executable)
+    made = subprocess.run(["bash", os.path.join(ROOT, "tools/dev/fixture-home"), master], capture_output=True, text=True, env=env)
     if made.returncode:
         subprocess.run(["rm", "-rf", work])
         sys.exit(f"tools/dev/fixture-home failed: {made.stderr}")
