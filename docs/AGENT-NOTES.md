@@ -8493,3 +8493,22 @@ above is of the days before). What met:
   dedicated account run its `olo-rex-link screen install --no-chrome`.
   `tools/dev/host-upgrade` updates only the calling user's `$HOME`, not
   `olo-agent-armada`'s desktop bundle.
+- **Nix development cache daemons need persistent scratch (2026-12-10).**
+  sccache retains its startup temporary directory after the shell exits.
+  Nix deletes its per-shell directory, so a later compile failed with
+  `Failed to create temp dir`. `shell.nix` sets `TMPDIR=/var/tmp` and
+  a Git-common-directory socket for this repository's daemon. A linked
+  worktree and a later shell were tested, including 43 compiler cache
+  hits after deliberately removing validation-target artifacts.
+- **Nix shell runtime libraries need runtime outputs (2026-12-10).**
+  `buildRustPackage.buildInputs` selects development outputs. Passing
+  that list directly to `makeLibraryPath` made the development browser
+  fail to load Wayland, although Cargo checks and tests passed.
+  `shell.nix` selects each input's `out` before `makeLibraryPath` so
+  programs launched on Agent Screens can load their runtime libraries.
+- **Zig needs a writable cache in Nix builds (2026-12-11).**
+  Nix sets `HOME` to `/homeless-shelter`. Zig then fails while compiling
+  the musl helpers' C dependencies, including `aws-lc-sys`. The Olo Nix
+  package puts `ZIG_GLOBAL_CACHE_DIR` in its build directory and checks
+  that both architectures' helpers were embedded. The development shell
+  keeps Zig's cache in the shared Git directory.

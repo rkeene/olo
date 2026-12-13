@@ -125,8 +125,27 @@ let
       LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
 
       preBuild = ''
+        # Zig's default cache is under HOME, which is not writable in Nix builds.
+        export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
+        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
         if grep -rl --include='*' '^version https://git-lfs.github.com/spec/v1$' data vendor; then
           echo "Olo requires Git LFS files; run git lfs pull in the checkout and rebuild." >&2
+          exit 1
+        fi
+      '';
+
+      postBuild = ''
+        buildDir="target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/build"
+        for program in olo-pool-host olo-armadad olo-rex-link olo-diskbackup-host; do
+          for arch in x86_64 aarch64; do
+            if [ -z "$(find "$buildDir" -type f -path "*/out/$program-$arch" -size +0c -print -quit)" ]; then
+              echo "Missing embedded $program for $arch; see the build warnings above." >&2
+              exit 1
+            fi
+          done
+        done
+        if ! grep -rq --include=stdout --include=output '^cargo:rustc-env=OLO_REX_LINK_SYNC=1$' "$buildDir"; then
+          echo "The embedded Rex helpers lack file sync support; see the build warnings above." >&2
           exit 1
         fi
       '';

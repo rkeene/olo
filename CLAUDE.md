@@ -1,5 +1,11 @@
 # Olo: rules for agents
 
+For development on the `rkeene` fork, follow
+[docs/FORK-WORKFLOW.md](docs/FORK-WORKFLOW.md): feature worktrees start
+from `origin/main`, push to `rkeene`, and merge into
+`rkeene-merge-target`. This fork workflow replaces the upstream
+main-only development and release instructions below.
+
 Read [docs/HACKING.md](docs/HACKING.md) before changing anything. It is the
 source of truth for layout, the kit, look-and-feel rules and testing; the
 Olo Book ([docs/OLO-BOOK.md](docs/OLO-BOOK.md)) is how the kits work and
