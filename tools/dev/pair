@@ -4,7 +4,7 @@
 the lead's Rex tab through `olo agent`, plus snapshots of the working
 tree for review and the Codex reviewer for a complex item.
 
-  pair builder start [BRIEF.md] [--model pi|gpt-6.2-sol|gpt-6.2-astra]
+  pair builder start [BRIEF.md] [--model pi|gpt-6.3-astra|gpt-6.2-sol|gpt-6.2-astra]
                                       the builder: the pi harness on this host's
                                       endpoint (~/.config/olo-pair/pi-builder.json:
                                       its model, max thinking, a 524k context, the
@@ -88,6 +88,8 @@ BRIEFS = {"builder": os.path.join(SKILL, "builder.md"), "qa": os.path.join(SKILL
 # public. `builder start --model NAME` chooses another of these.
 BUILDERS = {
     "pi": {"cli": "pi"},
+    "gpt-6.3-astra": {"cli": "codex", "effort": "high", "name": "GPT 6.3 Astra",
+                      "trailer": "Assisted-by: GPT 6.3 Astra (Codex)"},
     "gpt-6.2-sol": {"cli": "codex", "effort": "max", "name": "GPT-6.2 Sol",
                     "trailer": "Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>"},
     "gpt-6.2-astra": {"cli": "codex", "effort": "xhigh", "name": "GPT-6.2 Astra",
@@ -806,6 +808,8 @@ def self_test():
     check("the builder's TMPDIR is not /var/tmp", has(b, "--env", "TMPDIR=/var/tmp"))
     check("the tabs are not named as Olo's", has(b, "--name", "olo-builder") and has(qa_args([], "x"), "--name", "olo-qa"))
     check("the builder resumes no conversation", has(builder_args("x", resume="abc", model="gpt-6.2-sol"), "--resume", "abc"))
+    astra = builder_args("x", model="gpt-6.3-astra")
+    check("the Astra 6.3 builder needs high effort", has(astra, "--model", "gpt-6.3-astra", "--effort", "high"))
     ab = builder_args("x", model="gpt-6.2-astra")
     check("the Astra builder is not GPT-6.2 Astra at xhigh", has(ab, "--model", "gpt-6.2-astra", "--effort", "xhigh")
           and "--dangerously-bypass-approvals-and-sandbox" in ab)

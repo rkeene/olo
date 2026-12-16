@@ -49,10 +49,7 @@ fn data_home() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
 }
 
-/// Where Chrome is kept: a folder per version and `current`.
-pub fn root() -> PathBuf {
-    data_home().join("olo/chrome")
-}
+pub use olo_xdg::chrome::root;
 
 /// NixOS owns the browser and its updates; an unpacked RPM cannot run there.
 pub fn managed() -> bool {
@@ -64,13 +61,38 @@ pub const NIXOS_MISSING: &str = "Google Chrome isn't installed through NixOS.\n\
 /// Chrome's own launcher script, if Chrome is installed.
 pub fn installed() -> Option<PathBuf> {
     if managed() {
+        return on_computer();
+    }
+    olo_xdg::chrome::runnable(root().join("current/google-chrome"))
+}
+
+/// The Chrome installed on the computer (Google's package's launcher
+/// script), if there is one. The system keeps it up to date, and Olo
+/// can't add Olo Passwords to it: Olo lists its extension in Chrome's
+/// install folder, which is root's there.
+pub fn on_computer() -> Option<PathBuf> {
+    if managed() {
         return ["google-chrome-stable", "google-chrome"].into_iter().find_map(|name| {
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).find_map(|dir| olo_xdg::chrome::runnable(dir.join(name)))
         });
     }
-    let p = root().join("current/google-chrome");
-    fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(p)
+    olo_xdg::chrome::runnable(PathBuf::from(olo_xdg::chrome::SYSTEM))
+}
+
+/// The Chrome Olo starts, if it has one to start: the one installed on
+/// the computer where the person chose it (`use_installed`, the setting:
+/// asked the first time, with no copy of Olo's own), else Olo's own copy.
+/// `true` with Olo's own.
+pub fn chosen(use_installed: bool) -> Option<(PathBuf, bool)> {
+    if managed() {
+        return on_computer().map(|p| (p, false));
+    }
+    chosen_in(&root(), Path::new(olo_xdg::chrome::SYSTEM), use_installed)
+}
+
+fn chosen_in(root: &Path, system: &Path, use_installed: bool) -> Option<(PathBuf, bool)> {
+    let installed = use_installed.then(|| olo_xdg::chrome::runnable(system.to_owned())).flatten().map(|p| (p, false));
+    installed.or_else(|| olo_xdg::chrome::runnable(root.join("current/google-chrome")).map(|p| (p, true)))
 }
 
 /// The repository's name for this computer's CPU.
@@ -90,7 +112,7 @@ fn agent() -> ureq::Agent {
 
 /// `url`'s answer (asked again across a network change: `olo_net`).
 fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::Body, String> {
-    olo_net::across_changes(Duration::from_secs(30), || agent.get(url).call()).map(|r| r.into_body()).map_err(|e| match e {
+    olo_net::http::request(url, Duration::from_secs(30), None, || agent.get(url).call()).map(|r| r.into_body()).map_err(|e| match e {
         ureq::Error::StatusCode(code) => format!("Google's server answered {code} for {url}."),
         e => format!("Couldn't reach Google's server: {e}."),
     })
@@ -287,6 +309,7 @@ pub fn update_quietly() {
     if fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
         return;
     }
+    olo_net::http::wait_for_network();
     let outcome = latest().and_then(|package| {
         if current_version().as_deref() == Some(package.version.as_str()) {
             return Ok(None);
@@ -710,6 +733,33 @@ Exec={exe} --incognito
 mod tests {
     use super::*;
 
+    /// Which Chrome Olo starts: with only the computer's installed, none
+    /// (the person is asked) until they choose it; chosen, it even with a
+    /// copy of Olo's own there; chosen and since removed, Olo's own; Olo's
+    /// own as ever where not chosen.
+    #[test]
+    fn olo_starts_the_installed_chrome_once_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, system) = (dir.path().join("data/olo/chrome"), dir.path().join("opt/google/chrome"));
+        let script = |at: &Path| {
+            fs::create_dir_all(at).unwrap();
+            fs::write(at.join("google-chrome"), b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(at.join("google-chrome"), fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (installed, own) = (system.join("google-chrome"), root.join("current/google-chrome"));
+        script(&system);
+        assert_eq!(chosen_in(&root, &installed, false), None, "not chosen yet");
+        assert_eq!(chosen_in(&root, &installed, true), Some((installed.clone(), false)));
+        script(&root.join("147.0"));
+        symlink("147.0", root.join("current")).unwrap();
+        assert_eq!(chosen_in(&root, &installed, true), Some((installed.clone(), false)), "chosen over Olo's own");
+        assert_eq!(chosen_in(&root, &installed, false), Some((own.clone(), true)));
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(chosen_in(&root, &installed, true), Some((own.clone(), true)), "the installed launcher cannot execute");
+        fs::remove_dir_all(&system).unwrap();
+        assert_eq!(chosen_in(&root, &installed, true), Some((own, true)), "the installed one gone");
+    }
+
     #[test]
     fn finds_the_newest_package() {
         let repomd = r#"<repomd><data type="other"><location href="repodata/o.xml.gz"/></data>
@@ -806,9 +856,8 @@ mod tests {
         put(6, b"same");
         put(7, b"no");
         entry(&mut a, "TRAILER!!!", 0, b"");
-        // (On disk: /tmp is memory here.)
-        let dest = PathBuf::from("/var/tmp").join(format!("olo-chrome-stripped-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dest);
+        let scratch = crate::test_dir::new("cpio-");
+        let dest = scratch.path().join("unpacked");
         assert!(unpack_cpio(a.as_slice(), &dest, &AtomicBool::new(false), &files).unwrap());
         assert_eq!(fs::read(dest.join("google-chrome")).unwrap(), b"#!/bin/sh\n");
         assert_eq!(fs::metadata(dest.join("google-chrome")).unwrap().permissions().mode() & 0o7777, 0o755);
@@ -820,7 +869,6 @@ mod tests {
         let mut odd = Vec::new();
         odd.extend_from_slice(b"07070X00000063\0\0");
         assert!(unpack_cpio(odd.as_slice(), &dest, &AtomicBool::new(false), &files).unwrap_err().contains("header doesn't have"));
-        let _ = fs::remove_dir_all(&dest);
     }
 
     /// A package as Google ships it (`OLO_CHROME_RPM`, a file fetched by

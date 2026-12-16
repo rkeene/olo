@@ -86,9 +86,10 @@ pub(crate) fn put_back(now: &mut Settings, before: &Settings, after: &Settings) 
 /// The main window's: a form, at the size of what it shows (it floats,
 /// never zoomed in Focus or put in a tile. Ben, 2026-11-08: "diskbackup
 /// looks silly in focus mode"); fixed, as Preferences' panels: as tall as
-/// the tab chosen shows.
+/// the tab chosen shows. The Files tab needs room for two columns of
+/// exclusions, also in German.
 pub fn main_options() -> WindowOptions {
-    WindowOptions { fixed: true, ..WindowOptions::new("DiskBackup", 720.0, 300.0).fits_content().floating() }
+    WindowOptions { fixed: true, ..WindowOptions::new("DiskBackup", 760.0, 300.0).fits_content().floating() }
 }
 
 /// The app's windows, kept from start to end on the app's looper.

@@ -1,13 +1,17 @@
 //! Olo's pointer for other programs: the cursors of the "Olo" theme (in
-//! `~/.local/share/icons/Olo/cursors`, `icon_theme.rs`), made from the Haiku cursors
+//! `~/.local/share/icons/Olo/cursors`, `icon_theme.rs`), the ones
 //! app_server draws (`cursor.rs`), for the programs that draw their own
 //! pointer rather than asking for one by name over cursor-shape-v1 (GTK 3,
-//! SDL, Java, older toolkits). Each CSS cursor name has a file with the
-//! cursor at every scale Olo draws it, the old X names link to them, and
+//! SDL, Java, older toolkits). Each CSS cursor name has a file: Haiku's
+//! cursor at every scale Olo draws it, or, with a cursor theme chosen
+//! (`Appearance::pointer`), a link to that theme's file for the name
+//! (Olo's own where it has none); the old X names link to them, and
 //! `toolkits.rs` names the theme in GSettings (`cursor-theme`) and
-//! olo-session in `XCURSOR_THEME`.
+//! olo-session in `XCURSOR_THEME`, so they never change.
 
 use std::{io, path::Path, str::FromStr};
+
+use crate::cursor::NAMES;
 
 use olo_hvif::cursor::Shape;
 use smithay::input::pointer::CursorIcon;
@@ -24,47 +28,6 @@ pub const VERSION: u32 = 1;
 /// The scales each cursor is drawn at (a program picks the size nearest
 /// its cursor size times its scale).
 const SCALES: [f64; 8] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
-
-/// Every CSS cursor name (cursor-shape-v1's, and the freedesktop cursor
-/// spec's).
-const NAMES: [&str; 36] = [
-    "default",
-    "context-menu",
-    "help",
-    "pointer",
-    "progress",
-    "wait",
-    "cell",
-    "crosshair",
-    "text",
-    "vertical-text",
-    "alias",
-    "copy",
-    "move",
-    "no-drop",
-    "not-allowed",
-    "grab",
-    "grabbing",
-    "e-resize",
-    "n-resize",
-    "ne-resize",
-    "nw-resize",
-    "s-resize",
-    "se-resize",
-    "sw-resize",
-    "w-resize",
-    "ew-resize",
-    "ns-resize",
-    "nesw-resize",
-    "nwse-resize",
-    "col-resize",
-    "row-resize",
-    "all-scroll",
-    "zoom-in",
-    "zoom-out",
-    "dnd-ask",
-    "all-resize",
-];
 
 /// The Xcursor file for `shape`: the image at each of `SCALES`, its
 /// nominal size its size in pixels.
@@ -95,7 +58,7 @@ pub fn file(shape: Shape) -> Vec<u8> {
             u32le(&mut out, v);
         }
         // Premultiplied ARGB, as the cursor is drawn (premultiplied RGBA).
-        for p in c.rgba.chunks_exact(4) {
+        for p in c.rgba.as_chunks::<4>().0 {
             u32le(&mut out, (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
         }
     }
@@ -103,13 +66,17 @@ pub fn file(shape: Shape) -> Vec<u8> {
 }
 
 /// Write the cursors into `cursors` (the theme's folder of them,
-/// `icon_theme.rs`).
-pub fn write_cursors(cursors: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(cursors)?;
+/// `icon_theme.rs`) using the files accepted by the theme worker.
+pub fn write_cursors(cursors: &Path, look: &crate::cursor::Look) -> io::Result<()> {
+    crate::icon_theme::generated_dir(cursors)?;
     let mut written: Vec<&str> = Vec::new();
     for name in NAMES {
         let Ok(icon) = CursorIcon::from_str(name) else { continue };
-        put(&cursors.join(name), &file(crate::cursor::shape_for(icon)))?;
+        let at = cursors.join(name);
+        match look.file(icon) {
+            Some(theirs) => link(&at, theirs)?,
+            None => put(&at, &file(crate::cursor::shape_for(icon)))?,
+        }
         written.push(name);
     }
     // The old names, each to the first CSS name that has it.
@@ -120,24 +87,28 @@ pub fn write_cursors(cursors: &Path) -> io::Result<()> {
             if written.contains(alt) || linked.contains(alt) {
                 continue;
             }
-            let link = cursors.join(alt);
-            if std::fs::read_link(&link).ok().as_deref() != Some(Path::new(name)) {
-                let _ = std::fs::remove_file(&link);
-                std::os::unix::fs::symlink(name, &link)?;
-            }
+            link(&cursors.join(alt), Path::new(name))?;
             linked.push(alt);
         }
     }
     Ok(())
 }
 
+/// `path` a link to `to`, unless it is one.
+fn link(path: &Path, to: &Path) -> io::Result<()> {
+    if std::fs::read_link(path).ok().as_deref() != Some(to) {
+        let _ = std::fs::remove_file(path);
+        std::os::unix::fs::symlink(to, path)?;
+    }
+    Ok(())
+}
+
+/// `path` a file holding `bytes` (in place of a link to a theme's).
 fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if std::fs::read(path).is_ok_and(|b| b == bytes) {
+    if !path.is_symlink() && std::fs::read(path).is_ok_and(|b| b == bytes) {
         return Ok(());
     }
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    crate::icon_theme::put(path, bytes)
 }
 
 #[cfg(test)]
@@ -160,19 +131,39 @@ mod tests {
         assert_eq!(f.len(), last + 36 + size * size * 4);
     }
 
+    /// Olo's own cursors written, the old X names linked to them; with a
+    /// cursor theme chosen, each name a link to the theme's file (Olo's
+    /// own where the theme has none), and back to Olo's own after.
     #[test]
     fn writes_the_cursors() {
-        let dir = std::env::temp_dir().join(format!("olo-xcursor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        write_cursors(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let (dir, icons) = (root.join("Olo/cursors"), root.join("icons"));
+        let dirs = [icons.clone()];
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        write_cursors(&dir, &crate::cursor::Look::default()).unwrap();
         assert!(dir.join("default").is_file() && dir.join("text").is_file());
         assert_eq!(std::fs::read_link(dir.join("left_ptr")).unwrap(), Path::new("default"));
         assert_eq!(std::fs::read_link(dir.join("xterm")).unwrap(), Path::new("text"));
         // "move" is a CSS name itself, not all-resize's old one.
         assert!(dir.join("move").symlink_metadata().unwrap().is_file());
         let before = std::fs::metadata(dir.join("default")).unwrap().modified().unwrap();
-        write_cursors(&dir).unwrap();
+        write_cursors(&dir, &crate::cursor::Look::default()).unwrap();
         assert_eq!(std::fs::metadata(dir.join("default")).unwrap().modified().unwrap(), before);
-        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A theme with an arrow (by its old name) and a text cursor.
+        let theirs = icons.join("Pretty/cursors");
+        std::fs::create_dir_all(&theirs).unwrap();
+        for name in ["left_ptr", "text"] {
+            std::fs::write(theirs.join(name), file(Shape::Help)).unwrap();
+        }
+        write_cursors(&dir, &crate::cursor::Look::load_from(&dirs, "Pretty")).unwrap();
+        assert_eq!(std::fs::read_link(dir.join("default")).unwrap(), theirs.join("left_ptr"));
+        assert_eq!(std::fs::read_link(dir.join("text")).unwrap(), theirs.join("text"));
+        assert_eq!(std::fs::read_link(dir.join("left_ptr")).unwrap(), Path::new("default"));
+        assert!(dir.join("wait").symlink_metadata().unwrap().is_file(), "none in the theme: Olo's own");
+        write_cursors(&dir, &crate::cursor::Look::default()).unwrap();
+        assert!(dir.join("default").symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read(dir.join("default")).unwrap(), file(Shape::SystemDefault));
     }
 }

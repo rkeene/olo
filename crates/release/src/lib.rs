@@ -18,6 +18,10 @@
 //! (`place_prefix`: only the programs that differ, what was installed
 //! recorded, a part it already has not fetched again).
 
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 use std::{
     io::{Read, Write as _},
     path::{Path, PathBuf},
@@ -29,7 +33,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use sha2::Digest as _;
 
-pub use olo_protocol::updates::{OFFICIAL_REPO, RepoError, is_official_repo, parse_repo};
+pub use olo_protocol::updates::{OFFICIAL_REPO, RepoError, installed_release_in, is_official_repo, parse_repo};
 
 /// The repository whose releases hold Olo.
 pub const REPO: &str = OFFICIAL_REPO;
@@ -317,9 +321,15 @@ impl Release {
     }
 }
 
+/// Give an automatic Agent Screens install up to ten minutes to get a
+/// route at login, before the first request for release metadata.
+pub fn wait_for_network() {
+    olo_net::http::wait_for_network();
+}
+
 /// GitHub's answer to `url` (its API's JSON).
 fn api_json(url: &str, what: &str) -> Result<serde_json::Value, String> {
-    let body = olo_net::across_changes(Duration::from_secs(30), || agent().get(url).header("Accept", "application/vnd.github+json").call()).map_err(|e| match e {
+    let body = olo_net::http::request(url, Duration::from_secs(30), None, || agent().get(url).header("Accept", "application/vnd.github+json").call()).map_err(|e| match e {
         ureq::Error::StatusCode(404) => format!("GitHub has no {what}"),
         ureq::Error::StatusCode(code) => format!("GitHub answered {code} when asked for {what}"),
         e => format!("GitHub couldn't be reached: {e}"),
@@ -625,7 +635,7 @@ pub fn parse_time(s: &str) -> Option<u64> {
 /// A checksum file's text, from where it is.
 fn read_sums(sums: &Origin) -> Result<String, String> {
     match sums {
-        Origin::Url(u) => olo_net::across_changes(Duration::from_secs(30), || agent().get(u).call())
+        Origin::Url(u) => olo_net::http::request(u, Duration::from_secs(30), None, || agent().get(u).call())
             .map_err(|e| format!("the checksum couldn't be downloaded ({u}): {e}"))?
             .into_body()
             .read_to_string()
@@ -655,6 +665,14 @@ fn expected(sums: &str, name: &str) -> Option<String> {
 /// SHA-256. They are where the archive is, and unpacked over it.
 pub fn parts(sums: &str, name: &str) -> Vec<(String, String)> {
     sums_of(sums).into_iter().filter(|(_, n)| *n != name && n.ends_with(".tar.zst") && !n.contains(['/', '\\']) && !n.starts_with('.')).map(|(h, n)| (n.to_owned(), h)).collect()
+}
+
+/// The SHA-256 sums of `src`'s parts whose names begin with one of
+/// `prefixes` (`olo-wallpapers-`): handed to [`fetch`] as parts had, so
+/// it doesn't download them (the Installer's `--without-wallpapers`).
+pub fn left_out(src: &Source, prefixes: &[&str]) -> Result<Vec<String>, String> {
+    let sums = read_sums(&src.sums)?;
+    Ok(parts(&sums, &src.name).into_iter().filter(|(name, _)| prefixes.iter().any(|p| name.starts_with(p))).map(|(_, hash)| hash).collect())
 }
 
 impl Origin {
@@ -1194,9 +1212,8 @@ mod tests {
     /// isn't even beside the archive).
     #[test]
     fn a_release_is_installed_under_a_prefix_without_a_part_left_out() {
-        let dir = std::env::temp_dir().join(format!("olo-release-install-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("release-install-");
+        let dir = scratch.path();
         let archive = |name: &str, files: &[(&str, &str, u32)]| {
             let path = dir.join(name);
             let mut tar = tar::Builder::new(zstd::stream::write::Encoder::new(std::fs::File::create(&path).unwrap(), 1).unwrap());
@@ -1239,6 +1256,12 @@ mod tests {
         assert!(!cache.join("upgrade").exists(), "what was unpacked is cleared away");
         // Again: nothing differs, nothing is put.
         assert_eq!(install_with(&host, &ask, &cache, &stop, &mut |_, _, _| {}).unwrap().0, Vec::<String>::new());
+        // As the Installer's `--without-wallpapers`: the wallpapers' part
+        // taken as had, only Olo's downloaded.
+        let src = find(from.as_deref()).unwrap();
+        let had = left_out(&src, &["olo-wallpapers-"]).unwrap();
+        assert_eq!(had, std::slice::from_ref(&walls));
+        assert_eq!(fetch_into(&src, &had, &cache, &stop, &mut |_, _, _, _| {}).unwrap(), [dir.join("olo-9-x86_64.tar.zst")]);
 
         // With every part: the wallpapers too (and asked for: without
         // their file it fails, saying which).
@@ -1249,7 +1272,6 @@ mod tests {
         std::fs::rename(dir.join("kept"), dir.join("olo-wallpapers-9.tar.zst")).unwrap();
         install_with(&whole, &all, &cache, &stop, &mut |_, _, _| {}).unwrap();
         assert_eq!(std::fs::read_to_string(whole.join("share/olo/wallpapers/hill.webp")).unwrap(), "a hill");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The archive's parts are the other archives its checksum file
@@ -1269,10 +1291,41 @@ mod tests {
         assert_eq!(beside(Origin::File("/var/tmp/dist/olo-1-x86_64.tar.zst".into())), "/var/tmp/dist/w.tar.zst");
     }
 
+    /// A tar pipe gives zstd no input size. Even this small archive must
+    /// declare the full window that an installed updater has to accept.
+    #[test]
+    fn the_updater_reads_a_release_with_a_128_mib_window() {
+        let scratch = crate::test_dir::new("release-window-");
+        let dir = scratch.path();
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.window_log(27).unwrap();
+        encoder.include_contentsize(false).unwrap();
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        let body = b"test session";
+        header.set_size(body.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "olo/bin/olo-session", &body[..]).unwrap();
+        let mut encoder = tar.into_inner().unwrap();
+        encoder.flush().unwrap();
+        let frame = encoder.finish().unwrap();
+        // After the magic, the top three bits say whether a size is
+        // present or the frame is a single segment. The window follows.
+        assert_eq!(frame[4] & 0xe0, 0, "expected a stream without a content size");
+        let base = 1usize << (10 + (frame[5] >> 3));
+        let window = base + (base / 8) * usize::from(frame[5] & 7);
+        assert_eq!(window, 128 << 20);
+        let archive = dir.join("olo.tar.zst");
+        std::fs::write(&archive, frame).unwrap();
+        let olo = unpack(&[archive], &dir.join("stage"), &AtomicBool::new(false), Box::new(|_, _| {})).unwrap();
+        assert_eq!(std::fs::read(olo.join("bin/olo-session")).unwrap(), body);
+    }
+
     /// A release as tools/release.sh made it (`OLO_RELEASE=…/olo-VERSION-ARCH.tar.zst`),
-    /// found, checked and unpacked as Setup does, into a folder beside
-    /// it, removed after: it has what an installed Olo needs. `cargo test
-    /// --release -p olo-installer a_real_release -- --ignored --nocapture`.
+    /// unpacked into a private folder as Setup does. Check that it has
+    /// what an installed Olo needs. `jato test
+    /// --release -p olo-release a_real_release -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn a_real_release_unpacks() {
@@ -1283,7 +1336,8 @@ mod tests {
         let archives = fetch(&source, &[], &stop, &mut |_, _, _, _| {}).unwrap();
         println!("{} archives: {:?}", archives.len(), archives.iter().map(|a| a.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>());
         assert!(archives.len() >= 2, "Olo and its wallpapers");
-        let stage = given.with_file_name("unpack-test");
+        let scratch = crate::test_dir::new("release-");
+        let stage = scratch.path().join("unpack-test");
         let t = std::time::Instant::now();
         let olo = unpack(&archives, &stage, &stop, Box::new(|_, _| {})).unwrap();
         println!("version {}, unpacked in {:.1} s: {} files", version_of(&olo), t.elapsed().as_secs_f64(), count_files(&olo));
@@ -1303,6 +1357,11 @@ mod tests {
             "share/olo/wallpapers/4k",
             "share/olo/wallpapers/tiles",
             "system/session/olo.desktop",
+            "platform-fixes/README.md",
+            "platform-fixes/verify",
+            "platform-fixes/pipewire/0001-pulse-capture.patch",
+            "platform-fixes/pipewire/0002-raop-latency.patch",
+            "platform-fixes/passt/0001-splice-close.patch",
             "LICENSE",
         ] {
             assert!(olo.join(needed).exists(), "{needed} is missing");
@@ -1310,7 +1369,6 @@ mod tests {
         for sources in ["share/olo/icons/src", "share/olo/wallpapers/src", "share/olo/icons/reference", "share/olo/icons/16", "share/olo/themes/platinum/icons/16"] {
             assert!(!olo.join(sources).exists(), "{sources} isn't for a release");
         }
-        std::fs::remove_dir_all(&stage).unwrap();
     }
 
     /// A server for a test: answers each GET with `answer(path)` (none:
@@ -1343,16 +1401,43 @@ mod tests {
         at
     }
 
-    /// The upgrader's way through a release, against a server of the
-    /// test's own as GitHub: the newest found with its commit's time,
-    /// offered over an older install, its files fetched and checked,
-    /// only the programs that differ put in place, a retired one taken
-    /// away, what was installed recorded; then not offered again, and a
-    /// part already installed (the wallpapers) not fetched again.
+    /// Tar records the stage's copy times unless the packer fixes them.
+    /// Compare its bytes here so the suite needs no zstd command. On the
+    /// full wallpaper pack, zstd -T0 and -T2 gave identical archives.
+    #[test]
+    fn wallpaper_bytes_depend_on_the_pictures_and_not_the_copy_times() {
+        let scratch = crate::test_dir::new("wallpaper-pack-");
+        let dir = scratch.path();
+        let folder = dir.join("olo/share/olo/wallpapers");
+        std::fs::create_dir_all(&folder).unwrap();
+        let picture = folder.join("hill.webp");
+        let pack = |text: &str, seconds| {
+            std::fs::write(&picture, text).unwrap();
+            for path in [&picture, &folder] {
+                std::fs::File::open(path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+            }
+            let result = std::process::Command::new("bash")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/pack-wallpapers.sh"))
+                .arg("--tar")
+                .arg(dir)
+                .current_dir(dir)
+                .env("SOURCE_DATE_EPOCH", "1700000000")
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            result.stdout
+        };
+        let first = pack("hill", 1700000010);
+        assert!(first == pack("hill", 1700000020), "copy times changed the archive");
+        assert!(first != pack("lake", 1700000010), "a changed picture went unnoticed");
+    }
+
+    /// The updater checks the release against the installed prefix. A new
+    /// archive name alone must not cost another wallpaper download.
     #[test]
     fn a_release_found_and_installed_as_an_upgrade() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-release-upgrade-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("release-upgrade-");
+        let dir = scratch.path();
         let write = |root: &Path, files: &[(&str, &str)]| {
             for (p, c) in files {
                 std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
@@ -1384,8 +1469,12 @@ mod tests {
             archive
         };
         let (a, w) = (pack(&main, &dir.join("src/olo")), pack(&wallpapers, &dir.join("part/olo")));
-        let sums = format!("{}  {main}\n{}  {wallpapers}\n", sha256_of(&a).unwrap(), sha256_of(&w).unwrap());
-        std::fs::write(dir.join("dl").join(format!("{main}.sha256")), &sums).unwrap();
+        let publish = |part: &Path| {
+            let name = part.file_name().unwrap().to_str().unwrap();
+            let sums = format!("{}  {main}\n{}  {name}\n", sha512_of(&a).unwrap(), sha512_of(part).unwrap());
+            std::fs::write(dir.join("dl").join(format!("{main}.sha512")), sums).unwrap();
+        };
+        publish(&w);
         // GitHub, as far as the upgrader asks it: the release, its
         // commit, its files. The commit an hour from now: newer than
         // anything installed here.
@@ -1394,7 +1483,10 @@ mod tests {
         let (y, m, d, hh, mm, ss) = civil(soon);
         let when = format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z");
         let served = dir.join("dl");
-        let (main_s, sums_name) = (main.clone(), format!("{main}.sha256"));
+        let (main_s, sums_name) = (main.clone(), format!("{main}.sha512"));
+        let next = "olo-wallpapers-2026.11.18-12345678.tar.zst";
+        let gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = gets.clone();
         let at = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
         let at_inside = at.clone();
         let api = serve(move |path| {
@@ -1403,7 +1495,7 @@ mod tests {
                 let asset = |n: &str| serde_json::json!({ "name": n, "size": std::fs::metadata(served.join(n)).map(|m| m.len()).unwrap_or(0), "browser_download_url": format!("{base}/dl/{n}") });
                 let v = serde_json::json!({
                     "tag_name": "v2026.11.17", "name": "Olo 2026.11.17", "target_commitish": commit, "published_at": "2026-11-17T20:13:39Z",
-                    "assets": [asset(&main_s), asset(&sums_name), asset("olo-wallpapers-2026.11.17-abcdef12.tar.zst")],
+                    "assets": [asset(&main_s), asset(&sums_name), asset(if served.join(next).exists() { next } else { &wallpapers })],
                 });
                 return Some(("application/json".into(), v.to_string().into_bytes()));
             }
@@ -1411,6 +1503,9 @@ mod tests {
                 return Some(("application/json".into(), serde_json::json!({ "commit": { "committer": { "date": when } } }).to_string().into_bytes()));
             }
             let name = path.strip_prefix("/dl/")?;
+            if name.starts_with("olo-wallpapers-") {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
             Some(("application/octet-stream".into(), std::fs::read(served.join(name)).ok()?))
         });
         at.set(api.clone()).unwrap();
@@ -1444,13 +1539,31 @@ mod tests {
         assert_eq!(now.sums.len(), 2);
         assert!(!is_newer(&r, &now));
         assert_eq!(r.download_bytes(&now), a_size);
-        let again = fetch_into(&r.source, &now.sums, &dir.join("cache"), &stop, &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(gets.load(Ordering::Relaxed), 1);
+        // The same pictures under a new name, with no download cache.
+        let renamed = dir.join("dl").join(next);
+        std::fs::rename(w, &renamed).unwrap();
+        publish(&renamed);
+        let same = latest_from(&api).unwrap();
+        assert_eq!(same.download_bytes(&now), a_size);
+        let again = fetch_into(&same.source, &now.sums, &dir.join("empty"), &stop, &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(gets.load(Ordering::Relaxed), 1, "unchanged wallpapers were downloaded again");
         assert_eq!(again.len(), 1, "the archive alone");
+
+        // A replacement of the same length must reach the installed folder.
+        write(&dir.join("part/olo"), &[("share/olo/wallpapers/4k/dunes.webp", "hills")]);
+        publish(&pack(next, &dir.join("part/olo")));
+        let updated = latest_from(&api).unwrap();
+        assert_eq!(updated.download_bytes(&now), a_size + std::fs::metadata(&renamed).unwrap().len());
+        let archives = fetch_into(&updated.source, &now.sums, &dir.join("empty"), &stop, &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(gets.load(Ordering::Relaxed), 2, "the changed wallpaper pack needs one download");
+        let olo = unpack(&archives, &dir.join("stage"), &stop, Box::new(|_, _| {})).unwrap();
+        place_prefix(&olo, &prefix, &[], Some(&updated), &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(prefix.join("share/olo/wallpapers/4k/dunes.webp")).unwrap(), "hills");
         // A release made before what's installed isn't newer.
         let older = Release { version: "2026.11.16-00000000".into(), committed: Some(soon - 7200), ..r.clone() };
         assert!(!is_newer(&older, &now));
         assert!(!is_newer(&Release { committed: Some(1), ..r.clone() }, &Installed { at: Some(1000), ..Default::default() }));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Seconds since the epoch as a date and time (the test's own way
@@ -1482,8 +1595,8 @@ mod tests {
     /// in a home folder, twice (a second run over the first).
     #[test]
     fn unpacked_and_placed() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-release-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("release-");
+        let dir = scratch.path();
         let src = dir.join("src/olo");
         for (p, c) in [
             ("bin/olo-session", "s"),
@@ -1541,7 +1654,71 @@ mod tests {
         assert_eq!(std::fs::read_link(home.join(".local/bin/op")).unwrap(), Path::new("olo-op"));
         assert_eq!(installed(&home).as_deref(), Some("2026.11.07-abc"));
         assert!(home.join(".local/share/olo/icons/32/doctor.png").is_file());
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The release machine must still be able to use the libraries with the host
+    /// toolchain out of reach. A 9p directory read once failed partway through
+    /// the suite build, leaving shlex without std or alloc. Exercise the real
+    /// transfer, with a tiny toolchain and a folder standing in for the guest.
+    #[test]
+    fn the_release_machine_gets_a_private_copy_of_the_pinned_toolchain() {
+        use std::{fs, process::Command};
+
+        let scratch = crate::test_dir::new("release-rust-");
+        let dir = scratch.path();
+        let home = dir.join("host tools");
+        let tool = home.join("toolchains/nightly");
+        let script = |path: PathBuf, body: &str| {
+            fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fs::create_dir_all(tool.join("bin")).unwrap();
+        fs::create_dir(tool.join("lib")).unwrap();
+        fs::write(home.join("settings.toml"), "").unwrap();
+        fs::create_dir(home.join("toolchains/other")).unwrap();
+        script(dir.join("rustup"), r#"echo "$RUSTUP_HOME/toolchains/nightly/bin/rustc""#);
+        script(
+            dir.join("vm"),
+            r#"test "$1" = ssh && test "$2" = suite || exit 1
+exec sh -c "$3""#,
+        );
+        script(tool.join("bin/cargo"), "exit 0");
+        script(
+            tool.join("bin/rustc"),
+            r#"root=${0%/bin/rustc}
+if [ "$1" = --print ]; then echo "$root"; else cat >/dev/null; test -r "$root/lib/std"; fi"#,
+        );
+        let stage = |guest: &Path| {
+            fs::create_dir(guest).unwrap();
+            let output = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/dev/release-rust"))
+                .arg(dir.join("vm"))
+                .arg("suite")
+                .env_clear()
+                .env("HOME", guest)
+                .env("RUSTUP_HOME", &home)
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .output()
+                .unwrap();
+            // Make the private directories removable even on the failure path.
+            let dirs = Command::new("find").arg(guest).args(["-type", "d", "-exec", "chmod", "u+w", "{}", "+"]).status().unwrap();
+            assert!(dirs.success());
+            output
+        };
+        let incomplete = stage(&dir.join("incomplete"));
+        assert!(!incomplete.status.success() && incomplete.stdout.is_empty());
+        fs::write(tool.join("lib/std"), "library").unwrap();
+        let guest = dir.join("release machine");
+        let copied = stage(&guest);
+        assert!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stderr));
+        fs::rename(&home, dir.join("unmounted")).unwrap();
+        let local = PathBuf::from(String::from_utf8(copied.stdout).unwrap().trim_end());
+        assert!(local.starts_with(&guest));
+        let pinned = local.join("toolchains/pinned");
+        assert_ne!(pinned.join("bin/cargo").metadata().unwrap().permissions().mode() & 0o111, 0);
+        let library = pinned.join("lib/std");
+        assert_eq!(fs::read_to_string(&library).unwrap(), "library");
+        assert!(library.metadata().unwrap().permissions().readonly());
+        assert!(!local.join("settings.toml").exists() && !local.join("toolchains/other").exists());
     }
 
     /// The release chooses where its containers run by trying each in turn, and one that
@@ -1554,18 +1731,11 @@ mod tests {
     /// only what a container's owner might change: the lead's run of 2026-12-09).
     #[test]
     fn the_release_chooses_where_its_containers_run_by_trying_each() {
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let dir = PathBuf::from(format!("/var/tmp/olo-release-choose-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("release-choose-");
+        let dir = scratch.path();
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let _gone = Gone(dir.clone());
         let said = dir.join("said");
         let fake = |name: &str, body: String| {
             let path = bin.join(name);
@@ -1677,8 +1847,8 @@ mod tests {
         let doc = "   Doc-tests fernlib\n\nrunning 1 test\ntest src/lib.rs - Fern::new (line 3) ... FAILED <0.100s>\n\n\
             test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n\n\
             error: doctest failed, to rerun pass `-p fern-tools --doc`\n";
-        let dir = Path::new("/var/tmp").join(format!("olo-release-verdict-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("release-verdict-");
+        let dir = scratch.path();
         let judged = |name: &str, output: String| -> (Option<i32>, String) {
             let file = dir.join(name);
             std::fs::write(&file, &output).unwrap();
@@ -1710,7 +1880,6 @@ mod tests {
         let (code, said) = judged("green", moss.to_string());
         assert_eq!(code, Some(0), "{said}");
         assert!(said.contains("no test or program in it is named failing"), "{said}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1753,18 +1922,10 @@ mod tests {
 
     #[test]
     fn release_notes_check_validates_summary_and_rejects_bad_notes() {
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let checker = repo.join("tools/release-notes-check");
-        let dir = std::env::temp_dir().join(format!("olo-notes-check-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let _gone = Gone(dir.clone());
+        let scratch = crate::test_dir::new("notes-check-");
+        let dir = scratch.path();
 
         let run = |name: &str, contents: &str| {
             let file = dir.join(name);

@@ -8,20 +8,29 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use olo_armada_proto::{
-    AgentManifest, AgentState, AgyLoginState, AuthLevel, BoardSection, CallerContext, CliKind, DEFAULT_HOST_USER, ENV_AGENT, ENV_SESSION, ENV_TREE, Effort, MessageEnvelope, Request, ResponseData, RpcEnvelope, RpcReply,
-    TargetSelector, TreeManifest, UserIdentity, VaultFieldPayload, WaitState, new_id, now_ms,
+    AgentManifest, AgentState, AgyLoginState, AuthLevel, BoardSection, CallerContext, CliKind, DEFAULT_HOST_USER, ENV_AGENT, ENV_SESSION, ENV_TREE, Effort, MessageEnvelope, Request, ResponseData,
+    RpcEnvelope, RpcReply, ScreenFillDestination, TargetSelector, TreeManifest, UserIdentity, VaultFieldPayload, WaitState, new_id, now_ms,
 };
 use olo_armada_proto::activity::{ActivityKind, ActivitySort, ActivitySortBy, ActivityState};
+use olo_screen_fill_wire::{Find as FillFind, REFUSED_EXIT as FILL_REFUSED, Refusal as FillRefusal, Report as FillReport};
 
 use crate::provision::{format_authorized_key, setup_host};
 use crate::quic_server::run_quic_bridge;
-use crate::server::{default_socket_path, default_state_dir, run_daemon, unix_rpc};
+use olo_armada_proto::VaultShare;
+use crate::server::{RpcFailure, default_socket_path, default_state_dir, run_daemon, unix_rpc, unix_rpc_tracked};
 use crate::stdio_bridge::run_stdio_bridge;
 
-/// `oa --help`, its numbers from the rules they are said of ([`olo_armada_core::temp::RUNS_DAYS`],
-/// [`olo_armada_core::engine::LEADS_TALK_MOST`]), so the words can't drift from them.
+const SCREEN_STOP_HELP: &str = "  oa screen stop SCREEN...
+        For an agent, NAME means a screen in its current run. For a person, NAME means an account screen.
+        For another run you may control, use the exact NAME@RUN from the first column of oa screen list
+        (screen_id in JSON). The title can differ.
+        If one stop fails, oa tries the rest. With -h or --help anywhere in the list, oa stops nothing.";
+
+#[path = "provider_cmd.rs"]
+mod provider_cmd;
+
 fn help() -> String {
-    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string()).replace("{LEADS_TALK_MOST}", &olo_armada_core::engine::LEADS_TALK_MOST.to_string())
+    HELP.replace("{RUNS_DAYS}", &olo_armada_core::temp::RUNS_DAYS.to_string()).replace("{SCREEN_STOP}", SCREEN_STOP_HELP).replace("{PROVIDERS}", provider_cmd::HELP)
 }
 
 const HELP: &str = "\
@@ -43,6 +52,7 @@ AN AGENT'S RULES (there is no sandbox):
     person you work for, in words): exactly what was refused and why you need it; then wait.
   - Never look for another way round a refusal: no other command, script, tool or agent to
     do what was refused.
+    A command a refusal or `oa --help` names for what you may do is yours to use: that is no way round.
 
 DAEMON & IDENTITY:
   oa status                                      Show daemon status, hold, projects & users
@@ -78,26 +88,50 @@ PROJECTS (every agent and terminal is in one; `oa` calls a project a tree, and T
   oa project folder TREE DIR [--make-folder]     Give a project another folder (what runs stays where it is)
 
 PERSISTENT AGENT TREE (a project by its manifest):
+  The project's named lead can rename it, change its folder and apply its
+  manifest with oa tree create FILE. Use oa tree export TREE --toml to
+  start from the saved entries. The lead can edit every agent in that
+  project, including itself. It can change the model, effort, flags, tags,
+  Keep It Going and Auto Approve. It cannot grant a tool it lacks.
+  A fork or another agent cannot apply the manifest. Ask a person to create
+  a project, choose another lead, choose or import a conversation, turn on
+  account connectors, change a sandbox or answer Yes to a reserved prompt.
+
+  oa agent add TREE HANDLE replaces an existing entry and keeps its
+  conversation. Repeat the options you want to keep. Without them the CLI
+  defaults to Claude and the folder to `.`. Model, effort, parent, role,
+  kind and account start unset. Tags, environment, denied tools and flags
+  after -- start empty. Full Permissions, Auto Approve, Keep It Going and
+  account connectors start off. The Token Pool starts on except for
+  Antigravity. If the Token Pool is off for an existing agent, only a
+  person can turn it back on. Keep the existing agent's CLI. Changing
+  harnesses needs a conversation handover. Kind defaults and the caller's
+  limits still apply. Keep --parent for a child. Use oa agent set or
+  oa assist for smaller edits.
+
   oa tree list                                   List projects as trees (id, name, counts, folder)
   oa tree create FILE.toml|json                  Create/update a project from a manifest file
+  oa tree get TREE                               Show a project's manifest
   oa tree export TREE [--toml|--json]            Export tree manifest
-  oa tree up TREE [--tag TAG] [--stagger-ms N]   Idempotent start/restore with staggering
+  oa tree up TREE [--tag TAG] [--stagger-ms N]   Start stopped agents with staggering
   oa tree adopt TREE HANDLE [--from-fork]        Make HANDLE the project's lead
-  oa tree pause TREE [--tag T] [--provider P] [--message TEXT]
-                                                 Pause agents with safe-point acks
-  oa tree drain TREE [--tag T] [--provider P] [--message TEXT]
-                                                 Drain agents to safe point
-  oa tree restore TREE [--swap OLD=NEW] [--message TEXT]
-                                                 Restore paused/drained agents (resumes via message unless swapped)
+  oa tree pause TREE [--handle H]… [--handles H,H] [--tag T] [--provider P] [--account A] [--timeout N] [--message TEXT]
+     Pause agents at a safe point. Providers are anthropic, openai, google, pi and local.
+  oa tree drain TREE [--handle H]… [--handles H,H] [--tag T] [--provider P] [--account A] [--timeout N] [--message TEXT]
+     Drain agents to a safe point. Providers are anthropic, openai, google, pi and local.
+  oa tree restore TREE [--handle H]… [--handles H,H] [--tag T] [--provider P] [--account A] [--swap OLD=NEW] [--stagger-ms N] [--message TEXT]
+     Resume only paused or draining agents. A change of account restarts the matching held runs.
+     Providers are anthropic, openai, google, pi and local.
 
 AGENTS:
-  oa list [--tree TREE] [--tag TAG]              List agents with state, CPU/RAM, context% & notes
-  oa agent show TREE HANDLE                      One agent whole: what auto mode refused it this turn too
+  oa list [--tree TREE] [--tag TAG] [--json]      List agents with state, CPU/RAM, context% & notes
+                                                 JSON includes each agent and terminal's screens
+  oa agent show TREE HANDLE | TREE/HANDLE | ID   One agent whole: what auto mode refused it this turn too
   oa agent add TREE HANDLE --cli CLI --cwd DIR [--model M] [--effort E] [--parent P] [--role R]
                [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]…
                [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start]
                [-- FLAG…]
-                                                 Save an agent's entry (--start: and start it). Each --tag,
+                                                 Add --start to start the agent. Each --tag,
                                                  --env and --deny-tool given is kept. An env value is never
                                                  shown again: oa agent show names the variable. What follows
                                                  -- is given to its harness as written, after the daemon's
@@ -113,6 +147,12 @@ AGENTS:
                                                  next start (-- replaces its flags; -- alone takes them
                                                  away). Never restarts it: oa agent show says while it runs
                                                  with what it started with
+  oa agent harness TREE HANDLE --cli CLI [--model M] [--effort E] [--restart-now] [--yes]
+                                                 A person or the project's named lead can change any
+                                                 agent in that project, including the lead. Forks cannot.
+                                                 The same harness takes the settings at its next start,
+                                                 or Codex resumes now with an explicit model.
+                                                 Another harness takes over the same agent with a handover.
   oa lead launch TREE --cli CLI --cwd DIR [--handle lead] [--model M] [--effort E]
                [--full-permissions] [--auto-approve] [--keep-going]
   oa assist TREE HANDLE [--auto-approve on|off] [--keep-going on|off] [--full-permissions on|off]
@@ -127,11 +167,11 @@ AGENTS:
                                                  Pi has none.
   oa assist TREE HANDLE [--account-mcp on|off]   The account's MCP connectors (Slack, Calendar, its servers), from
                                                  its next start: off by default; on is a person's alone
-  oa assist TREE HANDLE [--message TEXT] [--model ID|default] [--token-pool on|off]
+  oa assist TREE HANDLE [--message TEXT] [--model ID|default] [--effort LEVEL|default] [--token-pool on|off]
              [--keep-going-after MINUTES] [--keep-going-row N]
              [--auto-approve-after SECONDS] [--kept-prompt no|yes|leave]
                                                  Keep It Going's words (empty: the default) and, at its next
-                                                 start, its model and the Token Pool: never restarts it
+                                                 start, its model, effort and Token Pool. Leaves it running
                                                  (the Token Pool turned on by a person alone)
   oa start TREE HANDLE                           Start or verified-resume an agent
   oa stop TREE HANDLE [--tree]                   Stop agent (never auto-prunes)
@@ -180,12 +220,11 @@ INBOX, MESSAGING & APPROVALS:
                                                  own folder first, then named to it (no words: by their
                                                  names). An agent sends files with `oa file send`
   oa tell TREE/HANDLE TEXT|--file PATH [--reply-to SID] [--relayed-from PERSON]
-                                                 A message by durable identity, marked as its sender's:
-                                                 an agent's own, or a person's it passes on (--relayed-from,
-                                                 agents only); from a person's shell, the person's.
-                                                 An agent writes in its own project; its lead to another
-                                                 project's lead too, as itself, {LEADS_TALK_MOST} messages
-                                                 between the two at most till a person writes to either
+                                                 The daemon names the sender. People can write to any
+                                                 agent. Only agents can use --relayed-from to pass on
+                                                 a person's words within their own project.
+                                                 To write outside its project, an agent must be the
+                                                 lead and write as itself to the other project's lead.
   oa inbox TREE HANDLE [--pinned]                List agent durable inbox (--pinned: its reminders)
   oa inbox unpin TREE HANDLE ITEM_ID             Remove a reminder (as oa reminder rm)
   oa reminder list TREE HANDLE                   An agent's reminders: given to it again, under the
@@ -197,10 +236,14 @@ INBOX, MESSAGING & APPROVALS:
   oa reminder rm TREE HANDLE ID                  Remove one (a person's, by a person alone)
   oa reminder give TREE HANDLE ID                Give it again now (once a box it waits on is answered)
   oa approve TREE HANDLE APPROVAL_ID CHOICE [--allow-mode-change] [--reason TEXT]
+                                                 For Antigravity and Codex, omit --reason.
+                                                 To explain a rejection, use oa tell.
   oa answer TREE HANDLE QUESTION_ID TEXT|--file PATH
-                                                 Answer standing or queued question
+                                                 Answer a standing or queued question. For a Codex list
+                                                 give the printed number or one exact label. A person
+                                                 answers the shared daemon menu in the terminal.
   oa slow-menu TREE HANDLE --keep-waiting|--switch-faster
-  oa key TREE HANDLE KEY                         Send a named key (enter, esc, shift-left, y, 2, ctrl-c...)
+  oa key TREE HANDLE KEY                         Send a named key (enter, esc, shift-left, f2, ctrl-f12...)
   oa hook claude                                 Run by Claude Code's hooks the daemon gives it (not by hand):
                                                  the report on stdin, to the daemon, 1.5 s at most; always exits 0
   oa hook claude-wait                            Claude Code's waiting hook (not by hand): held by the daemon while
@@ -208,7 +251,8 @@ INBOX, MESSAGING & APPROVALS:
 
 UNIFIED VERBS:
   oa verb TREE HANDLE compact                    Compact conversation (refuses mid-turn/on-box)
-  oa verb TREE HANDLE set-effort LEVEL           Set effort & persist to manifest (honest if unsupported)
+  oa verb TREE HANDLE set-effort LEVEL           Save effort and apply it live where supported
+                                                 GPT 6.3 Astra takes low, medium, high, xhigh, persistent, max or ultra
   oa verb TREE HANDLE context                    Read structured token/context/cache usage
 
 SLOTS, LOCKS AND JOBS (the skill says when to use which, with a worked line for each):
@@ -232,6 +276,11 @@ SLOTS, LOCKS AND JOBS (the skill says when to use which, with a worked line for 
   oa slot set NAME PLACES --tree TREE            Project TREE's own, any of its agents', told there
                                                  alone: at most PLACES of its agents at once, within
                                                  the host's of that name; 0 takes it away
+  oa port forward TREE PORT --to PERSON         The lead forwards a host port to that person's connected apps.
+  oa port list TREE                             Show the project's forwards and their local ports.
+  oa port edit TREE ID --port N                 Change the host port.
+  oa port remove TREE ID                        Close the forward on every connected app.
+
   oa job run TREE NAME [--slot S] [--lock L] [--cwd DIR] [--out NAME] [--quiet] [--retry-if-provider-busy] -- CMD...
                                                  A command the daemon runs for you in project TREE,
                                                  outliving your turn; its end is told to you
@@ -363,26 +412,60 @@ REMOTE TOKEN POOL & AGENT SCREENS:
   oa screen list [--tree TREE] | oa screen start NAME [--width W] [--height H] [--assign HANDLE] [-- CMD...]
         a real Olo screen on this host (Agent Screens, set up from the app); started by an
         agent it is that agent's. Drive it with olo-screen (look, tree, click, type, run: olo-screen --help).
-        An agent lists its own; a person every project's and the account's, or one project's with --tree
-  oa screen stop NAME... | oa screen assign NAME [HANDLE] | oa screen paste-secret TREE HANDLE NAME op://...
-        stop: each screen named, one refused not stopping the rest (deleting one is olo-screen delete NAME)
-  oa screen vault NAME | oa screen fill NAME ITEM_ID [FIELD]     an item of the project's Vault typed into the screen
+        The list shows screens you may act on. A person can limit it to one project with --tree.
+{SCREEN_STOP}
+  oa screen assign NAME [HANDLE]
+  oa screen vault NAME
+  oa screen fill NAME ITEM_ID [FIELD] --window ID FIND
+  oa screen paste-secret TREE HANDLE NAME op://... --window ID FIND
+        FIND is --name TEXT, --role ROLE, both flags, or --match ROLE:TEXT.
+        The field must have the keyboard. Refusals exit 3 and report confirmed characters.
+        With --json, reason is a fixed code and confirmed is the character count.
+        If the daemon's reply is lost, confirmed is null.
+        A dialog drawn inside the same window can take focus after the field check.
 
-A PROJECT'S VAULT (EVERY AGENT OF THE PROJECT READS AND USES WHAT IS IN IT):
+A PROJECT'S VAULT (AGENTS CAN USE SHARED ITEMS):
   oa vault list TREE                             What is in the project's Vault, and who added it
   oa vault add TREE TITLE [--username U] [--password-stdin] [--url URL] [--notes TEXT] [--category C]
                                                  Add an item (any agent of the project, or a person)
-  oa vault import TREE op://VAULT/ITEM           A person's: an item of their Olo Passwords or 1Password
+  oa vault import TREE op://VAULT/ITEM [--private]
+                                                 Import from Passwords or 1Password
+  oa vault reserve TREE ITEM ROLE                Reserve an unshared release key (crx, ed25519 or ml-dsa-87)
+  oa vault public TREE ITEM                      Show the role, SHA-256 fingerprint and public key in base64
+  oa vault grant-signing TREE AGENT REPO TAG [--item ITEM]
+                                                 Let this run sign with the shared release keys
+  oa vault revoke-signing TREE [--item ITEM]     End signing permission for the project or one key
+  oa vault check-signing TREE ITEM ROLE REPO TAG FINGERPRINT
+                                                 Check the grant, sharing and public key
+  oa vault sign TREE ITEM ROLE REPO TAG FINGERPRINT
+                                                 Read the CRX digest (32 bytes) or manifest (up to 1 MiB)
+                                                 from stdin and print the signature in base64
+  oa vault allow-ssh SHA256:…                    Clear an SSH fingerprint after removing all reservations
+  oa vault share TREE ITEM… [--for 1h | --off]   Change sharing for project agents
   oa vault get TREE ITEM_ID [--field KEY]        Read a field, or the item (an SSH key isn't read: ssh and
                                                  git sign with it through the agent's SSH agent)
   oa vault rm TREE ITEM_ID                       Remove an item: a person, or the agent that added it
 
 PROVIDERS, SKILLS, TOKEN POOL & DIRECT ACCOUNT SIGN-IN:
-  oa provider list                               Show all 5 harnesses (Token Pool on/off, direct sign-in, Olo's skills)
-  oa provider pool <claude|codex|copilot> on|off Toggle Token Pool for a harness (auto-restarts & resumes live agents)
+{PROVIDERS}
+  oa provider pool <claude|codex|copilot|pi> on|off Toggle Token Pool for a harness (auto-restarts & resumes live agents)
   oa provider login <claude|codex|agy>           Interactive direct sign-in / switch account (auto-restarts & resumes)
   oa provider skills <claude|codex|copilot|agy|pi> Install Olo's skills where it reads them, as the Providers tab does
                                                  (a person's; the account's own daemon puts them at each agent's start)
+  oa mcp list TREE [--host]                      List managed servers. Only people manage host entries or sign in.
+                                                 For mcp and skill, --host can replace TREE.
+  oa mcp show|remove|test TREE NAME [--host]     Test reads the tool list without calling a tool.
+  oa mcp add|edit TREE NAME --harnesses claude,codex [--host]
+                                                 Give --url URL [--auth none|oauth | --header NAME=ITEM_ID:FIELD]
+                                                 or --command PROGRAM [--env KEY=ITEM_ID:FIELD]... [-- ARGS...].
+                                                 Edit replaces the settings. Never put secrets in arguments or URLs.
+  oa mcp enable|disable TREE NAME --harnesses LIST [--host]
+  oa mcp sign-in TREE NAME --harness codex [--host]
+  oa mcp finish|cancel TREE NAME [--host]        Finish reads the callback URL from standard input.
+  oa skill list TREE [--host]                    List managed skills for the project or host.
+  oa skill show|remove|reload TREE NAME [--host] Reload reports when agents can use the installed files.
+  oa skill import TREE NAME --from FOLDER --harnesses LIST [--preview] [--host]
+  oa skill update TREE NAME [--preview] [--host] Check local copies before updating from the same source.
   oa skill list [--json]                         Olo's skills for each harness here: where it reads them, how they stand
   oa skill install [CLI...]                      Put them there now, as whoever runs this, no daemon (none named: each
                                                  harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME/COPILOT_HOME too
@@ -390,7 +473,55 @@ PROVIDERS, SKILLS, TOKEN POOL & DIRECT ACCOUNT SIGN-IN:
   oa agy status | oa agy login                   Shortcuts for Antigravity direct sign-in
 ";
 
+/// Check the whole stop list before sending the first request. For TREE-first
+/// commands a flag after TREE or `--` can belong to the input.
+fn verb_help(args: &[String]) -> Option<String> {
+    let mut args = args.iter().map(String::as_str).filter(|arg| *arg != "--json");
+    let mut stop = args.clone();
+    if stop.next() == Some("screen") && stop.next() == Some("stop") && stop.any(|arg| matches!(arg, "-h" | "--help")) {
+        return Some(format!("Usage\n{SCREEN_STOP_HELP}\n"));
+    }
+    if !matches!(args.next_back(), Some("-h" | "--help")) {
+        return None;
+    }
+    let words: Vec<_> = args.collect();
+    let verb = match words.as_slice() {
+        [] => return None,
+        ["provider", ..] => {
+            let usage = help();
+            let lines: Vec<_> = usage.lines().skip_while(|line| !line.starts_with("  oa provider ")).take_while(|line| line.starts_with("  ")).collect();
+            return Some(format!("Usage\n{}\n", lines.join("\n")));
+        }
+        ["agent", "upsert"] => &["agent", "add"][..],
+        words if words.contains(&"--") => return None,
+        words => words,
+    };
+    let full = help();
+    let lines: Vec<_> = full.lines().collect();
+    let mut usage = String::new();
+    for (at, &line) in lines.iter().enumerate() {
+        let Some(forms) = line.strip_prefix("  oa ") else { continue };
+        let matches_verb = forms.split(" | oa ").any(|form| {
+            let mut words = form.split_whitespace();
+            verb.iter().all(|arg| words.next().is_some_and(|syntax| syntax.split('|').any(|name| name == *arg))) && matches!(words.next(), Some("TREE" | "TREE/HANDLE"))
+        });
+        if matches_verb {
+            for &line in std::iter::once(&line).chain(lines[at + 1..].iter().take_while(|line| line.starts_with("   "))) {
+                usage.push_str(line);
+                usage.push('\n');
+            }
+        }
+    }
+    (!usage.is_empty()).then(|| format!("Usage\n{usage}"))
+}
+
 pub fn run_from_args(args: Vec<String>) -> i32 {
+    if let [verb, socket, revision] = args.as_slice() && verb == "mcp-pipe" {
+        return i32::from(integrations::pipe(socket, revision).is_err());
+    }
+    if let [hook, status, program] = args.as_slice() && hook == "hook" && status == "quota-v1" {
+        return crate::status::run(program);
+    }
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         print!("{}", help());
         return 0;
@@ -399,11 +530,37 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
         println!("oa / olo-armadad {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
+    if let Some(usage) = verb_help(&args) {
+        print!("{usage}");
+        return 0;
+    }
 
     // Internal daemon subcommands (`olo-armadad daemon` / `bridge` / `quic-bridge` /
     // `stdio-bridge`).
     if args[0] == "daemon" && args.get(1).is_none_or(|a| a.starts_with('-')) {
         return run_daemon_cmd(&args[1..]);
+    }
+    if args[0] == "vault-service" {
+        return match crate::vault_service::run() {
+            Ok(()) => 0,
+            Err(why) => {
+                eprintln!("Armada Vault: {why}");
+                1
+            }
+        };
+    }
+    if args[0] == "vault-provision" {
+        let [_, daemon_user] = args.as_slice() else {
+            eprintln!("Usage: olo-armadad vault-provision DAEMON_USER");
+            return 2;
+        };
+        return match crate::vault_service::provision(daemon_user) {
+            Ok(()) => 0,
+            Err(why) => {
+                eprintln!("Armada Vault: {why}");
+                1
+            }
+        };
     }
     if args[0] == "bridge" {
         return run_bridge_cmd(&args[1..]);
@@ -436,7 +593,12 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     }
     // (Olo's skills where this account's harnesses read them, as whoever runs it, with no
     // daemon: `run_skill`.)
-    if args[0] == "skill" {
+    if args[0] == "skill" && match args.get(1).map(String::as_str) {
+        Some("list") => args[2..].iter().all(|a| a == "--json"),
+        Some("show") => args.len() <= 3,
+        None | Some("install" | "--json") => true,
+        _ => false,
+    } {
         return run_skill(&args[1..]);
     }
     // (A harness's hook, given by the daemon as it started the agent: see `run_hook`.)
@@ -457,8 +619,10 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
         let rest: Vec<String> = args[2..].iter().filter(|a| *a != "--json").cloned().collect();
         return crate::pin_file_cmd::run(&rest, json);
     }
-    let json_out = args.iter().any(|a| a == "--json");
-    let clean: Vec<String> = args.into_iter().filter(|a| a != "--json").collect();
+    // An MCP server can take its own --json after the separator.
+    let options = if args[0] == "mcp" { before_flags(&args).0.len() } else { args.len() };
+    let json_out = args[..options].iter().any(|a| a == "--json");
+    let clean: Vec<String> = args.into_iter().enumerate().filter_map(|(i, a)| (i >= options || a != "--json").then_some(a)).collect();
     if clean.is_empty() {
         print!("{}", help());
         return 0;
@@ -476,6 +640,9 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     if clean[0] == "agy" && clean.get(1).map(String::as_str) == Some("login") && clean.len() == 2 && !json_out {
         return run_interactive_provider_login(CliKind::Antigravity);
     }
+    if clean[0] == "provider" && clean.get(1).is_some_and(|v| matches!(v.as_str(), "list" | "account" | "confirm" | "mode")) {
+        return provider_cmd::run(&clean[1..], json_out);
+    }
     if clean[0] == "provider" && clean.get(1).map(String::as_str) == Some("login") && clean.len() == 3 && !json_out {
         let Some(cli) = CliKind::parse(&clean[2]) else {
             eprintln!("error: unknown provider `{}` (expected claude|codex|agy)", clean[2]);
@@ -492,6 +659,9 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     if clean[0] == "prune" {
         return crate::prune_cmd::run(&clean[1..], json_out);
     }
+    if clean[0] == "agent" && clean.get(1).is_some_and(|a| a == "harness") {
+        return crate::harness_cmd::run(&clean[2..], json_out);
+    }
     if matches!(clean[0].as_str(), "job" | "slot" | "lock") {
         return crate::job_cmd::run(&clean, json_out);
     }
@@ -505,13 +675,25 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
     if clean[0] != "daemon" && clean.iter().any(|w| w == "--allow-sudo") {
         eprintln!("note: --allow-sudo does nothing now: an agent may use sudo as the host account may");
     }
-    let req = match parse_request(&clean) {
-        Ok(r) => r,
+    let guarded_fill = clean[0] == "screen" && matches!(clean.get(1).map(String::as_str), Some("fill" | "paste-secret"));
+    let (mut req, show) = match if clean[0] == "agent" && clean.get(1).is_some_and(|part| part == "show") {
+        ShowTarget::parse(&clean[2..]).map(|target| (target.request(), Some(target)))
+    } else {
+        parse_request(&clean).map(|req| (req, None))
+    } {
+        Ok(parsed) => parsed,
+        Err(e) if guarded_fill && e == FillRefusal::FindRequired.words() => return print_screen_fill(&FillReport::refused(FillRefusal::FindRequired), json_out),
         Err(e) => {
             eprintln!("error: {e}");
             return 2;
         }
     };
+    if json_out
+        && clean[0] == "list"
+        && let Request::AgentList { include_screens, .. } = &mut req
+    {
+        *include_screens = true;
+    }
 
     let sock = match crate::server::client_socket_path() {
         Ok(sock) => sock,
@@ -566,7 +748,13 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
         _ => Vec::new(),
     };
     let env = RpcEnvelope { id: 1, caller, request: req };
-    match send_with_files(&sock, &env, put).map(|mut reply| {
+    let reply = if guarded_fill {
+        let wait = env.request.answered_within();
+        unix_rpc_tracked(&sock, &env, olo_armada_proto::WIRE_LEVEL, wait)
+    } else {
+        send_with_files(&sock, &env, put).map_err(RpcFailure::BeforeRequest)
+    };
+    match reply.map(|mut reply| {
         if let Some(ResponseData::Events { standing_boxes, waiting_for_lead, events, .. }) = reply.data.as_mut().filter(|_| !watched.is_empty()) {
             standing_boxes.retain(|a| watched.contains(&a.handle));
             waiting_for_lead.retain(|a| watched.contains(&a.handle));
@@ -574,12 +762,20 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
         }
         reply
     }) {
-        Ok(reply) if reply.ok && clean.len() >= 4 && clean[0] == "agent" && clean[1] == "show" => show_agent(reply, &clean[2], &clean[3], json_out),
         Ok(reply) if reply.ok && !json_out && clean.first().map(String::as_str) == Some("project") => {
             show_projects(reply.data);
             0
         }
         Ok(reply) => {
+            if reply.ok && let Some(target) = show {
+                return show_agent(reply, target, json_out);
+            }
+            if let Some(ResponseData::ScreenFillReport(report)) = &reply.data {
+                return print_screen_fill(report, json_out);
+            }
+            if guarded_fill && reply.error_code.as_deref() == Some("invalid_json") {
+                return print_screen_fill(&FillReport::refused(FillRefusal::Unsupported), json_out);
+            }
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
                 return if reply.ok { 0 } else { 1 };
@@ -587,6 +783,13 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             if !reply.ok {
                 eprintln!("error ({}): {}", reply.error_code.as_deref().unwrap_or("error"), reply.error.as_deref().unwrap_or("unknown error"));
                 return 1;
+            }
+            if matches!(env.request, Request::AgentAckDrain { .. })
+                && let Some(ResponseData::Agent(agent)) = &reply.data
+                && !matches!(agent.state, AgentState::Paused { .. } | AgentState::Draining { .. })
+            {
+                println!("Nothing to acknowledge. No pause or drain is pending for {}. Go on with your work.", agent.handle);
+                return 0;
             }
             if let Some(ResponseData::Last(h)) = &reply.data {
                 crate::cli_wait::print_happening(&clean[1], h);
@@ -616,7 +819,15 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             }
             0
         }
-        Err(e) => {
+        Err(RpcFailure::AfterRequest(_)) if guarded_fill => {
+            if json_out {
+                println!("{}", serde_json::json!({ "confirmed": null, "reason": FillRefusal::DeliveryUnknown }));
+            } else {
+                eprintln!("The daemon stopped answering. The number of characters sent is unknown.");
+            }
+            FILL_REFUSED
+        }
+        Err(RpcFailure::BeforeRequest(e) | RpcFailure::AfterRequest(e)) => {
             if json_out {
                 println!("{}", serde_json::json!({ "ok": false, "error": e }));
             } else {
@@ -625,6 +836,19 @@ pub fn run_from_args(args: Vec<String>) -> i32 {
             1
         }
     }
+}
+
+fn print_screen_fill(report: &FillReport, json: bool) -> i32 {
+    if json {
+        println!("{}", serde_json::json!(report));
+    } else if let (Some(FillRefusal::NoMatch), Some(name)) = (report.reason, &report.focused_name) {
+        eprintln!("No shown editable field matches. The focused field is named “{name}”. Confirmed characters: {}.", report.confirmed);
+    } else if let Some(reason) = report.reason {
+        eprintln!("{} Confirmed characters: {}.", reason.words(), report.confirmed);
+    } else {
+        println!("Dispatched {} character(s) to the chosen window.", report.confirmed);
+    }
+    if report.reason.is_some() { FILL_REFUSED } else { 0 }
 }
 
 /// A Codex agent's sandbox, as `oa agent show` says it (codex-no-sandbox): none, and what its
@@ -682,14 +906,65 @@ fn show_projects(data: Option<ResponseData>) {
     }
 }
 
-/// `oa agent show TREE HANDLE`: of its tree's agents (`reply`'s), the one, whole, and what
-/// auto mode refused it this turn, each call with its reason. With `--json`, the reply as
-/// every command's is, its `data` the agent's (`agent`, as a start's or a fork's answer),
-/// or the error of one that isn't there.
-fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 {
+fn elevation_end(seconds: i64) -> String {
+    let end = seconds.saturating_mul(1000);
+    format!("{} {}", day_of(end), clock_of(end))
+}
+
+/// The agent named by `oa agent show`, selected from the daemon's authorized list.
+enum ShowTarget<'a> {
+    Handle { tree: &'a str, handle: &'a str },
+    Id(&'a str),
+}
+
+impl<'a> ShowTarget<'a> {
+    fn parse(words: &'a [String]) -> Result<Self, String> {
+        const USAGE: &str = "usage: oa agent show TREE HANDLE, TREE/HANDLE or ID";
+        match words {
+            [reference, ..] if reference.contains(char::is_whitespace)
+                || (reference.contains('/') && words.len() > 1) =>
+            {
+                Err("Give TREE/HANDLE or the ID by itself.".into())
+            }
+            [reference] => match reference.split_once('/') {
+                Some((tree, handle)) if !tree.is_empty() && !handle.is_empty() && !handle.contains('/') => Ok(Self::Handle { tree, handle }),
+                None if olo_armada_proto::is_full_id(reference) => Ok(Self::Id(reference)),
+                _ => Err(USAGE.into()),
+            },
+            [tree, handle] => Ok(Self::Handle { tree, handle }),
+            _ => Err(USAGE.into()),
+        }
+    }
+
+    fn request(&self) -> Request {
+        // (The daemon scopes the list to the caller's project as it already does for oa list.)
+        let tree_id = match self {
+            Self::Handle { tree, .. } => Some((*tree).to_owned()),
+            Self::Id(_) => None,
+        };
+        Request::AgentList { tree_id, tag: None, include_screens: false }
+    }
+
+    fn matches(&self, agent: &olo_armada_proto::AgentView) -> bool {
+        match self {
+            Self::Handle { tree, handle } => agent.tree_id == *tree && agent.handle == *handle,
+            Self::Id(id) => agent.agent_id.eq_ignore_ascii_case(id),
+        }
+    }
+
+    fn missing(&self) -> String {
+        match self {
+            Self::Handle { tree, handle } => format!("no agent `{handle}` in `{tree}`"),
+            Self::Id(id) => format!("no agent with ID `{id}`"),
+        }
+    }
+}
+
+/// Show the whole agent, including what auto mode refused this turn.
+fn show_agent(reply: RpcReply, target: ShowTarget<'_>, json_out: bool) -> i32 {
     let found = match reply.data {
-        Some(ResponseData::Agents(list)) => list.into_iter().find(|a| a.handle == handle).ok_or(("not_found", format!("no agent `{handle}` in `{tree}`"))),
-        _ => Err(("bad_reply", format!("the daemon didn’t answer with the agents of `{tree}`"))),
+        Some(ResponseData::Agents(list)) => list.into_iter().find(|a| target.matches(a)).ok_or_else(|| ("not_found", target.missing())),
+        _ => Err(("bad_reply", "the daemon didn’t answer with a list of agents".into())),
     };
     if json_out {
         let said = match found {
@@ -706,7 +981,8 @@ fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 
             return 1;
         }
     };
-    println!("{}/{}  {}  {}", a.tree_id, a.handle, a.cli.as_str(), a.state.short_label());
+    let (tree, handle) = (&a.tree_id, &a.handle);
+    println!("{tree}/{handle}  {}  {}", a.cli.as_str(), a.state.short_label());
     // (Out of quota: whose its menu is, first, where it stands; till when, as its harness
     // says it.)
     if let AgentState::QuotaExhausted { detail, reset_at, .. } = &a.state {
@@ -717,9 +993,18 @@ fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 
         println!("  {menu}out of quota{till}");
         println!("    {}", detail.lines().next().unwrap_or_default());
     }
+    if let Some(elevation) = &a.elevation {
+        println!("  elevated: sudo without a password until {} UTC", elevation_end(elevation.until_epoch_secs));
+    }
     println!("  folder:  {}", a.cwd);
-    if let Some(m) = a.model.as_deref().filter(|m| !m.is_empty()) {
-        println!("  model:   {m}{}", a.effort.map(|e| format!(" ({} effort)", e.as_str())).unwrap_or_default());
+    if a.cli != CliKind::Command {
+        let reported = a.lineage.started_with.as_ref().and_then(|start| start.reported_model.as_deref()).filter(|_| a.pid.is_some());
+        if let Some((model, effort)) = a.live_codex_footer() {
+            println!("  running: {model} {effort}");
+        } else if let Some(model) = reported {
+            println!("  run model: {model}");
+        }
+        println!("  entry model: {}{}", a.model.as_deref().unwrap_or("CLI default"), a.effort.map(|e| format!(" ({} effort)", e.as_str())).unwrap_or_default());
     }
     if let Some(p) = &a.parent_handle {
         println!("  lead:    {p}");
@@ -742,12 +1027,17 @@ fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 
     }
     if a.cli == CliKind::Codex {
         println!("  sandbox: {}", codex_sandbox_said(&a));
+        println!("  Faster-model menus dismissed: {}", a.codex_wait_menu_dismissals);
+        println!("  Model kept at rate-limit menus: {}", a.codex_rate_limit_keeps);
     }
     // (What its last start found its folder's settings (and Codex's, the account's own)
     // bring that runs as the account, always (ARMADA-HOST-21); Codex's hooks, and whose
     // review decides its commands.)
     if let Some(with) = &a.lineage.started_with {
         if a.cli == CliKind::Codex {
+            if with.codex_update_check_disabled {
+                println!("  updates: passed -c check_for_update_on_startup=false to skip Codex’s update check");
+            }
             if with.codex_hooks {
                 println!("  hooks:   Olo Agent Armada’s, the account’s and its folder’s, run unreviewed (Codex’s check of hooks is off for it)");
             } else {
@@ -815,6 +1105,34 @@ fn show_agent(reply: RpcReply, tree: &str, handle: &str, json_out: bool) -> i32 
 /// said so (it may have been taken all the same, and them with it: taken away, its agent
 /// was told of files that weren't there).
 fn send_with_files(sock: &Path, env: &RpcEnvelope, put: Vec<String>) -> Result<olo_armada_proto::RpcReply, String> {
+    // An older daemon rejects new enum values and silently ignores the
+    // entire effort field of an assist. Check before it can apply half an edit.
+    let new_level = |effort| matches!(effort, Some(Effort::Persistent | Effort::Ultra));
+    let needs_update = match &env.request {
+        Request::VerbSetEffort { effort, .. } => new_level(Some(*effort)),
+        Request::AgentSetAdvanced { effort, .. } => effort.is_some(),
+        Request::AgentUpsert { manifest, .. } => new_level(manifest.effort),
+        Request::TreeCreate { manifest } => manifest.agents.iter().any(|a| new_level(a.effort)) || manifest.templates.iter().any(|t| new_level(t.effort)),
+        _ => false,
+    };
+    if needs_update || matches!(env.request, Request::Port { .. }) {
+        let status = unix_rpc(sock, &RpcEnvelope { id: env.id, caller: env.caller.clone(), request: Request::DaemonStatus })?;
+        if !status.ok {
+            return Ok(status);
+        }
+        let Some(ResponseData::DaemonStatus(host)) = status.data else { return Err("The host did not send its Armada version.".into()) };
+        if matches!(env.request, Request::Port { .. }) {
+            if host.ports != olo_armada_proto::ports::VERSION {
+                return Ok(olo_armada_proto::RpcReply::err(env.id, "host_too_old", olo_armada_proto::ports::UPDATE));
+            }
+        } else if host.wire < olo_armada_proto::ASTRA_EFFORTS_WIRE {
+            return Ok(olo_armada_proto::RpcReply::err(
+                env.id,
+                "host_too_old",
+                "This host’s Armada is older than Persistent, Ultra and oa assist --effort. Update Olo Agent Armada on the host and try again.",
+            ));
+        }
+    }
     let reply = unix_rpc(sock, env);
     let (tree, handle, what, shows) = match &env.request {
         Request::Send { selector, .. } => {
@@ -838,7 +1156,7 @@ fn send_with_files(sock: &Path, env: &RpcEnvelope, put: Vec<String>) -> Result<o
     }
 }
 
-/// `oa screen stop NAME…`: each screen asked to stop in turn, what became of each said (the
+/// `oa screen stop SCREEN…`: each screen asked to stop in turn, what became of each said (the
 /// daemon's refusal in its words, one refused not stopping the rest), exit 1 where any was
 /// refused. `oa screen list --tree TREE`: the screens of that project's agents alone (the
 /// daemon lists a person every project's, and the account's, which are in none).
@@ -933,12 +1251,19 @@ fn print_conversations(list: &[olo_armada_proto::ConversationInfo]) {
             Some(at) if c.there => format!("written {}, {}", ago(at), size_said(c.bytes)),
             _ => "its record isn't there".to_owned(),
         };
-        println!("{} {}  {what}  {written}", if c.current { "*" } else { " " }, c.id);
+        let harness = c.cli.map(|cli| format!("  {}", cli.display_name())).unwrap_or_default();
+        println!("{} {}{harness}  {what}  {written}", if c.current { "*" } else { " " }, c.id);
         if let Some(from) = &c.derived_from {
             println!("    begun from {from}{}", c.derived_via.as_deref().filter(|v| !v.is_empty()).map(|v| format!(" ({v})")).unwrap_or_default());
         }
         if let Some(words) = &c.first_words {
             println!("    “{words}”");
+        }
+        if let Some(path) = &c.transcript_path {
+            println!("    transcript: {path}");
+        }
+        if let Some(path) = &c.plain_copy {
+            println!("    plain copy: {path}");
         }
     }
 }
@@ -1385,9 +1710,76 @@ pub(crate) fn local_caller() -> CallerContext {
     }
 }
 
+fn tree_action(verb: &str, args: &[String]) -> Result<Request, String> {
+    let Some((tree, words)) = args.split_first().filter(|(t, _)| !t.trim().is_empty() && !t.starts_with("--")) else {
+        return Err("missing TREE".into());
+    };
+    let mut flags = vec!["--tag"];
+    if verb != "up" {
+        flags.extend(["--provider", "--account", "--handles", "--message"]);
+    }
+    match verb {
+        "up" => flags.push("--stagger-ms"),
+        "restore" => flags.extend(["--stagger-ms", "--swap"]),
+        _ => flags.push("--timeout"),
+    }
+    let repeated: &[&str] = if verb == "up" { &[] } else { &["--handle"] };
+    let Given { mut once, mut many } = options_given(words, &flags, repeated, &[])?;
+    for (flag, value) in &once {
+        if value.trim().is_empty() {
+            return Err(format!("{flag} needs a value"));
+        }
+    }
+    let number = |flag: &str| once.get(flag).map_or(Ok(None), |v| whole::<u64>(flag, &[v]));
+    let stagger_ms = number("--stagger-ms")?;
+    let timeout_secs = number("--timeout")?.unwrap_or(120);
+    let tag = once.remove("--tag");
+    if verb == "up" {
+        return Ok(Request::TreeUp { tree_id: tree.clone(), tag, stagger_ms });
+    }
+
+    // An empty handle list would select the whole project.
+    let mut handles = many.remove("--handle").unwrap_or_default();
+    if let Some(list) = once.remove("--handles") {
+        handles.extend(list.split(',').map(|h| h.trim().to_owned()));
+    }
+    if handles.iter().any(|h| h.trim().is_empty() || h.contains(',') || h.starts_with("--")) {
+        return Err("Give one name per --handle or a comma-separated list with --handles".into());
+    }
+    let selector = TargetSelector { tree_id: tree.clone(), handles, tag, provider: once.remove("--provider"), provider_account: once.remove("--account"), ..Default::default() };
+    let message = once.remove("--message");
+    if verb != "restore" {
+        return Ok(Request::TreeDrain { selector, pause_only: verb == "pause", timeout_secs, message });
+    }
+    let mut swap_account = BTreeMap::new();
+    if let Some(pair) = once.remove("--swap") {
+        let Some((old, new)) = pair.split_once('=').filter(|(old, new)| !old.trim().is_empty() && !new.trim().is_empty() && !new.contains('=')) else {
+            return Err("--swap takes OLD=NEW".into());
+        };
+        swap_account.insert(old.to_owned(), new.to_owned());
+    }
+    Ok(Request::TreeRestore { selector, swap_account, stagger_ms, message })
+}
+
+#[path = "integrations.rs"]
+mod integrations;
+
 pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
     let a = |i: usize| args.get(i).map(String::as_str);
     match a(0) {
+        Some("mcp" | "skill") => integrations::parse(args),
+        Some("port") => {
+            use olo_armada_proto::ports::Change;
+            let port = |s: &str| s.parse::<u16>().map_err(|_| "Give a port number from 1024 to 65535.");
+            let (tree, change) = match args {
+                [_, verb, tree, n, opt, to] if verb == "forward" && opt == "--to" => (tree, Change::Forward { port: port(n)?, to: to.clone() }),
+                [_, verb, tree] if verb == "list" => (tree, Change::List),
+                [_, verb, tree, id, opt, n] if verb == "edit" && opt == "--port" => (tree, Change::Edit { id: id.clone(), port: port(n)? }),
+                [_, verb, tree, id] if verb == "remove" => (tree, Change::Remove { id: id.clone() }),
+                _ => return Err("Use oa port forward TREE PORT --to PERSON, list TREE, edit TREE ID --port N or remove TREE ID.".into()),
+            };
+            Ok(Request::Port { tree_id: tree.clone(), change })
+        }
         Some("status") => Ok(Request::DaemonStatus),
         Some("temp") => match a(1) {
             None => Ok(Request::TempUsage),
@@ -1439,43 +1831,14 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             }
             Some("get") => Ok(Request::TreeGet { tree_id: a(2).ok_or("missing TREE")?.into() }),
             Some("export") => Ok(Request::TreeExport { tree_id: a(2).ok_or("missing TREE")?.into() }),
-            Some("up") => Ok(Request::TreeUp { tree_id: a(2).ok_or("missing TREE")?.into(), tag: flag_val(args, "--tag"), stagger_ms: number(args, "--stagger-ms")? }),
+            Some(verb @ ("up" | "pause" | "drain" | "restore")) => tree_action(verb, &args[2..]),
             Some("adopt") => {
                 Ok(Request::TreeAdopt { tree_id: a(2).ok_or("missing TREE")?.into(), new_owner_handle: a(3).ok_or("missing HANDLE")?.into(), from_fork: args.iter().any(|x| x == "--from-fork") })
             }
-            Some("pause") | Some("drain") => {
-                let pause_only = a(1) == Some("pause");
-                let tree_id = a(2).ok_or("missing TREE")?.into();
-                Ok(Request::TreeDrain {
-                    selector: TargetSelector { tree_id, tag: flag_val(args, "--tag"), provider: flag_val(args, "--provider"), provider_account: flag_val(args, "--account"), ..Default::default() },
-                    pause_only,
-                    timeout_secs: number(args, "--timeout")?.unwrap_or(120),
-                    message: flag_val(args, "--message"),
-                })
-            }
-            Some("restore") => {
-                let tree_id = a(2).ok_or("missing TREE")?.into();
-                let mut swap_account = BTreeMap::new();
-                if let Some(sw) = flag_val(args, "--swap")
-                    && let Some((old, new)) = sw.split_once('=')
-                {
-                    swap_account.insert(old.to_owned(), new.to_owned());
-                }
-                Ok(Request::TreeRestore {
-                    selector: TargetSelector { tree_id, tag: flag_val(args, "--tag"), ..Default::default() },
-                    swap_account,
-                    stagger_ms: number(args, "--stagger-ms")?,
-                    message: flag_val(args, "--message"),
-                })
-            }
             _ => Err("usage: oa tree list|create|get|export|up|adopt|pause|drain|restore".into()),
         },
-        Some("list") => Ok(Request::AgentList { tree_id: flag_val(args, "--tree"), tag: flag_val(args, "--tag") }),
-        // (Its tree's agents, of which `show_agent` shows the one.)
-        Some("agent") if a(1) == Some("show") => {
-            a(3).ok_or("usage: oa agent show TREE HANDLE")?;
-            Ok(Request::AgentList { tree_id: Some(a(2).ok_or("usage: oa agent show TREE HANDLE")?.into()), tag: None })
-        }
+        Some("list") => Ok(Request::AgentList { tree_id: flag_val(args, "--tree"), tag: flag_val(args, "--tag"), include_screens: false }),
+        Some("agent") if a(1) == Some("show") => Ok(ShowTarget::parse(&args[2..])?.request()),
         Some("agent") if a(1) == Some("add") || a(1) == Some("upsert") => agent_add(&args[2..]),
         Some("agent") if a(1) == Some("set") => agent_set(&args[2..]),
         Some("lead") if a(1) == Some("launch") => {
@@ -1486,7 +1849,10 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             let mut m = AgentManifest::minimal(tree_id, &handle, cli, &cwd);
             m.role = Some("lead".into());
             m.model = flag_val(args, "--model");
-            m.effort = flag_val(args, "--effort").and_then(|s| Effort::parse(&s));
+            if args.last().is_some_and(|a| a == "--effort") {
+                return Err("oa lead launch --effort needs a level".into());
+            }
+            m.effort = flag_val(args, "--effort").as_deref().map(parse_effort).transpose()?;
             m.policy.full_permissions = args.iter().any(|x| x == "--full-permissions");
             m.policy.auto_approve = args.iter().any(|x| x == "--auto-approve");
             m.policy.keep_going = args.iter().any(|x| x == "--keep-going");
@@ -1498,16 +1864,23 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             // (The settings that take effect without a restart, through the request the app's
             // Advanced… window uses: `--message` alone with them.)
             let (model, token_pool) = (flag_val(args, "--model"), flag_val(args, "--token-pool"));
+            let effort = flag_val(args, "--effort");
+            if args.iter().any(|a| a == "--effort") && effort.is_none() {
+                return Err("oa assist --effort needs a level or default".into());
+            }
+            if let Some(level) = effort.as_deref().filter(|e| *e != "default") {
+                parse_effort(level)?;
+            }
             let number = |flag: &str, unit: &str| -> Result<Option<u32>, String> {
                 flag_val(args, flag).map(|v| v.trim_end_matches(unit).parse::<u32>().map_err(|_| format!("{flag} takes a whole number, not `{v}`"))).transpose()
             };
             let (after, row, approve_after) = (number("--keep-going-after", "m")?, number("--keep-going-row", "")?, number("--auto-approve-after", "s")?);
             let kept_prompt = flag_val(args, "--kept-prompt").map(|v| olo_armada_proto::KeptPrompt::parse(&v).ok_or("--kept-prompt takes no, yes or leave")).transpose()?;
             let switches = ["--auto-approve", "--keep-going", "--full-permissions", "--account-mcp"].iter().any(|f| args.iter().any(|x| x == f));
-            let settings = model.is_some() || token_pool.is_some() || after.is_some() || row.is_some() || approve_after.is_some() || kept_prompt.is_some();
+            let settings = model.is_some() || effort.is_some() || token_pool.is_some() || after.is_some() || row.is_some() || approve_after.is_some() || kept_prompt.is_some();
             if settings || (!switches && flag_val(args, "--message").is_some()) {
                 if switches {
-                    return Err("give --model, --token-pool, --keep-going-after, --keep-going-row, --auto-approve-after and --kept-prompt apart from --auto-approve, --keep-going, --full-permissions and --account-mcp: one `oa assist` each".into());
+                    return Err("give --model, --effort, --token-pool, --keep-going-after, --keep-going-row, --auto-approve-after and --kept-prompt apart from --auto-approve, --keep-going, --full-permissions and --account-mcp: one `oa assist` each".into());
                 }
                 let allow_token_pool = match token_pool.as_deref() {
                     None => None,
@@ -1518,6 +1891,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     handle,
                     keep_going_message: flag_val(args, "--message"),
                     model: model.map(|m| if m == "default" { String::new() } else { m }),
+                    effort,
                     allow_token_pool,
                     keep_going_after_minutes: after,
                     keep_going_in_a_row: row,
@@ -1570,7 +1944,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             if fresh == chosen.is_some() {
                 return Err("give the conversation's ID, or --fresh for none: one of them".into());
             }
-            Ok(Request::SessionUse { tree_id: a(2).ok_or("missing TREE")?.into(), handle: a(3).ok_or("missing HANDLE")?.into(), conversation_id: chosen })
+            Ok(Request::SessionUse { tree_id: a(2).ok_or("missing TREE")?.into(), handle: a(3).ok_or("missing HANDLE")?.into(), conversation_id: chosen, conversation_cli: None })
         }
         Some("session") if a(1) == Some("list") => Ok(Request::SessionList { tree_id: a(2).ok_or("missing TREE")?.into(), handle: a(3).ok_or("missing HANDLE")?.into() }),
         Some("session") if a(1) == Some("import") => Ok(Request::SessionImport {
@@ -1725,14 +2099,32 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 other => Err(format!("unknown `oa reminder {other}`: list, add, edit, rm or give")),
             }
         }
-        Some("approve") => Ok(Request::Approve {
-            tree_id: a(1).ok_or("missing TREE")?.into(),
-            handle: a(2).ok_or("missing HANDLE")?.into(),
-            approval_id: a(3).ok_or("missing APPROVAL_ID")?.into(),
-            choice_index: whole("CHOICE", &a(4).into_iter().collect::<Vec<_>>())?.ok_or("missing CHOICE index")?,
-            allow_mode_change: args.iter().any(|x| x == "--allow-mode-change"),
-            reason: flag_val(args, "--reason"),
-        }),
+        Some("approve") => {
+            let mut reason = None;
+            let mut options = args.iter().skip(5);
+            while let Some(option) = options.next() {
+                if option == "--reason" {
+                    if reason.is_some() {
+                        return Err("Give --reason only once.".into());
+                    }
+                    let text = options.next().ok_or("Give text after --reason.")?;
+                    if text.trim().is_empty() || matches!(text.as_str(), "--allow-mode-change" | "--reason") || text.starts_with("--reason=") {
+                        return Err("Give text after --reason.".into());
+                    }
+                    reason = Some(text.clone());
+                } else if option.starts_with("--reason=") {
+                    return Err("Use --reason TEXT with a space before the text.".into());
+                }
+            }
+            Ok(Request::Approve {
+                tree_id: a(1).ok_or("missing TREE")?.into(),
+                handle: a(2).ok_or("missing HANDLE")?.into(),
+                approval_id: a(3).ok_or("missing APPROVAL_ID")?.into(),
+                choice_index: whole("CHOICE", &a(4).into_iter().collect::<Vec<_>>())?.ok_or("missing CHOICE index")?,
+                allow_mode_change: args.iter().any(|x| x == "--allow-mode-change"),
+                reason,
+            })
+        }
         Some("answer") => Ok(Request::AnswerQuestion {
             tree_id: a(1).ok_or("missing TREE")?.into(),
             handle: a(2).ok_or("missing HANDLE")?.into(),
@@ -1756,7 +2148,8 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
             match a(3) {
                 Some("compact") => Ok(Request::VerbCompact { tree_id, handle }),
                 Some("set-effort") => {
-                    let eff = a(4).and_then(Effort::parse).ok_or("missing/invalid effort level")?;
+                    let eff = a(4).ok_or("set-effort needs low, medium, high, xhigh, persistent, max or ultra")?;
+                    let eff = parse_effort(eff)?;
                     Ok(Request::VerbSetEffort { tree_id, handle, effort: eff })
                 }
                 Some("context") => Ok(Request::VerbContext { tree_id, handle }),
@@ -2013,25 +2406,31 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     initial_command: cmd,
                 })
             }
-            Some("stop") => Ok(Request::ScreenStop { screen_id: a(2).ok_or("missing SCREEN_ID")?.into() }),
+            Some("stop") => Ok(Request::ScreenStop { screen_id: a(2).ok_or("missing screen name or ID")?.into() }),
             Some("assign") => Ok(Request::ScreenAssign { screen_id: a(2).ok_or("missing SCREEN_ID")?.into(), agent_handle: a(3).map(str::to_owned) }),
-            Some("paste-secret") => Ok(Request::ScreenPasteSecret {
+            Some("paste-secret") => Ok(Request::ScreenGuardedPasteSecret {
                 tree_id: a(2).ok_or("missing TREE")?.into(),
                 handle: a(3).ok_or("missing HANDLE")?.into(),
                 screen_id: a(4).ok_or("missing SCREEN_ID")?.into(),
                 op_ref: a(5).ok_or("missing op:// REF")?.into(),
-                secret_value: None,
+                find: FillFind::parse(&args[6..]).map_err(|why| why.words().to_owned())?,
             }),
             Some("vault") => Ok(Request::ScreenVaultList { screen_id: a(2).ok_or("missing SCREEN_ID")?.into() }),
             Some("fill") => {
-                Ok(Request::ScreenVaultFill { screen_id: a(2).ok_or("missing SCREEN_ID")?.into(), item_id: a(3).ok_or("missing ITEM_ID")?.into(), field: a(4).unwrap_or("password").into() })
+                let field = a(4).filter(|arg| !arg.starts_with("--"));
+                Ok(Request::ScreenGuardedVaultFill {
+                    screen_id: a(2).ok_or("missing SCREEN_ID")?.into(),
+                    item_id: a(3).ok_or("missing ITEM_ID")?.into(),
+                    field: field.unwrap_or("password").into(),
+                    destination: ScreenFillDestination::Find(FillFind::parse(&args[4 + usize::from(field.is_some())..]).map_err(|why| why.words().to_owned())?),
+                })
             }
             _ => Err("usage: oa screen list|start|stop|assign|paste-secret|vault|fill (a screen is driven with olo-screen: olo-screen --help)".into()),
         },
         Some("vault") => match a(1) {
             Some("list") => {
                 if args.iter().any(|x| x == "--agent" || x.starts_with("--agent=")) {
-                    return Err("`--agent` is gone: every agent of a project has the whole of its Vault (oa vault list TREE).".into());
+                    return Err("`--agent` is gone. Use `oa vault list TREE` to see the items available to you.".into());
                 }
                 Ok(Request::VaultList { tree_id: a(2).ok_or("missing TREE")?.into(), agent_handle: None, from_shell: true })
             }
@@ -2039,7 +2438,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 let tree_id = a(2).ok_or("missing TREE")?.to_owned();
                 let op_ref = a(3).ok_or("missing op://VAULT/ITEM")?.to_owned();
                 let imported = olo_armada_proto::op_cli::fetch_item(&op_ref, None).map_err(|e| format!("import from `op`: {e}"))?;
-                Ok(Request::VaultImport {
+                Ok(olo_armada_proto::VaultPrivateImport {
                     tree_id,
                     title: imported.title,
                     category: imported.category,
@@ -2047,7 +2446,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                     username: imported.username,
                     source_op_ref: Some(imported.source_op_ref),
                     fields: imported.fields,
-                })
+                }.request(!args.iter().any(|arg| arg == "--private")))
             }
             Some("add") => {
                 let tree_id = a(2).ok_or("missing TREE")?.to_owned();
@@ -2075,11 +2474,65 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 if let Some(ref n) = notes {
                     fields.push(VaultFieldPayload { key: "notes".into(), label: "Notes".into(), value: n.clone(), secret: true });
                 }
-                Ok(Request::VaultImport { tree_id, title, category, url, username, source_op_ref: None, fields })
+                Ok(Request::VaultImport { tree_id, title, category, url, username, source_op_ref: None, fields, share: VaultShare::On })
             }
             Some("rm") => Ok(Request::VaultRemove { tree_id: a(2).ok_or("missing TREE")?.into(), item_id: a(3).ok_or("missing ITEM_ID")?.into() }),
-            // (Said here, the daemon not asked: an older script's share is no share.)
-            Some("grant" | "revoke") => Err("There are no shares in the Vault any more: what is in a project’s Vault, every agent of it can read and use. (oa vault list TREE)".into()),
+            Some("public") => {
+                let [_, _, tree_id, item_id] = args else { return Err("Usage: oa vault public TREE ITEM".into()) };
+                Ok(Request::VaultPublicKey { tree_id: tree_id.clone(), item_id: item_id.clone() })
+            }
+            Some("grant-signing" | "revoke-signing") => {
+                let (words, item_id) = match args {
+                    [words @ .., flag, item] if flag == "--item" && !item.is_empty() => (words, Some(item.clone())),
+                    _ => (args, None),
+                };
+                if words.iter().any(|word| word == "--item") {
+                    return Err("Put --item ITEM after the other arguments.".into());
+                }
+                let (tree_id, grant) = match words {
+                    [_, action, tree, handle, repo, tag] if action == "grant-signing" => (tree, Some(olo_armada_proto::SigningGrant { handle: handle.clone(), repo: repo.clone(), tag: tag.clone() })),
+                    [_, action, tree] if action == "revoke-signing" => (tree, None),
+                    _ => return Err("Usage: oa vault grant-signing TREE AGENT REPO TAG [--item ITEM] or oa vault revoke-signing TREE [--item ITEM]".into()),
+                };
+                Ok(Request::VaultSigningGrant { tree_id: tree_id.clone(), item_id, grant })
+            }
+            Some("check-signing" | "sign") => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                use std::io::Read;
+                let [_, action, tree_id, item_id, role, repo, tag, fingerprint] = args else {
+                    return Err("Usage: oa vault sign|check-signing TREE ITEM ROLE REPO TAG FINGERPRINT".into());
+                };
+                let role = release_role(role)?;
+                let input = if action == "sign" {
+                    let crx = role == olo_armada_proto::VaultReleaseRole::Crx;
+                    let limit = if crx { 32 } else { olo_armada_proto::release_manifest::MAX_MANIFEST };
+                    let mut input = Vec::new();
+                    std::io::stdin().take(limit as u64 + 1).read_to_end(&mut input).map_err(|e| format!("read signing input: {e}"))?;
+                    if crx && input.len() != 32 {
+                        return Err("Give the 32 bytes of the CRX SHA-256 digest.".into());
+                    }
+                    if input.len() > limit {
+                        return Err("The release manifest exceeds 1 MiB.".into());
+                    }
+                    Some(STANDARD.encode(input))
+                } else {
+                    None
+                };
+                let signing = olo_armada_proto::ReleaseSigning { role, repo: repo.clone(), tag: tag.clone(), fingerprint: fingerprint.clone(), input };
+                Ok(Request::VaultSign { tree_id: tree_id.clone(), item_id: item_id.clone(), signing })
+            }
+            Some("allow-ssh") => {
+                let [_, _, fingerprint] = args else { return Err("Usage: oa vault allow-ssh SHA256:…".into()) };
+                Ok(Request::VaultAllowSsh { fingerprint: fingerprint.clone() })
+            }
+            Some("reserve") => {
+                let usage = "Usage: oa vault reserve TREE ITEM crx|ed25519|ml-dsa-87";
+                let [_, _, tree_id, item_id, role] = args else { return Err(usage.into()) };
+                let role = release_role(role)?;
+                Ok(Request::VaultReserve { tree_id: tree_id.clone(), item_id: item_id.clone(), role })
+            }
+            Some("share") => parse_vault_share(args, olo_armada_proto::now_ms()),
+            Some("grant" | "revoke") => Err("Use `oa vault share TREE ITEM` to share with the whole project's agents.".into()),
             Some("get") => Ok(Request::VaultRead {
                 tree_id: a(2).ok_or("missing TREE")?.into(),
                 item_id: a(3).ok_or("missing ITEM_ID")?.into(),
@@ -2087,7 +2540,7 @@ pub(crate) fn parse_request(args: &[String]) -> Result<Request, String> {
                 screen_id: flag_val(args, "--screen"),
                 screen_token: std::env::var("OLO_ARMADA_SCREEN_TOKEN").ok().filter(|s| !s.is_empty()),
             }),
-            _ => Err("usage: oa vault list|add|import|get|rm".into()),
+            _ => Err("usage: oa vault list|add|import|reserve|allow-ssh|public|grant-signing|revoke-signing|check-signing|sign|share|get|rm".into()),
         },
         Some("agy") => match a(1) {
             Some("status") => Ok(Request::AgyAuthStatus),
@@ -2193,7 +2646,7 @@ fn words_of_file(path: &str) -> Result<String, String> {
 /// after `=` (`--ttl=30m`), and each of `bare`; any other word, an option given twice, or one
 /// with no value (the last word, or another option after it) is an error. (Read as not
 /// given, a vault share's `--ttl` at the end, when there were shares, made one till revoked.)
-fn options_of(words: &[String], valued: &[&str], bare: &[&str]) -> Result<std::collections::BTreeMap<String, String>, String> {
+pub(crate) fn options_of(words: &[String], valued: &[&str], bare: &[&str]) -> Result<std::collections::BTreeMap<String, String>, String> {
     options_given(words, valued, &[], bare).map(|given| given.once)
 }
 
@@ -2265,6 +2718,10 @@ fn env_given(pairs: &[String]) -> Result<std::collections::BTreeMap<String, Stri
     Ok(env)
 }
 
+fn parse_effort(value: &str) -> Result<Effort, String> {
+    Effort::parse(value).ok_or_else(|| format!("Unknown effort `{value}`. Choose low, medium, high, xhigh, persistent, max or ultra."))
+}
+
 /// `oa agent add TREE HANDLE [OPTION…] [-- FLAG…]` (`args` from TREE on): an agent's whole
 /// entry. Each `--tag`, `--env` and `--deny-tool` is kept (a second `--tag` was dropped
 /// without a word), an option it doesn't take is refused by name, and what follows `--` is
@@ -2290,7 +2747,7 @@ fn agent_add(args: &[String]) -> Result<Request, String> {
     };
     let mut m = AgentManifest::minimal(tree_id, handle, cli, once("--cwd").unwrap_or_else(|| ".".into()));
     m.model = once("--model");
-    m.effort = once("--effort").map(|e| Effort::parse(&e).ok_or_else(|| format!("--effort takes low, medium, high, xhigh or max, not `{e}`"))).transpose()?;
+    m.effort = once("--effort").as_deref().map(parse_effort).transpose()?;
     m.parent_handle = once("--parent");
     m.role = once("--role");
     m.kind = once("--kind");
@@ -2317,6 +2774,10 @@ fn agent_set(args: &[String]) -> Result<Request, String> {
     let [tree_id, handle, options @ ..] = words else { return Err(USAGE.into()) };
     if tree_id.starts_with("--") || handle.starts_with("--") {
         return Err(USAGE.into());
+    }
+    if let Some(flag) = options.iter().find(|arg| matches!(arg.as_str(), "--effort" | "--model")) {
+        let value = if flag == "--effort" { "LEVEL" } else { "ID" };
+        return Err(format!("Use `oa assist {tree_id} {handle} {flag} {value}` for the next start. Give default to clear it."));
     }
     let given = options_given(options, &[], &["--env", "--unset-env", "--deny-tool", "--allow-tool", "--tag", "--untag"], &[])?;
     if given.many.is_empty() && flags.is_none() {
@@ -2360,9 +2821,22 @@ fn shown_bytes(bytes: u64) -> String {
     if unit == 0 { format!("{bytes} bytes") } else { format!("{size:.1} {}", UNITS[unit]) }
 }
 
+fn release_role(name: &str) -> Result<olo_armada_proto::VaultReleaseRole, String> {
+    use olo_armada_proto::VaultReleaseRole;
+    match name {
+        "crx" => Ok(VaultReleaseRole::Crx),
+        "ed25519" => Ok(VaultReleaseRole::Ed25519),
+        "ml-dsa-87" => Ok(VaultReleaseRole::MlDsa87),
+        _ => Err("Choose crx, ed25519 or ml-dsa-87.".into()),
+    }
+}
+
 fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_past: Option<u32>) {
     match data {
         ResponseData::Ok => println!("ok"),
+        ResponseData::McpServers(value) => println!("{}", serde_json::to_string_pretty(value).unwrap_or_default()),
+        ResponseData::ManagedSkills(value) => println!("{}", serde_json::to_string_pretty(value).unwrap_or_default()),
+        ResponseData::McpSignIn(flow) => println!("Open this URL to sign in. Pass the callback URL to oa mcp finish on standard input.\n{}", flow.url),
         ResponseData::DaemonStatus(st) => {
             let hb_age_ms = if st.monitor_heartbeat_ms > 0 { now_ms().saturating_sub(st.monitor_heartbeat_ms) } else { -1 };
             // (Asleep with no agent alive to watch: its heartbeat is as old as that, and
@@ -2374,6 +2848,9 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 _ => String::new(),
             };
             println!("olo-armadad {}{rel_label} (pid {}, user {}, uptime {}s, {monitor})", st.version, st.pid, st.user, st.uptime_secs);
+            for hold in &st.account_holds {
+                println!("  {}", hold.line());
+            }
             println!("  trees: {}, live agents: {}, connected users: {}", st.trees, st.live_agents, st.connected_users);
             if let Some(hp) = &st.host_pieces {
                 let sc = if hp.screens.installed {
@@ -2546,6 +3023,9 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 if a.lineage.is_fork {
                     badges.push_str(" [FORK RO]");
                 }
+                if let Some(elevation) = &a.elevation {
+                    badges.push_str(&format!(" [ELEVATED until {} UTC]", elevation_end(elevation.until_epoch_secs)));
+                }
                 if a.full_permissions {
                     badges.push_str(" [FULL]");
                 }
@@ -2569,7 +3049,7 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 } else if a.account_mcp {
                     badges.push_str(" [ACCOUNT MCP]");
                 }
-                let eff = a.effort.map(|e| e.as_str()).unwrap_or("-");
+                let eff = a.shown_effort().map(|e| e.as_str()).unwrap_or("-");
                 let rss_mb = a.resources.rss_bytes / (1024 * 1024);
                 if let Some(r) = &a.refused {
                     badges.push_str(&format!(" [REFUSED {}]", r.count));
@@ -2604,6 +3084,7 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
             }
         }
         ResponseData::Conversations(list) => print_conversations(list),
+        ResponseData::HarnessPreview(_) => {}
         ResponseData::Waited(waited) => crate::cli_wait::print_waited("TREE", waited),
         ResponseData::Last(h) => crate::cli_wait::print_happening("TREE", h),
         ResponseData::HostPieces(hp) => {
@@ -2696,6 +3177,16 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
             }
         }
         ResponseData::Job(j) => println!("job {} [{}] {:?} exit={}", j.job_id, j.name, j.status, j.exit_code.map_or_else(|| "-".to_owned(), |c| c.to_string())),
+        ResponseData::Ports(rows) => {
+            if rows.is_empty() {
+                println!("No ports forwarded.");
+            }
+            for row in rows {
+                let f = &row.forward;
+                let local = row.local_ports.iter().map(|p| format!("127.0.0.1:{p}")).collect::<Vec<_>>().join(", ");
+                println!("{}  {} for {} by {}  {}", f.id, f.port, f.person, f.creator, if local.is_empty() { "not open" } else { &local });
+            }
+        }
         ResponseData::Jobs(jobs) => {
             for j in jobs {
                 println!(
@@ -2872,6 +3363,10 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 println!("typed into {pasted_into} of {screen_id}");
             }
         }
+        ResponseData::ScreenFillReport(report) => {
+            print_screen_fill(report, false);
+        }
+        ResponseData::ScreenFillTarget(_) => {}
         ResponseData::AgyAuthStatus(st) => {
             if st.signed_in {
                 println!("Antigravity: signed in as {} (method={}, direct — outside Token Pool)", st.email.as_deref().unwrap_or("authenticated"), st.auth_method.as_deref().unwrap_or("oauth"));
@@ -2917,9 +3412,19 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
                 println!("  error: {err}");
             }
         }
+        ResponseData::VaultPublicKey { role, fingerprint, spki } => println!("{} {fingerprint} {spki}", role.name()),
+        ResponseData::VaultSigningGrants(keys) => {
+            for key in keys {
+                println!("{} {} {}", key.item_id, key.role.name(), key.fingerprint);
+            }
+        }
+        ResponseData::VaultSignature { signature, .. } => println!("{signature}"),
+        ResponseData::VaultReserved { ssh_fingerprint: Some(id) } => println!("Reserved for releases. SSH fingerprint {id}"),
+        ResponseData::VaultReserved { ssh_fingerprint: None } => println!("Reserved for releases."),
         ResponseData::VaultSnapshot(v) => print_vault(v),
         ResponseData::VaultItem(it) => {
-            println!("added {} “{}” (fields: {}): every agent of project {} can read and use it", it.item_id, it.title, it.field_keys.join(", "), it.tree_id)
+            let sharing = if it.share == VaultShare::Off { "unshared" } else { "shared with project agents" };
+            println!("added {} “{}” to {} ({sharing})", it.item_id, it.title, it.tree_id)
         }
         ResponseData::VaultSecret(s) => println!("{}", s.value),
         ResponseData::VaultItemDetail(d) => println!("{}", serde_json::to_string_pretty(d).unwrap_or_default()),
@@ -2927,45 +3432,74 @@ fn print_human(data: &ResponseData, prefer_toml: bool, show_full: bool, sorted_p
     }
 }
 
-/// A project's Vault, as `oa vault list` says it: once after the update that made it every
-/// agent's, what that changed; then a line an item, its id first (what `get` and `rm` take).
+fn parse_vault_share(args: &[String], at: i64) -> Result<Request, String> {
+    let usage = "Usage: oa vault share TREE ITEM… [--for 1h | --off]";
+    let tree_id = args.get(2).ok_or(usage)?.clone();
+    let (items, options) = args[3..].split_at(args[3..].iter().position(|arg| arg.starts_with("--")).unwrap_or(args.len() - 3));
+    if items.is_empty() {
+        return Err(usage.into());
+    }
+    let share = match options {
+        [] => VaultShare::On,
+        [option] if option == "--off" => VaultShare::Off,
+        [option, duration] if option == "--for" => {
+            let split = duration.find(|c: char| !c.is_ascii_digit()).ok_or(usage)?;
+            let (number, unit) = duration.split_at(split);
+            let unit = match unit {
+                "m" => 60_000,
+                "h" => 3_600_000,
+                "d" => 86_400_000,
+                _ => return Err(usage.into()),
+            };
+            let end = number.parse::<i64>().ok().filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(unit)).and_then(|ms| at.checked_add(ms)).ok_or(usage)?;
+            VaultShare::Until(end)
+        }
+        _ => return Err(usage.into()),
+    };
+    Ok(Request::VaultShare { tree_id, item_ids: items.to_vec(), share })
+}
+
 fn print_vault(v: &olo_armada_proto::VaultSnapshot) {
+    use olo_armada_proto::VaultStorage;
+    match v.storage {
+        VaultStorage::Moving => { println!("Armada is moving this host’s Vault."); return; }
+        VaultStorage::Unavailable => { println!("The Vault service is unavailable."); return; }
+        _ => {}
+    }
     if let Some(became) = v.became_shared.as_ref().filter(|b| !b.shell_told) {
         println!("{}\n", became.said());
     }
-    // (Who uses it, as the daemon says: one from before the shared Vault, still running after
-    // `oa` was updated, keeps it its lead's until the host is set up again.)
-    let shared = v.shared_with_project;
     if v.items.is_empty() {
-        let whose = if shared { "every agent of this project can read and use" } else { "only this project’s lead can use until this host is set up again" };
-        println!("Project {}’s Vault is empty. What you put here, {whose}:", v.tree_id);
+        println!("Project {}’s Vault has no items to list.", v.tree_id);
         println!("  oa vault add {} TITLE --username U --password-stdin", v.tree_id);
         return;
     }
     let items = v.items.len();
-    let them = if items == 1 { "it" } else { "them" };
-    let whose = if shared { format!("every agent of the project can read and use {them}") } else { format!("only its lead can use {them} until this host is set up again") };
-    println!("Project {}’s Vault: {items} item{}, {whose}.", v.tree_id, if items == 1 { "" } else { "s" });
-    let rows: Vec<[String; 6]> = v
-        .items
-        .iter()
-        .map(|it| {
-            let or_dash = |s: &Option<String>| s.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("–").to_owned();
-            [it.item_id.clone(), it.title.clone(), or_dash(&it.username), or_dash(&it.url), if it.added_by_agent { format!("agent {}", it.created_by) } else { it.created_by.clone() }, day_of(it.created_at)]
-        })
-        .collect();
-    let heads = ["ID", "TITLE", "USERNAME", "FOR", "ADDED BY", "ADDED (UTC)"];
-    // (Each column as wide as its widest, to a point: a long address is cut, never the id.)
-    let caps = [usize::MAX, 32, 28, 36, 20, usize::MAX];
+    println!("Project {}’s Vault · {items} item{}", v.tree_id, if items == 1 { "" } else { "s" });
+    let at = olo_armada_proto::now_ms();
+    let rows: Vec<[String; 7]> = v.items.iter().map(|it| {
+        let or_dash = |s: &Option<String>| s.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("–").to_owned();
+        let shared = match it.share {
+            _ if !v.shared_with_project => "Lead only".into(),
+            VaultShare::On => "On".into(),
+            VaultShare::Until(end) if end > at => format!("Until {} {}", day_of(end), clock_of(end)),
+            _ => "Off".into(),
+        };
+        [it.item_id.clone(), it.title.clone(), shared, or_dash(&it.username), or_dash(&it.url),
+         if it.added_by_agent { format!("agent {}", it.created_by) } else { it.created_by.clone() }, day_of(it.created_at)]
+    }).collect();
+    let heads = ["ID", "TITLE", "SHARED (UTC)", "USERNAME", "FOR", "ADDED BY", "ADDED (UTC)"];
+    let caps = [usize::MAX, 32, usize::MAX, 28, 36, 20, usize::MAX];
     let cut = |text: &str, cap: usize| if text.chars().count() > cap { format!("{}…", text.chars().take(cap - 1).collect::<String>()) } else { text.to_owned() };
-    let widths: Vec<usize> = (0..6).map(|c| rows.iter().map(|r| cut(&r[c], caps[c]).chars().count()).chain([heads[c].len()]).max().unwrap_or(0)).collect();
-    let line = |cells: [&str; 6]| {
+    let widths: Vec<usize> = (0..heads.len()).map(|c| rows.iter().map(|r| cut(&r[c], caps[c]).chars().count()).chain([heads[c].len()]).max().unwrap_or(0)).collect();
+    let line = |cells: [&str; 7]| {
         let padded: Vec<String> = cells.iter().enumerate().map(|(c, text)| format!("{:<w$}", cut(text, caps[c]), w = widths[c])).collect();
         println!("  {}", padded.join("  ").trim_end());
     };
     line(heads);
     for row in &rows {
-        line([&row[0], &row[1], &row[2], &row[3], &row[4], &row[5]]);
+        line(row.each_ref().map(String::as_str));
     }
 }
 
@@ -3134,6 +3668,137 @@ fn run_interactive_provider_login(cli: CliKind) -> i32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn approval_help_and_parser_keep_a_reason_from_becoming_a_plain_choice() {
+        let approve = |options: &[&str]| {
+            let mut words = vec!["approve", "site", "ag", "id", "4"];
+            words.extend_from_slice(options);
+            parse(&words)
+        };
+        for options in [&["--reason=amber"][..], &["--reason"], &["--reason", ""], &["--reason", "--allow-mode-change"], &["--reason", "amber", "--reason", "blue"]] {
+            assert!(approve(options).is_err(), "{options:?}");
+        }
+        assert!(matches!(approve(&[]), Ok(Request::Approve { choice_index: 4, reason: None, allow_mode_change: false, .. })));
+        assert!(matches!(approve(&["--allow-mode-change", "--reason", "amber"]), Ok(Request::Approve { reason: Some(s), allow_mode_change: true, .. }) if s == "amber"));
+        let help = verb_help(&["approve".into(), "--help".into()]).unwrap();
+        assert!(help.contains("Antigravity") && help.contains("Codex") && help.contains("omit --reason") && help.contains("oa tell"), "{help}");
+    }
+
+    #[test]
+    fn screen_stop_help_precedes_every_name() {
+        let usage = |args: &[&str]| verb_help(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        for flag in ["-h", "--help"] {
+            for args in
+                [vec!["screen", "stop", flag], vec!["screen", "stop", flag, "amber"], vec!["screen", "stop", "amber", flag, "blue"], vec!["--json", "screen", "stop", "amber", "blue", flag, "--json"]]
+            {
+                let text = usage(&args).unwrap_or_else(|| panic!("would dispatch {args:?}"));
+                assert!(text.contains("oa screen stop") && text.contains("screen_id"));
+            }
+        }
+        assert!(usage(&["screen", "stop", "help", "amber"]).is_none());
+        assert!(usage(&["screen", "start", "amber", "--", "demo", "--help"]).is_none());
+    }
+
+    #[test]
+    fn tree_restore_and_both_holds_reach_only_the_requested_handles() {
+        for verb in ["pause", "drain", "restore"] {
+            let request = parse(&["tree", verb, "t", "--handle", "a", "--handle", "b", "--handles=c,d", "--tag", "build", "--account", "old", "--provider", "anthropic"]).unwrap();
+            let selector = match request {
+                Request::TreeDrain { selector, pause_only, .. } if pause_only == (verb == "pause") => selector,
+                Request::TreeRestore { selector, .. } if verb == "restore" => selector,
+                _ => panic!("{verb}"),
+            };
+            assert_eq!(selector.handles, ["a", "b", "c", "d"], "{verb}");
+            assert_eq!(selector.tag.as_deref(), Some("build"));
+            assert_eq!(selector.provider.as_deref(), Some("anthropic"));
+            assert_eq!(selector.provider_account.as_deref(), Some("old"));
+        }
+    }
+
+    #[test]
+    fn tree_restore_never_takes_a_bad_filter_for_the_whole_project() {
+        for verb in ["pause", "drain", "restore", "up"] {
+            for bad in ["--handl a", "--handle", "--handles ,", "--handles a,,b", "--tag=", "--account --tag x", "--provider=", "--tag a --tag b"] {
+                let mut words = vec!["tree", verb, "t"];
+                words.extend(bad.split_whitespace());
+                assert!(parse(&words).is_err(), "{words:?}");
+            }
+        }
+        assert!(parse(&["tree", "up", "t", "--handle", "a"]).is_err());
+        for bad in ["", "old", "old=", "=new", "a=b=c"] {
+            assert!(parse(&["tree", "restore", "t", "--swap", bad]).is_err(), "{bad}");
+        }
+        assert!(matches!(parse(&["tree", "restore", "t", "--swap", "old=new", "--message", "Go", "--stagger-ms", "7"]),
+            Ok(Request::TreeRestore { swap_account, message: Some(m), stagger_ms: Some(7), .. }) if swap_account["old"] == "new" && m == "Go"));
+    }
+
+    #[test]
+    fn an_item_option_never_grants_or_revokes_the_whole_project() {
+        for mut args in [vec!["vault", "grant-signing", "site", "qa", "sam/site", "v1"], vec!["vault", "revoke-signing", "site"]] {
+            assert!(matches!(parse(&args), Ok(Request::VaultSigningGrant { item_id: None, .. })));
+            args.push("--item");
+            assert!(parse(&args).is_err());
+            args.push("vi-key");
+            assert!(matches!(parse(&args), Ok(Request::VaultSigningGrant { item_id: Some(id), .. }) if id == "vi-key"));
+        }
+        assert!(parse(&["vault", "grant-signing", "site", "qa", "sam/site", "--item"]).is_err());
+    }
+
+    #[test]
+    fn vault_share_accepts_minutes_hours_days_and_off_and_refuses_ambiguous_deadlines() {
+        let parse = |options: &str| {
+            let args: Vec<_> = format!("vault share web one two {options}").split_whitespace().map(str::to_owned).collect();
+            parse_vault_share(&args, 42)
+        };
+        for (options, expected) in [
+            ("", VaultShare::On), ("--off", VaultShare::Off), ("--for 15m", VaultShare::Until(900_042)),
+            ("--for 1h", VaultShare::Until(3_600_042)), ("--for 2d", VaultShare::Until(172_800_042)),
+        ] {
+            let Request::VaultShare { tree_id, item_ids, share } = parse(options).unwrap() else { panic!() };
+            assert_eq!(tree_id, "web");
+            assert_eq!(item_ids, ["one", "two"]);
+            assert_eq!(share, expected);
+        }
+        for options in ["--for", "--for 0m", "--for -2h", "--for 1", "--for 1.5h", "--for 2s", "--for 9223372036854775807d", "--off --for 2h", "--for 2d --off"] {
+            assert!(parse(options).is_err(), "{options}");
+        }
+    }
+
+    #[test]
+    fn managed_integration_lead_can_prepare_sign_in_without_a_token() {
+        let add = ["mcp", "add", "website", "linear", "--url", "https://issues.example/mcp",
+                   "--auth", "oauth", "--harnesses", "claude,codex"];
+        let request = serde_json::to_value(parse(&add).unwrap()).unwrap();
+        assert_eq!(request["params"]["scope"], "project");
+        assert_eq!(request["params"]["tree_id"], "website");
+        assert!(parse(&[&add[..], &["--token", "made-up"]].concat()).is_err());
+    }
+
+    #[test]
+    fn managed_integration_host_needs_no_project_and_preserves_server_flags() {
+        use olo_armada_proto::integrations::{Mcp, Scope, Skill, Transport};
+        for kind in ["mcp", "skill"] {
+            for verb in ["list", "show", "remove"] {
+                let mut words = vec![kind, verb, "--host"];
+                if verb != "list" {
+                    words.push("demo");
+                }
+                let req = serde_json::to_value(parse(&words).unwrap()).unwrap();
+                assert_eq!(req["params"]["tree_id"], "");
+                assert_eq!(req["params"]["scope"], "host");
+                words.insert(2, "website");
+                assert_eq!(serde_json::to_value(parse(&words).unwrap()).unwrap()["params"]["scope"], "host");
+            }
+        }
+        assert!(matches!(parse(&["skill", "import", "demo", "--host", "--from", "source", "--harnesses", "codex"]),
+            Ok(Request::Skill { scope: Scope::Host, change: Skill::Import { .. }, .. })));
+        let args = ["mcp", "add", "demo", "--host", "--command", "server", "--harnesses", "codex", "--", "--host", "localhost"];
+        let Request::Mcp { scope: Scope::Host, change: Mcp::Add { transport: Transport::Stdio { args, .. }, .. }, .. } = parse(&args).unwrap() else { panic!() };
+        assert_eq!(args, ["--host", "localhost"]);
+        assert!(parse(&["mcp", "list"]).is_err());
+        assert!(parse(&["skill", "list", "--host", "--host"]).is_err());
+    }
+
     fn parse(words: &[&str]) -> Result<Request, String> {
         parse_request(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
     }
@@ -3256,6 +3921,14 @@ mod tests {
             let args: Vec<String> = ["assist", "site", "b-1"].iter().chain(rest).map(|s| (*s).to_owned()).collect();
             parse_request(&args)
         };
+        for name in ["medium", "persistent", "ultra", "default"] {
+            let request = assist(&["--model", "gpt-6.3-astra", "--effort", name]).unwrap();
+            assert!(matches!(request, Request::AgentSetAdvanced { model: Some(m), effort: Some(e), .. } if m == "gpt-6.3-astra" && e == name));
+        }
+        assert!(assist(&["--effort", "unknown"]).is_err());
+        assert!(assist(&["--effort"]).is_err());
+        let set = ["site", "b-1", "--effort", "medium"].map(String::from);
+        assert!(agent_set(&set).unwrap_err().contains("oa assist site b-1 --effort"));
         match assist(&["--keep-going-after", "5", "--keep-going-row", "4", "--auto-approve-after", "30s", "--kept-prompt", "yes"]) {
             Ok(Request::AgentSetAdvanced {
                 keep_going_after_minutes: Some(5),
@@ -3268,6 +3941,50 @@ mod tests {
         }
         for unread in [&["--kept-prompt", "maybe"][..], &["--keep-going-after", "soon"], &["--auto-approve-after", "-1"], &["--auto-approve", "on", "--kept-prompt", "no"]] {
             assert!(assist(unread).is_err(), "{unread:?} was taken");
+        }
+    }
+
+    #[test]
+    fn oa_explains_effort_and_port_forwarding_on_an_older_host_before_sending_edits() {
+        use std::io::{BufRead as _, Write as _};
+        let dir = crate::test_dir::TestDir::new("host-wire");
+        let sock = dir.join("d.sock");
+        let daemon = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        for line in [
+            "verb site qa set-effort persistent",
+            "assist site qa --effort ultra",
+            "assist site qa --model gpt-6.3-astra --effort high",
+            "port forward site 3000 --to sam",
+            "port list site",
+            "port edit site id --port 8080",
+            "port remove site id",
+        ] {
+            let listener = daemon.try_clone().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+                let rpc: RpcEnvelope = serde_json::from_str(&line).unwrap();
+                let status = serde_json::from_value(serde_json::json!({
+                    "version":"old", "protocol_version":1, "pid":1, "user":"kim", "home":"/home/kim",
+                    "uptime_secs":1, "trees":1, "live_agents":1, "connected_users":1
+                }))
+                .unwrap();
+                let reply = olo_armada_proto::RpcReply::ok(rpc.id, ResponseData::DaemonStatus(status));
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+                rpc.request
+            });
+            let request = parse_request(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap();
+            let envelope = RpcEnvelope { id: 1, caller: CallerContext::default(), request };
+            let answer = send_with_files(&sock, &envelope, Vec::new()).unwrap();
+            assert!(matches!(server.join().unwrap(), Request::DaemonStatus));
+            assert_eq!(answer.error_code.as_deref(), Some("host_too_old"));
+            let message = answer.error.unwrap();
+            if line.starts_with("port ") {
+                assert!(message.contains("Update") && message.contains("port"), "{message}");
+            } else {
+                assert!(message.contains("Persistent") && message.contains("Ultra") && message.contains("Update"));
+            }
         }
     }
 

@@ -1,43 +1,14 @@
-//! A test's own folder, removed as it is dropped: when its test passes and when it fails (a
-//! panic's unwinding drops it too), so none is left standing in `/var/tmp`; a failed test's
-//! is kept, and its path said, only with `OLO_KEEP_TEST_DIRS=1`. Its name is random, so no
-//! test removes a folder it didn't make. It is its path wherever one is asked.
-
-use std::path::{Path, PathBuf};
-
-pub(crate) struct TestDir(PathBuf);
+#[path = "../../../crates/armada-proto/tests/scratch/mod.rs"]
+mod scratch;
+pub(crate) use scratch::TestDir;
 
 impl TestDir {
-    /// `/var/tmp/olo-oa-KIND-` and 12 random hex digits, made.
-    pub(crate) fn new(kind: &str) -> TestDir {
-        let id = olo_armada_proto::new_id();
-        let dir = TestDir(PathBuf::from(format!("/var/tmp/olo-oa-{kind}-{}", &id[id.len() - 12..])));
-        std::fs::create_dir_all(&dir.0).unwrap();
-        dir
+    pub(crate) fn new(kind: &str) -> Self {
+        // The longest runtime path is the private runtime in pool_place.
+        Self::within(kind, 81 - "/rt-own/olo-armada".len())
     }
-}
 
-impl std::ops::Deref for TestDir {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TestDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        // (A failed test's folder kept, and where it is said, only with OLO_KEEP_TEST_DIRS=1:
-        // the one switch to look at a failure's leftovers.)
-        if std::thread::panicking() && std::env::var_os("OLO_KEEP_TEST_DIRS").is_some_and(|v| v == "1") {
-            eprintln!("kept {} (OLO_KEEP_TEST_DIRS=1)", self.0.display());
-            return;
-        }
-        let _ = std::fs::remove_dir_all(&self.0);
+    pub(crate) fn within(kind: &str, limit: usize) -> Self {
+        Self::make("", &format!("oa-{kind}-"), limit, std::env::var_os("OLO_ARMADAD_TEST_TMPDIR"))
     }
 }

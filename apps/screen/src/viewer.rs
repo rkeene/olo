@@ -1170,6 +1170,7 @@ fn host_caps_from_rex(host: &RexHost) -> Option<HostCapabilities> {
         stop_expected_started: has(&["stop-expected-started", "stop_expected_started"]),
         clear_expected: has(&["clear-expected", "clear_expected"]),
         delete_expected: has(&["delete-expected", "delete_expected"]),
+        history_purge: has(&["history-purge"]),
         control_lock: has(&["control-lock", "control_lock"]),
         screens_state: has(&["screens-state", "screens_state"]),
     })
@@ -2924,13 +2925,29 @@ impl Viewer {
                 (id, Some(0), Some(last_used.unwrap_or(0)), shown)
             })
             .collect();
+        if let Some(host_label) = targets.iter().find_map(|(id, ..)| match &id.location {
+            ScreenLocation::Host { host_id, host_label }
+                if !self.find_remote(host_id, &id.name).and_then(|(host, _)| host_caps_from_rex(host)).is_some_and(|caps| caps.history_purge && caps.delete_expected) =>
+            {
+                Some(host_label)
+            }
+            _ => None,
+        }) {
+            self.alert(&olo_screen_pane::Remedy::UpdateOlo.say(host_label, olo_screen_pane::Refusal::Delete), cx);
+            return;
+        }
         let (message, button) = match targets.as_slice() {
             [] => return,
             [(id, _, _, shown)] => {
                 let target = self.single_screen_target_label(id, shown);
-                (format!("Delete the screen {target}? Its history, recordings and stats go to the Trash."), "Delete Screen".to_owned())
+                let detail = olo_kit::words::tr("The screen’s history and pictures will be deleted. Its Chrome profile and other files will go to Trash on the host.");
+                (format!("{} {detail}", olo_kit::tr!("Delete the screen {}?", target)), "Delete Screen".to_owned())
             }
-            many => (format!("Delete {} screens? Their histories, recordings and stats go to the Trash.", many.len()), format!("Delete {} Screens", many.len())),
+            many => {
+                let detail = olo_kit::words::tr("Their histories and pictures will be deleted. Their Chrome profiles and other files will go to Trash.");
+                let count = many.len() as u64;
+                (format!("{} {detail}", olo_kit::words::count(count, "Delete 1 screen?", "Delete {n} screens?")), olo_kit::words::count(count, "Delete 1 Screen", "Delete {n} Screens"))
+            }
         };
         let me = cx.view_ref();
         open_alert(cx, "Delete", "warning", &message, &["Cancel", &button], move |choice, cx| {
@@ -4262,9 +4279,8 @@ mod tests {
         use std::os::unix::net::UnixListener;
         use std::sync::mpsc;
 
-        let dir = PathBuf::from(format!("/var/tmp/olo-follow-b4-b7-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let folder = crate::test_dir::with_limit("olo-follow-b4-b7-", 107 - "/private-0700/rex.sock".len());
+        let dir = folder.path();
 
         // B.4 (#8): `run_rex_follow_loop` refuses a non-private (0770) parent dir
         // without creating or chmodding it!
@@ -4384,7 +4400,6 @@ mod tests {
         signal_eventfd(&wake);
         let _ = worker.join();
         let _ = srv_thread.join();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

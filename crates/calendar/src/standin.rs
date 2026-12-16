@@ -39,6 +39,8 @@ struct State {
     given: u64,
     /// Whose account it is, as Google's sign-in says (the ID token).
     email: String,
+    #[cfg(test)]
+    next_put: Option<String>,
 }
 
 /// The server: gone when dropped.
@@ -140,6 +142,11 @@ impl Standin {
     /// An event's text there now.
     pub fn get(&self, folder: &str, file: &str) -> Option<String> {
         self.state.lock().unwrap().calendars.get(folder)?.items.get(file).map(|(_, ics)| ics.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rewrite_next_put(&self, stored: String) {
+        self.state.lock().unwrap().next_put = Some(stored);
     }
 
     pub fn files(&self, folder: &str) -> Vec<String> {
@@ -528,6 +535,11 @@ fn answer(s: &mut State, method: &str, path: &str, headers: &BTreeMap<String, St
             };
             if !fits {
                 return (412, String::new(), String::new());
+            }
+            #[cfg(test)]
+            if let Some(stored) = s.next_put.take() {
+                let etag = put(s, folder, file, &stored);
+                return (if now.is_some() { 204 } else { 201 }, format!("ETag: W/{etag}\r\n"), String::new());
             }
             let etag = put(s, folder, file, body);
             (if now.is_some() { 204 } else { 201 }, format!("ETag: {etag}\r\n"), String::new())

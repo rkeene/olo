@@ -8,10 +8,10 @@ use calloop::{LoopHandle, PostAction};
 use filedescriptor::Pipe;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 
-use crate::{ClipboardItem, WaylandClientStatePtr};
+use crate::{ClipboardItem, WaylandClientStatePtr, clipboard::ReadError};
 
 /// Text mime types that we'll offer to other programs.
-pub(crate) const TEXT_MIME_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+pub(crate) use crate::clipboard::TEXT_TYPES as TEXT_MIME_TYPES;
 pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 pub(crate) struct Clipboard {
@@ -126,10 +126,10 @@ impl Clipboard {
     /// of the pipe the other program writes it to, for a worker (a
     /// program that never finishes writing is given up on after a few
     /// seconds, not waited for on the UI thread).
-    pub fn receive(&self, mime: &str) -> Option<crate::ClipboardReceipt> {
+    pub fn receive(&self, mime: &str, max_bytes: usize) -> Option<crate::ClipboardReceipt> {
         let offer = self.current_offer.as_ref()?;
         if offer.has_mime_type(&self.self_mime) {
-            return self.contents.as_ref().and_then(|c| c.bytes_for(mime)).map(crate::ClipboardReceipt::Ready);
+            return Some(crate::ClipboardReceipt::Ready(self.contents.as_ref()?.bytes_for_at_most(mime, max_bytes)));
         }
         if !offer.has_mime_type(mime) {
             return None;
@@ -139,7 +139,7 @@ impl Clipboard {
         drop(pipe.write);
         self.connection.flush().ok()?;
         let read = pipe.read;
-        Some(crate::ClipboardReceipt::Read(Box::new(move || read_within(read, std::time::Duration::from_secs(5)))))
+        Some(crate::ClipboardReceipt::Read(Box::new(move || read_within(read, std::time::Duration::from_secs(5), max_bytes))))
     }
 
     /// Olo: writes `bytes` to `fd` as the event loop can (a drag's data).
@@ -171,23 +171,42 @@ impl Clipboard {
 }
 
 /// Olo: all of what's written to `fd` until it's closed, unless that takes
-/// longer than `limit`.
-fn read_within(mut fd: filedescriptor::FileDescriptor, limit: std::time::Duration) -> Option<Vec<u8>> {
+/// longer than `limit` or sends more than `max_bytes`.
+fn read_within(mut fd: filedescriptor::FileDescriptor, limit: std::time::Duration, max_bytes: usize) -> crate::clipboard::Transfer {
     use std::io::Read as _;
     let deadline = std::time::Instant::now() + limit;
     let mut out = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        let left = deadline.checked_duration_since(std::time::Instant::now()).ok_or(ReadError::Unavailable)?;
         let mut poll = [filedescriptor::pollfd { fd: fd.as_raw_fd(), events: filedescriptor::POLLIN, revents: 0 }];
-        if filedescriptor::poll(&mut poll, Some(left)).ok()? == 0 {
-            return None;
+        if filedescriptor::poll(&mut poll, Some(left)).map_err(|_| ReadError::Unavailable)? == 0 {
+            return Err(ReadError::Unavailable);
         }
         match fd.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Ok(0) => return Ok(out),
+            Ok(n) if n <= max_bytes - out.len() => out.extend_from_slice(&buf[..n]),
+            Ok(_) => return Err(ReadError::TooLarge),
             Err(e) if e.kind() == ErrorKind::Interrupted || e.kind() == ErrorKind::WouldBlock => {}
-            Err(_) => return None,
+            Err(_) => return Err(ReadError::Unavailable),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_offer_larger_than_the_ceiling_is_rejected() {
+        for (bytes, expected) in [(&b"four"[..], Ok(b"four".to_vec())), (&b"five!"[..], Err(ReadError::TooLarge))] {
+            let own = ClipboardItem::new_data("image/png", bytes);
+            assert_eq!(own.bytes_for_at_most("image/png", 4), expected);
+            let mut pipe = Pipe::new().unwrap();
+            pipe.write.write_all(bytes).unwrap();
+            drop(pipe.write);
+            let hang_guard = std::time::Duration::from_secs(75);
+            assert_eq!(read_within(pipe.read, hang_guard, 4), expected);
         }
     }
 }

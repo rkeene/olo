@@ -12,7 +12,7 @@ test-threads = 4
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "smithay/*"]
-exclude = ["vendor"]
+exclude = ["vendor", "tools/armada-elevation"]
 
 [workspace.package]
 version = "0.1.0"
@@ -39,6 +39,7 @@ olo-net = { path = "crates/net" }
 olo-pqc = { path = "crates/pqc" }
 olo-host-setup = { path = "crates/host-setup" }
 olo-release = { path = "crates/release" }
+olo-pacman = { path = "crates/pacman" }
 olo-mail = { path = "crates/mail" }
 olo-google = { path = "crates/google" }
 olo-fastmail = { path = "crates/fastmail" }
@@ -58,6 +59,7 @@ olo-print = { path = "crates/print" }
 olo-xdg = { path = "crates/xdg" }
 olo-appimage = { path = "crates/appimage" }
 olo-system = { path = "crates/system" }
+olo-boot-gpu = { path = "crates/boot-gpu" }
 olo-onepassword = { path = "crates/onepassword" }
 olo-keychain = { path = "crates/keychain" }
 olo-ssh-sign = { path = "crates/ssh-sign" }
@@ -92,6 +94,7 @@ olo-rex-manage = { path = "crates/rex-manage" }
 olo-rex-panels = { path = "crates/rex-panels" }
 olo-rex-sync = { path = "crates/rex-sync" }
 olo-screen-codec = { path = "crates/screen-codec" }
+olo-screen-fill-wire = { path = "crates/screen-fill-wire" }
 olo-screen-pane = { path = "crates/screen-pane" }
 olo-armada-proto = { path = "crates/armada-proto" }
 olo-armada-pty = { path = "crates/armada-pty" }
@@ -128,6 +131,12 @@ rust_h265 = { path = "vendor/rust_h265" }
 velato = { path = "vendor/velato" }
 mp4 = { path = "vendor/mp4" }
 taffy = { path = "vendor/taffy" }
+# xkbcommon 0.8.0: libxkbcommon opened when first used, not linked
+# (vendor/README.md).
+xkbcommon = { path = "vendor/xkbcommon" }
+# Let an idle pulseaudio client close quietly when its last handle
+# goes away (vendor/README.md).
+pulseaudio = { path = "vendor/pulseaudio" }
 
 [profile.release]
 debug = "line-tables-only"

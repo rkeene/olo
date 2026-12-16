@@ -20,6 +20,11 @@
 #
 # Re-running it upgrades in place; `olo-session reload` (or the tray)
 # picks the new programs up without logging out.
+#
+# OLO_TOOLBOX=NAME builds in that toolbox (tools/setup.sh's, on an atomic
+# Fedora) and installs on the computer itself: run it there, not in the
+# toolbox. The name is kept in $PREFIX/share/olo/toolbox, so later runs
+# build there again without being told.
 set -eu
 cd "$(dirname "$0")/.."
 TREE=$(pwd -P)
@@ -46,18 +51,63 @@ as_user() {
 as_root() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
+# Where it's built: in the toolbox (with rustup's tools first), or here.
+TOOLBOX=${OLO_TOOLBOX-}
+if [ -z "${OLO_TOOLBOX+set}" ] && [ -f "$PREFIX/share/olo/toolbox" ]; then
+    TOOLBOX=$(cat "$PREFIX/share/olo/toolbox")
+fi
+# Never in a container (a toolbox included): Olo is installed on the
+# computer itself, which builds in its toolbox by itself.
+if [ -e /run/.containerenv ]; then
+    echo "This is a container: run tools/install-session.sh on the computer itself${TOOLBOX:+ (it builds in the toolbox $TOOLBOX)}." >&2
+    exit 1
+fi
+as_build() {
+    if [ -n "$TOOLBOX" ]; then
+        as_user toolbox run -c "$TOOLBOX" env PATH="$USER_HOME/.cargo/bin:$USER_HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"
+    else
+        as_user "$@"
+    fi
+}
 
 # Every fixed-size window and panel must lay out in every look and scale
 # first (docs/HACKING.md, "The layout lint"). Use jato when available so
 # whole builds and cached tests are reused.
-as_user sh "$TREE/tools/hooks/ui-lint"
-if as_user sh -c 'command -v jato >/dev/null 2>&1'; then
-    as_user jato build --release --workspace
+as_build sh "$TREE/tools/hooks/ui-lint"
+if as_build sh -c 'command -v jato >/dev/null 2>&1'; then
+    as_build jato build --release --workspace
 else
-    as_user cargo build --release --workspace
+    as_build cargo build --release --workspace
 fi
 # ...and every app's windows, live (tools/dev/ui-lint).
-[ "${OLO_SKIP_UI_LINT:-}" = 1 ] || as_user /usr/bin/python3 tools/dev/ui-lint
+[ "${OLO_SKIP_UI_LINT:-}" = 1 ] || as_build /usr/bin/python3 tools/dev/ui-lint
+# Save the same list for the library check and the copy below. Cargo can
+# leave a retired program in the build tree.
+RETIRED="olo-suggestions olo-smart-tile"
+set --
+for b in target/release/olo-*; do
+    [ -x "$b" ] && [ -f "$b" ] || continue
+    name=${b##*/}
+    case "$name" in *.*) continue ;; esac
+    case " $RETIRED " in *" $name "*) continue ;; esac
+    set -- "$@" "$b"
+done
+
+# Before installing, check that the host has the libraries the programs
+# built in the toolbox need. Run ldd as the invoking user since it can
+# run code from the file it inspects.
+if [ -n "$TOOLBOX" ]; then
+    unlinked=$(for b in "$@"; do
+        [ "$(head -c 4 "$b" | tail -c 3)" = ELF ] || continue
+        as_user ldd "$b" 2> /dev/null | awk -v f="${b##*/}" '/ => not found/ { print $1 " (" f ")" }'
+    done | sort -u)
+    if [ -n "$unlinked" ]; then
+        echo "Olo's programs link libraries this computer doesn't have, so nothing was installed:" >&2
+        printf '%s\n' "$unlinked" | sed 's/^/  /' >&2
+        echo "  (the toolbox's dnf names their packages: toolbox run -c $TOOLBOX dnf provides <library>; layer them with rpm-ostree, restart, and run this again)" >&2
+        exit 1
+    fi
+fi
 # An install from before the rename (Tabula): its folders become Olo's,
 # with links by the old names (as every Olo program does at start, but
 # before this makes the new ones), so nothing is lost.
@@ -68,18 +118,12 @@ for base in "${XDG_CONFIG_HOME:-$USER_HOME/.config}" "${XDG_CACHE_HOME:-$USER_HO
     fi
 done
 as_user mkdir -p "$PREFIX/bin" "$PREFIX/share/olo"
-# Programs Olo no longer has (crates/session/src/upgrade.rs's RETIRED:
-# the build tree may still hold their last build): not installed, and
-# taken away.
-RETIRED="olo-suggestions olo-smart-tile"
+# Remove retired programs from a previous installation.
 for name in $RETIRED; do
     as_user rm -f "$PREFIX/bin/$name"
 done
-for b in target/release/olo-*; do
-    [ -x "$b" ] && [ -f "$b" ] || continue
-    name=$(basename "$b")
-    case "$name" in *.*) continue ;; esac
-    case " $RETIRED " in *" $name "*) continue ;; esac
+for b in "$@"; do
+    name=${b##*/}
     # Under a temporary name, then renamed: running programs keep their
     # old file and notice the new one (in-place reload). A clone where
     # the file system can (btrfs), else a copy.
@@ -120,6 +164,11 @@ done
 # The wallpaper pack (a reflink copy where the file system can).
 as_user cp -r --reflink=auto data/wallpapers "$PREFIX/share/olo/"
 echo "$TREE/target/release" | as_user tee "$PREFIX/share/olo/build-dir" > /dev/null
+if [ -n "$TOOLBOX" ]; then
+    echo "$TOOLBOX" | as_user tee "$PREFIX/share/olo/toolbox" > /dev/null
+else
+    as_user rm -f "$PREFIX/share/olo/toolbox"
+fi
 
 # The login screen runs the session from where it was installed (no
 # TryExec: the greeter can't look inside a private home).

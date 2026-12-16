@@ -5,15 +5,14 @@
 //! On exit app_server writes every window's place, and the workspace
 //! each display shows, to `$XDG_RUNTIME_DIR/olo-layout-$WAYLAND_DISPLAY.json`; a
 //! closing window is remembered in memory too. A new window that is one of those coming
-//! back takes its place and size instead of the next cascade slot:
+//! back takes its place and size instead of the next cascade slot.
 //!
-//! - the same process on a new connection (it reconnected, or re-executed
-//!   itself after an upgrade), by app id and title, else app id (titles
-//!   change) within a minute;
-//! - an app started again after its old process ended (Chrome restarting
-//!   restores its windows), by app id and the very same title, within a
-//!   quarter of an hour; not a window closed by hand (Olo asked it to
-//!   close), which is gone.
+//! The server first matches the app id and restore key. A place without
+//! a key keeps its title for matching. A process that reconnects within
+//! a minute can also take its newest unkeyed place if the title changed.
+//! An app that starts again after its old process ended has a quarter of
+//! an hour and needs the key or an exact title match. A window Olo asked
+//! to close is gone.
 //!
 //! On a new login a window matches by its app id and unique restore key,
 //! or, without a key, a title fingerprint unique among saved windows.
@@ -37,7 +36,11 @@ use smithay::{reexports::wayland_server::protocol::wl_surface::WlSurface, utils:
 use tracing::{info, warn};
 
 use crate::{
-    shell::WindowElement,
+    desktop::{Centre, Centred},
+    shell::{
+        WindowElement,
+        bundles::{Bundles, reload},
+    },
     state::{AnvilState, Backend},
 };
 
@@ -186,6 +189,27 @@ pub struct Placement {
     /// on another connector too), if it was known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_key: Option<String>,
+    /// The display it left (switched off, unplugged, under the lid) and
+    /// its workspace there, by `display_key`: it goes back when that
+    /// display does, after a reload too (`windows_back_home`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<(String, u32)>,
+    /// While away: the frame it had on that display (connector, the
+    /// display's usable area, the frame), so it goes back at its own size
+    /// rather than the one a smaller screen cut it down to; and whether it
+    /// was moved by hand meanwhile, so it stays where it was put.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<crate::shell::tiling::Left>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// Zoomed to fill its display, and the frame Restore goes back to
+    /// (x, y, width, height): so again after a reload, rather than a
+    /// window of the display's size that a display coming back leaves at
+    /// that size.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zoomed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_zoom: Option<(i32, i32, i32, i32)>,
     /// Floated over auto-tiled windows (true) or tiled (false) by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floating: Option<bool>,
@@ -215,6 +239,12 @@ pub struct Placement {
     /// A place from a previous login, not an in-place compositor reload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub previous_login: bool,
+    /// Travels only with a unique keyed window in this login's layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) window_name: Option<Box<crate::window_name::WindowName>>,
+    /// Only a keyed window can take this part of a placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bundle: Option<Box<reload::SavedTab>>,
 }
 
 /// The key a window's app gave it to be known by across its restarts and
@@ -282,6 +312,8 @@ fn save_desktop(windows: &[Placement], trees: &[crate::shell::autotile::SavedTre
             window.title_fingerprint = title_fingerprint(&window.title);
         }
         window.title.clear();
+        window.window_name = None;
+        window.bundle = None;
     }
     let slots = windows.iter().map(|window| window.slot).filter(|slot| *slot != 0).collect();
     let mut trees = trees.to_vec();
@@ -304,6 +336,25 @@ fn save_desktop(windows: &[Placement], trees: &[crate::shell::autotile::SavedTre
         let _ = std::fs::remove_file(&temporary);
     }
     result
+}
+
+// olo-session removes the layout at logout and before a new login.
+// Read the counters before load() consumes that file. Even an empty
+// layout can have numbers in use earlier in this login.
+pub(crate) fn load_bundles() -> Bundles {
+    let mut bundles = Bundles::default();
+    let Some(layout) = path() else { return bundles };
+    let file = layout.with_extension("bundles.json");
+    if let Ok(bytes) = std::fs::read(&file) {
+        let _ = std::fs::remove_file(file);
+        if layout.exists()
+            && let Ok(session) = std::env::var("OLO_SESSION_PID")
+            && let Ok(login) = serde_json::from_slice(&bytes)
+        {
+            bundles.resume(&session, login);
+        }
+    }
+    bundles
 }
 
 /// Where the auto-tiling trees go, beside the layout.
@@ -366,6 +417,7 @@ pub fn load() -> Vec<Placement> {
             e.previous_login = true;
         }
     }
+    reload::check_places(&mut list);
     let fresh: Vec<Placement> = list.into_iter().filter(|e| e.previous_login || now().saturating_sub(e.at) < RESTART_KEEP.as_secs()).collect();
     info!(windows = fresh.len(), "restoring window layout");
     // The groups made by hand that are coming back keep their numbers:
@@ -406,7 +458,7 @@ pub const DISPLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 pub const CHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl<B: Backend + 'static> AnvilState<B> {
-    fn placement_of(&self, w: &WindowElement, focused: Option<&WlSurface>) -> Option<Placement> {
+    pub(crate) fn placement_of(&self, w: &WindowElement, focused: Option<&WlSurface>) -> Option<Placement> {
         let meta = w.meta();
         let app_id = w.app_id();
         // (Picture in picture opens in its corner, and its title, its
@@ -438,6 +490,9 @@ impl<B: Backend + 'static> AnvilState<B> {
         let (tile, part) = Self::tile_state(w);
         let to_part = Self::part_zoomed(w);
         let own_frame = to_part.and_then(|_| self.own_frame(w)).map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h));
+        // (A zoom along one axis or to a part is kept as those.)
+        let zoomed = to_part.is_none() && Self::zoomed_axis(w).is_none() && self.is_zoomed(w);
+        let pre_zoom = zoomed.then(|| Self::pre_zoom(w)).flatten().map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h));
         // (Before the decoration is borrowed below: the geometry borrows it.)
         let screen = self.screen_of(w);
         let screen_key = self.display_of(w).map(|o| crate::desktop::display_key(&o));
@@ -471,9 +526,16 @@ impl<B: Backend + 'static> AnvilState<B> {
             client: meta.owner.borrow().as_ref().map(|(_, c)| c.clone()),
             screen,
             screen_key,
+            away: meta.away.borrow().clone(),
+            left: meta.away.borrow().as_ref().and_then(|_| crate::shell::tiling::trip_left(w)),
+            moved: meta.away.borrow().is_some() && meta.moved_on_purpose.get(),
+            zoomed,
+            pre_zoom,
             key: restore_key(w),
             title_fingerprint: None,
             previous_login: false,
+            window_name: w.save_window_name(),
+            bundle: self.bundles.save_tab(w.id()).map(Box::new),
             floating: Self::float_override(w),
             slot: 0,
             stacking: None,
@@ -527,12 +589,17 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// hand: a window of the same title its app opens later is a new one
     /// (StyledEdit's next "Untitled 1" opens where the person is, not
     /// where the last one was closed).
-    pub fn remember_placement(&mut self, w: &WindowElement) {
+    pub fn remember_placement(&mut self, w: &WindowElement, disconnected: bool) {
         if w.meta().closed_by_hand() {
             return;
         }
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.wl_surface().map(|s| s.into_owned()));
         if let Some(mut p) = self.placement_of(w, focused.as_ref()) {
+            // Destroying the toplevel on a live connection closes this window.
+            // Its geometry may still be useful if the app starts again.
+            if !disconnected {
+                p.window_name = None;
+            }
             // A client's windows go one after another as it disconnects:
             // each is placed among them all, by the stacking before the
             // first went.
@@ -563,6 +630,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 self.layout.remove(0);
             }
             self.layout.push(p);
+            reload::check_places(&mut self.layout);
         }
     }
 
@@ -627,9 +695,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             p.displays = displays.clone();
             p.slot = i as u64 + 1;
         }
-        // The auto-tiling trees, each tile naming its window's slots (a
-        // group's windows', any of which may come back first), a closed
-        // window's place the newest remembered one like it.
+        // Each tile names its window's slot or all its group's slots.
         let slot_of = |id: u64| ids.iter().position(|&i| i == id).filter(|&i| i < open).map(|i| i as u64 + 1);
         // The newest place remembered for a closed window like it, else
         // one like it already back (it re-executed and returned before
@@ -639,10 +705,16 @@ impl<B: Backend + 'static> AnvilState<B> {
             (open..list.len()).rev().find(same).or_else(|| (0..open).find(same)).map(|i| i as u64 + 1)
         };
         let slots = |id: u64| -> Vec<u64> {
-            // Closed since (its app re-executing, on a workspace not
-            // showing, whose tree nothing has looked at): the newest place
-            // remembered for one like it.
             let Some(w) = windows.iter().find(|w| w.id() == id) else {
+                // A title can change between the last layout and the close.
+                // The old id stays on the placement until a returning
+                // window is shown. Then the window keeps it in `was`.
+                if let Some(p) = list.iter().find(|p| p.id == id) {
+                    return vec![p.slot];
+                }
+                if let Some(slot) = windows.iter().find(|w| w.meta().was.get() == id).and_then(|w| slot_of(w.id())) {
+                    return vec![slot];
+                }
                 return self.auto_known(id).and_then(|(app_id, title)| like(&app_id, &title)).into_iter().collect();
             };
             let group = self.groups.place(w).map(|(n, _)| n);
@@ -680,12 +752,29 @@ impl<B: Backend + 'static> AnvilState<B> {
         if let Err(e) = save_desktop(&list, &trees) {
             warn!(?e, "could not save the desktop layout for the next login");
         }
+        reload::check_places(&mut list);
+        let file = path.with_extension("bundles.json");
+        if let Some(login) = self.bundles.login(std::env::var("OLO_SESSION_PID").unwrap_or_default()) {
+            if let Err(e) = serde_json::to_vec(&login).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&file, bytes)) {
+                let _ = std::fs::remove_file(file);
+                warn!(?e, "could not save tab bundle numbers");
+            }
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
+        // The tile tree above can use a title to find a closed window's slot.
+        // On disk the key suffices. Older readers still require a string.
+        for p in &mut list {
+            if p.key.is_some() {
+                p.title.clear();
+            }
+        }
         match serde_json::to_string(&list) {
             Ok(text) => {
                 if let Err(e) = std::fs::write(&path, text) {
                     warn!(?e, "could not save window layout");
                 } else {
-                    info!(windows = list.len(), depths = ?list.iter().map(|p| (p.title.as_str(), p.depth)).collect::<Vec<_>>(), "saved window layout");
+                    info!(windows = list.len(), depths = ?list.iter().map(|p| (p.slot, p.depth)).collect::<Vec<_>>(), "saved window layout");
                 }
             }
             Err(e) => warn!(?e, "could not encode window layout"),
@@ -782,7 +871,14 @@ impl<B: Backend + 'static> AnvilState<B> {
         if window.meta().placed.get() || window.meta().returning.borrow().is_some() || window.meta().pip.get() {
             return;
         }
-        let Some(p) = self.take_placement(&window) else { return };
+        if window.meta().launch_place.borrow().is_some() {
+            self.fit_first_screen_configure(surface, &window);
+            return;
+        }
+        let Some(p) = self.take_placement(&window) else {
+            self.fit_first_screen_configure(surface, &window);
+            return;
+        };
         // Back into a group on screen: the group's size now, not the one
         // saved (`returning_group_size`).
         let display = self.saved_display(&p);
@@ -823,7 +919,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         // Claimed at its first commit, or (its title came later) now.
         let claimed = meta.returning.borrow_mut().take();
-        let Some(p) = claimed.or_else(|| self.take_placement(&window)) else {
+        if meta.launch_place.borrow().is_some() {
+            self.layout.extend(claimed);
+            return true;
+        }
+        let Some(mut p) = claimed.or_else(|| self.take_placement(&window)) else {
             let app = olo_xdg::legacy::new_app_id(&window.app_id());
             if restore_key(&window).is_none_or(|key| key.is_empty())
                 && !Self::transient(&window)
@@ -841,6 +941,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         // restarted, the app re-executed for an upgrade) is as it was.
         let started_again = !p.previous_login && p.pid > 0 && meta.owner.borrow().as_ref().is_some_and(|(pid, _)| *pid != p.pid);
         if started_again && self.settings.tiling.app_pin(&window.app_id()).is_some() {
+            self.restore_window_name(&window, &mut p);
             info!(window = window.id(), app_id = window.app_id(), "started again and pinned: to its pin, not where it was");
             return true;
         }
@@ -860,12 +961,16 @@ impl<B: Backend + 'static> AnvilState<B> {
             }
             return false;
         }
+        self.restore_window_name(&window, &mut p);
         // Back in the tile kept for it (`auto_claim_returning`): where
         // that is now, at its size, not where it was saved.
         let in_tile = self.in_auto_tile(&window);
         let at = self.space.element_location(&window).filter(|_| in_tile).unwrap_or_else(|| self.saved_location(&p));
         self.space.map_element(window.clone(), at, p.focused);
         info!(window = window.id(), app_id = window.app_id(), slot = p.slot, key = ?p.key, tab_order = p.tab_order, x = at.x, y = at.y, display = ?p.screen_key.as_ref().or(p.screen.as_ref().map(|s| &s.0)), "put back where it was");
+        if p.bundle.is_some() {
+            self.bundles.claim(window.id(), &window.app_id(), restore_key(&window).as_deref(), &p);
+        }
         self.restored.push((window.clone(), p.clone()));
         meta.put_back.set(true);
         self.auto_note_returning(&window);
@@ -894,6 +999,11 @@ impl<B: Backend + 'static> AnvilState<B> {
         window.meta().on_top.set(p.on_top);
         window.meta().all_workspaces.set(p.all_workspaces);
         window.meta().scratch.set(p.scratch);
+        // (Its home while that display is away, as before the reload.)
+        if p.away.is_some() {
+            window.meta().away.replace(p.away.clone());
+            window.meta().moved_on_purpose.set(p.moved);
+        }
         window.decoration().tab_offset = p.tab_offset;
         // A window of an app started again is another window that only
         // has the same title ("Untitled 2"): its place, not a group it
@@ -920,6 +1030,16 @@ impl<B: Backend + 'static> AnvilState<B> {
         let its_display = self.saved_display(&p).is_some_and(|o| self.display_of(&window).as_ref() == Some(&o));
         if !in_tile && (!self.own_size(&window) || !same_size || !its_display) {
             self.refit(&window);
+        }
+        // Zoomed again, Restore going back to the frame it had.
+        if p.zoomed && !in_tile {
+            let pre = p.pre_zoom.map(|(x, y, w, h)| smithay::utils::Rectangle::new(Point::from((x, y)) + self.saved_shift(&p), (w, h).into()));
+            self.zoom_restored(&window, pre);
+        }
+        // The trip it was on, after its zoom: the arrangement it goes back
+        // to with its display is the one it has now, zoomed or not.
+        if let Some(left) = p.left.as_ref().filter(|_| p.away.is_some()) {
+            Self::restore_trip(&window, left);
         }
         meta.restored_focus.set(p.focused.then(std::time::Instant::now));
         // Its app came back on its own (the same process on a new
@@ -974,7 +1094,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         // By its depth after a restart (one that came back, went again
         // and is back once more among those still returning included);
         // else, back on its own, by what was around it as it went.
-        info!(window = window.id(), title = %p.title, depth = p.depth, alone, was = p.id, by_ids = p.stacking.is_some(), shown = self.space.element_location(&window).is_some(), "its place in the stacking");
+        info!(window = window.id(), app_id = %p.app_id, depth = p.depth, alone, was = p.id, by_ids = p.stacking.is_some(), shown = self.space.element_location(&window).is_some(), "its place in the stacking");
         if p.depth > 0 && self.space.element_location(&window).is_some() {
             meta.restored_depth.set(Some((p.depth, std::time::Instant::now())));
             self.restack_returning(&window, p.depth);
@@ -1057,9 +1177,7 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// the display's usable area, and on its own (not in its app's window
     /// group, as a window dragged out of it).
     pub fn place_under_pointer(&mut self, surface: &WlSurface) {
-        use smithay::wayland::{compositor, xdg_toplevel_tag::XdgToplevelTagSurfaceData};
-        let tagged = compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelTagSurfaceData>().is_some_and(|d| d.tag().is_some_and(|t| t.split_whitespace().any(|t| t == "under-pointer"))));
-        if !tagged {
+        if !opens_under_pointer(surface) {
             return;
         }
         let Some(window) = self.space.elements().find(|w| w.wl_surface().as_deref() == Some(surface)).cloned() else { return };
@@ -1134,7 +1252,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             .space
             .elements()
             .filter(|w| w.0.toplevel().and_then(|t| t.parent()).as_ref() == Some(parent))
-            .filter(|w| w.meta().centred.get().is_some_and(|(at, _)| self.space.element_geometry(w).is_some_and(|g| g.loc == at)))
+            .filter(|w| matches!(w.meta().centred.get(), Some(Centred { on: Centre::Parent, frame }) if self.space.element_location(w) == Some(frame.loc)))
             .filter_map(|w| w.wl_surface().map(std::borrow::Cow::into_owned))
             .collect();
         // (Moved, not raised or made active: placed again as its parent
@@ -1181,7 +1299,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             y = y.min(out.loc.y + out.size.h - g.size.h).max(out.loc.y);
         }
         let loc = self.space.element_location(&window).unwrap_or_default();
-        window.meta().centred.set(Some((Point::from((x, y)), g.size)));
+        window.meta().centred.set(Some(Centred { on: Centre::Parent, frame: smithay::utils::Rectangle::new((x, y).into(), g.size) }));
         let to = loc + Point::from((x - g.loc.x, y - g.loc.y));
         if raise {
             self.space.map_element(window, to, true);
@@ -1193,20 +1311,26 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// A window centred over its parent that changed its own size since
     /// (a look sized to its picture once loaded, from 720 × 560): centred
     /// again, until it has been moved or is being resized by the person.
+    /// A window opened in the middle of its display (`place_in_middle`)
+    /// keeps its middle the same way.
     pub fn keep_centred(&mut self, surface: &WlSurface, window: &WindowElement) {
-        let Some((at, size)) = window.meta().centred.get() else { return };
-        let Some(g) = self.space.element_geometry(window) else { return };
-        if g.size == size {
-            return;
-        }
+        let Some(anchor) = window.meta().centred.get() else { return };
+        let size = smithay::desktop::space::SpaceElement::geometry(window).size;
+        let Some(g) = anchor.resized(size, || self.space.element_location(window)) else { return };
         let resizing = smithay::wayland::compositor::with_states(surface, |s| {
             s.data_map.get::<std::cell::RefCell<crate::shell::SurfaceData>>().is_some_and(|d| !matches!(d.borrow().resize_state, crate::shell::ResizeState::NotResizing))
         });
-        if g.loc != at || resizing {
+        if g.loc != anchor.frame.loc || resizing {
             window.meta().centred.set(None);
             return;
         }
-        self.place_over_parent_as(surface, false);
+        match (anchor.on, window.0.toplevel().is_some_and(|t| t.parent().is_some())) {
+            (Centre::Parent, true) => self.place_over_parent_as(surface, false),
+            (Centre::Display, false) => self.keep_in_middle(window, anchor.frame, g.size),
+            // Losing a parent does not turn a dialog into a window that
+            // opened in the middle of the display.
+            _ => window.meta().centred.set(None),
+        }
     }
 }
 
@@ -1215,8 +1339,20 @@ impl<B: Backend + 'static> AnvilState<B> {
     /// ended: windows waiting for theirs that are here now (or all, once
     /// the wait is over) are put back.
     pub fn displays_changed(&mut self) {
+        // The last display can leave while a share is still open.
+        self.sight_changed = true;
         self.sync_lid_layout();
         self.sync_lid_panel();
+        self.sync_lid_inhibit();
+        // A display sliding under a swipe that is gone, hidden by the lid
+        // or not as it was: its slide ends.
+        self.swipe_displays_changed();
+        self.follow_sensors();
+        self.refresh_touch_outputs();
+        self.discover_brightness();
+        // A display that moved or changed scale still has its panels.
+        // Forget their places only when the display leaves the space.
+        self.layer_areas.retain(|output, _| self.space.output_geometry(output).is_some());
         // Layer surfaces that came before any display: on the main one.
         if !self.homeless_layers.is_empty()
             && let Some(main) = self.main_output()
@@ -1255,6 +1391,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 self.space.map_element(window.clone(), at, false);
             }
             self.restore_placement(&surface);
+            self.check_window_names();
             // (Its dialogs, over it where it is now, moved but not raised:
             // centred as its first content came, they found it unmapped
             // and stayed where they were put meanwhile: Astra's review,
@@ -1266,6 +1403,14 @@ impl<B: Backend + 'static> AnvilState<B> {
         }
         // Windows of a display unplugged, back on it if it's here again.
         self.windows_back_home();
+        // Moving windows can also move focus. Give the lock surface on
+        // the surviving desktop the keyboard after all the moves.
+        if self.lock.locked() {
+            let keyboard = self.seat.get_keyboard().unwrap();
+            let target = self.lock_target();
+            keyboard.set_focus(self, target.map(crate::focus::KeyboardFocusTarget::Surface), smithay::utils::SERIAL_COUNTER.next_serial());
+            self.lock_outputs_changed();
+        }
         // A display came or went: told at once (Deskbar puts a bar on it,
         // and the tiles there stop beside it), not only when something
         // else about the displays happens to change; and where windows go
@@ -1273,6 +1418,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         // to tell it: Astra's and Neon's reviews, 2026-11-29).
         self.ipc.broadcast(olo_protocol::Event::OutputsChanged { outputs: self.output_infos() });
         self.tell_usable_areas();
+        self.check_window_names();
         self.remote_displays_changed();
     }
 
@@ -1317,7 +1463,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             // to the front of it, where its tile isn't).
             let tiled = self.auto_tiled(&window) || self.groups.mates(&window).iter().any(|m| self.auto_tiled(m));
             warn!(
-                window = window.id(), app_id = window.app_id(), title = %window.title(),
+                window = window.id(), app_id = window.app_id(),
                 was = ?(target.x, target.y, p.workspace, p.minimized, &wanted_display),
                 now = ?(shown.map(|l| (l.x, l.y)), workspace, minimized, &on),
                 tiled,
@@ -1340,6 +1486,13 @@ impl<B: Backend + 'static> AnvilState<B> {
             info!(same, fixed, "windows back after the restart, checked against what was saved");
         }
     }
+}
+
+/// Its app asked for the window to open under the pointer, as a tab torn
+/// off a strip does (its xdg toplevel tag holds `under-pointer`).
+pub(crate) fn opens_under_pointer(surface: &WlSurface) -> bool {
+    use smithay::wayland::{compositor, xdg_toplevel_tag::XdgToplevelTagSurfaceData};
+    compositor::with_states(surface, |s| s.data_map.get::<XdgToplevelTagSurfaceData>().is_some_and(|d| d.tag().is_some_and(|t| t.split_whitespace().any(|t| t == "under-pointer"))))
 }
 
 /// How far a display saved at `then` has moved, being at `now`: what was

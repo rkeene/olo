@@ -12,16 +12,66 @@
 //!    create/stop/paste-secret with a plain-words message naming the installed build, and
 //!    withholding the stale desktop `bin` from agents' `PATH`).
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use olo_armada_proto::{AgentManifest, AuthLevel, CallerContext, CliKind, Request, ResponseData, RpcEnvelope, RpcReply, UserIdentity};
+use olo_armada_proto::{
+    AgentManifest, AgentScreenState, AgentScreenSummary, AuthLevel, CallerContext, CliKind, RemoteScreenInfo, Request, ResponseData, RpcEnvelope, RpcReply, ServerPush, TERMINAL_ROLE, UserIdentity,
+};
 
 /// Upper bound guarding wait loops against a hang (never a timing assertion).
 const HANG_GUARD: Duration = Duration::from_secs(60);
+
+#[test]
+fn guarded_fill_distinguishes_no_daemon_from_a_lost_reply() {
+    let dir = test_dir::TestDir::within("fill-reply", 107 - "/d.sock".len());
+    let sock = dir.join("d.sock");
+    let fill = || {
+        Command::new(env!("CARGO_BIN_EXE_oa"))
+            .args(["screen", "fill", "garden", "test-item", "--window", "1", "--name", "Password", "--json"])
+            .env_clear()
+            .env("HOME", &*dir)
+            .env("OLO_ARMADA_SOCK", &sock)
+            .output()
+            .unwrap()
+    };
+
+    let offline = fill();
+    let error: serde_json::Value = serde_json::from_slice(&offline.stdout).unwrap();
+    assert_eq!(offline.status.code(), Some(1));
+    assert!(error["error"].as_str().is_some_and(|text| text.contains("olo-armadad")));
+    let listener = UnixListener::bind(&sock).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let daemon = std::thread::spawn(move || {
+        let by = Instant::now() + HANG_GUARD;
+        let (connection, _) = loop {
+            match listener.accept() {
+                Ok(peer) => break peer,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < by, "guarded fill did not open the fixture socket");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("accept guarded fill: {e}"),
+            }
+        };
+        connection.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        let mut line = String::new();
+        BufReader::new(connection).read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n') && line.contains("screen_guarded_vault_fill"));
+    });
+    let lost = fill();
+    daemon.join().unwrap();
+    assert_eq!(lost.status.code(), Some(3));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&lost.stdout).unwrap(), serde_json::json!({"confirmed":null,"reason":"delivery_unknown"}));
+}
 
 /// A child `olo-session` stand-in (`sleep 600` invoked through a symlink named `olo-session`
 /// in its own process group) representing a live screen session for `olo-screen list` and
@@ -72,7 +122,7 @@ impl Drop for FakeSession {
 
 struct ScratchDaemon {
     child: Child,
-    dir: PathBuf,
+    dir: test_dir::TestDir,
     home: PathBuf,
     runtime: PathBuf,
     sock: PathBuf,
@@ -82,21 +132,12 @@ impl Drop for ScratchDaemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 impl ScratchDaemon {
     fn start(tag: &str, install_desktop: impl FnOnce(&Path)) -> Self {
-        let dir = {
-            let candidate = std::env::temp_dir().join(format!("si-{}-{tag}", std::process::id()));
-            if candidate.join("s/run/e/0123456789abcdef/d.sock").as_os_str().len() <= 107 {
-                candidate
-            } else {
-                PathBuf::from(format!("/var/tmp/si-{}-{tag}", std::process::id()))
-            }
-        };
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir::TestDir::new(tag);
         let home = dir.join("h");
         let state = dir.join("s");
         let runtime = dir.join("rt");
@@ -142,17 +183,18 @@ impl ScratchDaemon {
     }
 
     fn start_agent(&self, handle: &str) -> [String; 3] {
-        let _ = self.ask(Request::ProjectCreate { name: "p".into(), root_cwd: self.dir.to_string_lossy().into_owned(), make_folder: false });
-        let env_file = self.dir.join(format!("{handle}.env"));
-        let mut m = AgentManifest::minimal("p", handle, CliKind::Command, self.dir.to_str().unwrap());
-        m.flags = vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            format!(
-                "printf '%s\\n' \"$PATH\" \"${{OLO_SCREENS_STATE-unset}}\" \"$XDG_RUNTIME_DIR\" end > {}; sleep 600",
-                env_file.display()
-            ),
-        ];
+        self.start_in("p", handle, None)
+    }
+
+    fn start_in(&self, tree: &str, handle: &str, role: Option<&str>) -> [String; 3] {
+        let _ = self.ask(Request::ProjectCreate { name: tree.into(), root_cwd: self.dir.to_string_lossy().into_owned(), make_folder: false });
+        let env_file = self.dir.join(format!("{tree}-{handle}.env"));
+        let mut m = AgentManifest::minimal(tree, handle, CliKind::Command, self.dir.to_str().unwrap());
+        m.role = role.map(str::to_owned);
+        if role == Some(TERMINAL_ROLE) {
+            m.owner_label = Some("dana".into());
+        }
+        m.flags = vec!["/bin/sh".into(), "-c".into(), format!("printf '%s\\n' \"$PATH\" \"${{OLO_SCREENS_STATE-unset}}\" \"$XDG_RUNTIME_DIR\" end > {}; sleep 600", env_file.display())];
         let made = self.ask(Request::AgentUpsert { manifest: m, start_now: true }).expect("daemon answers AgentUpsert");
         assert!(made.ok, "{handle} failed to start: {:?}", made.error);
         let by = Instant::now() + HANG_GUARD;
@@ -166,6 +208,25 @@ impl ScratchDaemon {
             assert!(Instant::now() < by, "{handle}.env never written");
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    fn oa_list(&self, args: &[&str]) -> RpcReply {
+        let out = Command::new(env!("CARGO_BIN_EXE_oa"))
+            .args(["list", "--json"])
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.home)
+            .env("USER", "dana")
+            .env("LOGNAME", "dana")
+            .env("OLO_ARMADA_STATE_DIR", self.dir.join("s"))
+            .env("OLO_ARMADA_SOCK", &self.sock)
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run oa list --json");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).expect("oa listed agents as JSON")
     }
 }
 
@@ -371,6 +432,70 @@ fn two_agents_keep_same_named_screens_apart_on_scratch_daemon() {
 }
 
 #[test]
+fn running_screen_ownership_is_shared_by_push_and_oa_list() {
+    let daemon = ScratchDaemon::start("rows", install_isolating_olo_screen);
+    let mut push_sock = UnixStream::connect(&daemon.sock).unwrap();
+    push_sock.write_all(b"SUBSCRIBE_PUSH\n").unwrap();
+    let mut pushes = BufReader::new(push_sock);
+    let account = daemon.home.join(".local/state/olo/screens");
+    seed_stopped_screen(&account, "account-only");
+
+    let [_, a_state, a_rt] = daemon.start_in("p", "builder", None);
+    let [_, b_state, _] = daemon.start_in("q", "builder", None);
+    let [_, _, term_rt] = daemon.start_in("p", "terminal", Some(TERMINAL_ROLE));
+    daemon.start_in("q", "idle", None);
+    seed_stopped_screen(Path::new(&a_state), "same");
+    seed_stopped_screen(Path::new(&b_state), "same");
+    seed_stopped_screen(&account, "same");
+    let session_bin = daemon.dir.join("olo-session");
+    std::os::unix::fs::symlink("/bin/sleep", &session_bin).unwrap();
+    let a = FakeSession::spawn(&session_bin, Path::new(&a_rt), "same");
+    let terminal = FakeSession::spawn(&session_bin, Path::new(&term_rt), "same");
+    // Creating the run descriptors is the same filesystem event a screen start produces.
+    write_runtime_screen(Path::new(&a_rt), "same", a.pid(), 1_796_900_001);
+    write_runtime_screen(Path::new(&term_rt), "same", terminal.pid(), 1_796_900_002);
+
+    let complete = |screens: &[RemoteScreenInfo]| screens.iter().filter(|s| s.running && s.tree_id.as_deref() == Some("p") && s.name == "same").count() == 2;
+    let deadline = Instant::now() + HANG_GUARD;
+    let pushed = loop {
+        pushes.get_ref().set_read_timeout(Some(deadline.checked_duration_since(Instant::now()).expect("no screen update in hang guard"))).unwrap();
+        let mut line = String::new();
+        assert_ne!(pushes.read_line(&mut line).expect("wait for screen ownership push"), 0);
+        if let Ok(ServerPush::ScreensUpdated(screens)) = serde_json::from_str(&line)
+            && complete(&screens)
+        {
+            break screens;
+        }
+    };
+    let owner_screen = |tree: &str, handle: &str| {
+        let mut matches = pushed.iter().filter(|s| s.tree_id.as_deref() == Some(tree) && s.assigned_agent.as_deref() == Some(handle));
+        let screen = matches.next().unwrap_or_else(|| panic!("no screen under {tree}/{handle} in {pushed:?}"));
+        assert!(matches.next().is_none(), "a screen was duplicated under {tree}/{handle}");
+        screen
+    };
+    let (builder, other, term) = (owner_screen("p", "builder"), owner_screen("q", "builder"), owner_screen("p", "terminal"));
+    assert!(pushed.iter().any(|s| s.screen_id == "account-only" && s.assigned_agent.is_none() && s.tree_id.is_none()));
+    assert!(builder.running && term.running && !other.running);
+    assert_ne!(builder.screen_id, term.screen_id);
+    let Some(ResponseData::Screens(listed)) = daemon.ask(Request::ScreenList).and_then(|r| r.data) else { panic!("no screen list") };
+    assert!(listed.iter().any(|s| s.screen_id == term.screen_id && s.assigned_agent == term.assigned_agent && s.tree_id == term.tree_id));
+
+    let expected = |s: &RemoteScreenInfo, state: AgentScreenState| vec![AgentScreenSummary { screen_id: s.screen_id.clone(), name: "same".into(), state, width: 1280, height: 800 }];
+    let Some(ResponseData::Agents(all)) = daemon.oa_list(&[]).data else { panic!("no oa list") };
+    let screens =
+        |tree: &str, handle: &str| all.iter().find(|a| a.tree_id == tree && a.handle == handle).unwrap_or_else(|| panic!("missing {tree}/{handle}")).screens.as_ref().expect("oa list omitted screens");
+    assert_eq!(*screens("p", "builder"), expected(builder, AgentScreenState::Running));
+    assert_eq!(*screens("p", "terminal"), expected(term, AgentScreenState::Running));
+    assert_eq!(*screens("q", "builder"), expected(other, AgentScreenState::Stopped));
+    assert!(screens("q", "idle").is_empty());
+    let Some(ResponseData::Agents(q)) = daemon.oa_list(&["--tree", "q"]).data else { panic!("no project-specific oa list") };
+    assert_eq!(q.len(), 2);
+    assert_eq!(q.iter().find(|a| a.handle == "builder").unwrap().screens, Some(expected(other, AgentScreenState::Stopped)));
+    let Some(ResponseData::Agents(plain)) = daemon.ask(Request::AgentList { tree_id: None, tag: None, include_screens: false }).and_then(|r| r.data) else { panic!("no agent list") };
+    assert!(plain.iter().all(|a| a.screens.is_none()));
+}
+
+#[test]
 fn stale_olo_screen_fails_closed_and_never_duplicates_account_screens() {
     let daemon = ScratchDaemon::start("stale", |desktop| {
         // Mimic the pre-5fcf3ed2f `2026.12.07-084b6a61` `olo-screen` binary: contains NO
@@ -442,9 +567,20 @@ fn stale_olo_screen_fails_closed_and_never_duplicates_account_screens() {
     assert_eq!(err, expected_refusal, "unexpected ScreenStop refusal: {err:?}");
 
     let paste = daemon
-        .ask(Request::ScreenPasteSecret { tree_id: "p".into(), handle: "a".into(), screen_id: target, op_ref: "op://Test/Item/pass".into(), secret_value: Some("test-secret".into()) })
+        .ask(Request::ScreenPasteSecret { tree_id: "p".into(), handle: "a".into(), screen_id: target.clone(), op_ref: "op://Test/Item/pass".into(), secret_value: Some("test-secret".into()) })
         .expect("daemon answers ScreenPasteSecret");
     assert!(!paste.ok, "ScreenPasteSecret succeeded with stale olo-screen");
-    let err = paste.error.as_deref().unwrap_or("");
-    assert_eq!(err, expected_refusal, "unexpected ScreenPasteSecret refusal: {err:?}");
+    assert_eq!(paste.error_code.as_deref(), Some("screen_fill_find_required"));
+
+    // A client using the new tag gets the helper refusal before the
+    // daemon even looks up the Vault item.
+    let reply = daemon
+        .ask(Request::ScreenGuardedVaultFill {
+            screen_id: target,
+            item_id: "missing-fixture-item".into(),
+            field: "password".into(),
+            destination: olo_armada_proto::ScreenFillDestination::Find(olo_screen_fill_wire::Find { window: 1, role: Some("PasswordInput".into()), name: None }),
+        })
+        .expect("daemon answers a guarded fill");
+    assert!(matches!(reply.data, Some(ResponseData::ScreenFillReport(report)) if report.reason == Some(olo_screen_fill_wire::Refusal::Unsupported) && report.confirmed == 0));
 }

@@ -1,0 +1,10 @@
+[package]
+name = "olo-armada-elevation-wire"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+olo-armada-host-identity = { path = "../armada-host-identity" }

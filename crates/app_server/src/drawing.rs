@@ -26,8 +26,7 @@ use smithay::{
 pub static CLEAR_COLOR_FULLSCREEN: Color32F = Color32F::new(0.0, 0.0, 0.0, 0.0);
 
 pub struct PointerElement {
-    /// A built-in cursor and its size in pixels.
-    buffer: Option<(MemoryRenderBuffer, i32)>,
+    buffer: Option<(MemoryRenderBuffer, (i32, i32))>,
     status: CursorImageStatus,
 }
 
@@ -42,17 +41,16 @@ impl PointerElement {
         self.status = status;
     }
 
-    /// The built-in cursor to draw for a named status: `pixels` square,
-    /// covering [`crate::cursor::SIZE`] logical pixels.
-    pub fn set_buffer(&mut self, buffer: MemoryRenderBuffer, pixels: i32) {
-        self.buffer = Some((buffer, pixels));
+    /// The image for a named cursor, at its actual device size.
+    pub fn set_buffer(&mut self, buffer: MemoryRenderBuffer, image: &crate::cursor::Image) {
+        self.buffer = Some((buffer, (image.size.0 as i32, image.size.1 as i32)));
     }
 }
 
 render_elements! {
     pub PointerRenderElement<R> where R: ImportAll + ImportMem;
     Surface=WaylandSurfaceRenderElement<R>,
-    Memory=MemoryRenderBufferRenderElement<R>,
+    Memory=crate::render::Exact<MemoryRenderBufferRenderElement<R>>,
 }
 
 impl<R: Renderer> std::fmt::Debug for PointerRenderElement<R> {
@@ -77,20 +75,9 @@ where
         match &self.status {
             CursorImageStatus::Hidden => vec![],
             CursorImageStatus::Named(_) => {
-                if let Some((buffer, pixels)) = self.buffer.as_ref() {
-                    // One buffer pixel per screen pixel, at any scale.
-                    let src = smithay::utils::Rectangle::from_size((*pixels as f64, *pixels as f64).into());
-                    let size = crate::cursor::SIZE as i32;
-                    vec![
-                        PointerRenderElement::<R>::from(
-                            MemoryRenderBufferRenderElement::from_buffer(renderer, location.to_f64(), buffer, None, Some(src), Some((size, size).into()), Kind::Cursor)
-                                .expect("Lost system pointer buffer"),
-                        )
-                        .into(),
-                    ]
-                } else {
-                    vec![]
-                }
+                self.buffer.as_ref().and_then(|(buffer, pixels)| {
+                    crate::render::picture(renderer, location.to_f64(), buffer, *pixels, None, Kind::Cursor)
+                }).map(PointerRenderElement::<R>::from).map(E::from).into_iter().collect()
             }
             CursorImageStatus::Surface(surface) => {
                 // A client's own cursor (Chrome's over its windows) is

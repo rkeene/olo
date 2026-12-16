@@ -8,7 +8,7 @@
 //!   the portals read): the colour scheme, the GTK theme (the look's,
 //!   `toolkit::gtk_theme_name`), the accent, Olo's fonts hinted as the
 //!   kit hints them, Olo's icons and pointer (`icon_theme.rs`,
-//!   `xcursor.rs`), and BeOS's
+//!   `xcursor.rs`; the pointer's size its theme's), and BeOS's
 //!   close-left, zoom-right title buttons in
 //!   `org.gnome.desktop.wm.preferences`.
 //! - The look's GTK 3 themes, light and dark, in `~/.local/share/themes`
@@ -102,24 +102,24 @@ pub fn clear_old_themes(data: &Path, a: &Appearance) {
 /// two at once would each clear the other's themes away.
 pub fn publish(a: Appearance) {
     use std::sync::{Condvar, Mutex, OnceLock};
-    static NEXT: Mutex<Option<Appearance>> = Mutex::new(None);
+    static NEXT: Mutex<Option<(Appearance, std::sync::Arc<crate::cursor::Look>)>> = Mutex::new(None);
     static ASKED: Condvar = Condvar::new();
     static WORKER: OnceLock<()> = OnceLock::new();
-    *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(a);
+    *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some((a, crate::cursor::current_look()));
     ASKED.notify_one();
     // (Asleep until asked: it costs nothing between.)
     WORKER.get_or_init(|| {
         let made = std::thread::Builder::new().name("toolkits".into()).spawn(|| {
             loop {
                 let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
-                let a = loop {
+                let (a, look) = loop {
                     match next.take() {
                         Some(a) => break a,
                         None => next = ASKED.wait(next).unwrap_or_else(|e| e.into_inner()),
                     }
                 };
                 drop(next);
-                publish_now(&a);
+                publish_now(&a, &look);
             }
         });
         if let Err(e) = made {
@@ -128,7 +128,7 @@ pub fn publish(a: Appearance) {
     });
 }
 
-fn publish_now(a: &Appearance) {
+fn publish_now(a: &Appearance, pointer: &crate::cursor::Look) {
     {
         let dirs = (home_dir("XDG_DATA_HOME", ".local/share"), home_dir("XDG_CONFIG_HOME", ".config"), gtk4_runtime_css());
         if let (Some(data), Some(config), Some(css)) = &dirs
@@ -139,12 +139,12 @@ fn publish_now(a: &Appearance) {
         // Olo's icons in the look's icon set, and its pointer for
         // programs that draw their own (icon_theme.rs, xcursor.rs).
         if let Some(data) = &dirs.0
-            && let Err(e) = crate::icon_theme::write(&data.join("icons"), a.icons())
+            && let Err(e) = crate::icon_theme::write(&data.join("icons"), a.icons(), pointer)
         {
             warn!("could not write the icon theme: {e}");
         }
         // (The same olo-portal serves through the portal's Settings.)
-        let settings = toolkit::desktop_settings(&a.look, &a.custom_key(), a.effective_theme, crate::icon_theme::THEME, crate::xcursor::SIZE);
+        let settings = toolkit::desktop_settings(&a.look, &a.custom_key(), a.effective_theme, crate::icon_theme::THEME, olo_xdg::cursors::size_of(a.pointer()));
         let paths: Vec<String> = settings.iter().map(|s| s.path()).collect();
         use olo_system::dconf::Setting::{Int, Str};
         let keys: Vec<(&str, olo_system::dconf::Setting<'_>)> = settings

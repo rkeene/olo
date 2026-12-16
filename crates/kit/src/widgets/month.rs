@@ -26,7 +26,7 @@ use olo_interface::{
 };
 use olo_kit_base::metrics as m;
 
-use crate::{style, theme};
+use crate::{style, theme, words};
 
 /// A day of the calendar (the proleptic Gregorian one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -38,8 +38,7 @@ pub struct Day {
     pub day: u8,
 }
 
-pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-pub const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+pub use crate::clock::{DateOrder, MONTHS, WEEKDAYS, date_order, week_start};
 
 impl Day {
     pub fn new(year: i32, month: u8, day: u8) -> Day {
@@ -77,9 +76,113 @@ impl Day {
         Day::from_number(self.number() + days)
     }
 
-    /// "Wednesday, November 18, 2026".
+    /// Names in Olo's language. The short names fit in a date field.
+    pub fn weekday_name(self, short: bool) -> &'static str {
+        crate::clock::weekday_name(self.weekday(), short)
+    }
+
+    pub fn month_name(self, short: bool) -> &'static str {
+        crate::clock::month_name(self.month, short)
+    }
+
+    pub fn month_year(self, short: bool) -> String {
+        crate::clock::month_year(self.year, self.month, short)
+    }
+
+    /// A date in words. Editable fields use the region's order in `date`.
+    pub fn written(self, short: bool, with_year: bool) -> String {
+        crate::clock::written_date(self.year, self.month, self.day, short, with_year)
+    }
+
+    pub fn named(self, short: bool, with_year: bool) -> String {
+        crate::clock::with_weekday(self.weekday(), &self.written(short, with_year), short)
+    }
+
+    /// A short date in a sentence or a list, with a comma in English.
+    pub fn brief(self, year: bool) -> String {
+        if words::current().code == "en" {
+            format!("{}, {}", self.weekday_name(true), self.written(true, year))
+        } else {
+            self.named(true, year)
+        }
+    }
+
+    /// A calendar heading. Show a shared month or year only once.
+    pub fn span(self, last: Self, short: bool, year: bool) -> String {
+        let lang = words::current().code;
+        if self.year == last.year && self.month == last.month {
+            let month = crate::clock::month_in_date(self.month, short);
+            return match (lang == "en" && date_order() == DateOrder::MonthDayYear, year) {
+                (true, true) => crate::tr!("{2} {0} – {1}, {3}", self.day, last.day, month, last.year),
+                (true, false) => crate::tr!("{2} {0} – {1}", self.day, last.day, month),
+                (false, true) => crate::tr!("{0} – {1} {2} {3}", self.day, last.day, month, last.year),
+                (false, false) => crate::tr!("{0} – {1} {2}", self.day, last.day, month),
+            };
+        }
+        let year_first = matches!(lang, "ja" | "ko" | "zh-Hans" | "zh-Hant");
+        let both = self.year != last.year;
+        format!("{} – {}", self.written(short, year && (both || year_first)), last.written(short, year && (both || !year_first)))
+    }
+
+    /// The date without a weekday, with month and day in regional order.
+    pub fn date(self, short: bool, with_year: bool) -> String {
+        self.date_in(date_order(), short, with_year)
+    }
+
+    fn date_in(self, order: DateOrder, short: bool, with_year: bool) -> String {
+        let (y, m, d) = (self.year, self.month, self.day);
+        let year = if y < 0 { format!("-{:04}", y.unsigned_abs()) } else { format!("{y:04}") };
+        let month = self.month_name(short || words::current().code == "ru");
+        match (order, with_year) {
+            (DateOrder::MonthDayYear, true) => format!("{month} {d}, {year}"),
+            (DateOrder::MonthDayYear, false) => format!("{month} {d}"),
+            (DateOrder::DayMonthYear, true) => crate::tr!("{0} {1} {2}", d, month, year),
+            (DateOrder::DayMonthYear, false) => crate::tr!("{1} {0}", month, d),
+            (DateOrder::YearMonthDay, true) => format!("{year}-{m:02}-{d:02}"),
+            (DateOrder::YearMonthDay, false) => format!("{m:02}-{d:02}"),
+        }
+    }
+
+    /// Read a date as `date` with a year shows it, or an ISO date.
+    pub fn parse_date(text: &str) -> Option<Self> {
+        Self::parse_date_in(text, date_order())
+    }
+
+    fn parse_date_in(text: &str, order: DateOrder) -> Option<Self> {
+        use chrono::{Datelike, NaiveDate};
+        let normal = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let text = normal(text);
+        let unsigned = text.trim_start_matches(['-', '+']);
+        if unsigned.len() == 10 && unsigned.as_bytes()[4] == b'-' && unsigned.as_bytes()[7] == b'-'
+            && let Ok(date) = text.parse::<NaiveDate>()
+        {
+            return Some(Self::new(date.year(), date.month() as u8, date.day() as u8));
+        }
+        for month in 1..=12 {
+            for short in [true, false] {
+                let name = normal(Self::new(2000, month, 1).month_name(short || words::current().code == "ru"));
+                for (at, _) in text.match_indices(&name) {
+                    let mut parts = [&text[..at], &text[at + name.len()..]].into_iter()
+                        .flat_map(|part| part.split(|c: char| !c.is_ascii_digit() && c != '-').filter(|part| !part.is_empty()));
+                    if let (Some(day), Some(year), None) = (parts.next(), parts.next(), parts.next())
+                        && year.trim_start_matches('-').len() >= 4
+                        && let (Ok(day), Ok(year)) = (day.parse::<u8>(), year.parse::<i32>())
+                        && NaiveDate::from_ymd_opt(year, month.into(), day.into()).is_some()
+                    {
+                        let date = Self::new(year, month, day);
+                        if normal(&date.date_in(order, short, true)) == text {
+                            return Some(date);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// A full date including weekday, e.g. "Wednesday, November 18, 2026".
     pub fn said(self) -> String {
-        format!("{}, {} {}, {}", WEEKDAYS[self.weekday() as usize % 7], MONTHS[(self.month as usize + 11) % 12], self.day, self.year)
+        self.named(false, true)
     }
 }
 
@@ -210,7 +313,7 @@ pub struct MonthGrid {
 impl MonthGrid {
     /// `year`'s `month` (1 to 12), with `today` marked.
     pub fn new(name: impl Into<SharedString>, year: i32, month: u8, today: Day) -> MonthGrid {
-        MonthGrid { name: name.into(), year, month: month.clamp(1, 12), today, chosen: None, marked: Rc::from([]), week_start: 0, on_pick: None, on_turn: None, compact: false }
+        MonthGrid { name: name.into(), year, month: month.clamp(1, 12), today, chosen: None, marked: Rc::from([]), week_start: week_start(), on_pick: None, on_turn: None, compact: false }
     }
 
     /// The days chosen: from the first to the last, both included.
@@ -295,7 +398,8 @@ impl IntoElement for MonthGrid {
         let first = Day::new(year, month, 1);
         // The grid starts on the week holding the 1st.
         let start = first.plus(-(((first.weekday() + 7 - week_start) % 7) as i64));
-        let key = style::key((year, month, today, chosen, &marked[..], week_start, compact));
+        let language = words::current().code;
+        let key = style::key((year, month, today, chosen, &marked[..], week_start, compact, language));
         let (pickable, turnable) = (on_pick.is_some(), on_turn.is_some());
         let mut element = canvas(move |g, b| {
             let p = theme::palette();
@@ -318,12 +422,13 @@ impl IntoElement for MonthGrid {
             let b = style::snap(g, Bounds { origin: point(b.left() + (b.size.width - px(WIDTH)) / 2.0, b.top()), size: size(px(WIDTH), px(height)) });
             crate::review::own_grid(g, b);
             // Its month and year; the arrows that turn it.
-            let title = format!("{} {year}", MONTHS[(month as usize + 11) % 12]);
+            let title = first.month_year(false);
             let mid = b.top() + px(TITLE / 2.0);
             // (On the grid's left edge, the edge what's above and below it
             // share: seven points in, it stood on an edge of its own:
             // Opus's look, 2026-11-29.)
-            let t = style::label(g, b.left(), mid, style::Align::Left, title.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), text);
+            let available = WIDTH - if turnable { 2.0 * ARROW + m::TIGHT } else { 0.0 };
+            let t = style::label_fit(g, b.left(), mid, style::Align::Left, title.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), text, px(available));
             g.agent(agent::Node { role: "Heading", name: Some(title.into()), bounds: t, enabled: true, ..Default::default() });
             if turnable {
                 for (i, (part, said)) in [(Part::Back, "Previous Month"), (Part::On, "Next Month")].into_iter().enumerate() {
@@ -341,8 +446,13 @@ impl IntoElement for MonthGrid {
             let top = b.top() + px(TITLE);
             for col in 0..7 {
                 let x = b.left() + px(col as f32 * COLUMN + COLUMN / 2.0);
-                let letter = &WEEKDAYS[((week_start as usize) + col) % 7][..1];
-                style::label(g, x, top + px(NAMES_MIDDLE), style::Align::Center, letter, style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL), quiet);
+                let day = start.plus(col as i64);
+                let short = day.weekday_name(true);
+                let initial = &short[..short.chars().next().map_or(0, char::len_utf8)];
+                let font = style::ui_font(FontWeight::NORMAL);
+                let caption = if language == "en" || style::text_width(short, style::SMALL_SIZE, font.clone()) > px(COLUMN - 2.0) { initial } else { short };
+                let bounds = style::label(g, x, top + px(NAMES_MIDDLE), style::Align::Center, caption, style::SMALL_SIZE, font, quiet);
+                g.agent(agent::Node::label(day.weekday_name(false), bounds));
             }
             let top = top + px(NAMES);
             for i in 0..WEEKS * 7 {
@@ -541,6 +651,18 @@ mod tests {
     }
 
     #[test]
+    fn a_date_as_shown_can_be_typed_back() {
+        let leap = Day::new(2028, 2, 29);
+        for order in [DateOrder::MonthDayYear, DateOrder::DayMonthYear, DateOrder::YearMonthDay] {
+            for short in [false, true] {
+                assert_eq!(Day::parse_date_in(&leap.date_in(order, short, true), order), Some(leap));
+            }
+        }
+        assert_eq!(Day::parse_date_in("Feb 29, 2027", DateOrder::MonthDayYear), None);
+        assert_eq!(Day::parse_date_in("26-12-03", DateOrder::DayMonthYear), None);
+    }
+
+    #[test]
     fn days_counted_and_named() {
         assert_eq!(Day::new(1970, 1, 1).number(), 0);
         assert_eq!(Day::new(2026, 11, 18).number(), 20_775);
@@ -551,7 +673,6 @@ mod tests {
         assert_eq!((Day::new(2026, 11, 18).weekday(), Day::new(2026, 11, 22).weekday(), Day::new(1970, 1, 1).weekday()), (2, 6, 3));
         assert_eq!(Day::new(2026, 12, 31).plus(1), Day::new(2027, 1, 1));
         assert_eq!(Day::new(2028, 3, 1).plus(-1), Day::new(2028, 2, 29));
-        assert_eq!(Day::new(2026, 11, 18).said(), "Wednesday, November 18, 2026");
         assert_eq!((turned(2026, 12, 1), turned(2026, 1, -1), turned(2026, 11, -23), turned(2026, 6, 0)), ((2027, 1), (2025, 12), (2024, 12), (2026, 6)));
     }
 }

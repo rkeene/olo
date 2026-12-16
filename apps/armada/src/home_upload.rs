@@ -1,0 +1,809 @@
+//! Uploads from the File Manager. The FILES worker shares the terminal
+//! paste's byte pump, while each upload stages and commits a whole batch.
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::CString;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{BufReader, Cursor};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use olo_armada_proto::files::{self, FileAsk, home_upload as wire};
+use olo_folder_view::IncomingFiles;
+use olo_kit::widgets::{Alert, Button, StatusBar, StringView};
+use olo_kit::{Cx, Element, InteractiveElement as _, IntoElement as _, LocalWindow, Menu, Messenger, ParentElement as _, Styled as _, div, px};
+use olo_kit_base::files::format_size;
+use olo_kit_base::metrics as m;
+use olo_kit_base::tracker::{RemoteScheme, RexPath};
+use sha2::{Digest as _, Sha256};
+
+use crate::transfers::{self, Progress, Source};
+use crate::transport::ArmadaConn;
+use crate::{ArmadaApp, MainTab, Msg};
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+pub(crate) struct Target {
+    win: u64,
+    host: String,
+    from: PathBuf,
+    dest: PathBuf,
+    rex: RexPath,
+}
+
+#[derive(Clone)]
+pub(crate) enum Told {
+    Chosen(Target, Vec<PathBuf>),
+    Scanning(u64),
+    Conflict(u64, Vec<String>, bool),
+    Choice(u64, wire::Choice),
+    Progress(u64, Progress),
+    Finishing(u64),
+    Done(u64, End),
+    Stop(u64),
+}
+
+#[derive(Clone)]
+pub(crate) enum End {
+    Uploaded(Vec<Vec<u8>>),
+    Stopped,
+    Failed(String),
+    Unknown,
+}
+
+#[derive(Default)]
+struct Gate {
+    stopped: AtomicBool,
+    state: Mutex<Control>,
+    answered: Condvar,
+}
+
+#[derive(Default)]
+struct Control {
+    socket: Option<UnixStream>,
+    choice: Option<wire::Choice>,
+    committing: bool,
+}
+
+impl Gate {
+    fn attach(&self, socket: &UnixStream) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(String::new());
+        }
+        state.socket = Some(socket.try_clone().map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    fn stop(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.committing {
+            return false;
+        }
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(socket) = state.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        self.answered.notify_one();
+        true
+    }
+
+    fn choose(&self, choice: wire::Choice) {
+        let mut state = self.state.lock().unwrap();
+        state.choice = Some(choice);
+        self.answered.notify_one();
+    }
+
+    fn wait_choice(&self) -> Result<wire::Choice, String> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if self.stopped.load(Ordering::Relaxed) {
+                return Err(String::new());
+            }
+            if let Some(choice) = state.choice.take() {
+                return Ok(choice);
+            }
+            state = self.answered.wait(state).unwrap();
+        }
+    }
+
+    fn commit(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if self.stopped.load(Ordering::Relaxed) {
+            return false;
+        }
+        state.committing = true;
+        state.socket.take();
+        true
+    }
+
+    fn clear_socket(&self) {
+        self.state.lock().unwrap().socket.take();
+    }
+}
+
+enum Phase {
+    Queued,
+    Scanning,
+    Conflict,
+    Sending(Progress),
+    Finishing,
+    Stopping,
+}
+
+pub(crate) struct Upload {
+    id: u64,
+    target: Target,
+    gate: Arc<Gate>,
+    phase: Phase,
+    alert: Option<LocalWindow<Alert>>,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.gate.stop();
+    }
+}
+
+struct Work {
+    id: u64,
+    dir: String,
+    conn: Arc<ArmadaConn>,
+    sources: Vec<Source>,
+    gate: Arc<Gate>,
+    to: Messenger<Msg>,
+}
+
+impl Work {
+    fn tell(&self, event: Told) {
+        self.to.send(Msg::HomeUpload(event));
+    }
+
+    fn run(mut self) {
+        let sources = std::mem::take(&mut self.sources);
+        let result = if self.gate.stopped.load(Ordering::Relaxed) {
+            End::Stopped
+        } else {
+            self.tell(Told::Scanning(self.id));
+            match Manifest::read(sources, &self.gate.stopped).and_then(|manifest| self.send(manifest)) {
+                Ok(end) => end,
+                Err(_) if self.gate.stopped.load(Ordering::Relaxed) => End::Stopped,
+                Err(why) => End::Failed(why),
+            }
+        };
+        self.gate.clear_socket();
+        self.tell(Told::Done(self.id, result));
+    }
+
+    fn send(&self, manifest: Manifest) -> Result<End, String> {
+        let stop = &self.gate.stopped;
+        let stream = self.conn.open_files(FileAsk::HomePut { dir: self.dir.clone() })?;
+        self.gate.attach(&stream)?;
+        let _ = stream.set_read_timeout(Some(transfers::STOP_HEARD));
+        let _ = stream.set_write_timeout(Some(transfers::STOP_HEARD));
+        let mut out = stream.try_clone().map_err(|e| e.to_string())?;
+        let mut incoming = BufReader::new(stream);
+        match transfers::answer(&mut incoming, stop)? {
+            Some(first) if first.ok => {}
+            Some(first) => return Err(olo_kit_base::words::of_said(&first.why())),
+            None => return Ok(End::Stopped),
+        }
+        for entry in &manifest.entries {
+            write(&mut out, wire::Ask::Entry(entry.wire.clone()), stop)?;
+        }
+        write(&mut out, wire::Ask::EndManifest, stop)?;
+        let choice = self.conflicts(&manifest, &mut incoming)?;
+        write(&mut out, wire::Ask::Choice { choice }, stop)?;
+        if choice == wire::Choice::Stop {
+            return Ok(End::Stopped);
+        }
+        let mut take = vec![None; manifest.roots.len()];
+        loop {
+            match reply(&mut incoming, stop)? {
+                wire::Reply::Take { root, name }
+                    if root < take.len()
+                        && take[root].is_none()
+                        && !name.is_empty()
+                        && name.len() <= wire::MAX_NAME
+                        && !name.contains(&b'/')
+                        && !name.contains(&0)
+                        && name != b"."
+                        && name != b".." =>
+                {
+                    take[root] = Some(name)
+                }
+                wire::Reply::Ready => break,
+                _ => return Err(unexpected()),
+            }
+        }
+
+        let mut count = 0;
+        let mut total = 0;
+        for entry in &manifest.entries {
+            if take[entry.wire.root].is_some()
+                && let wire::Kind::File { size, .. } = entry.wire.kind
+            {
+                count += 1;
+                total += size;
+            }
+        }
+        let mut done = 0;
+        let mut index = 0;
+        let mut told = Instant::now();
+        let mut reported = None;
+        for entry in &manifest.entries {
+            if take[entry.wire.root].is_none() {
+                continue;
+            }
+            let wire::Kind::File { size, .. } = entry.wire.kind else { continue };
+            if stop.load(Ordering::Relaxed) {
+                return Ok(End::Stopped);
+            }
+            index += 1;
+            let path = &entry.wire.path;
+            let name = String::from_utf8_lossy(path.rsplit(|&b| b == b'/').next().unwrap_or(path)).into_owned();
+            let mut tell = |done| {
+                if reported != Some((index, done)) {
+                    reported = Some((index, done));
+                    self.tell(Told::Progress(self.id, Progress { name: name.clone(), count, total, index, done }));
+                }
+            };
+            if index == 1 || told.elapsed() >= Duration::from_millis(100) {
+                told = Instant::now();
+                tell(done);
+            }
+            let sent = |digest: &mut Sha256, bytes: &[u8], sent| {
+                digest.update(bytes);
+                if told.elapsed() >= Duration::from_millis(100) {
+                    told = Instant::now();
+                    tell(done + sent);
+                }
+            };
+            let mut digest = Sha256::new();
+            let root = &manifest.roots[entry.wire.root];
+            let mut sent = sent;
+            let complete = match &root.source {
+                Source::Bytes { bytes, .. } => transfers::send_bytes(&mut Cursor::new(bytes.as_ref()), &mut out, size, stop, |bytes, n| sent(&mut digest, bytes, n))?,
+                Source::Path(source) => {
+                    let stamp = manifest.entries[root.offset].stamp;
+                    let mut file = reopen(stamp, entry, source).map_err(|e| file_error(source, e))?;
+                    let complete = transfers::send_bytes(&mut file, &mut out, size, stop, |bytes, n| sent(&mut digest, bytes, n))?;
+                    if complete && entry.stamp != Some(Stamp::of(&file.metadata().map_err(|e| file_error(source, e))?)) {
+                        return Err(olo_kit::tr!("“{}” changed while it was read. Start the upload again.", name));
+                    }
+                    complete
+                }
+            };
+            if !complete {
+                return Ok(End::Stopped);
+            }
+            write(&mut out, wire::Ask::Digest { sha256: files::digest_hex(&digest.finalize()) }, stop)?;
+            done += size;
+            if index == count {
+                tell(done);
+            }
+        }
+        if !matches!(reply(&mut incoming, stop)?, wire::Reply::Prepared) {
+            return Err(unexpected());
+        }
+        if !self.gate.commit() {
+            return Ok(End::Stopped);
+        }
+        self.tell(Told::Finishing(self.id));
+        if !matches!(transfers::write_bytes(&mut out, format!("{}\n", files::TAKEN).as_bytes(), stop), Ok(true)) {
+            return Ok(End::Unknown);
+        }
+        Ok(match transfers::read_frame(&mut incoming, stop, wire::MAX_FRAME) {
+            Ok(Some(wire::Reply::Committed)) => End::Uploaded(take.into_iter().flatten().collect()),
+            Ok(Some(wire::Reply::Refused { error, .. })) => End::Failed(olo_kit_base::words::of_said(&error)),
+            _ => End::Unknown,
+        })
+    }
+
+    fn conflicts(&self, manifest: &Manifest, incoming: &mut BufReader<UnixStream>) -> Result<wire::Choice, String> {
+        let mut names = Vec::new();
+        let mut cannot_replace = false;
+        loop {
+            match reply(incoming, &self.gate.stopped)? {
+                wire::Reply::Conflict { root, replaceable } => {
+                    let root = manifest.roots.get(root).ok_or_else(unexpected)?;
+                    if names.len() >= manifest.roots.len() {
+                        return Err(unexpected());
+                    }
+                    names.push(String::from_utf8_lossy(&manifest.entries[root.offset].wire.path).into_owned());
+                    cannot_replace |= !replaceable;
+                }
+                wire::Reply::EndConflicts => break,
+                _ => return Err(unexpected()),
+            }
+        }
+        if names.is_empty() {
+            return Ok(wire::Choice::Skip);
+        }
+        self.tell(Told::Conflict(self.id, names, cannot_replace));
+        self.gate.wait_choice()
+    }
+}
+
+fn write(out: &mut UnixStream, ask: wire::Ask, stop: &AtomicBool) -> Result<(), String> {
+    let mut line = serde_json::to_vec(&ask).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    transfers::write_bytes(out, &line, stop).map(|_| ())
+}
+
+fn reply(incoming: &mut BufReader<UnixStream>, stop: &AtomicBool) -> Result<wire::Reply, String> {
+    match transfers::read_frame(incoming, stop, wire::MAX_FRAME)? {
+        Some(wire::Reply::Refused { error, .. }) => Err(olo_kit_base::words::of_said(&error)),
+        Some(value) => Ok(value),
+        None => Err(String::new()),
+    }
+}
+
+fn unexpected() -> String {
+    olo_kit::tr!("The host sent an unexpected upload answer. Start the upload again.").into()
+}
+
+/// A host has one worker while it has any uploads. Windows talk to their
+/// own worker through a messenger even when the work started in another view.
+type Queue = HashMap<String, VecDeque<Work>>;
+fn queue() -> &'static Mutex<Queue> {
+    static QUEUE: OnceLock<Mutex<Queue>> = OnceLock::new();
+    QUEUE.get_or_init(Mutex::default)
+}
+
+fn enqueue(host: String, work: Work) {
+    use std::collections::hash_map::Entry;
+    {
+        let mut queue = queue().lock().unwrap();
+        match queue.entry(host.clone()) {
+            Entry::Occupied(mut pending) => {
+                pending.get_mut().push_back(work);
+                return;
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(VecDeque::from([work]));
+            }
+        }
+    }
+    let key = host.clone();
+    if let Err(error) = std::thread::Builder::new().name("home-upload".into()).spawn(move || {
+        loop {
+            let work = {
+                let mut queue = queue().lock().unwrap();
+                match queue.get_mut(&key).and_then(VecDeque::pop_front) {
+                    Some(work) => work,
+                    None => {
+                        queue.remove(&key);
+                        return;
+                    }
+                }
+            };
+            work.run();
+        }
+    }) && let Some(works) = queue().lock().unwrap().remove(&host)
+    {
+        for work in works {
+            work.tell(Told::Done(work.id, End::Failed(error.to_string())));
+        }
+    }
+}
+
+fn withdraw(host: &str, id: u64) -> bool {
+    let mut queue = queue().lock().unwrap();
+    let Some(pending) = queue.get_mut(host) else { return false };
+    let Some(at) = pending.iter().position(|work| work.id == id) else { return false };
+    pending.remove(at);
+    true
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mode: u32,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &Metadata) -> Self {
+        Self { dev: meta.dev(), ino: meta.ino(), size: meta.size(), mode: meta.mode(), modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()) }
+    }
+}
+
+struct Entry {
+    wire: wire::Entry,
+    stamp: Option<Stamp>,
+}
+
+struct Root {
+    source: Source,
+    offset: usize,
+}
+
+#[derive(Default)]
+struct Manifest {
+    roots: Vec<Root>,
+    entries: Vec<Entry>,
+    bounds: wire::Bounds,
+}
+
+impl Manifest {
+    fn read(sources: Vec<Source>, stop: &AtomicBool) -> Result<Self, String> {
+        let mut manifest = Self::default();
+        for (root, mut source) in sources.into_iter().enumerate() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(String::new());
+            }
+            let offset = manifest.entries.len();
+            match &mut source {
+                Source::Bytes { name, bytes } => {
+                    manifest.add(wire::Entry { root, path: files::safe_name(name).into_bytes(), kind: wire::Kind::File { size: bytes.len() as u64, executable: 0 } }, None)?;
+                }
+                Source::Path(path) => {
+                    let name = path.file_name().ok_or_else(|| olo_kit::tr!("Choose the files or folders to upload."))?.to_owned();
+                    // A trailing slash tells the kernel to follow the
+                    // last link even with O_NOFOLLOW.
+                    if let Some(parent) = path.parent() {
+                        *path = parent.join(&name);
+                    }
+                    let opened = open_source(path).map_err(|e| file_error(path, e))?;
+                    manifest.scan(root, path, name.as_bytes().to_vec(), opened, stop)?;
+                }
+            }
+            manifest.roots.push(Root { source, offset });
+        }
+        Ok(manifest)
+    }
+
+    fn add(&mut self, wire: wire::Entry, stamp: Option<Stamp>) -> Result<(), String> {
+        self.bounds.add(&wire).map_err(olo_kit_base::words::of_said)?;
+        self.entries.push(Entry { wire, stamp });
+        Ok(())
+    }
+
+    fn scan(&mut self, root: usize, display: &Path, path: Vec<u8>, file: File, stop: &AtomicBool) -> Result<(), String> {
+        if stop.load(Ordering::Relaxed) {
+            return Err(String::new());
+        }
+        let meta = file.metadata().map_err(|e| file_error(display, e))?;
+        let stamp = Stamp::of(&meta);
+        let kind = if meta.is_dir() {
+            wire::Kind::Folder
+        } else if meta.is_file() {
+            wire::Kind::File { size: meta.len(), executable: meta.mode() & 0o111 }
+        } else if meta.file_type().is_symlink() {
+            return Err(olo_kit::tr!("“{}” is a link. Remove it from the selection and upload again.", display.display()));
+        } else {
+            return Err(olo_kit::tr!("“{}” is a special file. Remove it from the selection and upload again.", display.display()));
+        };
+        self.add(wire::Entry { root, path: path.clone(), kind }, Some(stamp))?;
+        if meta.is_dir() {
+            let children = fs::read_dir(held_path(&file)).map_err(|e| file_error(display, e))?;
+            for child in children {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(String::new());
+                }
+                let name = child.map_err(|e| file_error(display, e))?.file_name();
+                let display = display.join(&name);
+                let child = open_child(&file, name.as_bytes()).map_err(|e| file_error(&display, e))?;
+                let path = [&path[..], b"/", name.as_bytes()].concat();
+                self.scan(root, &display, path, child, stop)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn file_error(path: &Path, error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        return olo_kit::tr!("“{}” changed while it was read. Start the upload again.", path.display());
+    }
+    olo_kit::tr!("Couldn’t upload “{}”: {}.", path.display(), error)
+}
+
+fn open_source(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(path)
+}
+
+fn held_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+fn open_child(dir: &File, name: &[u8]) -> std::io::Result<File> {
+    let name = CString::new(name)?;
+    // SAFETY: a descriptor held by dir, and a name held through the call.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd was just opened and belongs to this file.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn reopen(root: Option<Stamp>, entry: &Entry, source: &Path) -> std::io::Result<File> {
+    let mut held = open_source(source)?;
+    if Some(Stamp::of(&held.metadata()?)) != root {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let parts = entry.wire.path.split(|&b| b == b'/').skip(1);
+    for part in parts {
+        if !held.metadata()?.is_dir() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        held = open_child(&held, part)?;
+    }
+    let meta = held.metadata()?;
+    if !meta.is_file() || Some(Stamp::of(&meta)) != entry.stamp {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    File::open(held_path(&held))
+}
+
+const OLDER_UPLOAD: &str = "This host’s Olo Agent Armada is older. Update it to upload files.";
+
+pub(crate) fn offer_has_files() -> bool {
+    olo_kit::clipboard::types().iter().any(|t| olo_kit_base::clipboard::FILES.contains(&t.as_str()))
+}
+
+impl ArmadaApp {
+    pub(crate) fn file_drop_view(&self) -> Option<&olo_kit::Child<olo_folder_view::folder::FolderWin>> {
+        self.shown_file_manager()
+            .filter(|fm| self.tab == MainTab::Agent && self.files_can_upload(&fm.host))
+            .map(|fm| &fm.view)
+    }
+
+    pub(crate) fn files_can_upload(&self, host: &str) -> bool {
+        self.conn.is_some() && self.connected_host_id.as_deref() == Some(host) && self.status.as_ref().is_some_and(|status| status.home_files && status.home_upload)
+    }
+
+    pub(crate) fn files_upload_is_old(&self) -> bool {
+        self.shown_file_manager().is_some_and(|fm| self.connected_host_id.as_deref() == Some(fm.host.as_str())) && self.status.as_ref().is_some_and(|status| !status.home_upload)
+    }
+
+    pub(crate) fn upload_menu_note(&self, menu: Menu) -> Menu {
+        if self.files_upload_is_old() { menu.note(OLDER_UPLOAD) } else { menu }
+    }
+
+    fn home_upload_target(&self, win: u64, from: PathBuf, dest: PathBuf) -> Option<Target> {
+        let fm = self.file_managers.iter().find(|fm| fm.id == win)?;
+        let rex = RexPath::from_remote_path(&dest)?;
+        (rex.scheme == RemoteScheme::Armada && rex.host == fm.host && self.files_can_upload(&fm.host)).then(|| Target { win, host: fm.host.clone(), from, dest, rex })
+    }
+
+    pub(crate) fn choose_home_upload(&self, cx: &mut Cx<Self>) {
+        let Some(fm) = self.shown_file_manager().filter(|_| self.tab == MainTab::Agent) else { return };
+        let here = fm.view.read(cx).current_dir();
+        let Some(target) = self.home_upload_target(fm.id, here.clone(), here) else { return };
+        let to = cx.messenger();
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let panel = olo_kit::file_panel::FilePanel::open(home).multiple().with_folders("Upload");
+        let _ = olo_kit::file_panel::show_here(cx, "Upload Files and Folders", panel, move |answer| {
+            use olo_kit::file_panel::PanelResult;
+            let paths = match answer.result {
+                PanelResult::Chosen(path) => vec![path],
+                PanelResult::Several(paths) => paths,
+                PanelResult::Cancelled => return,
+            };
+            to.send(Msg::HomeUpload(Told::Chosen(target, paths)));
+        });
+    }
+
+    pub(crate) fn upload_incoming(&mut self, win: u64, from: PathBuf, dest: PathBuf, files: IncomingFiles, cx: &mut Cx<Self>) {
+        if let Some(target) = self.home_upload_target(win, from, dest) {
+            self.enqueue_home_upload(target, files, cx);
+        }
+    }
+
+    fn enqueue_home_upload(&mut self, target: Target, files: IncomingFiles, cx: &mut Cx<Self>) {
+        if !self.files_can_upload(&target.host) || !self.file_managers.iter().any(|fm| fm.id == target.win) {
+            return;
+        }
+        let Some(conn) = self.conn.clone() else { return };
+        let Some(dir) = olo_armada_proto::folders::relative_to_home(&target.rex.path, &self.host_home()) else { return };
+        let sources = match files {
+            IncomingFiles::Paths(paths) => paths.into_iter().map(Source::Path).collect::<Vec<_>>(),
+            IncomingFiles::Named { name, data } => vec![Source::Bytes { name, bytes: data.into() }],
+        };
+        if sources.is_empty() {
+            return;
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let gate = Arc::new(Gate::default());
+        enqueue(target.host.clone(), Work { id, dir, conn, sources, gate: gate.clone(), to: cx.messenger() });
+        self.home_uploads.push(Upload { id, target, gate, phase: Phase::Queued, alert: None });
+        cx.invalidate();
+    }
+
+    pub(crate) fn stop_uploads_in(&mut self, win: u64, cx: &mut Cx<Self>) {
+        let ids: Vec<_> = self.home_uploads.iter().filter(|upload| upload.target.win == win).map(|upload| upload.id).collect();
+        for id in ids {
+            self.home_upload_told(Told::Stop(id), cx);
+        }
+    }
+
+    pub(crate) fn home_upload_told(&mut self, told: Told, cx: &mut Cx<Self>) {
+        let id = match &told {
+            Told::Chosen(..) => {
+                if let Told::Chosen(target, paths) = told {
+                    self.enqueue_home_upload(target, IncomingFiles::Paths(paths), cx);
+                }
+                return;
+            }
+            Told::Scanning(id) | Told::Conflict(id, ..) | Told::Choice(id, ..) | Told::Progress(id, ..) | Told::Finishing(id) | Told::Done(id, ..) | Told::Stop(id) => *id,
+        };
+        let Some(at) = self.home_uploads.iter().position(|upload| upload.id == id) else { return };
+        let upload = &mut self.home_uploads[at];
+        match told {
+            Told::Scanning(_) if !matches!(upload.phase, Phase::Stopping) => upload.phase = Phase::Scanning,
+            Told::Conflict(_, names, cannot_replace) if !matches!(upload.phase, Phase::Stopping) => {
+                upload.phase = Phase::Conflict;
+                let count = names.len();
+                let shown = names.iter().take(4).map(|name| name.chars().filter(|c| !c.is_control()).take(75).collect::<String>()).collect::<Vec<_>>().join("\n");
+                let message = if count == 1 { olo_kit::tr!("“{}” is already taken.", shown) } else { format!("{}\n\n{}", olo_kit::tr!("{} upload names are already taken.", count), shown) };
+                let more = count.saturating_sub(4);
+                let mut message = message;
+                if more > 0 {
+                    message.push_str(&format!("\n{}", olo_kit::tr!("and {} more", more)));
+                }
+                if cannot_replace {
+                    message.push_str(&format!("\n\n{}", olo_kit::tr!("Replace applies to files only. It skips the other conflicts.")));
+                }
+                let to = cx.messenger();
+                upload.alert = olo_kit::widgets::open_alert(cx, "Upload Name Conflicts", "warning", &message, &["Stop", "Skip", "Replace", "Keep Both"], move |answer, _| {
+                    let choice = match answer {
+                        Some(1) => wire::Choice::Skip,
+                        Some(2) => wire::Choice::Replace,
+                        Some(3) => wire::Choice::KeepBoth,
+                        _ => wire::Choice::Stop,
+                    };
+                    to.send(Msg::HomeUpload(Told::Choice(id, choice)));
+                });
+                if upload.alert.is_none() {
+                    upload.gate.choose(wire::Choice::Stop);
+                }
+            }
+            Told::Choice(_, choice) => {
+                upload.alert.take();
+                upload.gate.choose(choice);
+                upload.phase = if choice == wire::Choice::Stop { Phase::Stopping } else { Phase::Scanning };
+            }
+            Told::Progress(_, progress) if !matches!(upload.phase, Phase::Stopping) => upload.phase = Phase::Sending(progress),
+            Told::Finishing(_) => upload.phase = Phase::Finishing,
+            Told::Stop(_) if upload.gate.stop() => {
+                if let Some(alert) = upload.alert.take() {
+                    alert.close(cx);
+                }
+                upload.phase = Phase::Stopping;
+                if withdraw(&upload.target.host, id) {
+                    self.home_uploads.remove(at);
+                }
+            }
+            Told::Done(_, result) => {
+                let upload = self.home_uploads.remove(at);
+                if let Some(alert) = upload.alert {
+                    alert.close(cx);
+                }
+                match result {
+                    End::Uploaded(names) if names.is_empty() => self.say(olo_kit::tr!("Nothing was uploaded. Every name was already taken.").to_owned(), false, cx),
+                    End::Uploaded(names) => self.upload_arrived(&upload.target, names, cx),
+                    End::Stopped => self.say(olo_kit::tr!("Upload stopped.").to_owned(), false, cx),
+                    End::Failed(why) => self.say(olo_kit::tr!("Upload failed. {}", why), true, cx),
+                    End::Unknown => self.say(olo_kit::tr!("The host lost the connection while finishing the upload. Check the folder for the uploaded files.").to_owned(), true, cx),
+                }
+            }
+            _ => {}
+        }
+        cx.invalidate();
+    }
+
+    fn upload_arrived(&mut self, target: &Target, names: Vec<Vec<u8>>, cx: &mut Cx<Self>) {
+        let Some(fm) = self.file_managers.iter().find(|fm| fm.id == target.win) else { return };
+        let in_front = self.tab == MainTab::Agent && self.selected_files == Some(target.win);
+        let paths: Vec<_> = names.iter().map(|name| target.rex.join(&String::from_utf8_lossy(name)).to_path_buf()).collect();
+        fm.view.update(cx, |view, cx| {
+            if view.column_of(&target.dest).is_some() {
+                view.select_paths(&paths);
+                cx.invalidate();
+            } else if in_front && view.current_dir() == target.from {
+                view.go_to(target.dest.clone(), None, cx);
+                view.select_paths(&paths);
+            }
+        });
+    }
+
+    pub(crate) fn upload_progress(&self, win: u64, compact: bool, cx: &mut Cx<Self>) -> Option<Element> {
+        let first = self.home_uploads.iter().find(|upload| upload.target.win == win)?;
+        let can_stop = !matches!(first.phase, Phase::Stopping | Phase::Finishing);
+        let editing = self.shown_file_manager().is_some_and(|fm| fm.view.read(cx).editing_location());
+        let escape = cx.msg::<olo_kit::KeyDownEvent>(Msg::HomeUpload(Told::Stop(first.id)));
+        let stop = Button::new("Stop").small().beside(olo_kit::style::PLAIN_SIZE).enabled(can_stop).on_click(cx.msg(Msg::HomeUpload(Told::Stop(first.id))));
+        let bar_height = if compact { 6.0 } else { 8.0 };
+        let sending = matches!(first.phase, Phase::Sending(_));
+        let content = match &first.phase {
+            Phase::Sending(p) => {
+                let label = p.upload_label();
+                let left = olo_kit::tr!("{} left", format_size(p.total.saturating_sub(p.done)));
+                let trailing = if compact { left } else { olo_kit::tr!("{} of {} · {}", format_size(p.done), format_size(p.total), left) };
+                let fraction = if p.total == 0 { 0.0 } else { p.done as f32 / p.total as f32 };
+                StatusBar::new(fraction).label(label).trailing(trailing).bar_height(bar_height).color(olo_kit::style::neutral_bar(&olo_kit::theme::palette())).into_element()
+            }
+            phase => {
+                let label = match phase {
+                    Phase::Queued => "Upload Queued",
+                    Phase::Scanning => "Preparing Upload…",
+                    Phase::Conflict => "Waiting for Your Choice…",
+                    Phase::Finishing => "Finishing Upload…",
+                    Phase::Stopping => "Stopping…",
+                    Phase::Sending(_) => unreachable!(),
+                };
+                StringView::new(label).cut(true).into_element()
+            }
+        };
+        let row = div().flex().flex_row().gap(px(m::SPACING)).flex_shrink_0().w_full();
+        let content = div().flex_1().min_w_0().child(content);
+        let (row, content) = if sending {
+            // As in a terminal upload, Stop is centred beside the meter.
+            let under_bar = (olo_kit::widgets::SMALL_BUTTON_HEIGHT - bar_height) / 2.0;
+            (row.items_end(), content.pb(px(under_bar)))
+        } else {
+            (row.items_center(), content)
+        };
+        Some(
+            row
+                .on_window_key_down(move |event: &olo_kit::KeyDownEvent, cx: &mut olo_kit::WindowCx| {
+                    if can_stop && !editing && event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                        cx.stop_propagation();
+                        escape(event, cx);
+                    }
+                })
+                .child(content)
+                .child(div().flex_shrink_0().child(stop)).into_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use olo_kit::View as _;
+
+    use super::*;
+
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn an_all_skipped_upload_says_why_in_the_status_line() {
+        let _lint = olo_kit::lint::Lint::new();
+        let config = crate::config::ClientConfig { hosts: Vec::new(), active_host_id: None, ..Default::default() };
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new("Olo Agent Armada", 1060.0, 680.0), move |cx| ArmadaApp::with_config(None, config, cx));
+        let (shown, read) = std::sync::mpsc::channel();
+        window.update(move |app, cx| {
+            let rex = RexPath::new("skip-test", "~").with_scheme(RemoteScheme::Armada);
+            let path = rex.to_path_buf();
+            app.home_uploads.push(Upload {
+                id: 1,
+                target: Target { win: 1, host: rex.host.clone(), from: path.clone(), dest: path, rex },
+                gate: Arc::default(),
+                phase: Phase::Finishing,
+                alert: None,
+            });
+            // The worker reports an empty list when the host commits with no admitted names.
+            app.message(Msg::HomeUpload(Told::Done(1, End::Uploaded(Vec::new()))), cx);
+            cx.after_flush(move |cx| {
+                let said = cx.agent_nodes().iter().any(|node| node.name.as_ref().is_some_and(|name| name.as_ref() == "Nothing was uploaded. Every name was already taken."));
+                let _ = shown.send(said);
+            });
+        });
+        assert!(read.recv_timeout(HANG_GUARD).expect("the File Manager window paints the upload result"));
+        window.close();
+    }
+}

@@ -228,7 +228,11 @@ impl Demo {
             url: "https://olo.example.org/notes/1.0".into(),
             site: Some("Olo".into()),
             title: Some("What’s new in Olo 1.0".into()),
-            description: Some("Pictures in documents, page view, headers and footers, and a whole new Telegram.".into()),
+            description: Some(concat!(
+                "StyledEdit now shows pictures in documents and lays out pages with headers and footers. ",
+                "Open a report and use Page View to check how it will look on paper. ",
+                "The notes also cover Telegram, the Terminal changes, and which preferences carry over from the last version.",
+            ).into()),
             photo: false,
         });
         react(m, &[("🎉", 266, true), ("❤️", 98, false)]);

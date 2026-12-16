@@ -10,7 +10,16 @@
 # /usr/bin/python3) or font:FAMILY (fc-list; _ for a space). With no
 # package, a pc: check's is dnf's capability, pkgconfig(NAME), so a
 # remix's own build of a library counts.
+#
+# A line `#@ build`, `#@ run`, `#@ session` or `#@ dev` starts a
+# section: what is needed to build Olo, to draw and test it (drivers,
+# fonts), the services a session talks to, and what developing and
+# testing it takes. Where Olo is built in a toolbox (tools/setup.sh on an
+# atomic Fedora), the toolbox gets all but `session`, and the computer
+# itself `run` and `session` (with the libraries of
+# apps/doctor/src/needs.rs).
 
+#@ build
 # Building: compilers, bindgen's libclang, mold (the linker:
 # .cargo/config.toml), nasm (the AV1 and H.264 decoders' SIMD assembly,
 # built into Olo), Git LFS (the voice model built in, the themes' icons
@@ -55,19 +64,13 @@ pc:libpipewire-0.3
 pc:libspa-0.2
 pc:libelf elfutils-libelf-devel
 
+#@ run
 # Running: Mesa's drivers (app_server draws with EGL through GBM, the
 # apps with Vulkan; test desktops in software), what a session talks to,
 # and the fonts its look is made of.
 glob:/usr/lib64/dri/*.so mesa-dri-drivers
 lib:libvulkan.so.1 vulkan-loader
 glob:/usr/share/vulkan/icd.d/*.json mesa-vulkan-drivers
-file:/usr/libexec/fprintd fprintd
-cmd:pipewire pipewire
-cmd:wireplumber wireplumber
-file:/usr/libexec/xdg-desktop-portal xdg-desktop-portal
-cmd:pkexec polkit
-cmd:NetworkManager NetworkManager
-file:/usr/libexec/bluetooth/bluetoothd bluez
 font:Nimbus_Sans urw-base35-nimbus-sans-fonts
 font:Noto_Sans google-noto-sans-fonts
 font:Noto_Sans_Mono google-noto-sans-mono-fonts
@@ -79,6 +82,21 @@ font:Liberation_Sans liberation-sans-fonts
 font:Liberation_Mono liberation-mono-fonts
 font:JetBrains_Mono jetbrains-mono-fonts
 
+#@ session
+# The services a session talks to: on the computer itself (a toolbox
+# that builds Olo has no need of them).
+file:/usr/libexec/fprintd fprintd
+cmd:pipewire pipewire
+# (PipeWire's ALSA plugin, without which it has no sinks or sources:
+# Fedora's is in pipewire-libs, Arch's in pipewire-audio.)
+lib:spa-0.2/alsa/libspa-alsa.so pipewire-libs
+cmd:wireplumber wireplumber
+file:/usr/libexec/xdg-desktop-portal xdg-desktop-portal
+cmd:pkexec polkit
+cmd:NetworkManager NetworkManager
+file:/usr/libexec/bluetooth/bluetoothd bluez
+
+#@ dev
 # Developing and testing: Pillow for the system Python
 # (tools/dev/tsession's screenshots, tools/journal.py), bubblewrap (the
 # sandboxes Rex's tests make: crates/rex/tests/scratch), and passt (the

@@ -7,6 +7,9 @@
 //! Only once a profile, so a choice made afterwards in Chrome's settings
 //! stays: a `.olo-defaults` file in the profile marks it done. Only
 //! while Chrome isn't running (it writes its preferences back on exit).
+//! Olo's copy sets Chrome's password-saving defaults only where the
+//! profile has no value. The installed Chrome clears those defaults
+//! where the Preferences file still matches Olo's write.
 //!
 //! On an agent screen a profile starts ready to use: Chrome's first run
 //! behind it (its terms of service window and welcome pages, which an
@@ -14,11 +17,45 @@
 //! screen), opening on a new tab without offering to restore tabs. The
 //! person's own first Chrome still shows them Google's terms.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{File, Metadata},
+    io::{self, Read as _, Write as _},
+    os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
 
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 const MARK: &str = ".olo-defaults";
+const PASSWORD_DEFAULTS: &str = ".olo-password-defaults.json";
+const CREDENTIALS: &str = "credentials_enable_service";
+const PROFILE_MANAGER: &str = "password_manager_enabled";
+
+#[derive(Deserialize, Serialize)]
+enum PasswordDefaults {
+    InstalledChrome,
+    Olo { file: PreferencesStamp, credentials: bool, profile_manager: bool },
+}
+
+/// A Chrome write makes Olo's defaults indistinguishable from the
+/// person's choices in that file.
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+struct PreferencesStamp {
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+    sha256: [u8; 32],
+}
+
+impl PreferencesStamp {
+    fn of(metadata: &Metadata, bytes: &[u8]) -> Self {
+        Self { device: metadata.dev(), inode: metadata.ino(), modified: (metadata.mtime(), metadata.mtime_nsec()), sha256: Sha256::digest(bytes).into() }
+    }
+}
+
 /// Chrome's mark in a profile folder that its first run is over.
 const FIRST_RUN: &str = "First Run";
 
@@ -63,28 +100,29 @@ fn profiles(dir: &Path) -> Vec<PathBuf> {
     names.into_iter().filter(|n| !n.contains('/') && n != "..").map(|n| dir.join(n)).collect()
 }
 
-/// `prefs` with Olo's defaults where nothing is set (an agent screen's,
-/// `ready`, too).
+/// `value` put at `path` in `prefs` where nothing is set there: whether
+/// it was.
+fn set(prefs: &mut Value, path: &[&str], value: Value) -> bool {
+    let (last, within) = path.split_last().expect("a path");
+    let mut at = prefs;
+    for key in within {
+        let Some(obj) = at.as_object_mut() else { return false };
+        at = obj.entry(*key).or_insert_with(|| json!({}));
+    }
+    let Some(obj) = at.as_object_mut() else { return false };
+    if obj.contains_key(*last) {
+        return false;
+    }
+    obj.insert((*last).into(), value);
+    true
+}
+
+/// Set Olo's other defaults where the profile has no value.
 fn with_defaults(mut prefs: Value, ready: bool) -> Value {
     if !prefs.is_object() {
         prefs = json!({});
     }
-    let set = |prefs: &mut Value, path: &[&str], value: Value| {
-        let mut at = prefs;
-        for key in &path[..path.len() - 1] {
-            let obj = at.as_object_mut().expect("object");
-            at = obj.entry(*key).or_insert_with(|| json!({}));
-            if !at.is_object() {
-                return;
-            }
-        }
-        at.as_object_mut().expect("object").entry(path[path.len() - 1]).or_insert(value);
-    };
     set(&mut prefs, &["browser", "custom_chrome_frame"], json!(false));
-    // Logins are Passwords' (the Olo Passwords extension), so Chrome
-    // doesn't offer to keep them too.
-    set(&mut prefs, &["credentials_enable_service"], json!(false));
-    set(&mut prefs, &["profile", "password_manager_enabled"], json!(false));
     // (The New Tab page, Chrome's own default, said outright: a profile
     // that hasn't chosen offers "Continue where you left off".)
     if ready {
@@ -122,9 +160,9 @@ fn signin_off(prefs: &mut Value) -> bool {
     true
 }
 
-/// Give `dir`'s profiles Olo's defaults, each once; on an agent screen
-/// (`ready`), with Chrome's first run behind them.
-pub fn apply(dir: &Path, ready: bool) {
+/// Set up profiles before Chrome opens them. Agent Screens also skip
+/// Chrome's first run and turn off browser sign-in.
+pub fn apply(dir: &Path, ready: bool, own: bool) {
     if running(dir) {
         return;
     }
@@ -135,49 +173,94 @@ pub fn apply(dir: &Path, ready: bool) {
         eprintln!("olo-chrome: couldn't set up {}: {e}", dir.display());
     }
     for profile in profiles(dir) {
-        if profile.join(MARK).exists() {
-            // (A screen's profile from before sign-in was turned off in
-            // the way Chrome keeps: once more, for that alone.)
-            if ready && let Err(e) = rewrite(&profile, |prefs| signin_off(prefs)) {
-                eprintln!("olo-chrome: couldn't turn Chrome's sign-in off in {}: {e}", profile.display());
-            }
-            continue;
-        }
-        if let Err(e) = apply_to(&profile, ready) {
+        if let Err(e) = apply_to(&profile, ready, own) {
             eprintln!("olo-chrome: couldn't set up {}: {e}", profile.display());
         }
     }
 }
 
-/// `profile`'s preferences changed by `change` and written again, if it
-/// says it changed them (through a file beside, renamed into place).
-fn rewrite(profile: &Path, change: impl FnOnce(&mut Value) -> bool) -> std::io::Result<()> {
-    let file = profile.join("Preferences");
-    let mut prefs: Value = match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if !change(&mut prefs) {
+fn apply_to(profile: &Path, ready: bool, own: bool) -> io::Result<()> {
+    use PasswordDefaults::{InstalledChrome, Olo};
+    let first = !profile.join(MARK).exists();
+    let record = profile.join(PASSWORD_DEFAULTS);
+    let defaults = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<PasswordDefaults>(&bytes).ok());
+    let add = own && (first || matches!(defaults, Some(InstalledChrome)));
+    let remove = !own && matches!(defaults, Some(Olo { .. }));
+    if !(first || ready || add || remove) {
         return Ok(());
     }
-    let tmp = profile.join("Preferences.olo-tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&prefs).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, &file)
-}
-
-fn apply_to(profile: &Path, ready: bool) -> std::io::Result<()> {
-    let file = profile.join("Preferences");
-    let prefs = match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+    let path = profile.join("Preferences");
+    let (mut prefs, stamp) = match File::open(&path) {
+        Ok(mut file) => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            (serde_json::from_slice(&bytes)?, Some(PreferencesStamp::of(&file.metadata()?, &bytes)))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound && first => (json!({}), None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    std::fs::create_dir_all(profile)?;
-    let tmp = profile.join("Preferences.olo-tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&with_defaults(prefs, ready)).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, &file)?;
-    std::fs::write(profile.join(MARK), "Olo set this profile's title bar, theme and password saving once; Chrome's settings change them.\n")
+    let mut changed = first;
+    if first {
+        prefs = with_defaults(prefs, ready);
+    } else if ready {
+        changed |= signin_off(&mut prefs);
+    }
+
+    let mut owned = None;
+    let mut switch_record = first.then_some(InstalledChrome).filter(|_| !own);
+    if add {
+        let credentials = set(&mut prefs, &[CREDENTIALS], json!(false));
+        let profile_manager = set(&mut prefs, &["profile", PROFILE_MANAGER], json!(false));
+        if credentials || profile_manager {
+            owned = Some((credentials, profile_manager));
+            changed = true;
+        }
+    } else if let Some(Olo { file, credentials, profile_manager }) = &defaults
+        && stamp.as_ref() == Some(file)
+    {
+        if remove {
+            if *credentials && let Some(root) = prefs.as_object_mut() {
+                root.remove(CREDENTIALS);
+            }
+            if *profile_manager && let Some(settings) = prefs.get_mut("profile").and_then(Value::as_object_mut) {
+                settings.remove(PROFILE_MANAGER);
+            }
+            switch_record = Some(InstalledChrome);
+            changed = true;
+        } else if changed {
+            // A write by Olo for the Agent Screen sign-in setting keeps
+            // the proof for the password defaults in the same file.
+            owned = Some((*credentials, *profile_manager));
+        }
+    }
+
+    if changed {
+        std::fs::create_dir_all(profile)?;
+        let bytes = serde_json::to_vec(&prefs)?;
+        let tmp = profile.join("Preferences.olo-tmp");
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        if let Some((credentials, profile_manager)) = owned {
+            let file = PreferencesStamp::of(&file.metadata()?, &bytes);
+            switch_record = Some(Olo { file, credentials, profile_manager });
+        }
+        std::fs::rename(&tmp, &path)?;
+    }
+    if let Some(next) = switch_record {
+        let tmp = record.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&next)?)?;
+        std::fs::rename(tmp, record)?;
+    } else if (add || remove)
+        && let Err(e) = std::fs::remove_file(&record)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    if first {
+        std::fs::write(profile.join(MARK), b"Olo set this profile's defaults. Chrome's settings change them.\n")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -249,19 +332,60 @@ mod tests {
         let before = json!({"signin": {"allowed": true}, "browser": {"custom_chrome_frame": true}});
         std::fs::write(profile.join("Preferences"), before.to_string()).unwrap();
         std::fs::write(profile.join(MARK), "").unwrap();
-        apply(&dir, false);
+        apply(&dir, false, true);
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(profile.join("Preferences")).unwrap()).unwrap(), before);
-        apply(&dir, true);
+        apply(&dir, true, true);
         let after: Value = serde_json::from_slice(&std::fs::read(profile.join("Preferences")).unwrap()).unwrap();
         assert_eq!(after, json!({"signin": {"allowed": false, "allowed_on_next_startup": false}, "browser": {"custom_chrome_frame": true}}));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn switching_chrome_restores_only_the_password_defaults_olo_set() {
+        for first_is_olo in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("Default");
+            let file = profile.join("Preferences");
+            let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+            std::fs::create_dir(&profile).unwrap();
+            std::fs::write(&file, r#"{"profile":{"password_manager_enabled":true}}"#).unwrap();
+
+            for own in [first_is_olo, !first_is_olo, first_is_olo] {
+                apply(dir.path(), false, own);
+                let p = read();
+                assert_eq!(p["browser"]["custom_chrome_frame"], json!(false));
+                assert_eq!(p.get(CREDENTIALS), if own { Some(&Value::Bool(false)) } else { None });
+                assert_eq!(p["profile"][PROFILE_MANAGER], json!(true), "the person's choice must survive either copy");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rewritten_profile_keeps_its_password_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("Default");
+        apply(dir.path(), false, true);
+        let file = profile.join("Preferences");
+        let before: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(before[CREDENTIALS], json!(false));
+        let next = file.with_extension("chrome");
+        let mut chosen = before;
+        chosen["profile"][PROFILE_MANAGER] = json!(true);
+        let bytes = serde_json::to_vec(&chosen).unwrap();
+        std::fs::write(&next, &bytes).unwrap();
+        std::fs::rename(&next, &file).unwrap();
+
+        apply(dir.path(), false, false);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        apply(dir.path(), false, true);
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
     fn profiles_are_set_up_once() {
         let dir = std::env::temp_dir().join(format!("olo-chrome-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        apply(&dir, false);
+        apply(&dir, false, true);
         let file = dir.join("Default/Preferences");
         let p: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(p["browser"]["custom_chrome_frame"], json!(false));
@@ -269,7 +393,7 @@ mod tests {
         assert!(!dir.join(FIRST_RUN).exists() && p.get("session").is_none());
         // A later choice in Chrome stays.
         std::fs::write(&file, r#"{"browser":{"custom_chrome_frame":true}}"#).unwrap();
-        apply(&dir, false);
+        apply(&dir, false, true);
         assert!(std::fs::read_to_string(&file).unwrap().contains("true"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -278,13 +402,13 @@ mod tests {
     fn a_screens_profile_starts_ready() {
         let dir = std::env::temp_dir().join(format!("olo-chrome-ready-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        apply(&dir, true);
+        apply(&dir, true, true);
         assert!(dir.join(FIRST_RUN).exists(), "past Chrome's first run (its terms window)");
         let p: Value = serde_json::from_slice(&std::fs::read(dir.join("Default/Preferences")).unwrap()).unwrap();
         assert_eq!(p["session"]["restore_on_startup"], json!(5));
         // One set up before (marked done) gets past first run too.
         let _ = std::fs::remove_file(dir.join(FIRST_RUN));
-        apply(&dir, true);
+        apply(&dir, true, true);
         assert!(dir.join(FIRST_RUN).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

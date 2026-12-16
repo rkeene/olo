@@ -46,6 +46,9 @@ mod picker;
 mod portal;
 mod print;
 mod remote;
+mod session;
+#[cfg(test)]
+mod session_tests;
 mod settings;
 mod shortcuts;
 mod shot;
@@ -70,7 +73,7 @@ pub struct ScreenInfo {
 pub fn screens() -> Vec<ScreenInfo> {
     use olo_protocol::{Client, Reply, Request};
     let Ok(Reply::Outputs { mut outputs }) = Client::connect().and_then(|mut c| c.request(&Request::Outputs)) else { return Vec::new() };
-    outputs.retain(|o| o.mirror_of.is_none());
+    outputs.retain(|o| o.in_desktop());
     outputs.sort_by_key(|o| o.position);
     let names: Vec<String> = outputs.iter().map(|o| o.display_name()).collect();
     outputs
@@ -164,9 +167,9 @@ struct Portal {
 
 impl Portal {
     /// End a session from our side, off the app's looper (it waits on the bus).
-    fn end(&self, session: String) {
+    fn end(&self, session: String, lifetime: Option<session::Lifetime>) {
         let Some(conn) = self.bus.lock().unwrap().clone() else { return };
-        let _ = std::thread::Builder::new().name("portal-end".into()).spawn(move || portal::end(&conn, &session));
+        let _ = std::thread::Builder::new().name("portal-end".into()).spawn(move || portal::end(&conn, &session, lifetime));
     }
 
     fn opened<V: olo_kit::View>(&mut self, request: &str, window: WindowHandle<V>) {
@@ -219,7 +222,7 @@ impl Portal {
                 if let [flag, session] = l.args.as_slice()
                     && flag == "--stop"
                 {
-                    self.end(session.clone());
+                    self.end(session.clone(), None);
                 }
                 return;
             }
@@ -241,7 +244,7 @@ impl Portal {
                 self.opened(&request, win);
             }
             portal::ToUi::Ended => {}
-            portal::ToUi::Lost(session) => self.end(session),
+            portal::ToUi::Lost(session, lifetime) => self.end(session, Some(lifetime)),
             portal::ToUi::Files(ask) => self.open_panel(ask),
             portal::ToUi::Shortcuts(ask) => {
                 let request = ask.request.clone();
@@ -397,7 +400,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     olo_kit::run(APP_ID, move |app| {
-        olo_kit::stay_resident();
+        olo_kit::background_app();
         // (`--stop` comes this way, in a test's session too.)
         let proxy = olo_kit::proxy();
         instance::listen(APP_ID, proxy.clone());

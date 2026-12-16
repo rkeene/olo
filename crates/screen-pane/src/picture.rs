@@ -193,15 +193,16 @@ impl PictureWell {
             (None, Some((w, h))) => (w as f32, h as f32),
             (None, None) => self.shape.unwrap_or((16.0, 10.0)),
         };
-        let aspect = w / h.max(1.0);
         let pad = if f32::from(inner.size.height) < 130.0 { m::TIGHT } else { m::SPACING };
-        let room = Bounds::from_corners(inner.origin + point(px(pad), px(pad)), inner.bottom_right() - point(px(pad), px(pad)));
-        let (rw, rh) = (f32::from(room.size.width).max(1.0), f32::from(room.size.height).max(1.0));
-        let (pw, ph) = if rw / rh > aspect { (rh * aspect, rh) } else { (rw, rw / aspect) };
-        let pic = style::snap_centred(g, room.center(), pw, ph);
+        let room = style::inset(g, inner, pad).intersect(&g.clip());
+        let Some(place) = fit_picture(room, w / h.max(1.0)) else {
+            self.shown.set(None);
+            return;
+        };
+        // Round to the compositor's device pixels for drawing and hit testing.
+        // The subsurface itself takes the original, whole logical coordinates.
+        let pic = g.external_bounds(place);
         if let Some((lw, lh)) = live {
-            // Where the compositor can show it: at whole points.
-            let pic = g.external_bounds(pic);
             self.shown.set(Some(pic));
             let pw_f = f32::from(pic.size.width);
             if self.reported_w.get().is_none_or(|prev| (prev - pw_f).abs() > 0.25) {
@@ -212,7 +213,7 @@ impl PictureWell {
             }
             let hair = style::hairline(g);
             style::fill_rect(g, Bounds::from_corners(pic.origin - point(hair, hair), pic.bottom_right() + point(hair, hair)), style::c(p.control_border));
-            g.place_external(self.key, pic);
+            g.place_external(self.key, place);
             agent::record(g, agent::Node { role: "Image", name: Some(self.name.clone()), value: Some(format!("{lw} × {lh}").into()), bounds: pic, enabled: true, ..Default::default() });
             return;
         }
@@ -269,6 +270,25 @@ impl PictureWell {
     }
 }
 
+/// A whole-logical-pixel rectangle for the viewport. Half a logical pixel
+/// gained by rounding an outside edge would put the subsurface over the well.
+fn fit_picture(room: Bounds<Pixels>, aspect: f32) -> Option<Bounds<Pixels>> {
+    let (left, top) = (f32::from(room.left()).ceil(), f32::from(room.top()).ceil());
+    let (right, bottom) = (f32::from(room.right()).floor(), f32::from(room.bottom()).floor());
+    let (w, h) = (right - left, bottom - top);
+    if w < 1.0 || h < 1.0 || !aspect.is_finite() || aspect <= 0.0 {
+        return None;
+    }
+    let (pw, ph) = if w > h * aspect {
+        ((h * aspect).round().clamp(1.0, w), h)
+    } else {
+        (w, (w / aspect).round().clamp(1.0, h))
+    };
+    let x = left + ((w - pw) / 2.0).floor();
+    let y = top + ((h - ph) / 2.0).floor();
+    Some(Bounds::from_corners(point(px(x), px(y)), point(px(x + pw), px(y + ph))))
+}
+
 /// Pure acceptance rule for async resize completions (Astra #5): a completed
 /// image may only be installed if it belongs to the well's current binding
 /// generation and the well currently holds a `shot`.
@@ -303,13 +323,26 @@ impl View for PictureWell {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
-        div().size_full().child(cx.canvas(|v: &PictureWell, g, b| v.paint(b, g)).size_full())
+        div().size_full().overflow_hidden().child(cx.canvas(|v: &PictureWell, g, b| v.paint(b, g)).size_full())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_viewport_stays_within_a_short_well_at_an_odd_origin() {
+        let room = Bounds::from_corners(point(px(19.2), px(83.7)), point(px(184.8), px(143.6)));
+        let placed = fit_picture(room, 16.0 / 9.0).unwrap();
+        assert!(placed.left() >= room.left() && placed.right() <= room.right());
+        assert!(placed.top() >= room.top() && placed.bottom() <= room.bottom());
+        assert_eq!((placed.top(), placed.bottom()), (px(84.0), px(143.0)));
+        assert_eq!(placed.size.width, px(105.0));
+
+        let no_room = Bounds::from_corners(point(px(19.2), px(83.1)), point(px(184.8), px(83.9)));
+        assert!(fit_picture(no_room, 16.0 / 9.0).is_none(), "no external picture fits this clip");
+    }
 
     #[test]
     fn final_pass_b1_f5_stale_binding_resize_is_rejected() {

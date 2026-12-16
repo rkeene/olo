@@ -20,8 +20,8 @@
 //! - no other conversation does all of that too.
 //!
 //! Where these don't single one out, none is recorded and the daemon says so ([`Finding`]):
-//! known, never guessed. Pi's sessions aren't read (there is no Pi on a host it was tried
-//! on): nothing is recorded of a Pi agent's, said at its first turn's end.
+//! known, never guessed. A fresh Pi run can be given a session ID. Its header
+//! proves that the exact ID belongs to its working folder.
 //!
 //! A conversation to be resumed is checked as the agent's own ([`owner`]): by the folder its
 //! record names, and Claude Code's by the project folder it is kept under (its lines' `cwd`
@@ -52,6 +52,8 @@ pub struct Store {
     /// Codex's own home: the agent's `CODEX_HOME` where its manifest gives one, as Codex takes
     /// it (a relative one from the agent's folder), else `HOME/.codex`.
     pub codex: PathBuf,
+    claude: Option<PathBuf>,
+    pi: Vec<PathBuf>,
     /// A folder of the daemon's own, for the copies it reads.
     pub scratch: PathBuf,
 }
@@ -69,11 +71,41 @@ impl Store {
             Some(given) => Path::new(cwd).join(given),
             None => home.join(".codex"),
         };
-        Store { home: home.to_path_buf(), copilot, codex, scratch: scratch.to_path_buf() }
+        let given = |key: &str| env.get(key).filter(|value| !value.is_empty()).map(|value| Path::new(cwd).join(value));
+        let pi = [
+            given("PI_CODING_AGENT_SESSION_DIR"),
+            given("PI_CODING_AGENT_DIR").map(|dir| dir.join("sessions")),
+            Some(home.join(".pi/agent/sessions")),
+            Some(home.join(".pi/sessions")),
+        ]
+        .into_iter().flatten().collect();
+        Store { home: home.to_path_buf(), copilot, codex, claude: None, pi, scratch: scratch.to_path_buf() }
     }
 
     pub fn copilot_sessions(&self) -> PathBuf {
         self.copilot.join("session-state")
+    }
+
+    /// Use only the roots the daemon actually passed to this run. A
+    /// manifest's HOME alone never changes an older transcript's path.
+    pub(crate) fn managed(&mut self, cli: CliKind, root: &Path) {
+        match cli {
+            CliKind::Codex => self.codex = root.to_owned(),
+            CliKind::Claude => self.claude = Some(root.to_owned()),
+            CliKind::Antigravity => self.home = root.to_owned(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn claude_projects(&self) -> PathBuf {
+        match &self.claude {
+            Some(dir) => dir.join("projects"),
+            None => self.home.join(".claude/projects"),
+        }
+    }
+
+    pub(crate) fn claude_transcript(&self, cwd: &str, id: &str) -> PathBuf {
+        self.claude_projects().join(crate::harness::claude_project_key(cwd)).join(format!("{id}.jsonl"))
     }
 
     pub fn codex_sessions(&self) -> PathBuf {
@@ -192,7 +224,7 @@ pub fn owner(cli: CliKind, store: &Store, cwd: &str, conversation_id: &str) -> O
         // conversation carried on is given) names that folder first. Found under another
         // project alone, it is that one's.)
         CliKind::Claude => {
-            let projects = store.home.join(".claude/projects");
+            let projects = store.claude_projects();
             let file = format!("{conversation_id}.jsonl");
             if projects.join(crate::harness::claude_project_key(cwd)).join(&file).is_file() {
                 return Owner::Its;
@@ -214,7 +246,7 @@ pub fn owner(cli: CliKind, store: &Store, cwd: &str, conversation_id: &str) -> O
         CliKind::Codex => crate::harness::find_file_containing(&store.codex_sessions(), conversation_id, "jsonl"),
         CliKind::Copilot => copilot_record(store, conversation_id),
         CliKind::Antigravity => Some(store.agy_db(conversation_id)).filter(|p| p.is_file()),
-        CliKind::Pi => return Owner::Unknown { record: None, why: "Pi’s sessions aren’t read on this host".into() },
+        CliKind::Pi => pi_record(store, conversation_id),
         CliKind::Command => return Owner::Its,
     };
     let Some(record) = record else {
@@ -259,6 +291,7 @@ fn names(cli: CliKind, store: &Store, record: &Path) -> Names {
             }
             Err(why) => return Names::Nothing(format!("its database couldn’t be read ({why})")),
         },
+        CliKind::Pi => pi_header(record).map(|(_, folder)| folder).into_iter().collect(),
         // (Claude Code's is told by where it is kept: `owner`.)
         CliKind::Copilot => json_lines(record, 1)
             .first()
@@ -268,7 +301,7 @@ fn names(cli: CliKind, store: &Store, record: &Path) -> Names {
             .map(PathBuf::from)
             .into_iter()
             .collect(),
-        CliKind::Claude | CliKind::Pi | CliKind::Command => Vec::new(),
+        CliKind::Claude | CliKind::Command => Vec::new(),
     };
     if folders.is_empty() { Names::Nothing("its record names no folder".into()) } else { Names::Folders(folders) }
 }
@@ -284,6 +317,45 @@ pub(crate) fn copilot_record(store: &Store, id: &str) -> Option<PathBuf> {
     }
     let record = folder.join("events.jsonl");
     fs::symlink_metadata(&record).is_ok_and(|m| m.file_type().is_file()).then_some(record)
+}
+
+/// Pi stores sessions directly in a configured directory, or under one
+/// directory for each working folder. The header must give the exact ID.
+pub(super) fn pi_record(store: &Store, id: &str) -> Option<PathBuf> {
+    for root in &store.pi {
+        let Ok(entries) = fs::read_dir(root) else { continue };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else { continue };
+            if file_type.is_file() && pi_filename(&entry.path(), id) {
+                return Some(entry.path());
+            }
+            if file_type.is_dir() && let Ok(children) = fs::read_dir(entry.path()) {
+                for child in children.flatten() {
+                    if child.file_type().is_ok_and(|kind| kind.is_file()) && pi_filename(&child.path(), id) {
+                        return Some(child.path());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn pi_filename(path: &Path, id: &str) -> bool {
+    path.extension().is_some_and(|ext| ext == "jsonl")
+        && path.file_stem().and_then(|name| name.to_str()).is_some_and(|name| name.rsplit_once('_').is_some_and(|(_, suffix)| suffix == id))
+        && pi_header(path).is_some_and(|(actual, _)| actual == id)
+}
+
+fn pi_header(path: &Path) -> Option<(String, PathBuf)> {
+    use std::io::Read as _;
+    let mut header = String::new();
+    BufReader::new(open_quietly(path).ok()?).take(8192).read_line(&mut header).ok()?;
+    let record: serde_json::Value = serde_json::from_str(&header).ok()?;
+    if record["type"].as_str()? != "session" {
+        return None;
+    }
+    Some((record["id"].as_str()?.to_owned(), PathBuf::from(record["cwd"].as_str()?)))
 }
 
 /// The same folder: as written, or once links are followed where both are there.
@@ -387,7 +459,7 @@ fn agy_candidates(store: &Store, spawned: SystemTime) -> Result<Vec<Candidate>, 
 
 fn claude_anywhere(store: &Store, conversation_id: &str) -> Option<PathBuf> {
     let name = format!("{conversation_id}.jsonl");
-    fs::read_dir(store.home.join(".claude/projects")).ok()?.flatten().map(|d| d.path().join(&name)).find(|p| p.is_file())
+    fs::read_dir(store.claude_projects()).ok()?.flatten().map(|d| d.path().join(&name)).find(|p| p.is_file())
 }
 
 /// A file opened to read without moving its access time where the daemon may (its own), and
@@ -642,6 +714,89 @@ fn uri_path(uri: &str) -> Option<PathBuf> {
     }
     let path = PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out));
     Some(PathBuf::from(path.to_string_lossy().trim_end_matches('/')))
+}
+
+impl Store {
+    /// SessionStart can precede Claude's first transcript write. A hook
+    /// supplies the ID, but only a complete row in this project proves it.
+    pub(crate) fn claude_recorded(&self, cwd: &str, id: &str, reported: &str) -> bool {
+        use std::io::Read as _;
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return false;
+        }
+        let path = self.claude_transcript(cwd, id);
+        if path != Path::new(reported) {
+            return false;
+        }
+        let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) else { return false };
+        let Ok(before) = file.metadata() else { return false };
+        if !before.is_file() || before.len() == 0 {
+            return false;
+        }
+        let mut found = false;
+        let mut input = BufReader::new(file.take(1 << 20));
+        let mut line = Vec::new();
+        while let Ok(n) = input.read_until(b'\n', &mut line) {
+            if n == 0 || !line.ends_with(b"\n") {
+                break;
+            }
+            let Ok(row) = serde_json::from_slice::<serde_json::Value>(&line) else { return false };
+            if let Some(session) = row.get("sessionId") {
+                if session.as_str() != Some(id) {
+                    return false;
+                }
+                found = true;
+            }
+            line.clear();
+        }
+        found && fs::symlink_metadata(path).is_ok_and(|now| {
+            now.is_file() && now.dev() == before.dev() && now.ino() == before.ino() && now.len() >= before.len()
+        })
+    }
+}
+
+pub(crate) fn managed_record(cli: CliKind, store: &Store, cwd: &str, id: &str) -> bool {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return false;
+    }
+    if cli == CliKind::Claude {
+        return store.claude_transcript(cwd, id).to_str().is_some_and(|p| store.claude_recorded(cwd, id, p));
+    }
+    if cli == CliKind::Antigravity {
+        return owner(cli, store, cwd, id) == Owner::Its && !json_lines(&store.agy_log(id), 1).is_empty();
+    }
+    if cli != CliKind::Codex {
+        return false;
+    }
+    // Codex dates each rollout. An ID in an older filename or a second
+    // copy cannot pick the conversation for a new run.
+    let suffix = format!("-{id}.jsonl");
+    let mut dirs = vec![store.codex_sessions()];
+    let mut found = false;
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(dir) else { return false };
+        for entry in entries {
+            let Ok(entry) = entry else { return false };
+            let Ok(kind) = entry.file_type() else { return false };
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if entry.file_name().as_encoded_bytes().ends_with(suffix.as_bytes()) {
+                if found || !kind.is_file() {
+                    return false;
+                }
+                let rows = json_lines(&entry.path(), 1);
+                let Some(row) = rows.first() else { return false };
+                if row["type"] != "session_meta" || row["payload"]["id"] != id
+                    || row.pointer("/payload/session_id").is_some_and(|other| other != id)
+                    || !row.pointer("/payload/cwd").and_then(|v| v.as_str()).is_some_and(|path| same_folder(Path::new(path), Path::new(cwd)))
+                {
+                    return false;
+                }
+                found = true;
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

@@ -51,6 +51,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use wayland_backend::protocol::{ArgumentType, Interface, MessageDesc};
 
@@ -61,6 +62,35 @@ use crate::wire::{Arg, Conn, Msg, SERVER_START, decode};
 /// A side's temporary objects (a recipe's pool, a region made to commit
 /// contents) have the program's ids from here: no program counts so far.
 const TEMPS: u32 = 0xfe00_0000;
+
+/// Issued activation tokens are accepted by app_server for ten seconds.
+const LAUNCH_LIFETIME: Duration = Duration::from_secs(10);
+const MAX_LAUNCHES: usize = 16;
+
+struct Launch {
+    token: Vec<u8>,
+    to: Option<PathBuf>,
+    after: u64,
+    expires: Instant,
+    /// An explicit launch reserves its token for a new toplevel.
+    new_window: bool,
+}
+
+enum LaunchRoute {
+    Here,
+    Identified,
+    Replaying,
+    Discard,
+}
+
+#[derive(Clone, Copy)]
+struct LaunchInput {
+    serial: u32,
+    key: usize,
+    surface: u32,
+    after: u64,
+    expires: Instant,
+}
 
 /// What makes a connection a window's own.
 pub(super) struct Side {
@@ -201,6 +231,18 @@ pub(super) struct Shared {
     shown: HashMap<u32, usize>,
     /// Pings waiting for the program's pong: (serial, connection).
     pings: VecDeque<(u32, usize)>,
+    /// Launch origins for the exact new toplevel named in activate.
+    launches: VecDeque<Launch>,
+    /// Input the application can name in an xdg activation request.
+    launch_input: VecDeque<LaunchInput>,
+    /// Token creation waits for its setters, which name the launcher.
+    token_requests: HashMap<u32, Vec<Msg>>,
+    /// A token request handed to the compositor where its input occurred.
+    token_origins: HashMap<u32, LaunchInput>,
+    /// Buffers waiting for an activation to name the compositor and
+    /// workspace. Requests on other windows keep moving.
+    awaiting_picture: HashMap<u32, VecDeque<Msg>>,
+    pictured_launches: HashSet<u32>,
 }
 
 /// Interfaces every connection of a program has an object of: what any
@@ -218,6 +260,7 @@ pub(super) fn shared(iface: &str) -> bool {
             | "wl_shm"
             | "zwp_linux_dmabuf_v1"
             | "xdg_wm_base"
+            | "xdg_activation_v1"
             | "xdg_positioner"
             | "xdg_wm_dialog_v1"
             | "zxdg_decoration_manager_v1"
@@ -441,6 +484,52 @@ impl Client {
         self.phase == Phase::Live && self.gates == 0 && self.sides.iter().all(|s| s.phase == Phase::Live && s.gates == 0)
     }
 
+    /// Reserve an origin for this program's next use of this token. Keep
+    /// it through replays and enable the same dispatch even on one
+    /// connection, which may have been moved away as a whole.
+    pub fn register_launch(&mut self, token: Vec<u8>, to: Option<PathBuf>) -> Res {
+        if !self.ready() || self.errored {
+            return Err("the browser connection is still being replayed".into());
+        }
+        self.begin_shared_dispatch();
+        self.shared.launches.retain(|launch| launch.expires > Instant::now());
+        if self.shared.launches.len() >= MAX_LAUNCHES || self.shared.launches.iter().any(|launch| launch.token == token) {
+            return Err("too many launch tokens, or this token is already registered".into());
+        }
+        self.shared.launches.push_back(Launch { token, to, after: self.seq, expires: Instant::now() + LAUNCH_LIFETIME, new_window: true });
+        Ok(())
+    }
+
+    fn begin_shared_dispatch(&mut self) {
+        if self.outbox.is_some() {
+            return;
+        }
+        self.outbox = Some(Vec::new());
+        self.shared.kinds = self.objs.iter().map(|(id, o)| (*id, (o.iface, o.version))).collect();
+        for ((dev, op), m) in &self.seen {
+            let Some(o) = self.objs.get(dev) else { continue };
+            let Ok(copy) = m.dup() else { continue };
+            match o.iface.events.get(*op as usize).map_or("", |d| d.name) {
+                "enter" => {
+                    let pointer = o.iface.name == "wl_pointer";
+                    self.shared.at.insert((0, *dev), At { serial: m.uint(0), surface: m.uint(1), x: if pointer { m.int(2) } else { 0 }, y: if pointer { m.int(3) } else { 0 } });
+                    self.shared.owner.insert(*dev, 0);
+                }
+                "keymap" => {
+                    self.shared.keymap.insert((0, *dev), copy);
+                    self.shared.shown.insert(*dev, 0);
+                }
+                "repeat_info" => {
+                    self.shared.repeat.insert((0, *dev), copy);
+                }
+                "modifiers" => {
+                    self.shared.modifiers.insert((0, *dev), copy);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Give the window whose surface is `surface` a connection of its
     /// own, to the app_server at `to` (its socket for proxied programs;
     /// None, the proxy's own). Its other windows stay as they are.
@@ -506,32 +595,7 @@ impl Client {
         // its objects is, and its seat as it has it (where the main
         // connection's app_server has its pointers and keyboards, and its
         // keys as that one reads them).
-        if self.outbox.is_none() {
-            self.outbox = Some(Vec::new());
-            self.shared.kinds = self.objs.iter().map(|(id, o)| (*id, (o.iface, o.version))).collect();
-            for ((dev, op), m) in &self.seen {
-                let Some(o) = self.objs.get(dev) else { continue };
-                let Ok(copy) = m.dup() else { continue };
-                match o.iface.events.get(*op as usize).map_or("", |d| d.name) {
-                    "enter" => {
-                        let pointer = o.iface.name == "wl_pointer";
-                        self.shared.at.insert((0, *dev), At { serial: m.uint(0), surface: m.uint(1), x: if pointer { m.int(2) } else { 0 }, y: if pointer { m.int(3) } else { 0 } });
-                        self.shared.owner.insert(*dev, 0);
-                    }
-                    "keymap" => {
-                        self.shared.keymap.insert((0, *dev), copy);
-                        self.shared.shown.insert(*dev, 0);
-                    }
-                    "repeat_info" => {
-                        self.shared.repeat.insert((0, *dev), copy);
-                    }
-                    "modifiers" => {
-                        self.shared.modifiers.insert((0, *dev), copy);
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.begin_shared_dispatch();
         // Its popups are done, as at a restart: gone from this app_server
         // (the topmost first), the program's to destroy.
         for &(popup, xdg) in &popups {
@@ -834,7 +898,15 @@ impl Client {
 
     /// Requests of the program's waiting to be handed out.
     pub fn held_back(&self) -> usize {
-        self.shared.inbox.len()
+        self.shared.inbox.len() + self.shared.awaiting_picture.values().map(VecDeque::len).sum::<usize>()
+    }
+
+    /// Time until a launch expires while a buffer is waiting.
+    pub fn launch_timeout(&self) -> Option<Duration> {
+        if self.shared.awaiting_picture.is_empty() || !self.ready() {
+            return None;
+        }
+        self.shared.launches.iter().map(|launch| launch.expires.saturating_duration_since(Instant::now())).min()
     }
 
     /// Say what the app_servers said, hand out what the program asked
@@ -849,13 +921,23 @@ impl Client {
         loop {
             self.deliver();
             self.reap();
-            if self.sides.is_empty() || !self.ready() {
+            if !self.ready() {
                 break;
+            }
+            if !self.shared.awaiting_picture.is_empty() {
+                let ready: Vec<_> = self.shared.awaiting_picture.keys().copied().filter(|s| !self.could_launch_elsewhere(*s)).collect();
+                for surface in ready {
+                    self.unhold_picture(surface);
+                }
             }
             let Some(msg) = self.shared.inbox.pop_front() else { break };
             self.dispatch(msg);
         }
-        if self.sides.is_empty() && self.gates == 0 {
+        self.shared.launches.retain(|launch| launch.expires > Instant::now());
+        if self.shared.launches.is_empty() {
+            self.shared.pictured_launches.clear();
+        }
+        if self.sides.is_empty() && self.gates == 0 && self.shared.launches.is_empty() && self.shared.awaiting_picture.is_empty() {
             // (The main connection keeps what waits itself, replaying or
             // not.)
             while let Some(msg) = self.shared.inbox.pop_front() {
@@ -886,6 +968,51 @@ impl Client {
     fn dispatch(&mut self, msg: Msg) {
         let Some(&(iface, _)) = self.shared.kinds.get(&msg.id) else { return };
         let Some(desc) = iface.requests.get(msg.op as usize) else { return };
+        if (iface.name, desc.name) == ("xdg_activation_v1", "get_activation_token")
+            && !self.sides.is_empty()
+            && self.shared.token_requests.len() < MAX_LAUNCHES
+            && let Some(id) = msg.new_id()
+        {
+            self.shared.token_requests.insert(id, vec![msg]);
+            return;
+        }
+        if iface.name == "xdg_activation_token_v1" && self.shared.token_requests.contains_key(&msg.id) {
+            self.request_launch_token(msg, desc.name);
+            return;
+        }
+        if (iface.name, desc.name) == ("xdg_activation_v1", "activate") {
+            match self.route_launch(&msg) {
+                LaunchRoute::Here => {}
+                LaunchRoute::Identified => self.unhold_picture(msg.uint(1)),
+                LaunchRoute::Replaying => {
+                    // The side gets its own configure as it replays the empty
+                    // surface. The activation leads its first buffer.
+                    self.unhold_picture(msg.uint(1));
+                    self.shared.inbox.push_front(msg);
+                    return;
+                }
+                LaunchRoute::Discard => return,
+            }
+        }
+        if iface.name == "wl_surface" {
+            if desc.is_destructor {
+                self.shared.pictured_launches.remove(&msg.id);
+                // An unseen window can close while a launch is pending. Let
+                // the compositor dispose of its queued callbacks and buffer.
+                if let Some(mut waiting) = self.shared.awaiting_picture.remove(&msg.id) {
+                    waiting.retain(|m| iface.requests[m.op as usize].name != "commit");
+                    self.shared.pictured_launches.insert(msg.id);
+                    self.shared.inbox.push_front(msg);
+                    self.prepend(waiting);
+                    return;
+                }
+            } else if self.shared.awaiting_picture.contains_key(&msg.id)
+                || (desc.name == "attach" && msg.uint(0) != 0 && self.could_launch_elsewhere(msg.id))
+            {
+                self.shared.awaiting_picture.entry(msg.id).or_default().push_back(msg);
+                return;
+            }
+        }
         let child = msg.new_id().and_then(|n| self.shared.kinds.get(&n).copied());
         if msg.id >= SERVER_START && desc.is_destructor {
             self.shared.kinds.remove(&msg.id);
@@ -914,6 +1041,99 @@ impl Client {
         }
     }
 
+    fn could_launch_elsewhere(&self, surface: u32) -> bool {
+        if self.shared.launches.is_empty() || self.shared.pictured_launches.contains(&surface) {
+            return false;
+        }
+        let Some(made) = self.new_toplevel(surface) else { return false };
+        self.shared.launches.iter().any(|launch| {
+            launch.after < made && launch.expires > Instant::now() && (launch.new_window || launch.to != self.away)
+        })
+    }
+
+    fn new_toplevel(&self, surface: u32) -> Option<u64> {
+        let o = self.objs.get(&surface).filter(|o| o.live())?;
+        let Extra::Surface(s) = &o.x else { return None };
+        let role = s.xdg.and_then(|x| self.role(x))?;
+        let role = &self.objs[&role];
+        let has_parent = role.slots.iter().any(|(_, m, _, _)| role.iface.requests[m.op as usize].name == "set_parent" && m.uint(0) != 0);
+        (role.iface.name == "xdg_toplevel" && !has_parent && s.current.buffer.is_none_or(|b| b == 0)).then_some(o.seq)
+    }
+
+    fn prepend(&mut self, mut messages: VecDeque<Msg>) {
+        messages.append(&mut self.shared.inbox);
+        self.shared.inbox = messages;
+    }
+
+    fn unhold_picture(&mut self, surface: u32) {
+        self.shared.pictured_launches.insert(surface);
+        if let Some(waiting) = self.shared.awaiting_picture.remove(&surface) {
+            self.prepend(waiting);
+        }
+    }
+
+    /// Make a token on the compositor that delivered its seat serial.
+    /// Its optional source surface must be on that connection as well.
+    fn request_launch_token(&mut self, msg: Msg, name: &str) {
+        let id = msg.id;
+        match name {
+            "commit" => {
+                let requests = self.shared.token_requests.remove(&id).unwrap();
+                let (iface, version) = self.shared.kinds[&id];
+                let serial = requests.iter().find(|m| m.op == request(iface, "set_serial")).map(|m| m.uint(0));
+                let source = requests.iter().find(|m| m.op == request(iface, "set_surface")).map(|m| m.uint(0));
+                let input = self.shared.launch_input.iter().rev().copied().find(|input| {
+                    serial == Some(input.serial) && source.is_none_or(|s| s == input.surface) && input.expires > Instant::now()
+                });
+                let there = input.map_or(0, |input| self.index(input.key));
+                let at = if self.part(there).has(requests[0].id) { there } else { 0 };
+                if let Some(input) = input.filter(|input| input.key == self.part(at).key()) {
+                    self.shared.token_origins.insert(id, input);
+                }
+                for (i, msg) in requests.into_iter().chain([msg]).enumerate() {
+                    self.seq += 1;
+                    let seq = self.seq;
+                    self.part_mut(at).accept(msg, (i == 0).then_some((iface, version)), Some(seq));
+                }
+            }
+            "destroy" => {
+                self.shared.token_requests.remove(&id);
+                self.shared.kinds.remove(&id);
+                self.send_down(delete_id(id));
+            }
+            _ => {
+                let setters = self.shared.token_requests.get_mut(&id).unwrap();
+                // Always keep the creation, and keep only the last value of each setter.
+                if let Some(i) = setters.iter().enumerate().skip(1).find_map(|(i, m)| (m.op == msg.op).then_some(i)) {
+                    setters.remove(i);
+                }
+                setters.push(msg);
+            }
+        }
+    }
+
+    /// The one request which names both a launch and its new surface.
+    /// An ordinary activation of an existing window is sent as usual. A
+    /// token reserved for a new launch cannot be spent by an old surface.
+    fn route_launch(&mut self, msg: &Msg) -> LaunchRoute {
+        let Some(i) = self.shared.launches.iter().position(|launch| launch.token == msg.str(0)) else { return LaunchRoute::Here };
+        let launch = &self.shared.launches[i];
+        let surface = msg.uint(1);
+        let fresh = self.new_toplevel(surface).is_some_and(|made| made > launch.after);
+        if !fresh || launch.expires <= Instant::now() {
+            if launch.new_window {
+                return LaunchRoute::Discard;
+            }
+            self.shared.launches.remove(i);
+            return LaunchRoute::Here;
+        }
+        let to = self.shared.launches.remove(i).unwrap().to;
+        if self.away == to {
+            return LaunchRoute::Identified;
+        }
+        if self.split(surface, to).is_ok() { LaunchRoute::Replaying } else { LaunchRoute::Discard }
+    }
+
     /// A request on an object no connection has (its window's connection
     /// ended): answered here, so the program's ids end as it expects.
     fn nowhere(&mut self, msg: &Msg, destructor: bool, child: Option<(&'static Interface, u32)>) {
@@ -933,6 +1153,15 @@ impl Client {
     /// must have first, and where it goes (nowhere: dropped).
     fn lone(&mut self, at: usize, msg: &Msg, iface: &str, name: &str) -> Vec<usize> {
         match (iface, name) {
+            ("xdg_toplevel", "set_parent") if at == 0 => {
+                let there = self.holders(msg.uint(0)).first().copied().unwrap_or(0);
+                if there != 0 && let Some(surface) = self.made_for(msg.id) {
+                    let family = self.family(surface);
+                    if self.transfer(&family, there) {
+                        return vec![there];
+                    }
+                }
+            }
             // A buffer the main connection made, shown in a window
             // elsewhere. (One that can't be made there isn't attached:
             // named as none, it would take the window off the screen.)
@@ -968,6 +1197,7 @@ impl Client {
     fn choose(&mut self, msg: &Msg, iface: &str, desc: &MessageDesc, child: Option<(&'static Interface, u32)>, holders: &[usize]) -> Vec<usize> {
         let one = |i: usize| if holders.contains(&i) { vec![i] } else { vec![0] };
         match (iface, desc.name) {
+            ("xdg_activation_v1", "activate") => return one(self.holders(msg.uint(1)).first().copied().unwrap_or(0)),
             // Where the pointer is. (A cursor the program draws is a
             // surface of the main connection's: not shown elsewhere.)
             ("wl_pointer", "set_cursor") => {
@@ -1052,6 +1282,7 @@ impl Client {
             let pass = match iface.name {
                 "wl_display" if name == "delete_id" => {
                     let id = m.uint(0);
+                    self.shared.token_origins.remove(&id);
                     self.shared.kinds.remove(&id);
                     self.shared.owner.remove(&id);
                     self.shared.leave_frame.retain(|(_, d)| *d != id);
@@ -1087,8 +1318,33 @@ impl Client {
                     }
                     true
                 }
+                "xdg_activation_token_v1" if name == "done" => {
+                    if let Some(input) = self.shared.token_origins.remove(&m.id).filter(|input| input.key == key)
+                        && !m.str(0).is_empty() && self.shared.launches.len() < MAX_LAUNCHES
+                    {
+                        self.shared.launches.push_back(Launch {
+                            token: m.str(0).to_vec(), to: self.part(i).away.clone(), after: input.after, expires: input.expires, new_window: false,
+                        });
+                    }
+                    true
+                }
                 _ => true,
             };
+            if pass && !self.sides.is_empty() {
+                let surface = match (iface.name, name) {
+                    ("wl_pointer", "button") | ("wl_keyboard", "key") if m.uint(3) == 1 => self.shared.at.get(&(key, m.id)).map(|a| a.surface),
+                    ("wl_touch", "down") => Some(m.uint(2)),
+                    _ => None,
+                };
+                if let Some(surface) = surface {
+                    self.shared.launch_input.push_back(LaunchInput {
+                        serial: m.uint(0), key, surface, after: self.seq, expires: Instant::now() + LAUNCH_LIFETIME,
+                    });
+                    if self.shared.launch_input.len() > MAX_LAUNCHES {
+                        self.shared.launch_input.pop_front();
+                    }
+                }
+            }
             if !pass {
                 return;
             }
@@ -1497,7 +1753,8 @@ mod tests {
         }
 
         fn globals() -> &'static [(u32, &'static [u8], u32)] {
-            &[(1, b"wl_compositor", 4), (2, b"wl_shm", 1), (3, b"xdg_wm_base", 2), (4, b"wl_seat", 7), (5, b"wl_subcompositor", 1)]
+            &[(1, b"wl_compositor", 4), (2, b"wl_shm", 1), (3, b"xdg_wm_base", 2), (4, b"wl_seat", 7), (5, b"wl_subcompositor", 1),
+              (6, b"xdg_activation_v1", 1)]
         }
 
         /// Drain and validate all pending requests, replying to `get_registry`,
@@ -1587,6 +1844,74 @@ mod tests {
             self.conn.send(msg);
             self.conn.flush().unwrap();
         }
+    }
+
+    #[test]
+    fn launches_after_a_split_route_the_exact_new_surface_before_any_picture() {
+        let mut rig = Rig::new(2);
+        let activation = ifs::global(b"xdg_activation_v1").unwrap();
+        let registry = rig.kinds[&2];
+        rig.kinds.insert(18, activation);
+        rig.down.send(Msg::new(2, request(registry, "bind"), vec![
+            Arg::Uint(6), Arg::Str(Some(b"xdg_activation_v1".to_vec())), Arg::Uint(1), Arg::NewId(18),
+        ]));
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1]);
+        let screen = Some(PathBuf::from("/screen-b"));
+        rig.client.split(10, screen.clone()).unwrap();
+        let mut old_screen = rig.connect_side(0, 202);
+        for _ in 0..6 {
+            flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut old_screen]);
+        }
+
+        // Interleave two windows and spend the second launch's token first.
+        rig.client.register_launch(b"screen-launch".to_vec(), screen).unwrap();
+        rig.client.register_launch(b"desktop-launch".to_vec(), None).unwrap();
+        let activate = |token: &[u8], surface| Msg::new(18, request(activation, "activate"), vec![Arg::Str(Some(token.to_vec())), Arg::Object(surface)]);
+        rig.down.send(activate(b"screen-launch", 14));
+        for s in [19, 22] {
+            let (comp, wm, surf, xdg, tl) = (rig.kinds[&3], rig.kinds[&5], rig.kinds[&10], rig.kinds[&11], rig.kinds[&12]);
+            rig.kinds.extend([(s, surf), (s + 1, xdg), (s + 2, tl)]);
+            rig.down.send(Msg::new(3, request(comp, "create_surface"), vec![Arg::NewId(s)]));
+            rig.down.send(Msg::new(5, request(wm, "get_xdg_surface"), vec![Arg::NewId(s + 1), Arg::Object(s)]));
+            rig.down.send(Msg::new(s + 1, request(xdg, "get_toplevel"), vec![Arg::NewId(s + 2)]));
+            rig.down.send(Msg::new(s, request(surf, "commit"), vec![]));
+        }
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut old_screen]);
+        let events = drain_down(&mut rig.down, &rig.kinds);
+        for s in [19, 22] {
+            let serial = events.iter().find(|e| e.0 == s + 1 && e.2 == "configure").unwrap().3.uint(0);
+            rig.down.send(Msg::new(s + 1, request(rig.kinds[&11], "ack_configure"), vec![Arg::Uint(serial)]));
+        }
+        let pool = rig.kinds[&9];
+        let surf = rig.kinds[&10];
+        rig.kinds.extend([(25, rig.kinds[&13]), (26, rig.kinds[&13])]);
+        let display = |surface, buffer, conn: &mut Conn| {
+            conn.send(Msg::new(9, request(pool, "create_buffer"), vec![Arg::NewId(buffer), Arg::Int(0), Arg::Int(8), Arg::Int(8), Arg::Int(32), Arg::Uint(0)]));
+            conn.send(Msg::new(surface, request(surf, "attach"), vec![Arg::Object(buffer), Arg::Int(0), Arg::Int(0)]));
+            conn.send(Msg::new(surface, request(surf, "commit"), vec![]));
+        };
+        rig.srv1.log.clear();
+        display(22, 25, &mut rig.down);
+        display(19, 26, &mut rig.down);
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut old_screen]);
+        assert!(!rig.srv1.attached.contains_key(&22), "a launch here can still name another workspace");
+        assert!(!rig.srv1.attached.contains_key(&19), "the first picture waits for the launch's activation");
+        rig.down.send(activate(b"desktop-launch", 22));
+        rig.down.send(activate(b"screen-launch", 19));
+        flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut old_screen]);
+        assert_eq!(rig.client.sides.len(), 2, "the screen launch needs a connection to its compositor");
+        let mut new_screen = rig.connect_side(1, 202);
+        for _ in 0..8 {
+            flush_and_read(&mut rig.client, &mut rig.down, &mut [&mut rig.srv1, &mut old_screen, &mut new_screen]);
+        }
+        let dest = rig.client.sides[1].xlate.as_ref().unwrap().up_id(19).unwrap();
+        assert_eq!(rig.srv1.attached.get(&22), Some(&25));
+        assert!(new_screen.attached.contains_key(&dest));
+        assert!(!rig.srv1.log.iter().any(|(id, _, name, _)| *id == 19 && *name == "attach"), "the first buffer went to the desktop");
+        assert!(rig.srv1.attached.contains_key(&14) && !old_screen.attached.is_empty(), "the already open windows stay on their own compositors");
+        let activation = new_screen.log.iter().position(|(_, _, name, msg)| *name == "activate" && msg.str(0) == b"screen-launch").unwrap();
+        let first = new_screen.log.iter().position(|(id, _, name, _)| *name == "attach" && *id == dest).unwrap();
+        assert!(activation < first);
     }
 
     fn flush_and_read(client: &mut Client, down_peer: &mut Conn, servers: &mut [&mut FakeServer]) {

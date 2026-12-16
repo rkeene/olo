@@ -16,8 +16,10 @@ path = "src/bin/oa.rs"
 [dependencies]
 olo-crash.workspace = true
 olo-armada-proto.workspace = true
+olo-screen-fill-wire.workspace = true
 olo-armada-pty.workspace = true
 olo-armada-core.workspace = true
+olo-armada-elevation-wire = { path = "../../crates/armada-elevation-wire" }
 olo-pqc = { workspace = true, features = ["tls"] }
 olo-sync.workspace = true
 getrandom = "0.3"
@@ -32,11 +34,14 @@ serde.workspace = true
 serde_json.workspace = true
 # (`oa pin file --get` checks what came against the pin's SHA-256 before it is kept.)
 sha2 = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "process", "sync", "time", "macros"] }
 toml = "1.1"
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [dev-dependencies]
+unicode-width = "0.2"
+olo-watch.workspace = true
+tempfile = "3"
 # (A test's own terminal, opened as the daemon opens its agents'.)
 olo-pty.workspace = true

@@ -223,7 +223,22 @@ fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
         }
         _ => None,
     };
-    let code = match call(sock, req) {
+    let setting = match &req {
+        Request::PinSet { name, .. } => Some(name.clone()),
+        _ => None,
+    };
+    let result = call(sock, req);
+    // A set without a look returns the saved pins. Keep JSON on stdout intact.
+    if let (Some(name), Ok(reply)) = (setting, &result)
+        && reply.ok
+        && let Some(ResponseData::Pins(pins)) = &reply.data
+        && let Some(pin) = pins.iter().find(|pin| pin.name == name)
+    {
+        for warning in olo_armada_proto::pin_view::field_warnings(pin) {
+            eprintln!("{warning}");
+        }
+    }
+    let code = match result {
         Ok(reply) if json => {
             println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
             i32::from(!reply.ok)
@@ -320,7 +335,7 @@ fn looked_out(looked: &olo_armada_proto::PinLooked, out: Option<&str>) -> i32 {
     if let Some(why) = &looked.no_picture {
         println!("  no picture: {why}");
     }
-    for said in &looked.caps {
+    for said in looked.caps.iter().chain(&looked.warnings) {
         println!("  {said}");
     }
     if looked.pictures.iter().all(|p| p.decided.is_empty() && p.findings.is_empty()) && looked.caps.is_empty() && looked.no_picture.is_none() {
@@ -823,6 +838,7 @@ mod tests {
                 };
                 // (As a daemon of before pins' pictures says it: no `pins`.)
                 let status = olo_armada_proto::DaemonStatus {
+                    wire: 0,
                     version: "0.9".into(),
                     protocol_version: 1,
                     pid: 1,
@@ -831,6 +847,8 @@ mod tests {
                     uptime_secs: 1,
                     build_sha256: None,
                     arch: None,
+                    system_elevation: false,
+                    elevation_holder: None,
                     upgrade_hold_until: None,
                     upgrade_hold_reason: None,
                     trees: 1,
@@ -838,7 +856,12 @@ mod tests {
                     connected_users: 0,
                     monitor_heartbeat_ms: 0,
                     monitor_at_rest: false,
+                    account_pool_revision: None,
+                    account_holds: Vec::new(),
                     ordered_views: true,
+                    helm: 0,
+                    helm_preview: 0,
+                    change_harness: false,
                     files: true,
                     path_limits_unkept: Vec::new(),
                     old_ssh_folders: Vec::new(),
@@ -863,6 +886,8 @@ mod tests {
                     pins,
                     pin_sources: 0,
                     home_files: false,
+                    ports: 0,
+                    home_upload: false,
                     containers: None,
                     pin_files: 0,
                     pin_kinds: 0,
@@ -871,6 +896,7 @@ mod tests {
                     is_release: false,
                     release_tag: None,
                     release_version: None,
+                    release_repo: None,
                     host_pieces: None,
                 };
                 let reply = RpcReply::ok(env.id, ResponseData::DaemonStatus(status));

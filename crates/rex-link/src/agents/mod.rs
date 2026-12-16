@@ -209,6 +209,8 @@ mod tests {
         let long = format!("• Ran cargo test\n\n• Working (12s • esc to interrupt)\n\n› First line\n{waiting}\n\n  gpt-6.2-astra high · ~/src · Context 91% left\n  ← for agents · ? for shortcuts\n");
         assert_eq!(doing_line(&long).as_deref(), Some("• Working (12s • esc to interrupt)"));
         assert_eq!(doing_line(&long.replace("• Working (12s • esc to interrupt)\n", "")).as_deref(), Some("• Ran cargo test"));
+        let ultra = include_str!("../../../agent-screen/tests/fixtures/codex-0.177.1-ultra.txt");
+        assert_eq!(doing_line(&format!("• Read the guide\n{ultra}")).as_deref(), Some("• Read the guide"));
         // Nothing drawn yet.
         assert_eq!(doing_line("\n  \n"), None);
     }

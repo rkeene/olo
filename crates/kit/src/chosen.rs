@@ -94,7 +94,7 @@ impl Chosen {
 /// verb counted together); none, the first kind's verb alone ("Fix").
 pub fn label(counts: &[(&Kind, usize)]) -> String {
     // (Kinds that share a verb are counted together, in the order met.)
-    let mut verbs: Vec<(&str, usize, Vec<&Kind>)> = Vec::new();
+    let mut verbs: Vec<(&'static str, usize, Vec<&Kind>)> = Vec::new();
     for &(kind, n) in counts.iter().filter(|(_, n)| *n > 0) {
         match verbs.iter_mut().find(|(v, ..)| *v == kind.verb) {
             Some((_, total, kinds)) => {
@@ -107,14 +107,26 @@ pub fn label(counts: &[(&Kind, usize)]) -> String {
         }
     }
     match &verbs[..] {
-        [] => counts.first().map_or("Do It", |(k, _)| k.verb).to_owned(),
-        [(verb, n, kinds)] if kinds.len() == 1 => format!("{verb} {n} {}", if *n == 1 { kinds[0].one } else { kinds[0].many }),
-        [(verb, n, _)] => format!("{verb} {n}"),
+        [] => crate::words::tr(counts.first().map_or("Do It", |(k, _)| k.verb)).to_owned(),
+        [(verb, n, kinds)] if kinds.len() == 1 => counted_label(verb, *n, Some(if *n == 1 { kinds[0].one } else { kinds[0].many })),
+        [(verb, n, _)] => counted_label(verb, *n, None),
         more => {
-            let parts: Vec<String> = more.iter().map(|(verb, n, _)| format!("{verb} {n}")).collect();
+            let parts: Vec<String> = more.iter().map(|(verb, n, _)| counted_label(verb, *n, None)).collect();
             let (last, rest) = parts.split_last().expect("two or more");
-            format!("{} and {last}", rest.join(", "))
+            crate::tr!("{} and {}", rest.join(", "), last)
         }
+    }
+}
+
+fn counted_label(verb: &'static str, count: usize, kind: Option<&'static str>) -> String {
+    let pattern = if kind.is_some() { format!("{verb} {{}} {{}}") } else { format!("{verb} {{}}") };
+    let translated = crate::words::lookup(&pattern);
+    let verb = crate::words::tr(verb);
+    match (translated, kind.map(crate::words::tr)) {
+        (Some(pattern), Some(kind)) => crate::words::fill(pattern, &[&count, &kind]),
+        (Some(pattern), None) => crate::words::fill(pattern, &[&count]),
+        (None, Some(kind)) => format!("{verb} {count} {kind}"),
+        (None, None) => format!("{verb} {count}"),
     }
 }
 
@@ -176,7 +188,7 @@ pub fn choose(id: &str, counts: &[Count], enabled: bool, on_choice: impl Fn(&Cho
     // Fixes", ran together with only a gap between them; a second look,
     // 2026-11-19.)
     row = row.child(link("All", "all".into(), Choice::All));
-    for (i, (kind, ..)) in counts.iter().enumerate() {
+    for (i, (kind, ..)) in linked(counts).iter().enumerate() {
         row = row.child(quiet(SEPARATOR)).child(link(kind.many, format!("kind-{i}"), Choice::Kind(i)));
     }
     row.child(quiet(SEPARATOR)).child(link("None", "none".into(), Choice::None))
@@ -184,6 +196,12 @@ pub fn choose(id: &str, counts: &[Count], enabled: bool, on_choice: impl Fn(&Cho
 
 /// What sets the links apart.
 const SEPARATOR: &str = "·";
+
+/// The kinds a link or menu item each: none where there's only one (its
+/// link would be All again).
+fn linked<'a, 'b>(counts: &'b [Count<'a>]) -> &'b [Count<'a>] {
+    if counts.len() > 1 { counts } else { &[] }
+}
 
 /// The counted default button: [`label`] of what's checked, dimmed with
 /// nothing checked or `enabled` false. As wide as its widest words could
@@ -211,7 +229,7 @@ pub fn act_width(counts: &[Count]) -> f32 {
 /// its links, a tight gap apart.
 pub fn choose_width(counts: &[Count]) -> f32 {
     let small = |text: &str| (f32::from(style::text_width(crate::words::of_text(text), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))) / 2.0).ceil() * 2.0;
-    let links: Vec<_> = std::iter::once("All").chain(counts.iter().map(|(k, ..)| k.many)).chain(std::iter::once("None")).map(crate::words::of_text).collect();
+    let links: Vec<_> = std::iter::once("All").chain(linked(counts).iter().map(|(k, ..)| k.many)).chain(std::iter::once("None")).map(crate::words::of_text).collect();
     let dots = links.len().saturating_sub(1) as f32 * (small(SEPARATOR) + m::TIGHT);
     small("Choose:") + links.iter().map(|l| link_button_width(l) + m::TIGHT).sum::<f32>() + dots
 }
@@ -262,7 +280,7 @@ pub fn bar_within(
 pub fn choose_menu(id: &str, counts: &[Count], enabled: bool, on_choice: impl Fn(&Choice, &mut WindowCx) + 'static) -> Element {
     let on_choice: OnChoice = Rc::new(on_choice);
     let word = crate::words::of_text("Choose");
-    let kinds: Vec<&'static str> = counts.iter().map(|(k, ..)| k.many).collect();
+    let kinds: Vec<&'static str> = linked(counts).iter().map(|(k, ..)| k.many).collect();
     let text_w = link_button_width(&word);
     let width = text_w + MENU_MARK;
     let (drawn, named) = (word.clone(), word.clone());
@@ -336,7 +354,7 @@ pub fn menu(mut m: Menu, act: &str, counts: &[Count], enabled: bool) -> Menu {
     m = m.item(label(&checked(counts)), act.to_owned()).enabled(any && enabled).separator();
     // (⌘A unless the app's keys say otherwise: its own `choose-all`.)
     m = m.item("Choose All", "choose-all").key("a").enabled(enabled);
-    for (i, (kind, ..)) in counts.iter().enumerate() {
+    for (i, (kind, ..)) in linked(counts).iter().enumerate() {
         m = m.item(format!("Choose {}", kind.many), format!("choose-kind-{i}")).enabled(enabled);
     }
     m.item("Choose None", "choose-none").enabled(enabled)
@@ -371,6 +389,9 @@ mod tests {
         assert!(act_width(&counts) >= button_width("Fix 3 and Apply 2", false));
         assert!(choose_width(&counts) > link_button_width("Suggestions"));
         assert!(fits(&counts, bar_width(&counts)) && !fits(&counts, bar_width(&counts) - 1.0));
+        // One kind: All and None alone (its own link would be All again).
+        let one: [Count; 1] = [(&FIX, 2, 3)];
+        assert_eq!(choose_width(&one), choose_width(&[]));
     }
 
     /// Checked by its kind until the person says otherwise, and kept so;

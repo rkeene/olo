@@ -89,6 +89,7 @@ pub struct TextField {
     color: Option<Hsla>,
     align: Align,
     name: SharedString,
+    may_shorten: bool,
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     /// A run of typing (when, and where it got to): one undo step, as the
@@ -118,6 +119,8 @@ pub struct TextField {
     /// When true on a multi-line field, plain Up and Down propagate when the
     /// field is empty (so a message bar can step into its history on Up).
     pass_empty_up_down: bool,
+    /// The window handles Paste for this field.
+    window_handles_paste: bool,
     /// A multi-line field's paragraphs as drawn, the line height, and how
     /// far its text is scrolled up (it keeps the caret in view).
     paragraphs: RefCell<Vec<WrappedLine>>,
@@ -174,6 +177,7 @@ impl TextField {
             color: None,
             align: Align::Left,
             name: SharedString::default(),
+            may_shorten: false,
             undo: Vec::new(),
             typed: None,
             redo: Vec::new(),
@@ -190,6 +194,7 @@ impl TextField {
             enter_sends: false,
             keeps_enter: false,
             pass_empty_up_down: false,
+            window_handles_paste: false,
             paragraphs: RefCell::new(Vec::new()),
             line_height: Cell::new(px(style::PLAIN_SIZE * style::LINE_HEIGHT)),
             scroll: Cell::new(px(0.0)),
@@ -200,6 +205,13 @@ impl TextField {
             reveal: Cell::new(false),
             laid_top: Cell::new(None),
         }
+    }
+
+    /// Let a long value shorten with an ellipsis while the field is idle.
+    /// Use this for values such as paths that can be wider than the field.
+    pub fn may_shorten(mut self) -> Self {
+        self.may_shorten = true;
+        self
     }
 
     /// Several lines, wrapped to its width; Return sends (`Entered`)
@@ -236,6 +248,13 @@ impl TextField {
     /// list or page shortcuts.
     pub fn pass_empty_up_down(mut self) -> Self {
         self.pass_empty_up_down = true;
+        self
+    }
+
+    /// Send Paste to the window from both the keyboard and the field's
+    /// menu. The window chooses how to handle text and attachments.
+    pub fn window_handles_paste(mut self) -> Self {
+        self.window_handles_paste = true;
         self
     }
 
@@ -668,8 +687,13 @@ impl TextField {
         }
     }
 
-    fn paste(&mut self, cx: &mut Cx<Self>) {
+    /// Return false when the window handles ⌘V.
+    fn paste(&mut self, cx: &mut Cx<Self>) -> bool {
+        if self.window_handles_paste {
+            return false;
+        }
         self.paste_text(cx);
+        true
     }
 
     /// Puts the selection on the clipboard (the app's own Copy: a menu's
@@ -850,7 +874,7 @@ impl TextField {
             .enabled(copyable)
             .keys("⌘C")
             .item("Paste", "paste")
-            .enabled(self.enabled && clipboard::has_text())
+            .enabled(self.enabled && (clipboard::has_text() || (self.window_handles_paste && !clipboard::types().is_empty())))
             .keys("⌘V")
             .separator()
             .item("Select All", "select-all")
@@ -862,6 +886,9 @@ impl TextField {
                 f.replace(f.selected.clone(), "", cx);
             }
             "copy" if !f.selected.is_empty() && !f.password => clipboard::write(ClipboardItem::new_string(f.text[f.selected.clone()].to_string())),
+            "paste" if f.window_handles_paste => {
+                cx.command("paste");
+            }
             "paste" => f.paste_text(cx),
             "select-all" => f.set_selection(0..f.text.len(), cx),
             _ => {}
@@ -889,12 +916,11 @@ impl TextField {
         }
     }
 
-    fn index_at(&self, at: olo_interface::Point<Pixels>) -> usize {
+    fn index_at(&self, at: olo_interface::Point<Pixels>, cx: &Cx<Self>) -> usize {
         if self.multiline {
-            return match self.drawn.get() {
-                Some(drawn) => self.from_shown(self.shown_index_at(point(at.x - drawn.origin.x, at.y - drawn.origin.y + self.scroll.get()))),
-                None => 0,
-            };
+            // The scroll view moves the drawing without repainting it.
+            let local = at - cx.listener_bounds().origin;
+            return self.from_shown(self.shown_index_at(point(local.x, local.y + self.scroll.get())));
         }
         match (self.line.borrow().as_ref(), self.drawn.get()) {
             (Some(line), Some(drawn)) => self.from_shown(line.closest_index_for_x(at.x - drawn.origin.x)),
@@ -910,7 +936,7 @@ impl TextField {
         cx.stop_propagation();
         cx.focus();
         self.selecting = true;
-        let at = self.index_at(event.position);
+        let at = self.index_at(event.position, cx);
         if event.click_count >= 2 {
             // A word (or, a third time, everything).
             if event.click_count >= 3 {
@@ -937,7 +963,7 @@ impl TextField {
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Cx<Self>) {
         if self.selecting {
-            self.select_to(self.index_at(event.position), cx);
+            self.select_to(self.index_at(event.position, cx), cx);
         }
     }
 
@@ -1008,7 +1034,11 @@ impl TextField {
             "shift-end" => self.select_end(cx),
             "ctrl-c" => self.copy(),
             "ctrl-x" => self.cut(cx),
-            "ctrl-v" => self.paste(cx),
+            "ctrl-v" => {
+                if !self.paste(cx) {
+                    return;
+                }
+            }
             "ctrl-z" => self.undo(cx),
             "ctrl-shift-z" | "ctrl-y" => self.redo(cx),
             "enter" => {
@@ -1163,6 +1193,10 @@ impl TextField {
         root.h(height)
     }
 
+    fn hint_ink(&self, p: &olo_theme::Palette) -> Hsla {
+        if self.enabled { style::secondary_on(p, p.document_background) } else { style::disabled_text(p) }
+    }
+
     /// Draws the text, the selection and the caret.
     fn paint(&self, g: &mut Painter, bounds: Bounds<Pixels>) {
         if self.multiline {
@@ -1256,6 +1290,9 @@ impl TextField {
             let shown = whole_words(&text, style::fit(g, text.clone(), size_px, &field.face(), bounds.size.width));
             g.text_system().shape_line(shown.clone(), px(size_px), &[TextRun { len: shown.len(), ..plain.clone() }], None)
         });
+        if cut.is_some() && line.width > bounds.size.width && !field.may_shorten {
+            crate::review::field_cut(g, bounds, &field.name, line.width);
+        }
         // (A line longer than the field scrolls across it: what the field
         // cuts is scrolled out of sight, not cut off.)
         crate::review::scroll_area(g, bounds);
@@ -1268,9 +1305,11 @@ impl TextField {
                 style::fill_rect(g, sel, style::selection_behind(&palette, focused));
             }
             let _ = cut.as_ref().unwrap_or(&line).paint(point(left, top), height, g);
-            crate::review::text(g, drawn, baseline, &text, size_px);
+            if cut.is_none() {
+                crate::review::text(g, drawn, baseline, &text, size_px);
+            }
             if text.is_empty() && !hint.is_empty() && marked.is_none() {
-                let ink = style::disabled_text(&palette);
+                let ink = field.hint_ink(&palette);
                 let align = if right { style::Align::Right } else { style::Align::Left };
                 let x = if right { bounds.right() } else { bounds.origin.x };
                 style::label(g, x, bounds.center().y, align, hint.clone(), size_px, style::ui_font(olo_interface::FontWeight::NORMAL), ink);
@@ -1373,7 +1412,7 @@ impl TextField {
                 // was: drawn as a label (its capitals centred) it sat a device
                 // pixel higher at 1.5×, and its line stood out of the field.
                 // Wrapped as its text would be (`hint_rows`).
-                let ink = style::disabled_text(&palette);
+                let ink = field.hint_ink(&palette);
                 let hint = SharedString::from(hint.to_string());
                 let run = TextRun { len: hint.len(), font: font.clone(), color: ink, background_color: None, underline: None, strikethrough: None, size: None };
                 let lines: Vec<olo_interface::WrappedLine> = g.text_system().shape_text(hint.clone(), px(size_px), &[run], Some(bounds.size.width), None).map(|l| l.into_vec()).unwrap_or_default();

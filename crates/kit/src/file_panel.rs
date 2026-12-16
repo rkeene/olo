@@ -52,6 +52,32 @@ use crate::{
 /// A good window size for a panel.
 pub const PANEL_SIZE: (f32, f32) = (560.0, 420.0);
 
+/// Width in points for a Modified column, including the cell insets.
+/// Measure once per language on this looper. Keep the column still
+/// when the clock switches between 12 and 24 hours.
+pub fn modified_width() -> f32 {
+    thread_local! {
+        static SAVED: std::cell::Cell<Option<(&'static str, f32)>> = const { std::cell::Cell::new(None) };
+    }
+    let language = crate::words::current().code;
+    if let Some((code, width)) = SAVED.get()
+        && code == language
+    {
+        return width;
+    }
+    let mut width = 0.0_f32;
+    for month in 1..=12 {
+        let date = crate::clock::written_date(2026, month, 28, true, true);
+        for hour in [10, 22] {
+            let text = crate::clock::with_time(&date, &crate::clock::time(hour, 58, None, false));
+            width = width.max(f32::from(style::text_width(text, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))));
+        }
+    }
+    let width = width.ceil() + 2.0 * m::CELL_INSET;
+    SAVED.set(Some((language, width)));
+    width
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Open,
@@ -123,6 +149,8 @@ pub struct FilePanel {
     filters: Arc<Vec<Filter>>,
     filter: usize,
     multiple: bool,
+    pick_folders: bool,
+    action_label: Option<SharedString>,
     choices: Vec<Choice>,
     /// The app it's shown for (its id): whose panels' sorting it opens
     /// with and keeps. This app's own, unless told ([`FilePanel::app`]).
@@ -150,7 +178,19 @@ impl FilePanel {
 
     fn new(mode: Mode, dir: PathBuf, name: String) -> Self {
         let dir = if dir.is_dir() { dir } else { home() };
-        FilePanel { mode, dir, name, types: Vec::new(), filters: Arc::default(), filter: 0, multiple: false, choices: Vec::new(), app: crate::app_id().to_owned() }
+        FilePanel {
+            mode,
+            dir,
+            name,
+            types: Vec::new(),
+            filters: Arc::default(),
+            filter: 0,
+            multiple: false,
+            pick_folders: false,
+            action_label: None,
+            choices: Vec::new(),
+            app: crate::app_id().to_owned(),
+        }
     }
 
     /// Shown for another app (the portal's, for the program that asked):
@@ -180,6 +220,16 @@ impl FilePanel {
     /// is then [`PanelResult::Several`].
     pub fn multiple(mut self) -> Self {
         self.multiple = self.mode == Mode::Open;
+        self
+    }
+
+    /// An Open panel can confirm folders as well as files. Double-click
+    /// still enters a folder. The confirmation button uses `action`.
+    pub fn with_folders(mut self, action: impl Into<SharedString>) -> Self {
+        if self.mode == Mode::Open {
+            self.pick_folders = true;
+            self.action_label = Some(action.into());
+        }
         self
     }
 
@@ -223,9 +273,18 @@ pub fn show_in(options: WindowOptions, panel: FilePanel, on_done: impl FnOnce(An
     })
 }
 
+/// Open a file panel over the window that asked for it.
+pub fn show_here(cx: &mut olo_interface::WindowCx, title: impl Into<SharedString>, panel: FilePanel, on_done: impl FnOnce(Answer) + Send + 'static) -> Option<olo_interface::LocalWindow<PanelView>> {
+    crate::open_window_here(cx, window_options(title), move |cx| {
+        cx.activate_window();
+        PanelView::new(panel, Box::new(on_done), cx)
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct Item {
     name: String,
+    difference: olo_kit_base::names::Difference,
     is_dir: bool,
     size: u64,
     modified: Option<SystemTime>,
@@ -660,9 +719,9 @@ impl PanelView {
         }
     }
 
-    /// The files selected, as paths (folders left out).
+    /// The items an Open panel can confirm, as paths.
     fn selected_files(&self) -> Vec<PathBuf> {
-        self.list.state().selected.iter().filter_map(|&i| self.items.get(i)).filter(|it| !it.is_dir).map(|it| self.panel.dir.join(&it.name)).collect()
+        self.list.state().selected.iter().filter_map(|&i| self.items.get(i)).filter(|it| !it.is_dir || self.panel.pick_folders).map(|it| self.panel.dir.join(&it.name)).collect()
     }
 
     /// The answer for an Open panel choosing `paths`.
@@ -904,7 +963,7 @@ impl View for PanelView {
         let width = f32::from(cx.viewport_size().width) - 2.0 * m::WINDOW_INSET;
 
         // Top: where we are (a pop-up of the enclosing folders) and Home.
-        let home_w = 64.0;
+        let home_w = crate::widgets::button_width("Home", false).max(64.0);
         let path_w = width - home_w - m::SPACING;
         let dir = self.panel.dir.clone();
         let title: SharedString = dir.file_name().map_or_else(|| "/".to_string(), |n| n.to_string_lossy().into_owned()).into();
@@ -940,7 +999,7 @@ impl View for PanelView {
 
         // The list: Name takes what the others leave (no sideways
         // scrolling).
-        let (kind_w, size_w, modified_w) = (96.0, 72.0, 140.0);
+        let (kind_w, size_w, modified_w) = (96.0, 72.0, modified_width());
         let name_w = (width - kind_w - size_w - modified_w - SCROLL_BAR - 6.0).floor().max(120.0);
         let columns = [Column::new(COLUMNS[0], name_w), Column::new(COLUMNS[1], kind_w), Column::new(COLUMNS[2], size_w).right(), Column::new(COLUMNS[3], modified_w)];
         let message = match (&self.error, self.loading) {
@@ -956,7 +1015,21 @@ impl View for PanelView {
                     icons::paint(g, ir, if it.is_dir { "folder" } else { it.kind.icon() });
                     // (Read by agents too, whole, as the row's name.)
                     cell.bounds = Bounds::from_corners(point(ir.right(), cell.bounds.top()), cell.bounds.bottom_right());
-                    cell.text(g, it.name.clone());
+                    let inset = px(m::CELL_INSET);
+                    let text = SharedString::from(it.name.clone());
+                    style::label_distinct_name(
+                        g,
+                        cell.bounds.left() + inset,
+                        cell.bounds.center().y,
+                        cell.align,
+                        text.clone(),
+                        style::PLAIN_SIZE,
+                        style::ui_font(FontWeight::NORMAL),
+                        cell.text_color,
+                        cell.bounds.size.width - inset * 2.0,
+                        Some(&it.difference),
+                    );
+                    cell.say(text);
                 }
                 1 => cell.text(g, if it.is_dir { "Folder" } else { it.kind.name() }),
                 2 if !it.is_dir => cell.text(g, files::format_size(it.size)),
@@ -964,7 +1037,7 @@ impl View for PanelView {
                 _ => cell.text(g, files::format_time(it.modified)),
             }
         })
-        .row_key(|v: &PanelView, row| v.items.get(row).map_or(0, |it| style::key((&it.name, it.is_dir, it.size, it.modified))))
+        .row_key(|v: &PanelView, row| v.items.get(row).map_or(0, |it| style::key((&it.name, it.difference.key(), it.is_dir, it.size, it.modified, files::time_format()))))
         .type_select(|v: &PanelView, row| v.items.get(row).map(|it| SharedString::from(it.name.clone())).unwrap_or_default())
         .empty_text(message)
         .on_open(cx.msg_with(|row: &usize| PanelMsg::Open(*row)))
@@ -1022,15 +1095,24 @@ impl View for PanelView {
                 let field_w = (width - 2.0 * m::BUTTON_MIN_WIDTH - 4.0 * m::SPACING).min(260.0);
                 left = left.child(MenuField::new("panel-filter", names, self.panel.filter).label("Show:").divider(divider).width(field_w).on_change(cx.msg_with(|k: &usize| PanelMsg::Filter(*k))));
             }
-            let label = match self.panel.mode {
-                Mode::Save => "Save",
-                Mode::Open => "Open",
-                Mode::Folder => "Select",
-            };
+            let label = self.panel.action_label.clone().unwrap_or_else(|| {
+                match self.panel.mode {
+                    Mode::Save => "Save",
+                    Mode::Open => "Open",
+                    Mode::Folder => "Select",
+                }
+                .into()
+            });
             let single = self.list.state().single().is_some();
             let enabled = match self.panel.mode {
                 Mode::Save => self.name.as_ref().is_some_and(|f| !f.read(cx).text().trim().is_empty()),
-                Mode::Open => single,
+                Mode::Open => {
+                    if self.panel.pick_folders {
+                        !self.list.state().selected.is_empty()
+                    } else {
+                        single
+                    }
+                }
                 Mode::Folder => true,
             };
             row = row
@@ -1112,10 +1194,14 @@ fn read(dir: &Path, filters: &[Filter]) -> Result<Vec<Item>, String> {
                     }
                 }
             }
-            Some(Item { fits, kind: files::kind_for(&e.path(), is_dir, meta.permissions().mode()), name, is_dir, size: meta.len(), modified: meta.modified().ok() })
+            Some(Item { difference: Default::default(), fits, kind: files::kind_for(&e.path(), is_dir, meta.permissions().mode()), name, is_dir, size: meta.len(), modified: meta.modified().ok() })
         })
         .collect();
-    items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    // Compare once on the folder worker, before a header or filter reorders the rows.
+    let hints = olo_kit_base::names::differences(items.iter().map(|it| it.name.as_str()));
+    for (it, hint) in items.iter_mut().zip(hints) {
+        it.difference = hint;
+    }
     // What Open With ▸ offers for each kind here, ready for an item's menu.
     let mut kinds: Vec<String> = items.iter().map(|it| olo_xdg::open::kind_of(&it.name, it.is_dir)).collect();
     kinds.sort_unstable();

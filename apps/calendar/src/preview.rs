@@ -125,7 +125,7 @@ fn when(start: DateTime, end: DateTime, all_day: bool, h24: bool) -> String {
     match (all_day, one_day) {
         (true, true) => olo_kit::tr!("{}, all day", words::long_day(start.date())),
         (true, false) => words::days_span(start.date(), last),
-        (false, true) => format!("{}, {}", words::long_day(start.date()), words::when(start, end, false, h24)),
+        (false, true) => olo_kit::when::with_time(&words::long_day(start.date()), &words::when(start, end, false, h24)),
         (false, false) => words::when(start, end, false, h24),
     }
 }
@@ -215,7 +215,7 @@ impl View for Pane {
         if let Some(said) = d.reminder.and_then(|r| edit::REMINDERS.iter().position(|(at, _)| *at == Some(r))).map(|i| edit::REMINDERS_SAID[i]) {
             facts.push(fact("Reminder:", text(olo_kit::words::tr(said).to_owned())));
         }
-        if let Some(answer) = o.going {
+        if let Some(answer) = o.invitation.as_ref().map(|invitation| invitation.answer) {
             let said = match answer {
                 olo_calendar::event::Answer::Yes => "Yes",
                 olo_calendar::event::Answer::No => "No",

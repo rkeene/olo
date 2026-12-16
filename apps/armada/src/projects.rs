@@ -4,6 +4,8 @@
 //! project is what the daemon and `oa` call a tree: its name is the person's, its id the
 //! daemon's (`olo_armada_proto::project`).
 
+use std::{borrow::Cow, path::Path};
+
 use olo_armada_proto::TreeSummary;
 use olo_armada_proto::project::{OLD_TERMINALS, OLD_TERMINALS_NAME};
 use olo_kit::menu::{DetailText, DetailTone};
@@ -78,14 +80,26 @@ fn running_words(tree: &TreeSummary) -> String {
     }
 }
 
+/// Display a path under the connected host's home as `~` or `~/…`.
+pub(crate) fn shown_path<'a>(path: &'a str, home: &str) -> Cow<'a, str> {
+    if home.is_empty() {
+        return Cow::Borrowed(path);
+    }
+    match Path::new(path).strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => Cow::Borrowed("~"),
+        Ok(rest) => Cow::Owned(format!("~/{}", rest.display())),
+        Err(_) => Cow::Borrowed(path),
+    }
+}
+
 /// The picker's tip: the project's agents and its folder, in more words than its row has.
-pub(crate) fn tip(tree: &TreeSummary) -> String {
+pub(crate) fn tip(tree: &TreeSummary, home: &str) -> String {
     let agents = match (tree.live_agents, tree.total_agents) {
         (_, 0) => olo_kit::words::tr("No agents").to_owned(),
         (_, 1) => olo_kit::tr!("{} of 1 agent running", tree.live_agents.min(1)),
         (live, total) => olo_kit::tr!("{} of {} agents running", live.min(total), total),
     };
-    olo_kit::tr!("{}, in {}. Its id, for oa: {}", agents, tree.root_cwd, tree.tree_id)
+    olo_kit::tr!("{}, in {}. Its id, for oa: {}", agents, shown_path(&tree.root_cwd, home), tree.tree_id)
 }
 
 /// A host's daemon for the window's tests of projects, on a socket of its own.
@@ -107,7 +121,10 @@ pub(crate) mod test_host {
     /// The daemon on `sock`: each request answered by `answer`, and told, as asked, to what
     /// it gives back. Its line of news is kept open, with nothing on it.
     pub(crate) fn serve(sock: &Path, answer: impl Fn(&Request) -> Answer + Send + Sync + 'static) -> mpsc::Receiver<Request> {
-        let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+        serve_on(std::os::unix::net::UnixListener::bind(sock).unwrap(), answer)
+    }
+
+    pub(crate) fn serve_on(listener: std::os::unix::net::UnixListener, answer: impl Fn(&Request) -> Answer + Send + Sync + 'static) -> mpsc::Receiver<Request> {
         let (tx, asked) = mpsc::channel();
         let answer = Arc::new(answer);
         std::thread::spawn(move || {
@@ -224,12 +241,14 @@ pub(crate) mod test_host {
         }
     }
 
-    /// A page as wide with the tabs folded into their pop-up as without: the widest window
-    /// they fold in (8-point steps down from 640, as wide as the names and their counts
-    /// make it), and one the panel's sides wider, where they don't. Folded no panel is round
-    /// the page, so it is as wide in both: what it draws there, folded and not.
+    /// Compare the same page width just below the point where the short tab names
+    /// fit and again with room for the tab panel's sides.
     pub(crate) fn folded_and_not(window: &WindowHandle<crate::ArmadaApp>, found: impl Fn(&[olo_kit_base::commands::UiNode]) -> bool + Copy) -> (Vec<olo_kit_base::commands::UiNode>, Vec<olo_kit_base::commands::UiNode>) {
-        let width = (0..30).map(|step| 640.0 - 8.0 * step as f32).find(|width| drawn_at(window, *width, |_| true).1).expect("the tabs fold in a window 400 wide");
+        let width = ask(window, |app, _| {
+            app.side_pane.set_collapsed(true);
+            let tabs = olo_kit::widgets::TabView::new("armada-tabs", crate::SHORT_TABS.map(olo_kit::SharedString::from).to_vec(), app.tab.index()).badges(app.tab_badges().0);
+            tabs.whole_width() + 2.0 * olo_kit::metrics::SPACING - 1.0
+        });
         let (folded, is) = drawn_at(window, width, found);
         let (unfolded, isnt) = drawn_at(window, width + 2.0 * olo_kit::metrics::WINDOW_INSET, found);
         assert!(is && !isnt, "the tabs folded at {width} ({is}) and not {} wider ({isnt})", 2.0 * olo_kit::metrics::WINDOW_INSET);

@@ -53,7 +53,7 @@ pub trait LinuxClient {
         Vec::new()
     }
     /// asks for the clipboard as `mime`.
-    fn receive_clipboard(&self, _mime: &str) -> Option<crate::ClipboardReceipt> {
+    fn receive_clipboard(&self, _mime: &str, _max_bytes: usize) -> Option<crate::ClipboardReceipt> {
         None
     }
     fn run(&self);

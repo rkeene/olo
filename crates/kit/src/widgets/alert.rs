@@ -23,7 +23,7 @@ use olo_interface::{
 use olo_kit_base::metrics as m;
 use smallvec::SmallVec;
 
-use super::{TextControl, TextField};
+use super::{StringView, TextControl, TextField};
 use crate::{icons, style, theme};
 
 /// Width of a BAlert window, and of its tinted stripe down the left.
@@ -207,10 +207,11 @@ impl Conversation {
     }
 }
 
-/// A password alert's answer field, labelled with PAM's prompt, with the
-/// note under it (a line, dim, or the failure colour for an error).
+/// A password alert's answer field. A prompt that outgrows the label
+/// column wraps above the field. Notes and errors wrap below it.
 pub struct ConversationField {
     field: TextControl,
+    prompt_above: Option<StringView>,
     note: Option<(String, bool)>,
 }
 
@@ -218,7 +219,15 @@ impl ConversationField {
     /// The answer typed in `field`; keep `field` enabled only while
     /// `conv.ready()` and a password unless PAM's prompt echoes.
     pub fn new(cx: &WindowCx, conv: &Conversation, field: &Child<TextField>, divider: f32) -> ConversationField {
-        ConversationField { field: TextControl::new(cx, field).label(conv.label()).divider(divider), note: conv.note() }
+        let prompt = conv.label();
+        let answer = TextControl::new(cx, field);
+        let (answer, prompt_above) = if TextControl::label_room(&prompt) <= divider {
+            (answer.label(prompt).divider(divider), None)
+        } else {
+            let prompt = StringView::new(prompt).wrap(true).dim(!field.read(cx).enabled());
+            (answer, Some(prompt))
+        };
+        Self { field: answer, prompt_above, note: conv.note() }
     }
 
     /// A note of the alert's own instead (the passwords don't match).
@@ -233,10 +242,14 @@ impl ConversationField {
 impl IntoElement for ConversationField {
     fn into_element(self) -> Element {
         let p = theme::palette();
-        let mut col = div().flex().flex_col().gap(px(m::SPACING)).child(self.field);
+        let mut col = div().w_full().flex().flex_col().gap(px(m::SPACING));
+        if let Some(prompt) = self.prompt_above {
+            col = col.child(prompt);
+        }
+        col = col.child(self.field);
         if let Some((note, error)) = self.note {
             let color = if error { style::c(p.failure) } else { style::disabled_text(&p) };
-            col = col.child(super::StringView::new(note).color(color).height(m::LABEL_ROW));
+            col = col.child(StringView::new(note).wrap(true).color(color));
         }
         col
     }
@@ -385,7 +398,7 @@ fn alert_button_width(buttons: &[&str]) -> f32 {
 }
 
 /// An alert's buttons in a row: right-aligned in reading order, the last
-/// the default; with three or more, the first (Cancel, Don't Save, Deny)
+/// the default; with three or more, the first (Cancel, Don’t Save, Deny)
 /// set apart at the text's left edge and the room between it and the
 /// rest, as Haiku's BAlert and a Mac's alerts set a third button ("Align
 /// Deny's left edge exactly with the text's left edge. Keep [the others]
@@ -707,8 +720,8 @@ pub enum Unsaved {
 
 /// Asks whether to save the changes to `name` before `doing` ("closing",
 /// "reverting", "moving on"): the same question with the same buttons in
-/// every app, Cancel, Don't Save and Save (the default), as BeOS's
-/// StyledEdit asked it. `then` hears Save or Don't Save, or None for
+/// every app, Cancel, Don’t Save and Save (the default), as BeOS's
+/// StyledEdit asked it. `then` hears Save or Don’t Save, or None for
 /// Cancel, Escape or the alert closed (carry on as if nothing was
 /// asked). The alert's window, for an app that brings it forward when
 /// asked again.
@@ -718,7 +731,7 @@ pub fn ask_to_save(cx: &mut WindowCx, app: &str, name: &str, doing: &str, then: 
     // a weaker, other kind of alert beside Erase's: Opus's look,
     // 2026-11-28.)
     let message = format!("Save changes to “{name}” before {doing}?\n\nYour changes will be lost if you don’t save them.");
-    open_alert(cx, app, "warning", &message, &["Cancel", "Don't Save", "Save"], move |choice, cx| {
+    open_alert(cx, app, "warning", &message, &["Cancel", "Don’t Save", "Save"], move |choice, cx| {
         then(
             &match choice {
                 Some(1) => Some(Unsaved::DontSave),

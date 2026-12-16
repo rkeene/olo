@@ -4,6 +4,9 @@
 //! service backs up to it. All in a sandbox (its own HOME, settings, state,
 //! key and sign-in: `OLO_DISKBACKUP_*`), no browser opened.
 
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
@@ -42,22 +45,29 @@ impl Drop for Running {
     }
 }
 
-/// The test's own folder, removed however the test ends.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+fn wait_for_state(base: &Path, ready: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    const HANG_GUARD: Duration = Duration::from_secs(75);
+    let path = base.join("run/olo-diskbackup.json");
+    let (changed, events) = std::sync::mpsc::channel();
+    let _watch = olo_kit_base::watch::watch([path.clone()], move |_| {
+        let _ = changed.send(());
+    })
+    .unwrap();
+    let until = Instant::now() + HANG_GUARD;
+    loop {
+        let state = serde_json::from_slice(&std::fs::read(&path).unwrap_or_default()).unwrap_or_default();
+        if ready(&state) {
+            return state;
+        }
+        let left = until.checked_duration_since(Instant::now()).expect("service did not publish its state");
+        events.recv_timeout(left).unwrap_or_else(|e| panic!("service state {state}: {e}"));
     }
 }
 
 #[test]
 fn set_up_then_back_up() {
-    let base = PathBuf::from(format!("/var/tmp/olo-diskbackup-setup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    // (Declared before the programs, so dropped after them: the folder
-    // goes once nothing uses it.)
-    let _scratch = Scratch(base.clone());
+    let scratch = test_dir::with_limit("db-", 107 - "/run/olo-diskbackup.sock".len());
+    let base = scratch.path();
     for d in ["home/docs", "config", "cache", "state", "run"] {
         std::fs::create_dir_all(base.join(d)).unwrap();
     }
@@ -68,7 +78,7 @@ fn set_up_then_back_up() {
 
     let mut cmd = Command::new(exe);
     cmd.args(["--set-up-drive", "123.apps.googleusercontent.com", "GOCSPX-secret"]).stdout(Stdio::piped()).stderr(Stdio::null());
-    sandboxed(&mut cmd, &base, &api);
+    sandboxed(&mut cmd, base, &api);
     let mut child = Running(cmd.spawn().unwrap());
     let mut out = BufReader::new(child.0.stdout.take().unwrap());
     // The consent page's address, said.
@@ -99,16 +109,9 @@ fn set_up_then_back_up() {
     // The service backs up to it.
     let mut cmd = Command::new(exe);
     cmd.arg("--service").stdout(Stdio::null()).stderr(Stdio::null());
-    sandboxed(&mut cmd, &base, &api);
+    sandboxed(&mut cmd, base, &api);
     let service = Running(cmd.spawn().unwrap());
-    let until = Instant::now() + Duration::from_secs(60);
-    let state = loop {
-        let st: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("run/olo-diskbackup.json")).unwrap_or_default()).unwrap_or_default();
-        if st["last_ok"].is_number() || Instant::now() > until {
-            break st;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let state = wait_for_state(base, |st| st["last_ok"].is_number());
     drop(service);
     assert!(state["last_ok"].is_number(), "{state}");
     assert!(state["target"].as_str().unwrap_or("").contains("Google Drive"), "{state}");
@@ -125,16 +128,9 @@ fn set_up_then_back_up() {
     let uploads = g.lock().unwrap().files.len();
     let mut cmd = Command::new(exe);
     cmd.arg("--service").stdout(Stdio::null()).stderr(Stdio::null());
-    sandboxed(&mut cmd, &base, &api);
+    sandboxed(&mut cmd, base, &api);
     let service = Running(cmd.spawn().unwrap());
-    let until = Instant::now() + Duration::from_secs(30);
-    let state = loop {
-        let st: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("run/olo-diskbackup.json")).unwrap_or_default()).unwrap_or_default();
-        if (st["why"] == "turned off" && st["read"].is_number() && st["pid"] == service.0.id()) || Instant::now() > until {
-            break st;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let state = wait_for_state(base, |st| st["why"] == "turned off" && st["read"].is_number() && st["pid"] == service.0.id());
     assert!(state["read"].is_number(), "read while paused: {state}");
     let mut sock = std::os::unix::net::UnixStream::connect(base.join("run/olo-diskbackup.sock")).unwrap();
     sock.write_all(b"{\"type\":\"snapshots\"}\n").unwrap();
@@ -156,7 +152,10 @@ fn serve_google() {
     // (`OLO_FAKE_GOOGLE_LATENCY_MS`: each request that slow, as Google's.)
     let latency = std::env::var("OLO_FAKE_GOOGLE_LATENCY_MS").ok().and_then(|m| m.parse().ok()).map(Duration::from_millis).unwrap_or_default();
     let api = google::serve(Arc::new(Mutex::new(google::Google { latency, ..Default::default() })));
-    std::fs::write(std::env::var("OLO_FAKE_GOOGLE_AT").unwrap_or_else(|_| "/var/tmp/olo-fake-google".into()), &api).unwrap();
+    let scratch = test_dir::new("google-");
+    let address = std::env::var_os("OLO_FAKE_GOOGLE_AT").map(PathBuf::from).unwrap_or_else(|| scratch.path().join("address"));
+    std::fs::write(&address, &api).unwrap();
+    eprintln!("Google test server address in {}", address.display());
     let secs = std::env::var("OLO_FAKE_GOOGLE_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
     std::thread::sleep(Duration::from_secs(secs));
 }
@@ -171,8 +170,8 @@ fn serve_google() {
 /// backups in Drive left as they are.
 #[test]
 fn set_up_drive_account_then_disconnect() {
-    let base = std::path::PathBuf::from(format!("/var/tmp/olo-diskbackup-account-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let scratch = test_dir::with_limit("db-", 107 - "/run/olo-diskbackup.sock".len());
+    let base = scratch.path();
     for d in ["home/docs", "config", "cache", "state", "run", "google"] {
         std::fs::create_dir_all(base.join(d)).unwrap();
     }
@@ -184,7 +183,7 @@ fn set_up_drive_account_then_disconnect() {
     let run = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_olo-diskbackup"));
         cmd.args(args);
-        sandboxed(&mut cmd, &base, &api);
+        sandboxed(&mut cmd, base, &api);
         // (Olo's own list and sign-ins, not DiskBackup's from before.)
         cmd.env_remove("OLO_DISKBACKUP_GOOGLE").env("OLO_GOOGLE_ACCOUNTS", &list).env("OLO_GOOGLE_SECRETS", base.join("google"));
         cmd.output().unwrap()
@@ -209,5 +208,4 @@ fn set_up_drive_account_then_disconnect() {
     assert_eq!(settings()["target"]["kind"].as_str(), Some("none"));
     assert_eq!(services(), serde_json::json!(["mail"]));
     assert!(g.lock().unwrap().files.values().any(|f| f.0 == "config"), "the backups there stay");
-    let _ = std::fs::remove_dir_all(base);
 }

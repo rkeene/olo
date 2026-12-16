@@ -9,6 +9,7 @@ name = "olo-telegram"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "3"
 olo-crash.workspace = true
 olo-sync.workspace = true
 olo-kit.workspace = true

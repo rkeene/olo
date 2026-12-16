@@ -953,6 +953,19 @@ impl GhosttyTerminal {
         (read(false), read(true))
     }
 
+    /// The visible cursor's column and row in the active screen.
+    pub fn active_cursor(&self) -> Option<(u16, u16)> {
+        let _access = self.lock();
+        let (mut x, mut y, mut visible) = (0_u16, 0_u16, false);
+        // SAFETY: These queries take pointers to two u16s and a bool, respectively.
+        unsafe {
+            check(ffi::ghostty_terminal_get(self.raw(), ffi::GHOSTTY_TERMINAL_DATA_CURSOR_X, ptr::from_mut(&mut x).cast::<c_void>())).ok()?;
+            check(ffi::ghostty_terminal_get(self.raw(), ffi::GHOSTTY_TERMINAL_DATA_CURSOR_Y, ptr::from_mut(&mut y).cast::<c_void>())).ok()?;
+            check(ffi::ghostty_terminal_get(self.raw(), ffi::GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE, ptr::from_mut(&mut visible).cast::<c_void>())).ok()?;
+        }
+        visible.then_some((x, y))
+    }
+
     /// The active screen's last rows as text, a line each, from the
     /// fewest `least` rows back as far as `enough` asks, and never past
     /// the screen's top: for what an agent shows at its foot, where a

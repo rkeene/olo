@@ -9,12 +9,22 @@
 //! `olo-files`' rules) and tells the view what happened. A remote host's
 //! files (`rex://HOST/PATH`) are reached through the app's [`remote::Remote`].
 
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+#[cfg(test)]
+#[path = "../../../tools/dev/test_language.rs"]
+mod test_language;
+#[cfg(test)]
+mod date_test;
+
 pub mod columns;
 pub mod folder;
 pub mod fs;
 pub mod goto;
 mod holder;
 pub mod items;
+pub mod launchers;
 pub mod model;
 pub mod remote;
 mod shared;
@@ -24,7 +34,7 @@ pub mod watch;
 pub mod widths;
 
 pub(crate) use holder::{appimages, archives, backups};
-pub use holder::{FolderAsk, Holder, JobKind, ask, holder, set_holder};
+pub use holder::{FolderAsk, Holder, IncomingFiles, JobKind, ask, holder, set_holder};
 pub use shared::*;
 
 pub use fs::Entry;

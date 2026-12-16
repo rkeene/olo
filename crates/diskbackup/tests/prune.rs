@@ -2,6 +2,10 @@
 //! used let go of; every snapshot kept still restores whole; tidying needs
 //! the backup to itself; with nothing to do, it does nothing.
 
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+mod sources;
+
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -14,13 +18,6 @@ use olo_diskbackup::{
     prune,
     restore::restore,
 };
-
-fn temp(name: &str) -> PathBuf {
-    let d = PathBuf::from(format!("/var/tmp/olo-diskbackup-prune-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn noise(n: usize, seed: u64) -> Vec<u8> {
     let mut x = seed;
@@ -71,7 +68,8 @@ fn small(mut r: Repo) -> Repo {
 
 #[test]
 fn forget_then_prune() {
-    let base = temp("main");
+    let scratch = test_dir::new("main-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/keep.bin"), noise(20 << 20, 1)).unwrap();
@@ -83,7 +81,7 @@ fn forget_then_prune() {
     let cache = base.join("cache");
     let mut repo = Repo::init(store.clone(), key.clone(), Some(cache.clone())).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
 
     let lock = repo.lock(false).unwrap();
@@ -150,7 +148,6 @@ fn forget_then_prune() {
     assert_eq!((again.packs_deleted, again.packs_repacked, again.packs_written, again.bytes_deleted), (0, 0, 0, 0), "{again:?}");
     assert_eq!(size(&*store), after);
     drop(lock);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 fn walk(dir: &Path) -> Vec<String> {
@@ -200,7 +197,8 @@ impl Store for Tripwire {
 /// next backup (another process, say) doesn't send it again.
 #[test]
 fn stopped_backup_goes_on() {
-    let base = temp("stopped");
+    let scratch = test_dir::new("stopped-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("big.bin"), noise(40 << 20, 4)).unwrap();
@@ -209,7 +207,7 @@ fn stopped_backup_goes_on() {
     let key = Key::generate();
     let mut repo = small(Repo::init(trip, key.clone(), None).unwrap());
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let progress = Progress::default();
     assert!(matches!(backup(&mut repo, &opts, None, &cancel, &progress), Err(Error::Cancelled)));
     drop(repo);
@@ -222,7 +220,6 @@ fn stopped_backup_goes_on() {
     let out = base.join("out");
     restore(&repo, &s.tree, &src, &out, &go, &progress).unwrap();
     same(&src, &out);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// The index lost (every file of it, store and cache): a tidy reads each
@@ -230,7 +227,8 @@ fn stopped_backup_goes_on() {
 /// lets go of nothing that's used; the backup restores whole after.
 #[test]
 fn index_lost_found_again() {
-    let base = temp("lost");
+    let scratch = test_dir::new("lost-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/a.bin"), noise(30 << 20, 7)).unwrap();
@@ -240,7 +238,7 @@ fn index_lost_found_again() {
     let key = Key::generate();
     let mut repo = Repo::init(store.clone(), key.clone(), Some(base.join("cache"))).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
     drop(repo);
@@ -265,14 +263,14 @@ fn index_lost_found_again() {
     let out = base.join("out");
     restore(&repo, &s.tree, &src, &out, &cancel, &progress).unwrap();
     same(&src, &out);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// The index lost, then a backup: its parent's tree not found, the packs
 /// read back from their own lists, so what's unchanged isn't sent again.
 #[test]
 fn index_lost_then_back_up() {
-    let base = temp("lost-backup");
+    let scratch = test_dir::new("lost-backup-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("a.bin"), noise(30 << 20, 8)).unwrap();
@@ -280,7 +278,7 @@ fn index_lost_then_back_up() {
     let key = Key::generate();
     let mut repo = Repo::init(store.clone(), key.clone(), None).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     let (id, s) = backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
     drop(repo);
@@ -291,7 +289,6 @@ fn index_lost_then_back_up() {
     let (_, s2) = backup(&mut repo, &opts, Some((id, &s)), &cancel, &progress).unwrap();
     assert!(s2.summary.new_bytes < 1 << 20, "not sent again: {:?}", s2.summary);
     assert_eq!(s2.summary.unchanged_files, 1, "{:?}", s2.summary);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// An index file damaged in the store (one that doesn't open, and one
@@ -301,7 +298,8 @@ fn index_lost_then_back_up() {
 /// damaged files with nothing lost.
 #[test]
 fn index_damaged_healed() {
-    let base = temp("damaged");
+    let scratch = test_dir::new("damaged-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/a.bin"), noise(30 << 20, 9)).unwrap();
@@ -310,7 +308,7 @@ fn index_damaged_healed() {
     let key = Key::generate();
     let mut repo = Repo::init(store.clone(), key.clone(), Some(base.join("cache"))).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     let (id, s) = backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
     drop(repo);
@@ -387,7 +385,6 @@ fn index_damaged_healed() {
     let out = base.join("out2");
     restore(&repo, &s.tree, &src, &out, &cancel, &progress).unwrap();
     same(&src, &out);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// Stopped part way: what it got through kept as an unfinished snapshot
@@ -396,7 +393,8 @@ fn index_damaged_healed() {
 /// finishes, the unfinished one goes.
 #[test]
 fn stopped_backup_kept_and_resumed() {
-    let base = temp("unfinished");
+    let scratch = test_dir::new("unfinished-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("a")).unwrap();
     std::fs::create_dir_all(src.join("b")).unwrap();
@@ -410,7 +408,7 @@ fn stopped_backup_kept_and_resumed() {
     let key = Key::generate();
     let mut repo = small(Repo::init(trip, key.clone(), Some(base.join("cache"))).unwrap());
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let progress = Progress::default();
     assert!(matches!(backup(&mut repo, &opts, None, &cancel, &progress), Err(Error::Cancelled)));
     drop(repo);
@@ -447,7 +445,6 @@ fn stopped_backup_kept_and_resumed() {
     let out = base.join("out");
     restore(&repo, &s.tree, &src, &out, &go, &progress).unwrap();
     same(&src, &out);
-    let _ = std::fs::remove_dir_all(base);
 }
 
 /// Checked: whole after the backup; a pack damaged in the store is found
@@ -459,7 +456,8 @@ fn stopped_backup_kept_and_resumed() {
 #[test]
 fn checked_damaged_repaired() {
     use olo_diskbackup::{check, repair};
-    let base = temp("check");
+    let scratch = test_dir::new("check-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/a.bin"), noise(20 << 20, 11)).unwrap();
@@ -470,7 +468,7 @@ fn checked_damaged_repaired() {
     let key = Key::generate();
     let mut repo = small(Repo::init(store.clone(), key.clone(), Some(base.join("cache"))).unwrap());
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     let (_, s1) = backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
     let c = check(&repo, &s1, false, &cancel, &progress).unwrap();
@@ -511,5 +509,4 @@ fn checked_damaged_repaired() {
     let out = base.join("out");
     restore(&repo, &s1.tree, &src, &out, &cancel, &progress).unwrap();
     same(&src, &out);
-    let _ = std::fs::remove_dir_all(base);
 }

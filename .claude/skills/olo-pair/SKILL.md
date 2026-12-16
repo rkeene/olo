@@ -34,10 +34,11 @@ Every command runs from the lead's Rex tab.
    repository). If the key file is missing, the start says how to read
    it from Olo Passwords. pi is a command tab to Olo: its turn's end
    comes as an escalation it sends (`READY CODE: FILE`), and `tools/dev/
-   pair last builder` shows its screen's last lines. The Codex builders
-   Ben named before: `--model gpt-6.2-sol` or `--model gpt-6.2-astra`
-   (stop the one running first; each conversation is kept by its model,
-   `tools/dev/pair resume builder --model NAME` goes back to it).
+   pair last builder` shows its screen's last lines. For a Codex builder, use
+   `--model gpt-6.3-astra` for high effort. You can still choose
+   `gpt-6.2-sol` or `gpt-6.2-astra`. Stop the running builder first.
+   Each model keeps its conversation. Return to it with
+   `tools/dev/pair resume builder --model NAME`.
    QA does nothing until a landing (§ 4): it tests what you tell it
    landed, on the QA tree's build, in a test desktop of its own, and
    ends each pass with `QA HASH: N findings`.

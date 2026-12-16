@@ -304,7 +304,14 @@ olo_kit::run("olo.myapp", |app| {            // the main thread: the app's loope
 
 - `run(app_id, build)` starts the display thread, runs `build` on the
   app's looper and then that looper until the program ends (when its
-  last window closes, unless `stay_resident()`; or `quit()`).
+  last window closes, unless `stay_resident()` or `background_app()`;
+  or `quit()`). A resident app with no windows appears in Deskbar’s
+  optional Background Applications widget. A service that calls
+  `background_app()` stays off that list. Its open windows still appear
+  with their workspace. `on_quit_requested(app, f)` handles Deskbar’s
+  Quit on the app’s looper. An app that refuses to close stays listed.
+  Once the looper ends, the entry disappears even if the process stays
+  alive to hold the clipboard.
 - `open_window(options, build)` opens a window on **a looper of its
   own**: `build` runs there and makes its view. It returns a
   `WindowHandle<V>`, which any thread can use: `update(|v, cx| ..)`,
@@ -364,6 +371,7 @@ pub trait View: Sized + 'static {
     fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool { false }
     fn close_requested(&mut self, cx: &mut Cx<Self>) -> bool { true }
     fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {}
+    fn window_shown(&mut self, shown: bool, cx: &mut Cx<Self>) {}
     fn window_closing(&mut self, cx: &mut Cx<Self>) {}
     fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> { None }
     // drops: takes_drops, drop_over, dropped; displays_changed
@@ -389,6 +397,14 @@ pub trait View: Sized + 'static {
 - **`close_requested`** is `QuitRequested`: return false to keep the
   window (unsaved changes: ask, then `cx.close_window()` from the
   answer).
+- **`window_shown`** tells the window's own view when the compositor
+  suspends it (`false`) or asks it to draw again (`true`). A view can
+  pause a video preview while its window is minimized, on another
+  workspace or put away in the scratchpad. A share or the overview can
+  keep a window on another workspace drawing. A direct share can do
+  this even for a minimized window. Check `cx.is_window_shown()` when
+  starting work later. It stays true for covered windows and on older
+  servers that never send the suspended state.
 
 `Cx<V>` is what a view is handed with everything it's told. It derefs
 to `WindowCx` (the window: its size, scale, title, the pointer,
@@ -851,15 +867,17 @@ vanished.
 
 **Controls** (`olo_kit::widgets`), each a builder that's an element:
 
-For a font-family style picker, call `text_system().font_styles(family)`
-on a worker. It returns the upright faces and named variable instances
-declared by the font files. `catalog.select(name, legacy_weight)` resolves
-the selected and next heavier style, including a missing-style fallback;
-`style.font(family)` preserves the exact face and variation coordinates.
-Keep file-supplied names unchanged with `MenuField::verbatim_options`.
-If a displayed fallback may be accepted explicitly, use
-`MenuField::notify_reselect(true)` so choosing its checked item still
-notifies the application.
+For a fixed-width font picker, call `text_system().monospaced_font_names()`
+on a worker. Use `monospaced_font_styles(family)` to get the upright
+styles that fit the grid. Pass each name as an owned string so a name
+such as “Medium” stays as the font supplies it in every language.
+`catalog.select(name, legacy_weight)` returns the chosen face and a
+bold face. Among heavier styles it picks the weight closest to 300
+above the chosen weight, preferring the heavier one on a tie. If
+none is heavier, it uses the chosen face for both. Use
+`style.font(family)` to keep the exact variation
+coordinates. If the saved style is missing, `MenuField::notify_reselect(true)`
+lets the user accept the checked substitute.
 
 | BeOS | Olo | Notes |
 | --- | --- | --- |
@@ -876,7 +894,7 @@ notifies the application.
 | `BScrollView`, `BScrollBar` | `ScrollView::new(&handle).child(..)` | `.horizontal(true)`, `.auto_hide(true)`, `.sticky(item, height, header)` |
 | `BListView`, `BColumnListView` | `ColumnListView::new(cx, id, &model, columns, rows, cell)` | virtual; sort, type-select, drag, context menus; a title sorts only with `.on_sort(..)`, and `Column::no_sort()` for one that sorts nothing; `ListModel::sort_rows(cx, rows, \|row, column\| SortKey)` orders the app's rows by it, as people mean it, the selection following |
 | (none: a segmented control) | `SegmentedControl::new(id, [Segment::new("Sessions").mark(Mark::Terminal), Segment::new("Activity").count(n)], chosen).on_choose(..)` | two to four choices in one sunken trough, each a plate, the chosen one pushed in, in a bar or a header; `.width(w)`; tabs own a panel, this doesn't |
-| `BTabView` | `TabView::new(id, tabs, chosen).on_select(..).child(..)` | folder tabs, as `TabStrip`'s (document tabs: Terminal's, with groups led by labels in the look's `Palette::group_colors`) |
+| `BTabView` | `TabView::new(id, tabs, chosen).on_select(..).child(..)` | Use `.whole_width()` to make room for the names. Where that cannot fit, `.fit_names()` allows an ellipsis and keeps the full name in the tip and agent tree. For document tabs, see Terminal's `TabStrip`, with groups marked in the look's `Palette::group_colors`. |
 | `BMenuBar`, `BMenu`, `BPopUpMenu` | `MenuBar::of(self, cx, \|v, cx\| v.menus(cx))`, `Menu::new("File").item(label, command).key("s")`, `menu::context_menu` | commands arrive in `View::command`; titles that don't fit a narrow window go under a » at the bar's end |
 | `BAlert` | `open_alert(cx, title, icon, message, buttons, on_choose)` | the last button is Return's, the first Escape's |
 | `BFilePanel` | `file_panel::show(..)` | open, save, a folder |
@@ -909,6 +927,22 @@ is), it keeps to the folder you give it, has no menu bar of its own
 it may. Its file rules (the Trash, a copy's name, progress and
 Stop) are `olo-files'`, so a job you run says and does what Tracker's
 would.
+
+An Open panel can confirm files and folders together with
+`FilePanel::open(dir).multiple().with_folders("Upload")`. Double-click
+enters a folder. The confirmation button sends the selected paths to
+the caller. Use `file_panel::show_here` to open it over the window that
+asked for it.
+
+Armada’s **Change Harness or Model…** opens a sheet from the Agent menu
+or the agent’s row menu. It reads the host’s preview on a worker and
+asks the person to confirm the change. A different harness takes over
+the same agent with a fresh conversation. The old conversation and
+its transcript stay in **Advanced… ▸ Conversation**, where each row
+names the harness that can resume it. The daemon records the handover
+with the new settings and delivers it ahead of the agent’s waiting
+messages. A person or the project’s named lead can also make the change
+with `oa agent harness`. The lead can change its own harness.
 
 **What every app does the same way** (HACKING.md, "What every app
 does the same way"): one process an app (`instance::forward` first in

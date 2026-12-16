@@ -98,7 +98,7 @@ impl State {
     pub fn new(cx: &mut Cx<PanelView>) -> State {
         let facts = Arc::new(Mutex::new(None));
         let update = Arc::new(Mutex::new(Update::default()));
-        let fork_field = olo_kit::widgets::text_field(cx, |f| f.hint("owner/name").name("Repository"));
+        let fork_field = olo_kit::widgets::text_field(cx, |f| f.hint("owner/name").name("Repository").may_shorten());
         cx.subscribe(&fork_field, |v: &mut PanelView, e: &TextFieldEvent, cx| {
             let Some(st) = state_of(v) else { return };
             match e {

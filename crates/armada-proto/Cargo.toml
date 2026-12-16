@@ -8,6 +8,9 @@ license.workspace = true
 [dependencies]
 base64 = "0.22"
 libc = "0.2"
+lz4_flex = { version = "0.12.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+olo-armada-host-identity = { path = "../armada-host-identity" }
+olo-screen-fill-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -17,6 +20,7 @@ uuid = { version = "1.1", features = ["v4", "v7", "serde"] }
 zeroize = "1"
 
 [dev-dependencies]
+tempfile = "3"
 # (Only for the test that Keep It Going's default is Rex's: the daemon, built static, links
 # none of app_server's protocol.)
 olo-protocol.workspace = true

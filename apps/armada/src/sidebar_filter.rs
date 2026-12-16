@@ -34,12 +34,11 @@ pub(crate) const LATCH_W: f32 = 14.0;
 const FILTER_BTN_W: f32 = 32.0;
 
 /// What kind of item a sidebar tree row represents.
-/// Request 143 adds a screen row variant here so agent screens join the same filter,
-/// stopped-row hiding, ancestor keeping, and fold summaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RowKind {
     Agent,
     Terminal,
+    Screen,
     FileManager,
 }
 
@@ -47,6 +46,7 @@ pub(crate) enum RowKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum RowKey {
     Agent(String),
+    Screen(String),
     Files(u64),
 }
 
@@ -54,7 +54,7 @@ impl RowKey {
     pub(crate) fn as_agent(&self) -> Option<&str> {
         match self {
             RowKey::Agent(h) => Some(h.as_str()),
-            RowKey::Files(_) => None,
+            RowKey::Files(_) | RowKey::Screen(_) => None,
         }
     }
 }
@@ -193,10 +193,16 @@ pub(crate) fn file_manager_matches_query(name: &str, place: &str, query: &Query)
     })
 }
 
-/// Match one Agent Screen against a [`Query`] over screen name, title, and assigned agent.
-pub(crate) fn screen_matches_query(name: &str, title: Option<&str>, assigned_agent: Option<&str>, query: &Query) -> bool {
+fn screen_matches_state(screen: &HostScreen, needle: &Needle) -> bool {
+    let state = if screen_is_stopped(screen) { "stopped" } else { "running" };
+    needle.is(state) || needle.is(olo_kit::words::tr(state))
+}
+
+/// Match an Agent Screen's name, title, owner, or state.
+pub(crate) fn screen_matches_query(screen: &HostScreen, assigned_agent: Option<&str>, query: &Query) -> bool {
     query.matches(|key, needle| match key {
-        None => needle.in_text(name) || title.is_some_and(|t| needle.in_text(t)) || assigned_agent.is_some_and(|a| needle.in_text(a)),
+        None => needle.in_text(&screen.name) || screen.title.as_deref().is_some_and(|t| needle.in_text(t)) || assigned_agent.is_some_and(|a| needle.in_text(a)) || screen_matches_state(screen, needle),
+        Some("state") => screen_matches_state(screen, needle),
         Some(_) => false,
     })
 }
@@ -205,22 +211,23 @@ pub(crate) fn screen_matches_query(name: &str, title: Option<&str>, assigned_age
 
 /// Build sidebar filter facets (`state`, `harness`, and `tag` if any agent has tags)
 /// with live counts over the project's agents.
-pub(crate) fn sidebar_facets(agents: &[AgentView]) -> Rc<Vec<Facet>> {
+pub(crate) fn sidebar_facets(agents: &[AgentView], screens: &[&HostScreen]) -> Rc<Vec<Facet>> {
     let count_state = |v: &str| {
         let n = Needle::new(v);
-        agents.iter().filter(|a| agent_matches_state(a, &n)).count()
+        agents.iter().filter(|a| agent_matches_state(a, &n)).count() + screens.iter().filter(|s| screen_matches_state(s, &n)).count()
     };
-    let state_values = [
+    let mut state_values = vec![
         ("working", olo_kit::words::tr("Working")),
         ("waiting", olo_kit::words::tr("Waiting on you")),
         ("idle", olo_kit::words::tr("Idle")),
         ("quota", olo_kit::words::tr("Out of quota")),
         ("stopped", olo_kit::words::tr("Stopped")),
         ("exited", olo_kit::words::tr("Exited")),
-    ]
-    .into_iter()
-    .map(|(value, label)| FacetValue { value: value.to_owned(), label: label.to_owned(), count: Some(count_state(value)) })
-    .collect();
+    ];
+    if !screens.is_empty() {
+        state_values.insert(0, ("running", olo_kit::words::tr("Running")));
+    }
+    let state_values = state_values.into_iter().map(|(value, label)| FacetValue { value: value.to_owned(), label: label.to_owned(), count: Some(count_state(value)) }).collect();
     let mut facets = vec![Facet { key: "state".into(), label: olo_kit::words::tr("State").into(), any: olo_kit::words::tr("Any").into(), values: state_values, multiple: true, bar: true }];
 
     // Harness facet: every program present in the project, in stable order.
@@ -287,6 +294,7 @@ pub(crate) struct FoldSummary {
     pub total: usize,
     pub agents: usize,
     pub terminals: usize,
+    pub screens: usize,
     pub working: usize,
     pub needing: usize,
     pub attention: AttentionSeverity,
@@ -451,6 +459,7 @@ pub(crate) fn build_tree_view(
                 match r.kind {
                     RowKind::Agent => out.agents += 1,
                     RowKind::Terminal => out.terminals += 1,
+                    RowKind::Screen => out.screens += 1,
                     RowKind::FileManager => {}
                 }
                 if r.is_working {
@@ -617,16 +626,24 @@ pub(crate) fn all_foldable_keys(inputs: &[TreeRowInput]) -> Vec<RowKey> {
     parents.into_iter().collect()
 }
 
-/// Human-readable summary line for a folded parent row (localized via `olo_kit::words`).
-pub(crate) fn fold_summary_line(summary: &FoldSummary) -> String {
-    let head = if summary.agents == summary.total && summary.agents > 0 {
+fn fold_summary_head(summary: &FoldSummary) -> String {
+    if summary.screens == summary.total && summary.screens > 0 {
+        olo_kit::words::count(summary.screens as u64, "1 screen", "{n} screens")
+    } else if summary.agents == summary.total && summary.agents > 0 {
         olo_kit::words::count(summary.agents as u64, "1 agent", "{n} agents")
     } else if summary.terminals == summary.total && summary.terminals > 0 {
         olo_kit::words::count(summary.terminals as u64, "1 terminal", "{n} terminals")
     } else {
         olo_kit::words::count(summary.total as u64, "1 item", "{n} items")
-    };
-    let mut parts: Vec<String> = vec![head];
+    }
+}
+
+/// Human-readable summary line for a folded parent row (localized via `olo_kit::words`).
+pub(crate) fn fold_summary_line(summary: &FoldSummary) -> String {
+    let mut parts = vec![fold_summary_head(summary)];
+    if summary.screens > 0 && summary.screens != summary.total {
+        parts.push(olo_kit::words::count(summary.screens as u64, "1 screen", "{n} screens"));
+    }
     if summary.working > 0 {
         parts.push(olo_kit::words::count(summary.working as u64, "1 working", "{n} working"));
     }
@@ -645,13 +662,7 @@ pub(crate) fn fold_summary_line(summary: &FoldSummary) -> String {
 /// mid-phrase (dropping trailing segments whole, and keeping attention counts ahead of
 /// working counts when narrow). Agents still receive the full [`fold_summary_line`].
 pub(crate) fn fold_summary_fit(summary: &FoldSummary, max_w: Pixels) -> String {
-    let head = if summary.agents == summary.total && summary.agents > 0 {
-        olo_kit::words::count(summary.agents as u64, "1 agent", "{n} agents")
-    } else if summary.terminals == summary.total && summary.terminals > 0 {
-        olo_kit::words::count(summary.terminals as u64, "1 terminal", "{n} terminals")
-    } else {
-        olo_kit::words::count(summary.total as u64, "1 item", "{n} items")
-    };
+    let head = fold_summary_head(summary);
     let working = (summary.working > 0).then(|| olo_kit::words::count(summary.working as u64, "1 working", "{n} working"));
     let needing = (summary.needing > 0).then(|| olo_kit::words::count(summary.needing as u64, "1 needs you", "{n} need you"));
 
@@ -931,8 +942,8 @@ pub(crate) fn filter_row(
     div().flex().flex_row().items_center().gap(px(m::TIGHT)).w_full().flex_shrink_0().child(field_wrap).child(btn).into_element()
 }
 
-/// Compact one-line footer strip shown directly under the sidebar tree when stopped rows
-/// are hidden: `"{n} stopped, hidden"` on the left, small `"Show"` button on the right.
+/// The footer under the agent list. Keep both boxes as tall as Dismiss Item.
+/// At 1.25× the top of a small button rounds half a pixel away when centred.
 pub(crate) fn stopped_hidden_strip(hidden_stopped: usize, on_show: impl Fn(&ClickEvent, &mut WindowCx) + 'static) -> Element {
     let text = olo_kit::words::count(hidden_stopped as u64, "1 stopped, hidden", "{n} stopped, hidden");
     div()
@@ -942,8 +953,14 @@ pub(crate) fn stopped_hidden_strip(hidden_stopped: usize, on_show: impl Fn(&Clic
         .gap(px(m::TIGHT))
         .w_full()
         .flex_shrink_0()
-        .child(div().flex_1().min_w_0().child(olo_kit::widgets::StringView::new(text).small(true).dim(true).cut(true).height(olo_kit::widgets::SMALL_BUTTON_HEIGHT)))
-        .child(olo_kit::widgets::Button::new("Show").small().id("sidebar-show-stopped").on_click(on_show))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(px(m::WINDOW_INSET - m::SPACING))
+                .child(olo_kit::widgets::StringView::new(text).small(true).dim(true).cut(true).beside(style::PLAIN_SIZE).height(m::CONTROL_HEIGHT)),
+        )
+        .child(olo_kit::widgets::Button::new("Show").min_width(0.0).id("sidebar-show-stopped").on_click(on_show))
         .into_element()
 }
 
@@ -1042,6 +1059,7 @@ mod tests {
                 .map(|r| match &r.key {
                     RowKey::Agent(h) => h.clone(),
                     RowKey::Files(id) => format!("files:{id}"),
+                    RowKey::Screen(id) => format!("screen:{id}"),
                 })
                 .collect()
         })
@@ -1465,7 +1483,7 @@ mod tests {
 
         // Filter menu builds Show Stopped + inline State + Harness/Tag submenus and applies commands.
         let copilot = make_agent("b-copilot", Some("lead"), CliKind::Copilot, AgentState::Working);
-        let facets = sidebar_facets(&[a.clone(), make_agent("b-old", None, CliKind::Claude, AgentState::Stopped), copilot.clone()]);
+        let facets = sidebar_facets(&[a.clone(), make_agent("b-old", None, CliKind::Claude, AgentState::Stopped), copilot.clone()], &[]);
         assert!(facets.iter().any(|f| f.key == "harness" && f.values.iter().any(|v| v.value == "copilot" && v.count == Some(1))));
         let menu = build_filter_menu("state:working", &facets, false, 1);
         assert!(menu.items.iter().any(|i| matches!(i, olo_kit::MenuItem::Action(act) if act.command == "toggle:stopped")));

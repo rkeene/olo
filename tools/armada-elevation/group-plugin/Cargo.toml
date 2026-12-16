@@ -1,0 +1,15 @@
+[package]
+name = "olo-elevation-group"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+olo-armada-host-identity = { path = "../../../crates/armada-host-identity" }
+libc = { version = "0.2", default-features = false }

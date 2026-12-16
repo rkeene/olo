@@ -4,6 +4,9 @@
 //! `rename`, `list`, and `stop`, and is recognised as isolating by `olo-armada-core`'s
 //! `ScreenManager`.
 
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -13,23 +16,6 @@ use std::time::{Duration, Instant};
 
 /// Upper bound guarding wait loops against a hang (never a timing assertion).
 const HANG_GUARD: Duration = Duration::from_secs(60);
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("olo-screen-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Harmless `olo-session` stand-in (`sleep 600` invoked through a symlink named `olo-session`
 /// in its own process group) representing a live screen session for `olo-screen list` and
@@ -126,16 +112,251 @@ fn run_olo_screen(bin: &Path, home: &Path, rt: &Path, screens_state: Option<&Pat
 }
 
 #[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn headless_chrome_can_prove_the_focused_field_to_guarded_fill() {
+    chrome_fill("aria", r#"<input id="email" type="email" aria-label="Your work email">"#, None);
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_finds_the_placeholder_inside_an_icon_label() {
+    chrome_fill(
+        "icon",
+        r#"<label><svg width="16" height="16"><rect width="16" height="16"/></svg>
+        <input id="email" type="email" placeholder="Your work email" autocomplete="email" value=""></label>"#,
+        None,
+    );
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_uses_the_placeholder_over_the_icon_title() {
+    chrome_fill(
+        "svg",
+        r#"<label><svg width="16" height="16"><title>Envelope</title><rect width="16" height="16"/></svg>
+        <input id="email" type="email" placeholder="Your work email"></label>"#,
+        None,
+    );
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_uses_the_placeholder_over_the_tooltip() {
+    chrome_fill("title", r#"<input id="email" type="email" title="Enter an address" placeholder="Your work email">"#, None);
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_recognizes_an_editable_datalist_input() {
+    chrome_fill(
+        "list",
+        r#"<input id="email" type="email" list="addresses" placeholder="Your work email">
+        <datalist id="addresses"><option>dana@example.invalid</option></datalist>"#,
+        None,
+    );
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_refuses_two_fields_with_the_same_displayed_name() {
+    chrome_fill(
+        "two",
+        r#"<label><input id="email" type="email" placeholder="Your work email"></label>
+        <input type="email" aria-label="Your work email">"#,
+        Some(serde_json::json!({"confirmed": 0, "reason": "ambiguous"})),
+    );
+}
+
+#[test]
+#[ignore = "live: requires an Olo Agent Screens bundle and Google Chrome"]
+fn chrome_fill_reports_the_focused_label_and_keeps_the_value_private() {
+    chrome_fill(
+        "label",
+        r#"<label><svg width="16" height="16"><title>Envelope</title></svg>Account address<input id="email" type="email" placeholder="Your work email" value="private@example.invalid"></label>"#,
+        Some(serde_json::json!({"confirmed": 0, "reason": "no_match", "focused_name": "Account address"})),
+    );
+}
+
+fn check_chrome_tmpdir(tmpdir: &Path) -> Result<(), usize> {
+    // Chrome adds six random bytes to the directory name. Linux needs
+    // one of the 108 bytes in sun_path for the terminating NUL.
+    let bytes = tmpdir.join("com.google.Chrome.XXXXXX/SingletonSocket").as_os_str().len();
+    if bytes > 107 { Err(bytes) } else { Ok(()) }
+}
+
+#[test]
+fn chrome_socket_limit_counts_bytes_in_the_full_path() {
+    let dir = format!("/a{}", "é".repeat(32));
+    assert_eq!(check_chrome_tmpdir(Path::new(&dir)), Ok(()));
+    assert_eq!(check_chrome_tmpdir(Path::new(&format!("{dir}x"))), Err(108));
+}
+
+fn chrome_fill(tag: &str, field: &str, refusal: Option<serde_json::Value>) {
+    use olo_screen_fill_wire::{Report, Target};
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd as _;
+
+    let bundled = std::env::var("OLO_TEST_SCREEN_BUNDLE").expect("set to the bundle's bin directory");
+    let chrome = std::env::var("OLO_TEST_CHROME").expect("set to the Google Chrome executable");
+    let tmpdir = std::env::temp_dir();
+    if let Err(bytes) = check_chrome_tmpdir(&tmpdir) {
+        panic!("TMPDIR is too long for Chrome's socket ({bytes} bytes, 107 at most). Use a shorter TMPDIR.");
+    }
+    let dir = test_dir::new(&format!("os-{tag}-"));
+    let home = dir.path().join("home");
+    let rt = dir.path().join("r");
+    for folder in [&home, &rt] {
+        std::fs::DirBuilder::new().mode(0o700).create(folder).unwrap();
+    }
+    // Chrome and app_server need short Unix socket paths even under a deep TMPDIR.
+    let runtime = std::fs::File::open(rt).unwrap();
+    let rt = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), runtime.as_raw_fd()));
+    // Give the CLI no siblings so it finds olo-session in the complete bundle on PATH.
+    let bin = dir.path().join("olo-screen");
+    let built = env!("CARGO_BIN_EXE_olo-screen");
+    if std::fs::hard_link(built, &bin).is_err() {
+        std::fs::copy(built, &bin).unwrap();
+    }
+    let page = dir.path().join("index.html");
+    let html = r#"<!doctype html>
+<title>Garden</title>
+<style>#email { position:fixed; left:25%; top:25%; width:50%; height:50% }</style>
+<form>FIELD<button type="button">Email me a link</button></form>
+<input type="password" aria-label="Password">
+<script>
+  const email = document.querySelector('#email');
+  email.addEventListener('focus', () => { document.title = 'Garden focused'; });
+  email.addEventListener('input', (event) => {
+    if (event.target.value === 'dana@example.invalid') document.title = 'Garden received';
+  });
+  window.addEventListener('load', () => { document.title = 'Garden sign-in'; });
+</script>"#;
+    std::fs::write(&page, html.replace("FIELD", field)).unwrap();
+    let command = || {
+        let mut cmd = Command::new(&bin);
+        cmd.env_clear()
+            .env("PATH", format!("{bundled}:/usr/bin:/bin"))
+            .env("HOME", &home)
+            .env("USER", "dana")
+            .env("LOGNAME", "dana")
+            .env("TMPDIR", &tmpdir)
+            .env("XDG_RUNTIME_DIR", &rt)
+            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/no-session-bus", rt.display()))
+            .stdin(Stdio::null());
+        cmd
+    };
+    let run = |args: &[&str]| {
+        let output = command().args(args).output().unwrap();
+        if !output.status.success() {
+            let entry = std::fs::read_to_string(rt.join("olo-screens/form.json")).unwrap_or_default();
+            let log = std::fs::read_to_string(rt.join("olo-screens/logs/form.log")).unwrap_or_default();
+            let bus_log: Vec<_> = log.lines().filter(|line| line.starts_with("olo-bus:") || line.starts_with("olo-session:")).collect();
+            panic!(
+                "olo-screen {args:?}: {}{}\nScreen entry: {entry}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                bus_log.join("\n"),
+            );
+        }
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run(&["start", "form", "--size", "1280x800"]);
+    struct Stop(Command);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.args(["stop", "form"]).output();
+        }
+    }
+    let _stop = Stop(command());
+    run(&[
+        "run",
+        "form",
+        "--quick",
+        &chrome,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-search-engine-choice-screen",
+        "--disable-features=ChromeWhatsNewUI",
+        "--disable-background-networking",
+        "--ozone-platform=wayland",
+        "--force-renderer-accessibility",
+        &format!("--user-data-dir={}/profile", home.display()),
+        &format!("file://{}", page.display()),
+    ]);
+
+    let wait_for_window = |title: &str| {
+        let deadline = Instant::now() + HANG_GUARD;
+        loop {
+            let windows: Vec<olo_protocol::WindowInfo> = serde_json::from_str(&run(&["windows", "form"])).unwrap();
+            // Chrome can publish the page title before its first full
+            // frame. A click in that tiny window misses the page.
+            if let Some(window) = windows.iter().find(|window| window.title == title && window.focused && window.content.is_some_and(|r| r.width >= 640 && r.height >= 400)) {
+                return window.clone();
+            }
+            if Instant::now() >= deadline {
+                let mut details = format!("Chrome did not show {title:?}. Found {} windows.", windows.len());
+                for window in windows {
+                    let size = window.content.map_or_else(|| "none".to_owned(), |r| format!("{}x{}", r.width, r.height));
+                    details.push_str(&format!("\nWindow {} {:?} focused={} content={size}", window.id, window.title, window.focused));
+                }
+                let program = Path::new(&chrome).file_name().unwrap().to_string_lossy();
+                for file in ["form.log".to_owned(), format!("form-{program}.log")] {
+                    let path = rt.join("olo-screens/logs").join(&file);
+                    let log = std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_else(|e| e.to_string());
+                    let mut tail: Vec<_> = log.lines().rev().take(20).collect();
+                    tail.reverse();
+                    details.push_str(&format!("\n{file}\n{}", tail.join("\n")));
+                }
+                panic!("{details}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let window = wait_for_window("Garden sign-in - Google Chrome");
+    let content = window.content.unwrap();
+    run(&["click", "form", &(content.x + content.width / 2).to_string(), &(content.y + content.height / 2).to_string()]);
+    wait_for_window("Garden focused - Google Chrome");
+    let mut request = serde_json::json!({
+        "find": { "window": window.id, "name": "Your work email", "role": "TextInput" },
+        "actor": "@dana"
+    });
+    let args = request.to_string();
+    let probe = ["fill-target", "form", &args];
+    if let Some(expected) = refusal {
+        let result = command().args(probe).output().unwrap();
+        assert_eq!(result.status.code(), Some(olo_screen_fill_wire::REFUSED_EXIT));
+        let report = serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap();
+        assert_eq!(report, expected);
+        if let Some(name) = report["focused_name"].as_str() {
+            request["find"]["name"] = name.into();
+            let target: Target = serde_json::from_str(&run(&["fill-target", "form", &request.to_string()])).unwrap();
+            assert_eq!(target.name, name);
+            run(&["fill-end", "form", &target.guard]);
+        }
+        return;
+    }
+    let target: Target = serde_json::from_str(&run(&probe)).unwrap();
+    assert_eq!((target.window, target.role.as_str(), target.name.as_str()), (window.id, "TextInput", "Your work email"));
+    let pin = serde_json::json!({ "guard": target.guard, "actor": "@dana" }).to_string();
+    let mut fill = command().args(["fill-guarded", "form", &pin]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let value = "dana@example.invalid";
+    fill.stdin.take().unwrap().write_all(value.as_bytes()).unwrap();
+    let report: Report = serde_json::from_slice(&fill.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(report, Report { confirmed: value.len(), ..Report::default() });
+    wait_for_window("Garden received - Google Chrome");
+}
+
+#[test]
 fn real_olo_screen_isolates_same_named_screens_by_olo_screens_state() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_olo-screen"));
-    let dir = ScratchDir::new("iso");
-    let home = dir.0.join("home");
-    let rt_acct = dir.0.join("rt-acct");
-    let rt_a = dir.0.join("rt-a");
-    let rt_b = dir.0.join("rt-b");
+    let dir = test_dir::new("os-iso-");
+    let home = dir.path().join("home");
+    let rt_acct = dir.path().join("rt-acct");
+    let rt_a = dir.path().join("rt-a");
+    let rt_b = dir.path().join("rt-b");
     let acct_state = home.join(".local/state/olo/screens");
-    let state_a = dir.0.join("state-a");
-    let state_b = dir.0.join("state-b");
+    let state_a = dir.path().join("state-a");
+    let state_b = dir.path().join("state-b");
     for d in [&home, &rt_acct, &rt_a, &rt_b, &acct_state, &state_a, &state_b] {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d).unwrap();
     }
@@ -170,16 +391,16 @@ fn real_olo_screen_isolates_same_named_screens_by_olo_screens_state() {
 #[test]
 fn two_agents_with_real_olo_screen_keep_same_named_screens_apart_across_list_rename_and_stop() {
     let real_bin = PathBuf::from(env!("CARGO_BIN_EXE_olo-screen"));
-    let dir = ScratchDir::new("two-agents");
-    let home = dir.0.join("home");
-    let state_dir = dir.0.join("armada-state");
+    let dir = test_dir::new("os-two-agents-");
+    let home = dir.path().join("home");
+    let state_dir = dir.path().join("armada-state");
     let desktop = home.join(".local/share/olo/desktop");
-    let rt_acct = dir.0.join("rt-acct");
-    let rt_a = dir.0.join("rt-a");
-    let rt_b = dir.0.join("rt-b");
+    let rt_acct = dir.path().join("rt-acct");
+    let rt_a = dir.path().join("rt-a");
+    let rt_b = dir.path().join("rt-b");
     let acct_state = home.join(".local/state/olo/screens");
-    let state_a = dir.0.join("state-a");
-    let state_b = dir.0.join("state-b");
+    let state_a = dir.path().join("state-a");
+    let state_b = dir.path().join("state-b");
     for d in [&home, &state_dir, &desktop.join("bin"), &desktop.join("share/olo"), &rt_acct, &rt_a, &rt_b, &acct_state, &state_a, &state_b] {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d).unwrap();
     }
@@ -200,7 +421,7 @@ fn two_agents_with_real_olo_screen_keep_same_named_screens_apart_across_list_ren
     seed_stopped(&state_a, "same");
     seed_stopped(&state_b, "same");
 
-    let session_bin = dir.0.join("olo-session");
+    let session_bin = dir.path().join("olo-session");
     std::os::unix::fs::symlink("/bin/sleep", &session_bin).unwrap();
     let mut sess_a = FakeSession::spawn(&session_bin, &rt_a, "same");
     let mut sess_b = FakeSession::spawn(&session_bin, &rt_b, "same");

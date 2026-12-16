@@ -84,6 +84,7 @@ pub struct DevInfo {
     pub sysname: String,
     pub name: String,
     pub syspath: Option<PathBuf>,
+    touch: (Option<String>, usize),
     pub vendor: u32,
     pub product: u32,
     caps: u8,
@@ -108,6 +109,7 @@ impl DevInfo {
             sysname: device.sysname().to_owned(),
             name: device.name().into_owned(),
             syspath: device.syspath(),
+            touch: if caps & cap_bit(C::Touch) == 0 { (None, 0) } else { crate::touch_screens::device_info(device) },
             vendor: device.id_vendor(),
             product: device.id_product(),
             caps,
@@ -175,6 +177,24 @@ impl backend::Device for Dev {
     }
     fn syspath(&self) -> Option<PathBuf> {
         self.0.syspath.clone()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_touch_device(id: u64, name: &str, connector: &str) -> Dev {
+    Dev(Arc::new(DevInfo {
+        id, sysname: name.to_owned(), name: name.to_owned(), syspath: None, touch: (Some(connector.to_owned()), 0), vendor: 0, product: 0,
+        caps: cap_bit(backend::DeviceCapability::Touch), size: None, tap_fingers: 0, scroll_on_button: false, has_key_a: false,
+    }))
+}
+
+impl crate::touch_screens::TouchDevice for Dev {
+    fn touch_id(&self) -> &str {
+        &self.sysname
+    }
+
+    fn touch_info(&self) -> (Option<String>, usize) {
+        self.touch.clone()
     }
 }
 

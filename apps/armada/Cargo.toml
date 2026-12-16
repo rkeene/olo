@@ -24,6 +24,7 @@ olo-keychain.workspace = true
 olo-screen-pane.workspace = true
 olo-crash.workspace = true
 olo-armada-proto.workspace = true
+olo-screen-fill-wire.workspace = true
 # (A host's home browsed as Tracker browses a folder: Tracker's own view, and the file
 # rules it is built on, whose cancelling the view's asks name.)
 olo-files.workspace = true
@@ -54,8 +55,17 @@ tracing.workspace = true
 # (A pin's command that holds a script written right to left isn't offered to copy: the kit
 # draws it in another order than it is copied.)
 unicode-bidi = "0.3"
+unicode-segmentation = "1"
+unicode-width = "0.2"
 zeroize = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+olo-net.workspace = true
+
 [dev-dependencies]
+tempfile = "3"
 # (A test reads the keys each key set gives the app's menus: `app_keys`, `shortcuts`.)
 olo-protocol.workspace = true
+
+[build-dependencies]
+sha2 = "0.11"

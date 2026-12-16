@@ -42,7 +42,7 @@ pub const MESSAGE_FILE: &str = ".olo-message-";
 /// The daemon's own folder of the items agents sent, in its state folder.
 const DELIVERIES: &str = "deliveries";
 /// How long a file's stream may say nothing before it is given up.
-const STALL: Duration = Duration::from_secs(60);
+pub(super) const STALL: Duration = Duration::from_secs(60);
 /// How a file being written begins its name, in either folder: never shown to anyone, and
 /// removed where one is left (the daemon ended as it wrote).
 const PART: &str = ".olo-part-";
@@ -61,7 +61,7 @@ pub struct Files {
 }
 
 /// Room held for a transfer under way, given back as it ends, however it ends.
-struct Held<'a> {
+pub(super) struct Held<'a> {
     files: &'a Files,
     key: String,
     bytes: u64,
@@ -82,7 +82,7 @@ impl Drop for Held<'_> {
 impl Files {
     /// `bytes` held against `key`, where they fit within `most` beside `there` (what is
     /// kept) and what is held already; else what is kept and held, to say.
-    fn hold(&self, key: String, there: u64, bytes: u64, most: u64) -> Result<Held<'_>, u64> {
+    pub(super) fn hold(&self, key: String, there: u64, bytes: u64, most: u64) -> Result<Held<'_>, u64> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         let used = there + held.get(&key).copied().unwrap_or(0);
         if used.saturating_add(bytes) > most {
@@ -213,6 +213,10 @@ pub fn serve(engine: &ArmadaEngine, said: &str, mut reader: BufReader<UnixStream
             (FileAsk::Get { tree_id, item_id }, Principal::Agent { .. }) => pin_files::get(engine, principal, &tree_id, &item_id, &mut out),
             (FileAsk::HomeGet { path }, _) => match super::access::may_use_home_files(engine, principal, people) {
                 Ok(()) => super::home_files::get(engine, &path, &mut out),
+                Err((code, why)) => Some(FileAnswer::refused(code, why)),
+            },
+            (FileAsk::HomePut { dir }, _) => match super::access::may_use_home_files(engine, principal, people) {
+                Ok(()) => super::home_files::upload::serve(engine, &dir, &mut reader, &mut out),
                 Err((code, why)) => Some(FileAnswer::refused(code, why)),
             },
             (FileAsk::Send { name, size, note, pin, file }, Principal::Agent { .. }) => Some(send(engine, principal, &name, size, &note, pin.as_deref(), file, &mut reader, &mut out)),
@@ -707,21 +711,68 @@ pub(crate) fn write_message(engine: &ArmadaEngine, agent_id: &str, id: &str, tex
     if stat_at(&folder, &name).is_some() {
         return Ok(path);
     }
+    match publish_text(&folder, &name, |file| file.write_all(text.as_bytes())) {
+        Ok(()) => Ok(path),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(path),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write the handover's readable transcript beside the other files for this
+/// agent. A failed read or write never leaves a partial copy under its name.
+pub(super) fn write_handover_copy(engine: &ArmadaEngine, agent_id: &str, cli: olo_armada_proto::CliKind, source: &Path) -> std::io::Result<(PathBuf, u64)> {
+    let dir = engine.agent_dir(agent_id, AGENT_FILES).map_err(std::io::Error::other)?;
+    let folder = HeldDir::open(&dir)?;
+    let name = format!("handover-{}.txt", new_id());
+    let bytes = publish_text(&folder, &name, |file| {
+        let mut out = std::io::BufWriter::new(file);
+        let bytes = super::handover_copy::write(cli, source, &mut out)?;
+        out.flush()?;
+        Ok(bytes)
+    })?;
+    Ok((dir.join(&name), bytes))
+}
+
+pub(super) fn account_copies(engine: &ArmadaEngine, agent: &str, cli: olo_armada_proto::CliKind, change: &str, source: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let dir = engine.agent_dir(agent, AGENT_FILES).map_err(std::io::Error::other)?;
+    let folder = HeldDir::open(&dir)?;
+    let name = format!("account-{change}.jsonl");
+    let mut input = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(source)?;
+    let meta = input.metadata()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    publish_text(&folder, &name, |file| {
+        let bytes = std::io::copy(&mut input, file)?;
+        let after = source.symlink_metadata()?;
+        if bytes != meta.len() || meta.dev() != after.dev() || meta.ino() != after.ino()
+            || meta.len() != after.len() || meta.modified()? != after.modified()? {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    })?;
+    let native = dir.join(&name);
+    let readable = format!("account-{change}.txt");
+    publish_text(&folder, &readable, |file| {
+        let mut out = std::io::BufWriter::new(file);
+        super::handover_copy::account_copy(cli, &native, &mut out)?;
+        out.flush()
+    })?;
+    std::fs::File::from(folder.0).sync_all()?;
+    Ok(dir.join(readable))
+}
+
+fn publish_text<T>(folder: &HeldDir, name: &str, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
     let part = format!("{PART}{}", new_id());
     let mut file = folder.at(&part, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600).map(std::fs::File::from)?;
-    if let Err(e) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
-        drop(file);
-        unlink(&folder, &part);
-        return Err(e);
-    }
+    let written = write(&mut file).and_then(|value| file.sync_all().map(|()| value));
     drop(file);
-    match rename_at(&folder, &part, &name, true) {
-        Ok(()) => Ok(path),
-        Err(e) => {
-            unlink(&folder, &part);
-            if e.kind() == std::io::ErrorKind::AlreadyExists { Ok(path) } else { Err(e) }
-        }
+    let result = written.and_then(|value| rename_at(folder, &part, name, true).map(|()| value));
+    if result.is_err() {
+        unlink(folder, &part);
     }
+    result
 }
 
 fn pasted_list(engine: &ArmadaEngine, tree_id: &str, folder: Option<&HeldDir>) -> ResponseData {
@@ -770,6 +821,7 @@ fn tell_tree(engine: &ArmadaEngine, tree_id: &str) {
 /// database says of it as it goes, never on a list read before. A read that fails takes
 /// nothing: a store that can't be read is no empty one.
 pub fn sweep_at_start(engine: &ArmadaEngine) {
+    super::home_files::upload::recover(engine);
     if let Ok(folder) = deliveries(engine) {
         sweep_deliveries(engine, &folder);
     }
@@ -919,8 +971,20 @@ fn deliveries(engine: &ArmadaEngine) -> std::io::Result<HeldDir> {
 fn take_bytes(folder: &HeldDir, reader: &mut BufReader<UnixStream>, size: u64) -> Result<(String, String), String> {
     let part = format!("{PART}{}", new_id());
     let mut file = folder.at(&part, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600).map(std::fs::File::from).map_err(|e| format!("a file couldn’t be made on the host: {e}"))?;
+    match receive_bytes(reader, &mut file, size) {
+        Ok(digest) => Ok((part, digest)),
+        Err(why) => {
+            drop(file);
+            unlink(folder, &part);
+            Err(why)
+        }
+    }
+}
+
+/// Read exactly one file from FILES and hash the bytes as they are written.
+pub(super) fn receive_bytes(reader: &mut impl std::io::Read, file: &mut impl std::io::Write, size: u64) -> Result<String, String> {
     let mut hash = sha2::Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; size.min(64 * 1024) as usize];
     let mut got = 0u64;
     let mut failed = None;
     while got < size {
@@ -950,11 +1014,9 @@ fn take_bytes(folder: &HeldDir, reader: &mut BufReader<UnixStream>, size: u64) -
         failed = Some(format!("it ended at {} of {}", size_said(got), size_said(size)));
     }
     if let Some(why) = failed {
-        drop(file);
-        unlink(folder, &part);
         return Err(why);
     }
-    Ok((part, hash.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    Ok(f::digest_hex(&hash.finalize()))
 }
 
 /// Part `part` of `folder` given the first free name of `name`'s ("name 2.ext", …): never
@@ -1008,7 +1070,7 @@ fn disk_short(dir: &Path, size: u64) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
@@ -1029,7 +1091,7 @@ mod tests {
     }
 
     /// Agent `handle` of tree `t` (a harness's, so a lead can be one), below `parent`.
-    pub(super) fn add(eng: &ArmadaEngine, handle: &str, parent: Option<&str>) -> String {
+    pub(in crate::engine) fn add(eng: &ArmadaEngine, handle: &str, parent: Option<&str>) -> String {
         let mut m = AgentManifest::minimal("t", handle, CliKind::Claude, "/srv/t");
         m.parent_handle = parent.map(str::to_owned);
         if parent.is_none() {
@@ -1040,7 +1102,7 @@ mod tests {
     }
 
     /// Agent `handle`'s socket's principal, as a run of it has (one opened for it).
-    pub(super) fn agent(eng: &Arc<ArmadaEngine>, handle: &str) -> Principal {
+    pub(in crate::engine) fn agent(eng: &Arc<ArmadaEngine>, handle: &str) -> Principal {
         let id = eng.db.get_agent("t", handle).unwrap().agent_id;
         let ep = eng.endpoints.get("t", handle).unwrap_or_else(|| eng.endpoints.open(eng, "t", handle, &id, false).unwrap());
         ep.principal()
@@ -1077,7 +1139,7 @@ mod tests {
         answer(&mut answers)
     }
 
-    pub(super) fn names(dir: &std::path::Path) -> Vec<String> {
+    pub(in crate::engine) fn names(dir: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names

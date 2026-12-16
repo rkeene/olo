@@ -20,6 +20,7 @@ use olo_kit::{
 };
 use olo_sync::Mutex;
 use olo_theme::Palette;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::fs::{self, Entry};
 
@@ -206,13 +207,9 @@ fn label(text: &str, font: &Font, width: Pixels, rows: usize) -> Label {
 }
 
 /// `text` broken into at most `rows` lines `width` wide, the last cut
-/// short with "…" when it doesn't all fit. A name with no space to break
-/// at is broken after a "-" or "_" where one is in the line
-/// (`at_separator`), not mid-word, and never so that a line starts with
-/// its extension: "storage-disk-" over "backup-01", "test_" over
-/// "page.html" (they were "storage-disk-ba" over "ckup-01", then
-/// "test_page" over ".html", which read as a hidden file: QA and both
-/// visual reviews, 2026-11-28).
+/// short with "…" when it doesn't all fit. Prefer a word break, keeping
+/// "test_" over "page.html". Inside a word, move the extension or a few
+/// whole letters down to avoid leaving one or two letters alone.
 fn wrap(text: &str, font: &Font, width: Pixels, rows: usize) -> Vec<(SharedString, Pixels)> {
     let ts = olo_kit::thread_text_system();
     let mut wrapper = olo_kit::text_system().line_wrapper(font.clone(), px(style::PLAIN_SIZE));
@@ -228,6 +225,7 @@ fn wrap(text: &str, font: &Font, width: Pixels, rows: usize) -> Vec<(SharedStrin
         // (Whether the line after this one is the last: what's left after
         // the break must fit it, or it's cut short.)
         let cut = at_separator(rest, b, starts.len() + 1 == rows, fits);
+        let cut = if starts.len() < rows { keep_tail(rest, cut, fits) } else { cut };
         if cut == 0 {
             break;
         }
@@ -251,6 +249,28 @@ fn wrap(text: &str, font: &Font, width: Pixels, rows: usize) -> Vec<(SharedStrin
             (l, w)
         })
         .collect()
+}
+
+/// Count whole letters from the end, including their combining marks.
+/// Move the break only when the new last line fits and the first still
+/// has a name on it.
+fn keep_tail(line: &str, cut: usize, fits: impl Fn(&str) -> bool) -> usize {
+    // A whole token can be short. Keep "Documents-" over "01".
+    if line[..cut].ends_with(|c: char| c.is_whitespace() || matches!(c, '-' | '_')) || line[cut..].starts_with(char::is_whitespace) {
+        return cut;
+    }
+    let mut letters = line.grapheme_indices(true).rev().filter(|(_, g)| !matches!(*g, "." | "_" | "-") && !g.trim().is_empty());
+    let Some((third, _)) = letters.nth(2) else { return cut };
+    if let Some(dot) = line.rfind('.')
+        && dot < cut
+        && dot <= third
+        && !line[..dot].trim().is_empty()
+        && line[dot + 1..].chars().all(char::is_alphanumeric)
+        && fits(&line[dot..])
+    {
+        return dot;
+    }
+    if cut > third && !line[..third].trim().is_empty() && fits(&line[third..]) { third } else { cut }
 }
 
 /// Where to break `line`, which the wrapper broke at byte `b` (as much as
@@ -324,6 +344,7 @@ pub fn layout_item(cell: Bounds<Pixels>, label: &str, look: Look, link: bool) ->
 #[allow(clippy::too_many_arguments)]
 pub fn paint_item(window: &mut Painter, l: &ItemLayout, icon: &str, small: Option<&crate::thumbs::Thumb>, selected: bool, desktop: bool, label: bool, broken: bool, p: &Palette) {
     agent::record(window, agent::Node { role: "ListItem", name: Some(l.name.clone()), bounds: l.hit(), enabled: true, clickable: true, selected: Some(selected), ..Default::default() });
+    olo_kit::dnd::prepare_picture(icon, f32::from(l.icon.size.width), window.scale_factor());
     if let Some(small) = small {
         // The picture itself (a video's frame), small: at its own size,
         // a texture pixel a device pixel; a tiny one whole times that,
@@ -501,7 +522,7 @@ pub fn paint_progress(window: &mut Painter, icon: Bounds<Pixels>, done: f32, p: 
 }
 
 /// The icon for an entry (folders that are special have their own).
-pub fn icon_of(e: &Entry) -> &'static str {
+pub fn icon_of(e: &Entry) -> &str {
     if e.is_dir {
         // (The three folders with icons of their own, worked out once:
         // this is asked for every row at every painting, and each was a
@@ -523,6 +544,9 @@ pub fn icon_of(e: &Entry) -> &'static str {
         if path == trash.as_os_str() {
             return if fs::trash_is_empty() { "trash-empty" } else { "trash-full" };
         }
+    }
+    if let Some(l) = &e.launcher {
+        return &l.icon;
     }
     e.app_icon.or_else(|| (!fs::is_remote(&e.path)).then(|| crate::appimages::icon(e)).flatten()).unwrap_or_else(|| e.kind.icon())
 }
@@ -555,7 +579,7 @@ pub struct Drag {
     pub paths: Vec<PathBuf>,
     /// The icon of the one the pointer is on, its size, and where on it
     /// the pointer is.
-    pub icon: &'static str,
+    pub icon: String,
     pub size: f32,
     pub hotspot: Point<Pixels>,
     /// With the secondary button.
@@ -614,7 +638,7 @@ where
     }
     let n = d.paths.len();
     let name = if n > 1 { format!("{n} items") } else { d.name.clone() };
-    drag.icon = olo_kit::dnd::picture(cx, d.icon, d.size, Some(&name), d.hotspot);
+    drag.icon = olo_kit::dnd::picture(cx, &d.icon, d.size, Some(&name), d.hotspot);
     *DRAGGING.lock().unwrap_or_else(|e| e.into_inner()) = Some((view, from));
     olo_kit::dnd::start(cx, drag, move |_| {
         *DRAGGING.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -663,11 +687,11 @@ fn text_type(o: &DropOffer) -> Option<&'static str> {
 /// ⌥ to copy anyway, the secondary button to ask; the Trash takes files
 /// only, and moves them. Text becomes a clipping file. Returns whether it
 /// would be taken (None: refused; to highlight `dir`).
-pub fn take_drop(cx: &WindowCx, o: &DropOffer, dir: &Path) -> Option<DropAccept> {
+pub fn take_drop(o: &DropOffer, dir: &Path) -> Option<DropAccept> {
     use std::os::unix::fs::MetadataExt;
     let trash = dir == fs::trash_files();
     let target = if trash { DropTarget::Trash } else { DropTarget::Folder(dir.to_owned()) };
-    let accept = |mime: &str, action: DragAction| Some(DropAccept { target: target.name(), mime: mime.to_owned(), action });
+    let accept = |mime: &str, action: DragAction| Some(DropAccept { target: target.name(), mime: mime.to_owned(), action, allow_copy: !trash && o.copy && action == DragAction::Move });
     if o.has("text/uri-list") {
         let action = if o.has(ASK_TYPE) && o.ask && !trash {
             DragAction::Ask
@@ -678,7 +702,7 @@ pub fn take_drop(cx: &WindowCx, o: &DropOffer, dir: &Path) -> Option<DropAccept>
             DragAction::Move
         } else {
             let same_fs = if let Some(rp) = fs::rex_path(dir) { o.has(&remote_host_type(&rp.host)) } else { std::fs::metadata(dir).is_ok_and(|m| o.has(&device_type(m.dev()))) };
-            let copy = cx.modifiers().alt || !same_fs || !o.move_;
+            let copy = !same_fs || !o.move_;
             // Only our own drags move: another program might delete what
             // it gave us once told it moved.
             if copy || !o.from_us {
@@ -710,21 +734,34 @@ pub fn take_drop(cx: &WindowCx, o: &DropOffer, dir: &Path) -> Option<DropAccept>
 /// (`over`: its index, entry, and whether it's selected; it takes things
 /// if it's a folder not itself dragged), else the folder. How it would
 /// be taken (None: refused), and the item it would go on.
-pub fn item_drop(cx: &WindowCx, view: u64, o: &DropOffer, over: Option<(usize, &Entry, bool)>, here: Option<&Path>) -> (Option<DropAccept>, Option<usize>) {
+pub fn item_drop(view: u64, o: &DropOffer, over: Option<(usize, &Entry, bool)>, here: Option<&Path>) -> (Option<DropAccept>, Option<usize>) {
+    item_drop_with(view, o, over, here, false)
+}
+
+pub(crate) fn item_drop_with(view: u64, o: &DropOffer, over: Option<(usize, &Entry, bool)>, here: Option<&Path>, copy_only: bool) -> (Option<DropAccept>, Option<usize>) {
+    let take = |dir: &Path| if copy_only { incoming_copy(o, dir) } else { take_drop(o, dir) };
     let from_here = from_view(view);
     if let Some((i, e, selected)) = over
         && e.is_dir
         && !(from_here && selected)
     {
-        return (take_drop(cx, o, &e.path), Some(i));
+        return (take(&e.path), Some(i));
     }
     match here {
         // Dropping in the folder it came from would do nothing (another
         // column of the same window is another folder); nor from another
         // app's drag of a file here (Viewer, Quick Look).
-        Some(dir) if !(from_here && dragged_from().as_deref() == Some(dir)) && !o.has(&folder_type(dir)) => (take_drop(cx, o, dir), None),
+        Some(dir) if !(from_here && dragged_from().as_deref() == Some(dir)) && !o.has(&folder_type(dir)) => (take(dir), None),
         _ => (None, None),
     }
+}
+
+pub(crate) fn incoming_copy(offer: &DropOffer, dir: &Path) -> Option<DropAccept> {
+    if !offer.copy {
+        return None;
+    }
+    let mime = offer.types.iter().find(|t| t.as_str() == "text/uri-list").or_else(|| offer.types.iter().find(|t| olo_kit::dropped::named_file(t).is_some()))?;
+    Some(DropAccept { target: DropTarget::Folder(dir.to_owned()).name(), mime: mime.clone(), action: DragAction::Copy, allow_copy: false })
 }
 
 /// Outlines `r` (a view, a column) as taking what's dragged over it: a
@@ -791,10 +828,13 @@ pub struct Rename {
 impl Rename {
     /// Starts editing `path`'s name, its name up to its extension
     /// selected (".txt" rarely changes); the field has the keyboard.
-    pub fn new<V: View>(path: PathBuf, link: bool, cx: &mut Cx<V>) -> Rename {
-        let name = fs::leaf_name(&path);
+    /// `shown` is the name the item shows when that differs from its
+    /// file's name (a launcher's application name, which is what gets
+    /// edited). It starts with all of that name selected.
+    pub fn new<V: View>(path: PathBuf, link: bool, shown: Option<&str>, cx: &mut Cx<V>) -> Rename {
+        let name = shown.map_or_else(|| fs::leaf_name(&path), str::to_owned);
         let stem = match name.rfind('.') {
-            Some(i) if i > 0 => i,
+            Some(i) if i > 0 && shown.is_none() => i,
             _ => name.len(),
         };
         let field = text_field(cx, |f| f.keeps_enter().font(name_font(link)).name("Name"));
@@ -917,6 +957,34 @@ mod tests {
         assert_eq!(at(".bashrc_history_long", ".bashrc_hist"), ".bashrc_".len());
         // Letters of more than a byte.
         assert_eq!(at("日本語-ドキュメント", "日本語-ドキュ"), "日本語-".len());
+    }
+
+    #[test]
+    fn a_short_tail_stays_with_the_name() {
+        let font = name_font(false);
+        // Give the first line room for all but the last letter or two.
+        // A whole word or number can stand alone, even a single digit.
+        // A combining accent belongs to the letter before it.
+        for (first, tail, want) in [
+            ("Archive.deskto", "p", ".desktop"),
+            ("Photograph", "s", "phs"),
+            ("Documents-", "01", "01"),
+            ("Vacation-Album-", "01", "01"),
+            ("Vacation-Alb", "um-01", "Album-01"),
+            ("Chapter-", "7", "7"),
+            ("Chapter_", "7", "7"),
+            ("Chapter ", "7", "7"),
+            ("Календа", "рь", "арь"),
+            ("写真の整", "理", "の整理"),
+            ("Cafe\u{301}e\u{301}", "s", "e\u{301}e\u{301}s"),
+        ] {
+            let name = format!("{first}{tail}");
+            let width = style::text_width(first.to_owned(), style::PLAIN_SIZE, font.clone()) + px(1.);
+            let lines = wrap_lines(&name, &font, width, LABEL_ROWS);
+            assert_eq!(lines.len(), 2, "{name}: {lines:?}");
+            assert_eq!(lines[1].as_str(), want, "{name}: {lines:?}");
+            assert_eq!(lines[0].as_str(), name.strip_suffix(want).unwrap().trim_end(), "{name}: {lines:?}");
+        }
     }
 
     /// The names the reviews found broken badly, wrapped as a 96-point

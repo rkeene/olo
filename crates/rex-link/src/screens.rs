@@ -24,7 +24,7 @@
 //! where fontconfig finds it for Olo's programs and Chrome alike.
 //!
 //! ```text
-//! olo-rex-link screen install [--tag TAG | --from ARCHIVE] [--again] [--no-chrome] [--no-emoji-font]
+//! olo-rex-link screen install [--tag TAG | --from ARCHIVE] [--repo OWNER/NAME] [--again] [--no-chrome] [--no-emoji-font]
 //!     Olo put here (the newest release; the one tagged TAG; ARCHIVE, a
 //!     file or a URL with its .sha256 beside it), or brought up to it
 //!     (nothing fetched where that release is here already, unless
@@ -33,7 +33,10 @@
 //!     `--under-screens`: status 4, with which run),
 //!     and Chrome: a line of JSON for each step as it goes, then what
 //!     `status` says (status 3: it is put, and this host lacks something
-//!     its screens need, which `missing` and `how` say)
+//!     its screens need, which `missing` and `how` say). Releases come from
+//!     OWNER/NAME on GitHub; without `--repo`, from the repository that
+//!     published the Olo installed for this account, else the one that
+//!     published the screens' Olo here, else the official one
 //! olo-rex-link screen status
 //!     what is here, as JSON: {"installed": VERSION|null, "prefix",
 //!     "bytes" (Olo, Chrome and the font together), "chrome":
@@ -89,7 +92,7 @@ use olo_rex_link::screen_wire::{EXIT_STALE, ExpectedScreen, GuardedAction, Guard
 use serde::Deserialize;
 use serde_json::json;
 
-const USAGE: &str = "usage: olo screen install [--tag TAG | --from ARCHIVE] [--again] [--under-screens] [--no-chrome] [--no-emoji-font]
+const USAGE: &str = "usage: olo screen install [--tag TAG | --from ARCHIVE] [--repo OWNER/NAME] [--again] [--under-screens] [--no-chrome] [--no-emoji-font]
                                             Olo and Chrome put on this host for screens here (and a font with emoji, if it has none)
        olo screen status                    what is here, as JSON
        olo screen default [host|desktop]    where `olo screen` goes on this host when it isn't said
@@ -130,6 +133,13 @@ const OWNER_ACTIONS: &[&str] = &[
 
 /// Owned raw file descriptor closed automatically on drop.
 pub(crate) struct OwnedFd(i32);
+
+impl std::os::fd::AsFd for OwnedFd {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        // SAFETY: self owns the descriptor for the duration of the borrow.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(self.raw()) }
+    }
+}
 
 impl OwnedFd {
     pub(crate) fn new(fd: i32) -> Self {
@@ -716,7 +726,7 @@ fn clear_dir_fd_contents(dir_fd: &OwnedFd) {
 /// Scan `base_fd` for stale operation directories matching `prefix` whose
 /// `.owner.lock` is unlocked (meaning the owning helper crashed or was killed),
 /// and reclaim them safely relative to `base_fd` (Finding 18).
-fn reclaim_stale_temp_dirs(base_fd: &OwnedFd, prefix: &str) {
+fn reclaim_stale_temp_dirs(base_fd: &OwnedFd, matches: impl Fn(&[u8]) -> bool) {
     use std::ffi::CStr;
     // SAFETY: fresh open file description on `base_fd` so btrfs sees all current entries.
     let fresh = unsafe { libc::openat(base_fd.raw(), c".".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
@@ -728,7 +738,6 @@ fn reclaim_stale_temp_dirs(base_fd: &OwnedFd, prefix: &str) {
         unsafe { libc::close(fresh) };
         return;
     }
-    let prefix_bytes = prefix.as_bytes();
     loop {
         let ent = unsafe { libc::readdir(dp) };
         if ent.is_null() {
@@ -736,7 +745,7 @@ fn reclaim_stale_temp_dirs(base_fd: &OwnedFd, prefix: &str) {
         }
         let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
         let bytes = name.to_bytes();
-        if !bytes.starts_with(prefix_bytes) {
+        if !matches(bytes) {
             continue;
         }
         // SAFETY: open candidate child relative to `base_fd` without following symlinks.
@@ -785,7 +794,7 @@ impl TrustedTempDir {
         // SAFETY: `geteuid()` has no preconditions.
         let uid = unsafe { libc::geteuid() };
         let base_fd = open_or_create_private_dir_fd(base)?;
-        reclaim_stale_temp_dirs(&base_fd, reclaim_prefix);
+        reclaim_stale_temp_dirs(&base_fd, |name| name.starts_with(reclaim_prefix.as_bytes()));
 
         let pid = std::process::id();
         for _ in 0..32 {
@@ -1501,6 +1510,10 @@ pub(crate) fn host_cli_honors_lifecycle_lock() -> Result<bool, String> {
     probe_installed_cli_cap(&[b".lifecycle.lock"], "lifecycle-lock", None)
 }
 
+fn host_cli_purges_history() -> bool {
+    probe_installed_cli_cap(&[olo_screen_codec::history_files::STOP_TO_CLEAR.as_bytes()], "history-purge", None).is_ok_and(|yes| yes)
+}
+
 /// Strict installed-CLI check for per-agent screens state (`OLO_SCREENS_STATE`,
 /// added in `5fcf3ed2f`, 2026-12-08): older `olo-screen` builds ignore the
 /// variable and read/write the account's `~/.local/state/olo/screens`.
@@ -1771,7 +1784,10 @@ pub fn run(args: Vec<String>) -> ! {
             std::process::exit(0);
         }
         Some("--protocol") => {
-            let mut caps = vec!["control-ack", "warning-status", "history-frame-error", "history-snapshot-done", "export-part-ranges"];
+            // (`install-repo`: `install` takes `--repo`. A helper from before it ignores the
+            // flag and installs the official release of the tag, so Armada's daemon asks a
+            // fork's release only of a helper that says this.)
+            let mut caps = vec!["control-ack", "warning-status", "history-frame-error", "history-snapshot-done", "export-part-ranges", "install-repo"];
             let prog = prefix().join("bin/olo-screen");
             if prog.is_file() && host_cli_supports_export_part(&prog) {
                 caps.push("discontiguous_part");
@@ -1784,6 +1800,9 @@ pub fn run(args: Vec<String>) -> ! {
                 caps.push("stop-expected-started");
                 caps.push("delete-expected");
                 caps.push("clear-expected");
+                if host_cli_purges_history() {
+                    caps.push("history-purge");
+                }
             }
             if host_cli_honors_screens_state().is_ok_and(|yes| yes) {
                 caps.push("screens-state");
@@ -3139,7 +3158,7 @@ fn check_expected_started_state(name: &str, verb: GuardedVerb, expected: Expecte
             }
         }
         GuardedVerb::ClearHistory => match (running_started, expected.expected_started) {
-            (Some(_), None | Some(0)) => {
+            (Some(_), Some(0)) => {
                 return Err(GuardedError::Stale(format!("{name} was started again since you asked")));
             }
             (Some(live_started), Some(exp_started)) if live_started != Some(exp_started) => {
@@ -3783,6 +3802,7 @@ fn stop_screen_in_process(rt: &LockedRuntime, state: StopStateTarget<'_>, name: 
     unlink_at_ignore_enoent(&rt.dir_fd, &format!("{name}.owner.json"));
     if let Ok(views_fd) = open_verified_subdir(&rt.path, "views") {
         unlink_at_ignore_enoent(&views_fd, &format!("record-{name}.rgba"));
+        unlink_at_ignore_enoent(&views_fd, &format!("record-{name}.rgba.part"));
     }
     cleanup_stale_control_with_lock(rt, name, control_lock);
 
@@ -3985,207 +4005,47 @@ fn trash_screen_pinned_with_hooks(
     Err(GuardedError::Other("couldn't reserve a Trash entry name".into()))
 }
 
-fn actions_meta_at(dir_fd: &OwnedFd, file_name: &str) -> Result<Option<ActionsMetaSnap>, GuardedError> {
-    match open_regular_at(dir_fd, file_name) {
-        Ok((_f, m)) => Ok(Some((m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(GuardedError::Other(format!("couldn't verify {file_name}: {e}"))),
-    }
+fn clear_history_pinned_with_hook(
+    state_dir_fd: &OwnedFd,
+    name: &str,
+    expected_actions_meta: Option<Option<ActionsMetaSnap>>,
+    before_actions: impl FnOnce(),
+    clear_runtime: impl FnOnce() -> io::Result<()>,
+) -> Result<(), GuardedError> {
+    use olo_screen_codec::history_files::{self, ClearError};
+    use std::os::fd::AsFd as _;
+    let _recorder = history_files::lock_recorder(state_dir_fd.as_fd()).map_err(|e| {
+        if e.kind() == io::ErrorKind::WouldBlock {
+            GuardedError::Other("The screen's recorder is still stopping. Try again.".into())
+        } else {
+            GuardedError::Other(format!("couldn't lock {name}'s recorder: {e}"))
+        }
+    })?;
+    let expected_actions_meta = match expected_actions_meta {
+        Some(stamp) => stamp,
+        None => history_files::action_stamp(state_dir_fd.as_fd()).map_err(|e| GuardedError::Other(format!("couldn't check {name}'s activity: {e}")))?,
+    };
+    history_files::clear(state_dir_fd.as_fd(), expected_actions_meta, before_actions, clear_runtime).map_err(|e| match e {
+        ClearError::NewerActivity => GuardedError::Stale(format!("{name} has newer activity since you asked")),
+        ClearError::Files(e) => GuardedError::Other(format!("couldn't clear {name}'s history: {e}")),
+    })
 }
 
-/// Stage `frames-*.olof` and `actions.jsonl` into a private temporary subdirectory
-/// inside `state_dir_fd` BEFORE unlinking anything, rolling back EVERY staged
-/// file on any error or `actions.jsonl` mismatch so Clear NEVER returns exit `75`
-/// or exit `1` after already deleting recordings (Item 5 / Findings 4, 14 & 17).
-fn clear_history_pinned_with_hook(state_dir_fd: &OwnedFd, name: &str, expected_actions_meta: Option<Option<ActionsMetaSnap>>, before_commit: impl FnOnce()) -> Result<(), GuardedError> {
-    use std::ffi::{CStr, CString};
-    static CLEAR_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
-    const BATCH_LIMIT: usize = 256;
+fn reclaim_screen_scratch(base: &Path, label: &str, name: &str) {
+    let Ok(base) = open_verified_owned_dir(base, false) else { return };
+    let prefix = format!("{label}-{name}-");
+    reclaim_stale_temp_dirs(&base, |entry| {
+        let Some(tail) = entry.strip_prefix(prefix.as_bytes()) else { return false };
+        let mut fields = tail.split(|&b| b == b'-');
+        (0..3).all(|_| fields.next().is_some_and(|f| !f.is_empty() && f.iter().all(u8::is_ascii_digit))) && fields.next().is_none()
+    });
+}
 
-    let pid = std::process::id();
-    let (stage_name, stage_cname, stage_fd) = loop {
-        let seq = CLEAR_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let cand = format!(".clear-stage-{pid}-{seq}");
-        let ccand = CString::new(cand.as_str()).map_err(|_| GuardedError::Other("invalid clear stage name".into()))?;
-        // SAFETY: create private staging dir exclusively inside pinned `state_dir_fd`.
-        if unsafe { libc::mkdirat(state_dir_fd.raw(), ccand.as_ptr(), 0o700) } != 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::AlreadyExists {
-                continue;
-            }
-            return Err(GuardedError::Other(format!("couldn't stage history clear for {name:?}: {err}")));
-        }
-        let raw = unsafe { libc::openat(state_dir_fd.raw(), ccand.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-        if raw < 0 {
-            let err = io::Error::last_os_error();
-            unsafe { libc::unlinkat(state_dir_fd.raw(), ccand.as_ptr(), libc::AT_REMOVEDIR) };
-            return Err(GuardedError::Other(format!("couldn't open clear stage dir for {name:?}: {err}")));
-        }
-        break (cand, ccand, OwnedFd::new(raw));
-    };
-
-    let mut staged_frames: Vec<String> = Vec::new();
-    let mut staged_actions = false;
-
-    let rollback = |frames: &[String], actions_moved: bool| {
-        if actions_moved {
-            let _ = renameat2_noreplace(&stage_fd, "actions.jsonl", state_dir_fd, "actions.jsonl");
-        }
-        for fname in frames {
-            let _ = renameat2_noreplace(&stage_fd, fname, state_dir_fd, fname);
-        }
-        unsafe {
-            libc::unlinkat(state_dir_fd.raw(), stage_cname.as_ptr(), libc::AT_REMOVEDIR);
-        }
-    };
-
-    // Phase 1: Move all `frames-*.olof` into `stage_fd` (never deleting yet!).
-    loop {
-        // SAFETY: fresh open file description on pinned `state_dir_fd` so btrfs sees all current entries.
-        let fresh = unsafe { libc::openat(state_dir_fd.raw(), c".".as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-        if fresh < 0 {
-            let err = io::Error::last_os_error();
-            rollback(&staged_frames, false);
-            return Err(GuardedError::Other(format!("couldn't list screen {name:?}: {err}")));
-        }
-        // SAFETY: `fresh` is a valid directory fd now owned by `dp`.
-        let dp = unsafe { libc::fdopendir(fresh) };
-        if dp.is_null() {
-            let err = io::Error::last_os_error();
-            unsafe { libc::close(fresh) };
-            rollback(&staged_frames, false);
-            return Err(GuardedError::Other(format!("couldn't list screen {name:?}: {err}")));
-        }
-        let mut batch: Vec<String> = Vec::new();
-        let mut hit_limit = false;
-        let mut readdir_err: Option<io::Error> = None;
-        loop {
-            // SAFETY: clear thread-local `errno` before `readdir` to distinguish errors from EOF (Finding 17).
-            unsafe {
-                *libc::__errno_location() = 0;
-            }
-            // SAFETY: `dp` is a valid open `DIR*`.
-            let ent = unsafe { libc::readdir(dp) };
-            if ent.is_null() {
-                let err_code = unsafe { *libc::__errno_location() };
-                if err_code != 0 {
-                    readdir_err = Some(io::Error::from_raw_os_error(err_code));
-                }
-                break;
-            }
-            // SAFETY: `d_name` is NUL-terminated.
-            let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
-            let b = cname.to_bytes();
-            if b.starts_with(b"frames-") && b.ends_with(b".olof") {
-                let Ok(s) = std::str::from_utf8(b) else {
-                    readdir_err = Some(io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 frame filename"));
-                    break;
-                };
-                batch.push(s.to_owned());
-                if batch.len() >= BATCH_LIMIT {
-                    hit_limit = true;
-                    break;
-                }
-            }
-        }
-        // SAFETY: closes `dp` and `fresh`.
-        unsafe { libc::closedir(dp) };
-        if let Some(err) = readdir_err {
-            rollback(&staged_frames, false);
-            return Err(GuardedError::Other(format!("couldn't list screen {name:?}: {err}")));
-        }
-        if batch.is_empty() {
-            break;
-        }
-        for entry in batch {
-            // Reject subdirectories pretending to be `frames-*.olof` (preserves EISDIR behavior & rolls back!).
-            let Ok(centry) = CString::new(entry.as_str()) else {
-                rollback(&staged_frames, false);
-                return Err(GuardedError::Other(format!("invalid frame entry {entry:?}")));
-            };
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstatat(state_dir_fd.raw(), centry.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::NotFound {
-                    continue;
-                }
-                rollback(&staged_frames, false);
-                return Err(GuardedError::Other(format!("couldn't clear {entry}: {err}")));
-            }
-            if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
-                rollback(&staged_frames, false);
-                return Err(GuardedError::Other(format!("couldn't clear {entry}: Is a directory")));
-            }
-            match renameat2_noreplace(state_dir_fd, &entry, &stage_fd, &entry) {
-                Ok(()) => staged_frames.push(entry),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    rollback(&staged_frames, false);
-                    return Err(GuardedError::Other(format!("couldn't stage {entry} into {stage_name}: {e}")));
-                }
-            }
-        }
-        if !hit_limit {
-            break;
-        }
-    }
-
-    before_commit();
-
-    // Phase 2: Verify `actions.jsonl` has not changed BEFORE moving it, then move
-    // `actions.jsonl` into `stage_fd` and re-verify it AFTER moving it; roll back
-    // ALL staged frames (and `actions.jsonl`) on any mismatch so Clear NEVER exits
-    // 75 after deleting recordings!
-    if let Some(want_meta) = expected_actions_meta {
-        match actions_meta_at(state_dir_fd, "actions.jsonl") {
-            Ok(cur) if cur == want_meta => {}
-            Ok(_) => {
-                rollback(&staged_frames, false);
-                return Err(GuardedError::Stale(format!("{name} has newer activity since you asked")));
-            }
-            Err(e) => {
-                rollback(&staged_frames, false);
-                return Err(e);
-            }
-        }
-    }
-
-    match renameat2_noreplace(state_dir_fd, "actions.jsonl", &stage_fd, "actions.jsonl") {
-        Ok(()) => staged_actions = true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => {
-            rollback(&staged_frames, false);
-            return Err(GuardedError::Other(format!("couldn't stage actions.jsonl: {e}")));
-        }
-    }
-
-    if let Some(want_meta) = expected_actions_meta {
-        let cur_staged = if staged_actions {
-            match actions_meta_at(&stage_fd, "actions.jsonl") {
-                Ok(m) => m,
-                Err(e) => {
-                    rollback(&staged_frames, true);
-                    return Err(e);
-                }
-            }
-        } else {
-            None
-        };
-        if cur_staged != want_meta {
-            rollback(&staged_frames, staged_actions);
-            return Err(GuardedError::Stale(format!("{name} has newer activity since you asked")));
-        }
-    }
-
-    // Phase 3: Commit — unlink everything inside `stage_fd` and remove `stage_fd`.
-    if staged_actions {
-        unlink_at_ignore_enoent(&stage_fd, "actions.jsonl");
-    }
-    for fname in &staged_frames {
-        unlink_at_ignore_enoent(&stage_fd, fname);
-    }
-    unsafe {
-        libc::unlinkat(state_dir_fd.raw(), stage_cname.as_ptr(), libc::AT_REMOVEDIR);
+fn clear_history_runtime(runtimes: &[LockedRuntime], name: &str) -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    for rt in runtimes {
+        olo_screen_codec::history_files::clear_runtime(rt.dir_fd.as_fd(), name)?;
+        reclaim_screen_scratch(&rt.path.join("views"), "stream", name);
     }
     Ok(())
 }
@@ -4211,6 +4071,9 @@ fn run_guarded_action_with_hook(paths: &GuardedPaths<'_>, verb: GuardedVerb, nam
     // Item 9 (Finding 25): check already-proved state / `expected_started`
     // mismatches BEFORE opening `actions.jsonl`!
     check_expected_started_state(name, verb, expected, running.as_ref().map(|(_, s, _)| s.started))?;
+    if verb == GuardedVerb::ClearHistory && running.is_some() {
+        return Err(GuardedError::Other(olo_screen_codec::history_files::STOP_TO_CLEAR.into()));
+    }
 
     // Pin `state_root` and `state_root/name` ONCE BEFORE checking activity so
     // the look and act operate on the exact same directory inode (Items 7 & 8).
@@ -4266,11 +4129,6 @@ fn run_guarded_action_with_hook(paths: &GuardedPaths<'_>, verb: GuardedVerb, nam
 
     check_expected_last_used(name, expected.expected_last_used, actual_last_used)?;
 
-    // Verb-specific rules AFTER all expectations have been checked (Finding 25).
-    if verb == GuardedVerb::ClearHistory && running.is_some() {
-        return Err(GuardedError::Other(format!("screen {name} is running: stop it first")));
-    }
-
     // Item 8: require a regular-file screen marker (`screen.json` or `actions.jsonl`)
     // in BOTH Delete and ClearHistory (matching `screen_follow.rs`).
     if matches!(verb, GuardedVerb::Delete | GuardedVerb::ClearHistory) {
@@ -4316,10 +4174,11 @@ fn run_guarded_action_with_hook(paths: &GuardedPaths<'_>, verb: GuardedVerb, nam
             let Some(ref rfd) = state_root_fd else {
                 return Err(GuardedError::Stale(format!("{name} was removed since you asked")));
             };
-            let Some((_, expected_dev_ino)) = state_dir_pinned else {
+            let Some((ref dfd, expected_dev_ino)) = state_dir_pinned else {
                 return Err(GuardedError::Stale(format!("{name} was removed since you asked")));
             };
-            // Move to Trash FIRST (via staging rename); unlink stale owner markers only after move succeeds.
+            clear_history_pinned_with_hook(dfd, name, actions_meta_snapshot, || {}, || clear_history_runtime(&locked_rts, name))?;
+            // Remove owner markers after Trash receives the folder.
             trash_screen_pinned_with_hooks(paths.state_root, rfd, expected_dev_ino, paths.trash_root, name, || {}, |_| None)?;
             for rt in &locked_rts {
                 unlink_at_ignore_enoent(&rt.dir_fd, &format!("{name}.owner.json"));
@@ -4331,7 +4190,7 @@ fn run_guarded_action_with_hook(paths: &GuardedPaths<'_>, verb: GuardedVerb, nam
             let Some((ref dfd, _)) = state_dir_pinned else {
                 return Err(GuardedError::Stale(format!("{name} was removed since you asked")));
             };
-            clear_history_pinned_with_hook(dfd, name, actions_meta_snapshot, || {})?;
+            clear_history_pinned_with_hook(dfd, name, actions_meta_snapshot, || {}, || clear_history_runtime(&locked_rts, name))?;
             drop(control_locks);
             Ok(None)
         }
@@ -4359,7 +4218,15 @@ fn run_guarded_action_cli(parsed: GuardedAction) -> ! {
             eprintln!("olo screen: warning: stopped {}, but couldn't record stop in history: {rec_err}", parsed.name);
             std::process::exit(0);
         }
-        Ok(None) => std::process::exit(0),
+        Ok(None) => {
+            if matches!(parsed.verb, GuardedVerb::ClearHistory | GuardedVerb::Delete) {
+                let disk = disk_scratch_base();
+                reclaim_screen_scratch(&disk.join("views"), "stream", &parsed.name);
+                let exports = std::env::var_os("OLO_SCREEN_EXPORT_TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| disk.join("exports"));
+                reclaim_screen_scratch(&exports, "export", &parsed.name);
+            }
+            std::process::exit(0)
+        }
         Err(e) => exit_guarded_error(e),
     }
 }
@@ -4650,47 +4517,102 @@ fn option(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
 }
 
+fn install_olo(
+    prefix: &Path,
+    wanted: Option<&olo_release::Release>,
+    running: impl FnOnce() -> Vec<String>,
+    put: impl FnOnce() -> Result<(Vec<String>, String), String>,
+) -> Result<serde_json::Value, String> {
+    // A handoff can stop the installer after it writes version but before
+    // it writes release.json. Let the next install finish the repair. The
+    // same release from another repository is put again too, so that the
+    // record names the repository later installs by tag alone ask (a record
+    // from before repositories were recorded names none). As on GitHub, a
+    // repository spelled in other case is the same one.
+    let here = read_installed_version(prefix);
+    if wanted.is_some_and(|r| {
+        here.as_ref() == Some(&r.version)
+            && olo_release::installed_release_in(prefix).is_ok_and(|record| {
+                record.tag.as_ref() == Some(&r.tag)
+                    && record.version.as_ref() == Some(&r.version)
+                    && record.repo.is_some_and(|have| have.eq_ignore_ascii_case(&r.repo))
+            })
+    }) {
+        return Ok(json!({ "installed": here, "changed": 0, "was": true }));
+    }
+    if here.is_some() {
+        let running = running();
+        if !running.is_empty() {
+            return Ok(
+                json!({ "installed": here, "changed": 0, "held": running, "how": "screens run on the Olo that is here, and each would reload a moment after it changed: `olo screen install` again once they are stopped, or `olo screen install --under-screens`" }),
+            );
+        }
+    }
+    let (changed, version) = put()?;
+    Ok(json!({ "installed": version, "changed": changed.len() }))
+}
+
+/// The repository whose releases `install` fetches, or None for the
+/// official one. `--repo` wins where given: Armada, its host setup and the
+/// host's daemon each pass the repository that publishes the release whose
+/// tag they ask for, because the account's own Olo may come from another.
+/// Without it (a person's own `olo screen install`, a release built without
+/// the repository stamped), it is the repository that published the Olo
+/// installed for this account, else the one that published the screens' Olo
+/// already under `prefix`. A fork's tags exist only in the fork, and asking
+/// the official repository for one failed with "GitHub has no such release".
+fn releases_repo(given: Option<String>, prefix: &Path) -> Option<String> {
+    let repo = match given {
+        Some(given) => Some(olo_release::parse_repo(&given).unwrap_or_else(|e| fail(format_args!("--repo {given}: {e}")))),
+        None => {
+            let publisher = |dir: &Path| match olo_release::installed_release_in(dir) {
+                Ok(record) => record.repo,
+                Err(_) => fail("Cannot read the installed Olo release.json. Choose a repository with --repo OWNER/NAME."),
+            };
+            publisher(&home().join(".local")).or_else(|| publisher(prefix))
+        }
+    };
+    repo.filter(|r| !olo_release::is_official_repo(r))
+}
+
 fn install(args: &[String]) -> ! {
     let prefix = prefix();
     if olo_release::arch() != "x86_64" && option(args, "--from").is_none() {
         fail(format_args!("Olo's releases are for x86_64; this host is {}", olo_release::arch()));
     }
     let ask = olo_release::Install { from: option(args, "--from"), tag: option(args, "--tag"), retire: Vec::new(), without: vec!["olo-wallpapers-".into()] };
+    // (A `--repo` with nothing after it is refused, not read as no `--repo`:
+    // that would install from another repository than the one meant.)
+    let given_repo = args.iter().position(|a| a == "--repo").map(|i| match args.get(i + 1) {
+        Some(repo) if !repo.starts_with("--") => repo.clone(),
+        _ => fail("--repo needs a repository after it (OWNER/NAME)"),
+    });
+    let repo = if ask.from.is_some() && given_repo.is_none() { None } else { releases_repo(given_repo, &prefix) };
     let mut told = Told { doing: "", last: None };
-    // The release asked for is the one here already: nothing is fetched
-    // (600 MB, to find every program the same). `--again` fetches it
-    // all the same; an archive given is always put.
-    let (here, _) = read_installed_meta(&prefix);
+    if ask.from.is_none() && args.iter().any(|a| a == "--wait-for-network") {
+        olo_release::wait_for_network();
+    }
+    // Skip the download only for the release already here. --again
+    // and an archive given with --from always request an install.
     let wanted = match (&ask.from, &ask.tag, args.iter().any(|a| a == "--again")) {
-        (None, Some(tag), false) => olo_release::by_tag_or_version(tag).ok().map(|r| r.version),
-        (None, None, false) => olo_release::latest().ok().map(|r| r.version),
+        (None, Some(tag), false) => olo_release::by_tag_or_version_repo(repo.as_deref(), tag).ok(),
+        (None, None, false) => olo_release::latest_repo(repo.as_deref()).ok(),
         _ => None,
     };
-    // Olo isn't changed under screens that run: each follows the Olo it
-    // runs from (its app_server reloads in place a moment after its
-    // programs change, its apps start again), which is nothing to do to
-    // another agent in the middle of a page. Said, with which run;
-    // `--under-screens` goes ahead. (Chrome and the font are put all
-    // the same: a running Chrome keeps the one it was started from.)
-    let running = if here.is_some() && !args.iter().any(|a| a == "--under-screens") { running_screens(&prefix) } else { Vec::new() };
-    let mut held = false;
-    if here.is_some() && here == wanted {
-        say(json!({ "installed": here, "changed": 0, "was": true }));
-    } else if !running.is_empty() {
-        held = true;
-        say(
-            json!({ "installed": here, "changed": 0, "held": running, "how": "screens run on the Olo that is here, and each would reload a moment after it changed: `olo screen install` again once they are stopped, or `olo screen install --under-screens`" }),
-        );
-    } else {
-        let (changed, version) = match olo_release::install(&prefix, &ask, &AtomicBool::new(false), &mut |doing, done, all| told.tell(doing, done, all)) {
-            Ok(done) => done,
-            Err(e) => {
-                say(json!({ "error": e }));
-                std::process::exit(1);
-            }
-        };
-        say(json!({ "installed": version, "changed": changed.len() }));
-    }
+    // Running screens would reload as their programs change. Only
+    // --under-screens permits that. Chrome and the font can go ahead.
+    let result = install_olo(
+        &prefix,
+        wanted.as_ref(),
+        || if args.iter().any(|a| a == "--under-screens") { Vec::new() } else { running_screens(&prefix) },
+        || olo_release::install_repo(&prefix, repo.as_deref(), &ask, &AtomicBool::new(false), &mut |doing, done, all| told.tell(doing, done, all)),
+    );
+    let reply = result.unwrap_or_else(|e| {
+        say(json!({ "error": e }));
+        std::process::exit(1);
+    });
+    let held = reply.get("held").is_some();
+    say(reply);
     // Chrome, by Olo's own launcher: Google's package, unpacked in the
     // home folder. What it says is passed on as it comes.
     if !args.iter().any(|a| a == "--no-chrome") {
@@ -4911,12 +4833,19 @@ fn host_readiness_in(prefix_dir: &Path, installed: Option<&str>, dirs: &[PathBuf
     HostReadiness { programs, missing, older, software_drawing, not_set_up_reason }
 }
 
+fn read_installed_version(prefix_dir: &Path) -> Option<String> {
+    if !prefix_dir.join("bin/olo-screen").is_file() {
+        return None;
+    }
+    let bytes = read_bounded_regular(&prefix_dir.join("share/olo/version"), 1024)?;
+    String::from_utf8(bytes).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
 /// Non-blocking, FIFO-safe read of installed Olo version (`share/olo/version`)
 /// and commit timestamp (`share/olo/release.json`) under `prefix_dir` (Item 10 / Finding 23).
 pub(crate) fn read_installed_meta(prefix_dir: &Path) -> (Option<String>, Option<u64>) {
     let share = prefix_dir.join("share/olo");
-    let has_tool = prefix_dir.join("bin/olo-screen").is_file();
-    let installed = if has_tool { read_bounded_regular(&share.join("version"), 1024).and_then(|b| String::from_utf8(b).ok()).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) } else { None };
+    let installed = read_installed_version(prefix_dir);
     let committed = installed.as_ref().and_then(|_| {
         let bytes = read_bounded_regular(&share.join("release.json"), 64 * 1024)?;
         let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
@@ -5230,6 +5159,55 @@ impl Linked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_install_repairs_a_stale_or_missing_tag_once() {
+        use olo_release::{Origin, Release, Source, place_prefix};
+        use std::fs;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let prefix = scratch.path().join("desktop");
+        let payload = scratch.path().join("unpacked");
+        let release = Release {
+            version: "2026.12.10-12345678".into(),
+            tag: "v2026.12.10.2".into(),
+            title: String::new(),
+            summary: None,
+            repo: "sam/desktop".into(),
+            published: 1,
+            committed: None,
+            source: Source { name: String::new(), archive: Origin::File(payload.clone()), sums: Origin::File(payload.join("sums")) },
+            sums: String::new(),
+            sizes: Vec::new(),
+        };
+        fs::create_dir_all(payload.join("bin")).unwrap();
+        fs::write(payload.join("bin/olo-screen"), b"screen").unwrap();
+        fs::write(payload.join("VERSION"), &release.version).unwrap();
+        let put = || place_prefix(&payload, &prefix, &[], Some(&release), &mut |_, _| {}).map(|changed| (changed, release.version.clone()));
+        put().unwrap();
+
+        let share = prefix.join("share/olo");
+        let record = share.join("release.json");
+        // An interrupted install wrote the new version but left the previous tag.
+        fs::write(&record, br#"{"tag":"v2026.12.10"}"#).unwrap();
+        let held = install_olo(&prefix, Some(&release), || vec!["work".into()], put).unwrap();
+        assert_eq!(held["held"], json!(["work"]), "{held}");
+        assert_eq!(read_installed_tag(&prefix).as_deref(), Some("v2026.12.10"));
+
+        let repair = || {
+            let first = install_olo(&prefix, Some(&release), Vec::new, put).unwrap();
+            assert!(first.get("was").is_none(), "{first}");
+            assert_eq!(read_installed_meta(&prefix).0.as_ref(), Some(&release.version));
+            assert_eq!(read_installed_tag(&prefix).as_ref(), Some(&release.tag));
+            let again = install_olo(&prefix, Some(&release), Vec::new, || panic!("installed twice")).unwrap();
+            assert_eq!(again["was"], true);
+        };
+        repair();
+        fs::remove_file(&record).unwrap();
+        repair();
+        fs::write(share.join("version"), "older").unwrap();
+        repair();
+    }
 
     const IN_SANDBOX: &str = "OLO_REX_LINK_TEST_IN_SANDBOX";
 
@@ -5645,6 +5623,11 @@ mod tests {
         assert!(matches!(probe_last_used_at(&dfd2), LastUsedProbe::Value { last_used: 10_000, .. }));
 
         // --- 3. Guarded DELETE holds NAME.lifecycle.lock across look -> act ---
+        std::fs::create_dir(s2_dir.join("pictures")).unwrap();
+        std::fs::write(s2_dir.join("pictures/10000-after.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(s2_dir.join("frames-10000.olof"), b"OLOFRM1\n").unwrap();
+        std::fs::create_dir(s2_dir.join("google-chrome")).unwrap();
+        std::fs::write(s2_dir.join("google-chrome/Preferences"), b"{}\n").unwrap();
         let (nb_tx3, nb_rx3) = mpsc::channel::<bool>();
         let mut nb_tx3 = Some(nb_tx3);
         let mut contender3: Option<std::thread::JoinHandle<()>> = None;
@@ -5665,7 +5648,11 @@ mod tests {
         });
         assert_eq!(res3, Ok(None));
         contender3.unwrap().join().unwrap();
-        assert!(trash_root.join("files/s2").is_dir());
+        let trashed = trash_root.join("files/s2");
+        assert!(trashed.join("google-chrome/Preferences").is_file());
+        for path in ["pictures", "frames-10000.olof", "actions.jsonl"] {
+            assert!(!trashed.join(path).exists(), "{path} reached Trash");
+        }
         assert_eq!(std::fs::read_to_string(s2_dir.join("title")).unwrap().trim(), "Reborn");
 
         let _ = std::fs::remove_dir_all(&base);
@@ -5931,16 +5918,25 @@ mod tests {
         std::fs::write(cdir.join("actions.jsonl"), "{\"at\":5000,\"ms\":10,\"kind\":\"click\"}\n").unwrap();
         std::fs::write(cdir.join("frames-0000000000000001.olof"), b"FRAME1").unwrap();
         std::fs::write(cdir.join("frames-0000000000000002.olof"), b"FRAME2").unwrap();
+        std::fs::create_dir(cdir.join("pictures")).unwrap();
+        std::fs::write(cdir.join("pictures/12-after.png"), b"PICTURE").unwrap();
         let dfd = open_verified_subdir(&state_root, "clr_race").unwrap();
         let LastUsedProbe::Value { meta: snap, .. } = probe_last_used_at(&dfd) else { panic!("expected Value") };
         let cdir_hook = cdir.clone();
-        let res_clr = clear_history_pinned_with_hook(&dfd, "clr_race", Some(Some(snap)), || {
-            let mut f = std::fs::OpenOptions::new().append(true).open(cdir_hook.join("actions.jsonl")).unwrap();
-            writeln!(f, "{{\"at\":6000,\"ms\":10,\"kind\":\"click\"}}").unwrap();
-        });
+        let res_clr = clear_history_pinned_with_hook(
+            &dfd,
+            "clr_race",
+            Some(Some(snap)),
+            || {
+                let mut f = std::fs::OpenOptions::new().append(true).open(cdir_hook.join("actions.jsonl")).unwrap();
+                writeln!(f, "{{\"at\":6000,\"ms\":10,\"kind\":\"click\"}}").unwrap();
+            },
+            || Ok(()),
+        );
         assert!(matches!(res_clr, Err(GuardedError::Stale(_))), "Item 5: concurrent append during Clear must return Stale, got {res_clr:?}");
         assert_eq!(std::fs::read(cdir.join("frames-0000000000000001.olof")).unwrap(), b"FRAME1", "Item 5: frame 1 must be rolled back!");
         assert_eq!(std::fs::read(cdir.join("frames-0000000000000002.olof")).unwrap(), b"FRAME2", "Item 5: frame 2 must be rolled back!");
+        assert_eq!(std::fs::read(cdir.join("pictures/12-after.png")).unwrap(), b"PICTURE", "Clear must restore pictures when the activity stamp changes");
         assert!(cdir.join("actions.jsonl").exists(), "Item 5: actions.jsonl must survive rollback!");
 
         // 4. Item 5 & 7: Control lock is RETAINED across Stop (`after_check` proves EWOULDBLOCK on control.lock!),

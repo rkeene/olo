@@ -129,6 +129,8 @@ pub struct Outgoing {
     pub reply_to: Option<MsgId>,
     /// Files sent with it (pictures as photos unless `as_files`).
     pub files: Vec<PathBuf>,
+    /// Hold each pasted picture until the upload finishes or is dropped.
+    pub pasted: Vec<std::sync::Arc<tempfile::TempPath>>,
     pub as_files: bool,
     /// A voice message: the Ogg Opus file and its waveform.
     pub voice: Option<(PathBuf, f32, Vec<u8>)>,

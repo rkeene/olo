@@ -354,6 +354,8 @@ pub enum InboxKind {
     /// A message sent by a person or an agent (`oa send`, `oa tell`, the bar).
     #[default]
     Message,
+    /// The handover from the person or project lead who changed the harness.
+    HarnessHandover,
     /// A reminder: a standing instruction set by those who direct the agent.
     Reminder,
     /// Keep It Going's nudge to go on.
@@ -387,6 +389,11 @@ pub enum InboxKind {
     /// is kept, the redacted last lines of its screen, and how to inspect or dismiss it.
     /// (A build before it keeps one as a kind it doesn't know, as above.)
     AgentScreenStalled,
+    /// A Codex agent asked a question while working. Its lead gets
+    /// the question and the ID to use with oa answer.
+    AgentQuestion,
+    /// The daemon reports a grant, a change of its deadline or its end.
+    Elevation,
     /// A kind this build doesn't know, from a newer daemon.
     #[serde(other)]
     Unknown,
@@ -448,6 +455,8 @@ pub enum KeptBecause {
     /// Its harness's own prompt isn't on its screen yet (starting, a menu, a frame half
     /// drawn).
     NoPrompt,
+    /// Codex is showing its faster-model picker or rate-limit menu.
+    CodexWaitMenu,
     /// A dialog that is a person's to answer stands on its terminal.
     PersonsDialog,
     /// A person's words are in its input field: nothing is typed over them.
@@ -465,9 +474,7 @@ pub enum KeptBecause {
     BehindKept,
     /// It isn't running: given when it next starts.
     NotRunning,
-    /// It is out of quota, its harness's menu at the limit gone: an agent's message, a
-    /// reminder or a nudge waits till a person's message is given (theirs is), its limit's
-    /// reset passes, or it is started again.
+    /// This entry waits for the agent to work again or its quota to reset.
     OutOfQuota,
     /// The first entry kept for it is too long for its harness's hooks to carry, and its
     /// whole text couldn't be put in its own folder for it to read: it, and what was sent
@@ -486,6 +493,7 @@ impl KeptBecause {
     pub fn said(self) -> &'static str {
         match self {
             KeptBecause::NoPrompt => "its harness's prompt isn't on its screen yet",
+            KeptBecause::CodexWaitMenu => "Codex’s model menu is open",
             KeptBecause::PersonsDialog => "a dialog that is a person's to answer stands on its terminal",
             KeptBecause::PersonsDraft => "a person's words are in its input field; nothing is typed over them",
             KeptBecause::PersonTyping => "a person is typing in its terminal",
@@ -494,7 +502,9 @@ impl KeptBecause {
             KeptBecause::SubagentHook => "a subagent's tool ended outside the agent's conversation",
             KeptBecause::BehindKept => "messages sent before it are still kept",
             KeptBecause::NotRunning => "it isn't running",
-            KeptBecause::OutOfQuota => "it is out of quota: it waits for its limit's reset, or a turn under its limit's line; only a person's own message is given till then",
+            KeptBecause::OutOfQuota => {
+                "it is out of quota: this waits until it works again or its limit resets. A person, the project lead or an agent above it can still send a message at an empty prompt."
+            }
             KeptBecause::TextNotKept => "the first message kept for it couldn't have its whole text put in its folder; it and those after it wait until it can",
             KeptBecause::UnknownKind => "the first entry kept for it is of a kind this build doesn't know; it and those after it wait",
             KeptBecause::Unknown => "kept",
@@ -1668,6 +1678,19 @@ pub struct AgyLoginSession {
     pub error: Option<String>,
 }
 
+/// Only a reason and numeric version may leave the quota worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum QuotaIssue {
+    Off,
+    Version,
+    Older { version: [u32; 3] },
+    Output { version: [u32; 3] },
+    Timeout,
+    #[serde(other)]
+    Unavailable,
+}
+
 /// Per-harness provider configuration on the host (Token Pool toggle + direct host sign-in state).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfigInfo {
@@ -1681,6 +1704,8 @@ pub struct ProviderConfigInfo {
     pub direct_email: Option<String>,
     #[serde(default)]
     pub direct_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_issue: Option<QuotaIssue>,
     /// How Olo's skills stand where this program reads skills in the account's home
     /// (ARMADA-HOST-1). None: a daemon older than skills says nothing of them.
     #[serde(default)]
@@ -1738,6 +1763,57 @@ impl std::fmt::Debug for VaultFieldPayload {
     }
 }
 
+/// The only use a person permits for this key. Reserving it grants nobody permission to sign.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VaultReleaseRole {
+    Crx,
+    Ed25519,
+    #[serde(rename = "ml-dsa-87")]
+    MlDsa87,
+}
+
+impl VaultReleaseRole {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Crx => "crx",
+            Self::Ed25519 => "ed25519",
+            Self::MlDsa87 => "ml-dsa-87",
+        }
+    }
+}
+
+/// Whether an agent in the project may use an item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultShare {
+    #[default]
+    On,
+    Off,
+    Until(i64),
+}
+
+impl VaultShare {
+    pub fn allows(self, at: i64) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off => false,
+            Self::Until(end) => at < end,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultStorage {
+    #[default]
+    Unknown,
+    Legacy,
+    Moving,
+    Service,
+    Unavailable,
+}
+
 /// An item of a project's Vault, as it is listed (never a field's value).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultItemSummary {
@@ -1762,6 +1838,8 @@ pub struct VaultItemSummary {
     /// project's lead could then, and which wasn't kept).
     #[serde(default)]
     pub added_by_agent: bool,
+    #[serde(default)]
+    pub share: VaultShare,
 }
 
 /// A project's Vault: what every agent of the project can read and use.
@@ -1780,6 +1858,11 @@ pub struct VaultSnapshot {
     /// What the update that made it so changed for this project, where it had items then.
     #[serde(default)]
     pub became_shared: Option<BecameShared>,
+    #[serde(default)]
+    pub storage: VaultStorage,
+    /// The Vault service runs a different build from the host daemon.
+    #[serde(default)]
+    pub service_update: bool,
 }
 
 /// What the update that made a project's Vault every agent's changed for it.

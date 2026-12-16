@@ -7,12 +7,14 @@
 //!   app_server it is on (`-` for the proxy's own); and `PID UPSTREAM
 //!   window` for each window of it on an app_server by a connection of
 //!   its own (`client::split`).
-//! - `version` → `ok 2`: this proxy moves one window (below). One from
+//! - `version` → `ok 3`: this proxy moves one window and routes new launches. One from
 //!   before answers `error: unknown request`.
 //! - `where PID` → `ok PATH`: the app_server program PID's own
 //!   connection is on, by its socket for proxied programs: where a
 //!   window it opens now opens (Deskbar asks, for a program with windows
 //!   on an agent screen).
+//! - `launch PID TOKEN PATH` → `ok`: remember the compositor that issued
+//!   TOKEN to a launcher, for the named program's new Wayland toplevel.
 //! - `move PID PATH` → `ok`, or `error: WHY`: program PID, all of it, to
 //!   the app_server listening for proxied programs at PATH (another
 //!   session's `olo-wayland-N-proxied`; the proxy's own, or `-`, brings
@@ -38,8 +40,8 @@ use std::{
 
 use crate::client::Client;
 
-/// What `version` answers: 2, one window of a program can go alone.
-const VERSION: u32 = 2;
+/// Version 2 moves one window, version 3 also routes a new launch.
+const VERSION: u32 = 3;
 
 pub struct Control {
     pub listener: UnixListener,
@@ -111,6 +113,21 @@ fn answer(line: &str, clients: &mut [Client], home: &Path) -> String {
             out
         }
         ["version"] => format!("ok {VERSION}\n"),
+        ["launch", pid, token, path @ ..] if !path.is_empty() => {
+            let Ok(pid) = pid.parse::<i32>() else { return "error: no such program\n".into() };
+            if token.is_empty() || token.len() > 128 || !token.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+                return "error: invalid launch token\n".into();
+            }
+            let path = PathBuf::from(path.join(" "));
+            if !path.is_absolute() || UnixStream::connect(&path).is_err() {
+                return "error: the launch's compositor is unavailable\n".into();
+            }
+            let Some(browser) = clients.iter_mut().find(|c| c.pid == pid && c.has_any_window()) else { return "error: no such program\n".into() };
+            match browser.register_launch(token.as_bytes().to_vec(), place(&path.to_string_lossy())) {
+                Ok(()) => "ok\n".into(),
+                Err(why) => format!("error: {why}\n"),
+            }
+        }
         ["where", pid] => match pid.parse::<i32>().ok().and_then(|pid| {
             // A program like Chrome can hold more than one Wayland connection
             // (Ozone + GTK); prefer the one that actually owns a window.

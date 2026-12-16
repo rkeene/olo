@@ -191,6 +191,12 @@ pub trait SeatHandler: Sized + 'static {
         ClickGrab::new(start_data)
     }
 
+    /// Whether the implicit touch grab gives further contacts to the
+    /// initial surface. A compositor can use each down's own focus.
+    fn touch_down_keeps_initial_focus(&self) -> bool {
+        true
+    }
+
     /// Provides the implicit touch grab for down events
     ///
     /// When the user presses down on the touchscreen, an implicit grab is installed. If your

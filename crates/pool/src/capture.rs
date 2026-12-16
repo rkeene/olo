@@ -849,6 +849,7 @@ pub fn roots() -> Arc<rustls::RootCertStore> {
 /// Send a request on to `host` as it came (its connection closing after),
 /// and pass its answer back to `out` as it comes.
 async fn forward<W: AsyncWrite + Unpin>(crypto: &Arc<rustls::crypto::CryptoProvider>, host: &str, head: &str, body: &[u8], out: &mut W) -> Result<(), String> {
+    let _work = crate::ownership::destination(&host.to_ascii_lowercase()).map(crate::ownership::admit).transpose()?;
     let tcp = tokio::time::timeout(Duration::from_secs(20), TcpStream::connect((host, 443))).await.map_err(|_| format!("{host}: no connection"))?.map_err(|e| e.to_string())?;
     let mut config =
         rustls::ClientConfig::builder_with_provider(crypto.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?.with_root_certificates(roots()).with_no_client_auth();
@@ -1660,6 +1661,7 @@ fn secrets_of(a: &Account, c: &Credential, sent: &[Sent], made_up: &[String]) ->
 /// sign-in given is the account's own; only its access token goes into
 /// the sandbox.
 pub fn capture(account: &Account, cred: &Credential, progress: &dyn Fn(&str)) -> Result<Capture, String> {
+    let _work = crate::ownership::admit(account.provider)?;
     let p = account.provider;
     let client = installed(p).ok_or_else(|| format!("{} isn’t installed.", p.client()))?;
     let sb = Sandbox::new()?;
@@ -2069,7 +2071,7 @@ mod tests {
     #[test]
     fn what_a_client_left_running_ends_with_its_capture() {
         use std::os::unix::process::CommandExt as _;
-        let dir = tempfile::Builder::new().prefix("olo-pool-capture-left-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("olo-pool-capture-left-");
         let (ours, theirs) = (dir.path().join("ours"), dir.path().join("theirs"));
         let apart = |home: &Path| {
             let mut c = std::process::Command::new("/usr/bin/sleep");
@@ -2109,7 +2111,7 @@ mod tests {
     /// sign-in of another account). The others are given none to change.
     #[test]
     fn a_sandboxed_agy_finds_no_bus() {
-        let dir = tempfile::Builder::new().prefix("olo-pool-capture-env-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("olo-pool-capture-env-");
         let sb = Sandbox { dir: dir.path().join("sandbox") };
         let env = |p| client_env(&sb, p, 17999, Path::new("/nonexistent/ca.pem"), Path::new("/nonexistent/bin/agy"));
         let agy = env(Provider::Antigravity);
@@ -2349,7 +2351,7 @@ mod tests {
         }
         let with = |body: &str| Capture { requests: vec![sent("Bearer {{access_token}}"), renewal(form, body)], ..capture("Bearer {{access_token}}") };
 
-        let dir = tempfile::Builder::new().prefix("olo-pool-capture-kept-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("olo-pool-capture-kept-");
         let at = dir.path().join("captures/acc-a.json");
         // Never kept.
         assert!(save_to(&at, &capture("Bearer ya29.another-accounts-token")).unwrap_err().contains("isn’t a placeholder"));
@@ -2409,7 +2411,7 @@ mod tests {
             account_uuid: None,
             hellos: vec![],
         };
-        let dir = tempfile::Builder::new().prefix("olo-pool-capture-race-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("olo-pool-capture-race-");
         let at = dir.path().join("acc.json");
         std::fs::write(&at, serde_json::to_vec(&capture("Bearer ya29.another-accounts-token")).unwrap()).unwrap();
         let read = std::fs::metadata(&at).unwrap();
@@ -2462,7 +2464,7 @@ mod tests {
     #[test]
     fn the_program_found_can_be_run() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::Builder::new().prefix("olo-pool-capture-path-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("olo-pool-capture-path-");
         let (first, second, third) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("c"));
         for d in [&first, &second, &third] {
             std::fs::create_dir_all(d).unwrap();

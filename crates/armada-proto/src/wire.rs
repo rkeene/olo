@@ -8,7 +8,7 @@ use crate::{
     events::{
         AgyAuthStatus, AgyLoginSession, ArmadaEvent, BoardEntry, BoardSection, EventKind, InboxItem, JobRecord, MessageEnvelope, PinInfo, PoolAccountInfo, PoolStatus, PresenceEntry,
         ProviderConfigInfo, QueuedNotification, RemoteScreenInfo, SendReceipt, SlotInfo, LockInfo, UserIdentity, UserProfile, VaultFieldPayload, VaultItemDetail, VaultItemSummary,
-        VaultSecretValue, VaultSnapshot,
+        VaultSecretValue, VaultShare, VaultSnapshot,
     },
     state::{AgentView, UsageStats, WaitState},
     types::{AgentManifest, CliKind, Effort, TreeManifest},
@@ -95,9 +95,100 @@ pub struct DirEntryInfo {
     pub is_dir: bool,
 }
 
+/// The pool socket and Armada advertise this capability separately.
+/// A peer that omits it can serve an ordinary Token Pool.
+pub const ACCOUNT_POOL_REVISION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountReason {
+    Missing,
+    Unreadable,
+    Unfinished,
+    Managed,
+    CodexStatus,
+    ClaudeStatus,
+    AgyStatus,
+    CheckRepair,
+    Unreachable,
+    Incompatible,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckFile {
+    Auth,
+    Profile,
+    Revision,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRepair {
+    pub account: u64,
+    pub file: CheckFile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountHold {
+    pub programs: Vec<crate::CliKind>,
+    pub reason: AccountReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<CheckRepair>,
+}
+
+impl AccountHold {
+    pub fn names(&self) -> String {
+        self.programs.iter().map(|cli| cli.display_name()).collect::<Vec<_>>().join(", ")
+    }
+
+    pub fn template(&self) -> &'static str {
+        match self.reason {
+            AccountReason::CheckRepair if self.repair.is_some() => "{} cannot start. The file {file} for account {account} changed during a quota check. Restore {file} from {file}.before-check in the same folder and try again.",
+            AccountReason::Missing => "{} cannot start because pool.accounts is missing. Restore the file from backup.",
+            AccountReason::Unreadable => "{} cannot start because the pool cannot read the ownership record. Restore the record and its key from backup.",
+            AccountReason::CheckRepair | AccountReason::Unknown => "{} cannot start because this pool does not recognize the ownership record. Install the matching Olo version.",
+            AccountReason::Unfinished => "{} cannot start because an account change is unfinished. Resume the change in Providers.",
+            AccountReason::Managed => "{} cannot start because this daemon cannot launch Account Pool agents. Update Olo Agent Armada on the host.",
+            AccountReason::CodexStatus => "{} cannot start. Armada’s settings in config.toml changed. Restore the previous tui.status_line list with five-hour-limit and weekly-limit first.",
+            AccountReason::ClaudeStatus => "{} cannot start. Armada’s settings in settings.json changed. Restore statusLine.type and statusLine.command to the values Armada set.",
+            AccountReason::AgyStatus => "{} cannot start. Armada’s settings in .gemini/antigravity-cli/settings.json changed. Restore statusLine.command and usageIndicators to the values Armada set.",
+            AccountReason::Unreachable => "{} cannot start because the pool host cannot confirm ownership. Restart the pool host.",
+            AccountReason::Incompatible => "{} cannot start because the pool host cannot report ownership. Update the pool host.",
+        }
+    }
+
+    pub fn line(&self) -> String {
+        self.describe(self.template())
+    }
+
+    pub fn describe(&self, template: &str) -> String {
+        let text = template.replace("{}", &self.names());
+        let Some(repair) = self.repair else { return text };
+        let file = match repair.file {
+            CheckFile::Revision => ".revision",
+            CheckFile::Profile => ".claude.json",
+            CheckFile::Auth => match self.programs.first() {
+                Some(crate::CliKind::Codex) => "auth.json",
+                Some(crate::CliKind::Claude) => ".credentials.json",
+                _ => "antigravity-oauth-token",
+            },
+        };
+        text.replace("{account}", &format!("{:016x}", repair.account)).replace("{file}", file)
+    }
+}
+
 /// Daemon status & hold info.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_pool_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_holds: Vec<AccountHold>,
+    /// The highest wire level this host understands. Older hosts omit it.
+    #[serde(default)]
+    pub wire: u32,
     pub version: String,
     pub protocol_version: u32,
     pub pid: u32,
@@ -112,6 +203,10 @@ pub struct DaemonStatus {
     /// know whether its own is one this host can run.
     #[serde(default)]
     pub arch: Option<String>,
+    #[serde(default)]
+    pub system_elevation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation_holder: Option<crate::ElevationHolder>,
     #[serde(default)]
     pub upgrade_hold_until: Option<i64>,
     #[serde(default)]
@@ -131,6 +226,15 @@ pub struct DaemonStatus {
     /// the time the agent was read at: a client keeps what it was told last.)
     #[serde(default)]
     pub ordered_views: bool,
+    /// Version of the read-only summary stream on the operator socket.
+    #[serde(default)]
+    pub helm: u8,
+    /// Read-only terminal cells on a separate operator stream.
+    #[serde(default)]
+    pub helm_preview: u8,
+    /// The host can preview and apply a harness or model change.
+    #[serde(default)]
+    pub change_harness: bool,
     /// It takes files both ways ([`crate::files`]): a person's put in an agent's folder,
     /// and an agent's to the people of its tree. (None from a daemon older:
     /// the app asks it for neither.)
@@ -203,6 +307,11 @@ pub struct DaemonStatus {
     /// manager says the host is to be updated.)
     #[serde(default)]
     pub home_files: bool,
+    #[serde(default)]
+    pub ports: u8,
+    /// Supports the File Manager's operator-only batch upload over FILES.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home_upload: bool,
     /// Its `Send` takes a person's files with the words (`files`, put in the agent's own
     /// folder first). An older daemon reads no such field and would give the words alone:
     /// the app attaches nothing to a message for one.
@@ -284,6 +393,12 @@ pub struct DaemonStatus {
     /// Release archive version (`2026.12.10-12345678`), or `None` for a dev build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_version: Option<String>,
+    /// GitHub repository (`owner/name`) that publishes this daemon's release, where its
+    /// build was stamped with one. The app installs Agent Screens by this daemon's tag from
+    /// this repository. `None` for a dev build, an older daemon, and a release built
+    /// without the stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_repo: Option<String>,
     /// Status of every piece Armada puts on this host (Agent Screens, Token Pool, Helper,
     /// Skills) and any pending, held, or failed updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -594,6 +709,9 @@ pub struct PinLooked {
     /// most, what doesn't show as itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caps: Vec<String>,
+    /// Advice to the pin's author, even when no app can draw the pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// Its pictures: the narrowest the Pins tab gives a pin first, then the width it has in
     /// front of the person, where another.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -842,11 +960,74 @@ pub const PTY_COPY_MOST: usize = 8 << 20;
 /// How long a program's copy is kept for a person's app to take: a minute.
 pub const PTY_COPY_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// An unshared import has its own request method so an older daemon refuses it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VaultPrivateImport {
+    pub tree_id: String,
+    pub title: String,
+    pub category: String,
+    pub url: Option<String>,
+    pub username: Option<String>,
+    pub source_op_ref: Option<String>,
+    pub fields: Vec<VaultFieldPayload>,
+}
+
+impl VaultPrivateImport {
+    pub fn request(self, shared: bool) -> Request {
+        if !shared {
+            return Request::VaultImportPrivate(self);
+        }
+        self.with_share(VaultShare::On)
+    }
+
+    pub fn with_share(self, share: VaultShare) -> Request {
+        let Self { tree_id, title, category, url, username, source_op_ref, fields } = self;
+        Request::VaultImport { tree_id, title, category, url, username, source_op_ref, fields, share }
+    }
+}
+
+/// The daemon supplies the caller's identity separately. The public key
+/// fingerprint pins the expected SubjectPublicKeyInfo at the point of use.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReleaseSigning {
+    pub role: crate::VaultReleaseRole,
+    pub repo: String,
+    pub tag: String,
+    pub fingerprint: String,
+    /// Base64 of the CRX SHA-256 digest or the exact manifest. None checks permission only.
+    pub input: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SigningGrant {
+    pub handle: String,
+    pub repo: String,
+    pub tag: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GrantedKey {
+    pub item_id: String,
+    pub role: crate::VaultReleaseRole,
+    pub fingerprint: String,
+}
+
 /// RPC request frame (`olo-armada` / `oa` → `olo-armadad`).
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
+    Mcp { tree_id: String, scope: crate::integrations::Scope, change: crate::integrations::Mcp },
+    Skill { tree_id: String, scope: crate::integrations::Scope, change: crate::integrations::Skill },
+    AnswerCurrent(crate::quick::Answer),
+    Port {
+        tree_id: String,
+        change: crate::ports::Change,
+    },
+    AppPort {
+        ticket: String,
+        change: crate::ports::FromApp,
+    },
     /// Handshake identifying client/user and returning initial state & queued notifications.
     Hello {
         protocol_version: u32,
@@ -868,6 +1049,20 @@ pub enum Request {
     PathLimitsRemove,
     /// The account's temporary folder: how much it holds and what its cleaning does.
     /// Answered [`ResponseData::Temp`]. (A daemon from before refuses it.)
+    ElevationPrepare {
+        tree_id: String,
+        handle: String,
+        minutes: u32,
+    },
+    ElevationFinish {
+        generation: u64,
+        completed: bool,
+    },
+    ElevationEnd {
+        tree_id: String,
+        handle: String,
+        generation: u64,
+    },
     TempUsage,
     /// From now on, what is unused for `days` in the rest of the temporary folder is removed
     /// (0: kept), and it is cleaned now: a person's to ask. Answered [`ResponseData::Temp`],
@@ -969,6 +1164,9 @@ pub enum Request {
         tree_id: Option<String>,
         #[serde(default)]
         tag: Option<String>,
+        /// Include the screens assigned to each listed agent or terminal.
+        #[serde(default, skip_serializing_if = "is_false")]
+        include_screens: bool,
     },
     AgentUpsert {
         manifest: AgentManifest,
@@ -1070,6 +1268,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_mcp: Option<bool>,
     },
+    /// The settings and consequences to review before confirming the change.
+    AgentHarnessPreview {
+        tree_id: String,
+        handle: String,
+        choice: crate::harness_change::HarnessChoice,
+    },
+    /// Apply the preview if it still describes the change. Cross-harness changes start a
+    /// fresh conversation, with the handover as its first message.
+    AgentHarnessChange {
+        tree_id: String,
+        handle: String,
+        choice: crate::harness_change::HarnessChoice,
+        confirmed: crate::harness_change::HarnessPreview,
+        #[serde(default)]
+        restart_now: bool,
+    },
     /// Import an existing harness session into an agent manifest and prepare verified resume.
     SessionImport {
         tree_id: String,
@@ -1089,6 +1303,9 @@ pub enum Request {
         handle: String,
         #[serde(default)]
         conversation_id: Option<String>,
+        /// The selected history row's harness. Older clients send just the ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_cli: Option<CliKind>,
     },
     /// `handle`'s conversations ([`crate::ConversationInfo`]): the one it resumes, those it
     /// left, and those its harness's record says were begun from either. A person's to ask.
@@ -1183,6 +1400,9 @@ pub enum Request {
         keep_going_message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// An effort name for the next start, or "default" to remove the override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allow_token_pool: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1892,6 +2112,7 @@ pub enum Request {
 
     // --- Per-Harness Provider Pool Mode & Direct Sign-In (`claude`, `codex`, `agy`, `pi`) ---
     ProviderList,
+    ProviderAccounts(crate::provider_accounts::Command),
     ProviderSetPoolEnabled {
         cli: CliKind,
         enabled: bool,
@@ -1917,11 +2138,10 @@ pub enum Request {
         login_id: String,
     },
 
-    // --- A project's Vault: what every agent of the project can read and use ---
+    // --- A project's Vault and the items its agents can use ---
     VaultList {
         tree_id: String,
-        /// (An older sender's: the Vault had a lead's view and each agent's. Read, and
-        /// passed over: every agent of the project has the whole of it.)
+        /// Kept for older clients. The daemon identifies the agent by its socket.
         #[serde(default)]
         agent_handle: Option<String>,
         /// Asked by `oa vault list` in a person's shell: what the update that shared the
@@ -1942,11 +2162,46 @@ pub enum Request {
         #[serde(default)]
         source_op_ref: Option<String>,
         fields: Vec<VaultFieldPayload>,
+        #[serde(default)]
+        share: VaultShare,
     },
+    VaultImportPrivate(VaultPrivateImport),
     VaultRemove {
         tree_id: String,
         item_id: String,
     },
+    VaultRemoveMany {
+        tree_id: String,
+        item_ids: Vec<String>,
+    },
+    VaultShare {
+        tree_id: String,
+        item_ids: Vec<String>,
+        share: VaultShare,
+    },
+    VaultReserve {
+        tree_id: String,
+        item_id: String,
+        role: crate::VaultReleaseRole,
+    },
+    VaultAllowSsh {
+        fingerprint: String,
+    },
+    VaultSigningGrant {
+        tree_id: String,
+        item_id: Option<String>,
+        grant: Option<SigningGrant>,
+    },
+    VaultPublicKey {
+        tree_id: String,
+        item_id: String,
+    },
+    VaultSign {
+        tree_id: String,
+        item_id: String,
+        signing: ReleaseSigning,
+    },
+    VaultActivate,
     /// (An older sender's, from when an item was shared with one agent at a time: answered
     /// in words, `vault_shares_gone`, every new daemon's Vault being every agent's. Its
     /// fields stay, so that it is read, and answered, rather than refused unread.)
@@ -1988,6 +2243,46 @@ pub enum Request {
         item_id: String,
         field: String,
     },
+    /// A person's sheet previews the focused field before it asks to type.
+    ScreenFillTarget {
+        screen_id: String,
+    },
+    ScreenGuardedVaultFill {
+        screen_id: String,
+        item_id: String,
+        field: String,
+        destination: ScreenFillDestination,
+    },
+    /// A person's password reference. No secret value goes in the request.
+    ScreenGuardedPasteSecret {
+        tree_id: String,
+        handle: String,
+        screen_id: String,
+        op_ref: String,
+        find: olo_screen_fill_wire::Find,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenFillDestination {
+    Find(olo_screen_fill_wire::Find),
+    Confirmed(String),
+}
+
+#[cfg(test)]
+#[test]
+fn agent_list_screen_opt_in_can_be_read_by_a_daemon_without_it() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "method", content = "params", rename_all = "snake_case")]
+    enum PreviousRequest {
+        AgentList { tree_id: Option<String>, tag: Option<String> },
+    }
+    let ask = Request::AgentList { tree_id: Some("website".into()), tag: Some("builder".into()), include_screens: true };
+    let old: PreviousRequest = serde_json::from_value(serde_json::to_value(ask).unwrap()).unwrap();
+    assert_eq!(old, PreviousRequest::AgentList { tree_id: Some("website".into()), tag: Some("builder".into()) });
+    let ask: Request = serde_json::from_value(serde_json::json!({"method":"agent_list", "params":{"tree_id":"website", "tag":"builder"}})).unwrap();
+    assert!(matches!(ask, Request::AgentList { include_screens: false, .. }));
 }
 
 impl Request {
@@ -2011,6 +2306,7 @@ impl Request {
     pub fn held_before_answer(&self) -> std::time::Duration {
         match self {
             Request::PinSource { ask: crate::pin_source::SourceAsk::Run, .. } => std::time::Duration::from_secs(crate::pin_source::SOURCE_RUN_HELD_MOST_SECS),
+            Request::AgentHarnessChange { confirmed, .. } if confirmed.changes_harness() => std::time::Duration::from_secs(180),
             _ => std::time::Duration::ZERO,
         }
     }
@@ -2033,7 +2329,18 @@ pub struct RpcEnvelope {
 /// `vault_client_too_old`). 3: it knows Activity's People items
 /// ([`crate::activity::ActivityKind::People`]): one below it is sent none (it would list
 /// each as an item it can't say, and count them).
-pub const WIRE_LEVEL: u32 = 3;
+/// Level 4 can read Persistent and Ultra in an agent list, manifest or push.
+pub const WIRE_LEVEL: u32 = 4;
+
+pub const ASTRA_EFFORTS_WIRE: u32 = 4;
+
+// The old enum rejects the whole reply on an unknown effort. Change only
+// the outgoing copy. The stored entry and the running agent keep their level.
+fn legacy_effort(level: &mut Option<Effort>) {
+    if matches!(level, Some(Effort::Persistent | Effort::Ultra)) {
+        *level = Some(Effort::Max);
+    }
+}
 
 /// The least level of the wire Activity's People items are sent to.
 pub const PEOPLE_ITEMS_WIRE: u32 = 3;
@@ -2074,7 +2381,13 @@ pub fn wire_of(line: &str) -> u32 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ResponseData {
+    McpServers(crate::integrations::Servers),
+    McpSignIn(crate::integrations::SignIn),
+    ManagedSkills(crate::integrations::Skills),
+    CurrentAnswer(crate::quick::Status),
+    Ports(Vec<crate::ports::Listed>),
     Ok,
+    HarnessPreview(crate::harness_change::HarnessPreview),
     /// An agent's conversations (`SessionList`).
     Conversations(Vec<crate::ConversationInfo>),
     /// What the hook that reported is to print for its harness (Auto Approve's allowance
@@ -2092,6 +2405,7 @@ pub enum ResponseData {
         queued_notifications: Vec<QueuedNotification>,
     },
     DaemonStatus(DaemonStatus),
+    ElevationRun(crate::ElevationRun),
     /// What [`Request::PathLimitsRemove`] took them out of, as `oa status` named each.
     PathLimitsRemoved {
         named: Vec<String>,
@@ -2180,12 +2494,29 @@ pub enum ResponseData {
         screen_id: String,
         pasted_into: String,
     },
+    ScreenFillTarget(olo_screen_fill_wire::Target),
+    ScreenFillReport(olo_screen_fill_wire::Report),
     PoolStatus(PoolStatus),
     Screens(Vec<RemoteScreenInfo>),
     Screen(RemoteScreenInfo),
     AgyAuthStatus(AgyAuthStatus),
     AgyLoginSession(AgyLoginSession),
     Providers(Vec<ProviderConfigInfo>),
+    ProviderAccounts(crate::provider_accounts::Snapshot),
+    ProviderPreview(crate::provider_accounts::Preview),
+    VaultPublicKey {
+        role: crate::VaultReleaseRole,
+        fingerprint: String,
+        spki: String,
+    },
+    VaultSigningGrants(Vec<GrantedKey>),
+    VaultSignature {
+        signature: String,
+        digest: String,
+    },
+    VaultReserved {
+        ssh_fingerprint: Option<String>,
+    },
     VaultSnapshot(VaultSnapshot),
     VaultItem(VaultItemSummary),
     Pins(Vec<PinInfo>),
@@ -2236,6 +2567,31 @@ impl RpcReply {
         {
             events.retain(|e| e.kind.read_by_every_build());
         }
+        if level < ASTRA_EFFORTS_WIRE {
+            match self.data.as_mut() {
+                Some(ResponseData::WhoAmI { agent: Some(a), .. } | ResponseData::Agent(a)) => legacy_effort(&mut a.effort),
+                Some(ResponseData::Agents(agents)) => {
+                    for a in agents {
+                        legacy_effort(&mut a.effort);
+                    }
+                }
+                Some(ResponseData::Events { standing_boxes, waiting_for_lead, .. }) => {
+                    for a in standing_boxes.iter_mut().chain(waiting_for_lead) {
+                        legacy_effort(&mut a.effort);
+                    }
+                }
+                Some(ResponseData::TreeManifest(tree)) => {
+                    for a in &mut tree.agents {
+                        legacy_effort(&mut a.effort);
+                    }
+                    for template in &mut tree.templates {
+                        legacy_effort(&mut template.effort);
+                    }
+                }
+                Some(ResponseData::Verb(result)) => legacy_effort(&mut result.effective_effort),
+                _ => {}
+            }
+        }
         self
     }
 
@@ -2253,6 +2609,11 @@ impl RpcReply {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "push", content = "data", rename_all = "snake_case")]
 pub enum ServerPush {
+    Quick(crate::quick::Notice),
+    Ports {
+        ticket: String,
+        forwards: Vec<crate::ports::Forward>,
+    },
     Event(ArmadaEvent),
     AgentUpdated(AgentView),
     PresenceUpdated(Vec<PresenceEntry>),
@@ -2385,6 +2746,16 @@ pub enum ServerPush {
 }
 
 impl ServerPush {
+    /// A presence connection names its reader. Raw subscriptions predate wire levels.
+    pub fn for_wire(mut self, level: u32) -> Self {
+        if level < ASTRA_EFFORTS_WIRE
+            && let Self::AgentUpdated(agent) = &mut self
+        {
+            legacy_effort(&mut agent.effort);
+        }
+        self
+    }
+
     /// Serializes this push as one JSON line. When `compact_pty` is true, `PtyOutput`
     /// sends its bytes as a standard base64 string (about 4N/3 bytes plus fixed fields)
     /// instead of a JSON array of numbers. Legacy apps and raw `SUBSCRIBE_PUSH` streams

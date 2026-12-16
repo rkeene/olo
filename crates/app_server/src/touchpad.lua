@@ -7,10 +7,11 @@
 --    until it has been below `touch_off` for `lift_ms`), so a finger
 --    hovering just above the glass is not a second finger;
 --  * a contact as large as a palm (`palm_size`) is left out for as long
---    as it lasts, and so is one the person's palm model (`palm_model`,
---    trained in Preferences: crates/palm) scores as a palm in its first
---    `decide_ms` (from the same features, made the same way, as
---    `olo_palm::Tracker`);
+--    as it lasts, and so is one the palm model scores as a palm in its
+--    first `decide_ms` (from the same features, made the same way, as
+--    `olo_palm::Tracker`): the M1 pads' (`spi_pads`) their own
+--    (`spi_model`), the others the MacBook's (`palm_model`), each the
+--    person's where they trained one in Preferences (crates/palm);
 --  * with a palm on the pad, the driver's click (made from the pressure of
 --    everything touching) counts only if the fingers alone press hard
 --    enough; without one it passes as it is. Olo never clicks when the
@@ -199,7 +200,7 @@ local function filter(state, frame, time)
             down = down + 1
         end
     end
-    local model = CONFIG.palm_model
+    local model = state.model
     for n, c in pairs(state.slots) do
         if c.id >= 0 then
             if math.max(c.major, c.minor) >= CONFIG.palm_size then
@@ -686,7 +687,12 @@ libinput:connect("new-evdev-device", function(device)
         device:set_absinfo(evdev.ABS_PRESSURE, { resolution = 0 })
     end
     libinput:log_info("olo: filtering touches on " .. device:name())
-    local state = { slot = 0, slots = {}, given = {}, button = false, driver = false, pressure = false }
+    local state = { slot = 0, slots = {}, given = {}, button = false, driver = false, pressure = false, model = CONFIG.palm_model }
+    for _, part in ipairs(CONFIG.spi_pads or {}) do
+        if string.find(device:name(), part, 1, true) then
+            state.model = CONFIG.spi_model
+        end
+    end
     -- The pad's axes, for the palm model's features.
     local abs = device:absinfos()
     local ax, ay, am, ap = abs[evdev.ABS_MT_POSITION_X], abs[evdev.ABS_MT_POSITION_Y], abs[evdev.ABS_MT_TOUCH_MAJOR], abs[evdev.ABS_MT_PRESSURE]

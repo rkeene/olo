@@ -56,6 +56,7 @@ pub(crate) struct TextLaid {
     pub(crate) size: Size<Pixels>,
     /// It doesn't show in full (cut short with an ellipsis).
     pub(crate) truncated: bool,
+    line_clamp: Option<usize>,
     pub(crate) align: TextAlign,
 }
 
@@ -1054,6 +1055,7 @@ fn measure_text(text: &mut TextNode, text_style: &TextStyle, rem_size: Pixels, t
     if let Some(laid) = &text.laid
         && (wrap_width.is_none() || wrap_width == laid.wrap_width)
         && truncate_width.is_none()
+        && laid.line_clamp == text_style.line_clamp
     {
         return laid.size;
     }
@@ -1065,7 +1067,7 @@ fn measure_text(text: &mut TextNode, text_style: &TextStyle, rem_size: Pixels, t
     };
     let mut truncated = shown != whole;
     let Ok(mut lines) = text_system.shape_text(shown, font_size, &runs, wrap_width, text_style.line_clamp) else {
-        text.laid = Some(TextLaid { lines: SmallVec::new(), line_height, wrap_width, size: Size::default(), truncated: false, align: text_style.text_align });
+        text.laid = Some(TextLaid { lines: SmallVec::new(), line_height, wrap_width, size: Size::default(), truncated: false, line_clamp: text_style.line_clamp, align: text_style.text_align });
         return Size::default();
     };
     // (Text set to read never ends on one word alone where the word
@@ -1073,20 +1075,14 @@ fn measure_text(text: &mut TextNode, text_style: &TextStyle, rem_size: Pixels, t
     if text_style.line_clamp.is_none() && wrap_width.is_some() {
         lines.iter_mut().for_each(WrappedLine::set_to_read);
     }
-    // Clamped short of the rows it takes (each line's rows counted again
-    // unclamped: the line cache keeps a clamped layout under the
-    // unclamped one's key).
-    if !truncated && let (Some(clamp), Some(width)) = (text_style.line_clamp, wrap_width) {
-        let rows: usize = lines.iter().map(|l| l.unwrapped_layout.compute_wrap_boundaries(&l.text, width, None).len() + 1).sum();
-        truncated = rows > clamp;
-    }
+    truncated |= lines.iter().any(|line| line.is_clipped()) || (text_style.line_clamp == Some(0) && !whole.is_empty());
     let mut size: Size<Pixels> = Size::default();
     for line in &lines {
         let line_size = line.size(line_height);
         size.height += line_size.height;
         size.width = size.width.max(line_size.width).ceil();
     }
-    text.laid = Some(TextLaid { lines, line_height, wrap_width, size, truncated, align: text_style.text_align });
+    text.laid = Some(TextLaid { lines, line_height, wrap_width, size, truncated, line_clamp: text_style.line_clamp, align: text_style.text_align });
     size
 }
 

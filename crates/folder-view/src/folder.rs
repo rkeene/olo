@@ -338,6 +338,9 @@ pub enum FolderMsg {
     /// Goes to a folder in this window (a link opened here found one:
     /// `fs::open_files`).
     GoTo(PathBuf),
+    /// Empty Trash asked here, as its File menu asks it, for another
+    /// program (`olo-tracker --empty-trash`).
+    AskEmptyTrash,
     /// Something it shows that isn't its own changed (Undo's name, the
     /// places, a backup's marks, a thumbnail): shown again.
     Refresh,
@@ -345,6 +348,12 @@ pub enum FolderMsg {
     Step(isize),
     /// What a Paste found on the clipboard, for the folder asked in.
     Pasted(PathBuf, Option<(String, Vec<u8>)>),
+    FilesPasted {
+        win: u64,
+        from: PathBuf,
+        dest: PathBuf,
+        paths: Vec<PathBuf>,
+    },
     /// A drag out of it is over.
     DragOver,
     /// Forward (its tab chosen from a notification), with a token.
@@ -366,6 +375,8 @@ pub struct InPane {
     /// Whether its app changes files there yet (a new folder, a name, a drop, the Trash):
     /// where not, nothing in the view asks it to.
     pub changes: bool,
+    /// Take incoming file copies while all of the other edit commands are off.
+    pub incoming_files: bool,
     /// Its host's name as the person knows it, in the navigator's chip (its address has
     /// the host's id).
     pub host: String,
@@ -705,6 +716,15 @@ impl FolderWin {
     /// Whether it may ask its app to change files.
     pub fn may_change(&self) -> bool {
         self.pane.as_ref().is_none_or(|p| p.changes)
+    }
+
+    pub(crate) fn takes_file_copies(&self) -> bool {
+        self.pane.as_ref().is_some_and(|p| p.incoming_files)
+    }
+
+    /// A file copy on the surrounding window, into the active folder.
+    pub fn window_file_drop(&self, offer: &DropOffer) -> Option<DropAccept> {
+        self.takes_file_copies().then(|| items::incoming_copy(offer, &self.current_dir())).flatten()
     }
 
     /// Whether its items are dragged out: not from a pane that changes nothing, whose paths
@@ -1183,7 +1203,7 @@ impl FolderWin {
         let selected = self.selected_entries();
 
         // Group 1: Open family (Opus, 2026-11-25: keep all Open… items together).
-        let mut menu = Menu::new("").item("Open", "open").key("o");
+        let mut menu = crate::launchers::action_items(Menu::new("").item("Open", "open").key("o"), &selected);
         if selected.iter().any(|e| e.is_dir) {
             menu = menu.item("Open in New Window", "open-new-window");
         }
@@ -1626,7 +1646,7 @@ impl FolderWin {
             None => match k.key_char.as_deref().filter(|c| !c.chars().any(char::is_control)) {
                 Some(typed) => {
                     let entries = &self.entries;
-                    (self.typing.typed(typed, n, self.list.cursor(), |i| entries[i].name.as_str()), false)
+                    (self.typing.typed(typed, n, self.list.cursor(), |i| entries[i].label()), false)
                 }
                 None => (None, false),
             },
@@ -1712,7 +1732,7 @@ impl FolderWin {
             // (A picture's icon is the picture, a video's a frame of it:
             // the big icons; the small ones are their kinds'.)
             let small = if look == Look::Icons { items::small(g, e) } else { None };
-            items::paint_item(g, &l, items::icon_of(e), small.as_ref(), selected || drop_on == Some(i), false, !editing, e.broken, &p);
+            items::paint_item(g, &l, items::icon_of(e), small.as_ref(), selected || drop_on == Some(i), false, !editing, e.faded(), &p);
             if let Some(done) = e.progress() {
                 items::paint_progress(g, l.icon, done, &p);
             }
@@ -1800,12 +1820,6 @@ impl FolderWin {
                 }
             }
         }
-        if let Some(i) = hit
-            && let Some(e) = self.entries.get(i)
-        {
-            // The icon's picture ready by the time a drag starts.
-            let _ = olo_kit::icons::bitmap(items::icon_of(e), 0);
-        }
         self.press = Some(Press { at: pos, button: e.button, item: hit, was_selected, on_label, mods: e.modifiers, dragging: false, opens });
         cx.invalidate();
     }
@@ -1827,11 +1841,11 @@ impl FolderWin {
                 let icon = self.icon_layout(i).map(|l| l.icon).unwrap_or_default();
                 let d = items::Drag {
                     paths: self.selected_paths(),
-                    icon: items::icon_of(entry),
+                    icon: items::icon_of(entry).to_owned(),
                     size: f32::from(icon.size.width).max(items::MINI),
                     hotspot: point((at.x - icon.left()).clamp(px(0.0), icon.size.width), (at.y - icon.top()).clamp(px(0.0), icon.size.height)),
                     ask,
-                    name: entry.name.clone(),
+                    name: entry.label().to_owned(),
                 };
                 items::start(cx, self.id, d, || FolderMsg::DragOver);
                 cx.invalidate();
@@ -2065,7 +2079,7 @@ impl FolderWin {
         let cols = list_columns();
         // Names for typing to select, made again only when the items change.
         if self.names.0 != self.stamp {
-            self.names = (self.stamp, self.entries.iter().map(|e| SharedString::from(e.name.clone())).collect());
+            self.names = (self.stamp, self.entries.iter().map(|e| SharedString::from(e.label().to_owned())).collect());
         }
         let names = self.names.1.clone();
         if self.editing.as_ref().is_some_and(|r| !self.entries.iter().any(|e| e.path == r.path)) {
@@ -2092,13 +2106,13 @@ impl FolderWin {
             match cell.column {
                 0 => name_cell(cell, g, e, !editing),
                 1 => cell.text(g, e.size_text_within(f32::from(cell.bounds.size.width) - 2.0 * m::CELL_INSET)),
-                2 => cell.text(g, e.shown().modified.clone()),
+                2 => cell.text(g, e.modified_text()),
                 _ => cell.text(g, e.shown().kind.clone()),
             }
         })
         // (A row is drawn again only when what it shows changes: a step
         // of the selection draws two rows, not every one showing.)
-        .row_key(|f: &FolderWin, row| f.entries.get(row).map_or(0, |e| style::key((row_key(e), f.editing.as_ref().is_some_and(|r| r.path == e.path)))))
+        .row_key(|f: &FolderWin, row| f.entries.get(row).map_or(0, |e| style::key((dated_row_key(e), f.editing.as_ref().is_some_and(|r| r.path == e.path)))))
         .type_select(move |_, i| names.get(i).cloned().unwrap_or_default())
         .on_select(cx.listener(|f: &mut FolderWin, _: &(), cx| {
             let s = f.list_model.state().clone();
@@ -2139,7 +2153,7 @@ impl FolderWin {
             list.on_drag(cx.listener(|f: &mut FolderWin, row: &usize, cx| {
                 let paths: Vec<PathBuf> = f.list_model.state().selected.iter().filter_map(|&i| f.entries.get(i)).map(|e| e.path.clone()).collect();
                 let Some(e) = f.entries.get(*row).cloned() else { return };
-                let d = items::Drag { paths, icon: items::icon_of(&e), size: items::MINI, hotspot: point(px(items::MINI / 2.0), px(items::MINI / 2.0)), ask: false, name: e.name.clone() };
+                let d = items::Drag { paths, icon: items::icon_of(&e).to_owned(), size: items::MINI, hotspot: point(px(items::MINI / 2.0), px(items::MINI / 2.0)), ask: false, name: e.label().to_owned() };
                 items::start(cx, f.id, d, || FolderMsg::DragOver);
             }))
         } else {
@@ -2822,7 +2836,7 @@ impl FolderWin {
         if self.spring.rest(dir) {
             cx.after_do(items::SPRING + Duration::from_millis(10), |f, _| {
                 if let Some(dir) = f.spring.due() {
-                    ask(FolderAsk::Open { path: dir, from: None });
+                    crate::holder().open_from(f.id, dir, None);
                 }
             });
         }
@@ -2836,7 +2850,7 @@ impl FolderWin {
             return None;
         }
         let over = self.icon_hit(at).map(|i| (i, &self.entries[i], self.list.selected.contains(&i)));
-        let (accept, on) = items::item_drop(cx, self.id, o, over, Some(&self.current_dir()));
+        let (accept, on) = items::item_drop_with(self.id, o, over, Some(&self.current_dir()), self.takes_file_copies());
         let spring_to = on.filter(|_| accept.is_some()).map(|i| self.entries[i].path.clone());
         self.dropping = accept.is_some().then_some((0, on));
         self.rest_on(spring_to.as_deref(), cx);
@@ -2854,7 +2868,7 @@ impl FolderWin {
             return None;
         };
         let over = row.and_then(|i| self.entries.get(i).map(|e| (i, e, self.list.selected.contains(&i))));
-        let (accept, on) = items::item_drop(cx, self.id, o, over, Some(&self.current_dir()));
+        let (accept, on) = items::item_drop_with(self.id, o, over, Some(&self.current_dir()), self.takes_file_copies());
         let spring_to = on.filter(|_| accept.is_some()).map(|i| self.entries[i].path.clone());
         self.dropping = accept.is_some().then_some((0, on));
         self.rest_on(spring_to.as_deref(), cx);
@@ -2864,6 +2878,17 @@ impl FolderWin {
     /// Files or text dropped on the folder, or on a folder in it.
     fn take_dropped(&mut self, drop: Dropped, cx: &mut Cx<Self>) {
         let Some(target) = DropTarget::parse(&drop.target) else { return };
+        if self.takes_file_copies() {
+            let DropTarget::Folder(dest) = target else { return };
+            let (win, from) = (self.id, self.current_dir());
+            if let Some(name) = olo_kit::dropped::named_file(&drop.mime) {
+                let files = crate::IncomingFiles::Named { name, data: drop.data };
+                ask(FolderAsk::Incoming { win, from, dest, files });
+            } else {
+                cx.work(move || drop.paths(), move |paths| FolderMsg::FilesPasted { win, from, dest, paths });
+            }
+            return;
+        }
         let paths = drop.paths();
         let dest = match target {
             DropTarget::Trash => {
@@ -2941,7 +2966,13 @@ impl FolderWin {
         }
         // (A pane asks its app only what it does there: Home is its folder.)
         if let Some(pane) = &self.pane {
-            if PANE_NEVER.contains(&cmd) || cmd.starts_with("go-place:") || cmd.starts_with("compress") || cmd.starts_with("extract") || (!pane.changes && PANE_CHANGES.contains(&cmd)) {
+            let incoming_paste = pane.incoming_files && matches!(cmd, "paste" | "paste-into");
+            if PANE_NEVER.contains(&cmd)
+                || cmd.starts_with("go-place:")
+                || cmd.starts_with("compress")
+                || cmd.starts_with("extract")
+                || (!pane.changes && !incoming_paste && PANE_CHANGES.contains(&cmd))
+            {
                 return;
             }
             if cmd == "go-home" {
@@ -2953,6 +2984,13 @@ impl FolderWin {
         let (selected, entries, dir) = (self.selected_paths(), self.selected_entries(), self.current_dir());
         let job = |kind: JobKind, sources: Vec<PathBuf>, id: u64| ask(FolderAsk::Job { kind, sources, dest: None, origin: Some(id) });
         if (cmd.starts_with("compress") || cmd.starts_with("extract")) && crate::archives::command(cmd, selected.clone(), dir.clone(), self.id) {
+            return;
+        }
+        // One of a launcher's actions (a web app's page), from its menu.
+        if let Some(action) = cmd.strip_prefix(crate::launchers::ACTION) {
+            if let [one] = entries.as_slice() {
+                crate::launchers::run_action(&one.path, action);
+            }
             return;
         }
         match cmd {
@@ -2967,7 +3005,7 @@ impl FolderWin {
                 let all_folders = entries.iter().filter(|e| e.is_dir).count();
                 for e in &folders {
                     if all_folders > 1 {
-                        ask(FolderAsk::Open { path: e.path.clone(), from: Some(self.path.clone()) });
+                        crate::holder().open_from(self.id, e.path.clone(), Some(self.path.clone()));
                     } else {
                         self.open(e, cx);
                     }
@@ -2977,7 +3015,7 @@ impl FolderWin {
             }
             "open-new-window" => {
                 for e in entries.iter().filter(|e| e.is_dir) {
-                    ask(FolderAsk::Open { path: e.path.clone(), from: Some(self.path.clone()) });
+                    crate::holder().open_from(self.id, e.path.clone(), Some(self.path.clone()));
                 }
             }
             // The folder it's in (in column view, closing the deepest child
@@ -3114,10 +3152,22 @@ impl FolderWin {
             // (Into the folder showing; or, from a folder's own menu, into
             // that folder: `paste_place`.)
             "paste" | "paste-into" => {
-                let dir = if cmd == "paste-into" { paste_place(&entries, &dir).0 } else { dir };
+                let dest = if cmd == "paste-into" { paste_place(&entries, &dir).0 } else { dir.clone() };
+                if self.takes_file_copies() {
+                    let (win, from) = (self.id, dir);
+                    let to = cx.messenger();
+                    olo_kit::clipboard::paste_as(olo_kit_base::clipboard::FILES.map(str::to_owned).to_vec(), move |found| {
+                        if let Some((mime, data)) = found
+                            && let Some((paths, _)) = olo_kit_base::clipboard::copied_files(&mime, &data)
+                        {
+                            to.send(FolderMsg::FilesPasted { win, from, dest, paths });
+                        }
+                    });
+                    return;
+                }
                 let to = cx.messenger();
                 olo_kit::clipboard::paste_as(crate::PASTEABLE.iter().map(|s| s.to_string()).collect(), move |found| {
-                    to.send(FolderMsg::Pasted(dir, found));
+                    to.send(FolderMsg::Pasted(dest, found));
                 });
                 return;
             }
@@ -3332,11 +3382,13 @@ impl FolderWin {
 pub fn name_cell(cell: &mut Cell, g: &mut Painter, e: &Entry, text: bool) {
     let b = cell.bounds;
     let icon = Bounds { origin: point(b.left() + px(m::CELL_INSET), b.center().y - px(items::MINI / 2.0)), size: size(px(items::MINI), px(items::MINI)) };
-    if e.broken {
-        olo_kit::icons::paint_faded(g, icon, items::icon_of(e), 0.5);
+    let name = items::icon_of(e);
+    olo_kit::dnd::prepare_picture(name, items::MINI, g.scale_factor());
+    if e.faded() {
+        olo_kit::icons::paint_faded(g, icon, name, 0.5);
         items::paint_broken(g, icon);
     } else {
-        olo_kit::icons::paint(g, icon, items::icon_of(e));
+        olo_kit::icons::paint(g, icon, name);
     }
     if crate::backups::backed_up(&e.path) {
         items::paint_mark(g, icon, e.label(), &theme::palette());
@@ -3358,6 +3410,11 @@ pub fn name_cell(cell: &mut Cell, g: &mut Painter, e: &Entry, text: bool) {
 /// columns.
 pub fn row_key(e: &Entry) -> u64 {
     style::key((e.look(), items::icon_of(e), crate::backups::backed_up(&e.path)))
+}
+
+/// For rows and previews with a Modified field.
+pub fn dated_row_key(e: &Entry) -> u64 {
+    style::key((row_key(e), olo_kit_base::files::time_format()))
 }
 
 /// Delete and F2 trash and rename in a view as well as the menus' keys,
@@ -3473,12 +3530,18 @@ impl View for FolderWin {
             FolderMsg::Leftovers(left) => crate::say_leftovers(cx, left),
             FolderMsg::CameFrom(from) => self.came_from(from),
             FolderMsg::GoTo(path) => self.go_to(path, None, cx),
+            FolderMsg::AskEmptyTrash => crate::confirm_empty_trash(cx, self.id),
             FolderMsg::Refresh => {}
             FolderMsg::Step(d) => {
                 if let Some(e) = self.step_selection(d) {
                     let row = self.current().0.iter().position(|x| x.path == e.path);
                     self.show.extend(row.map(|r| (self.active, r)));
                     ask(FolderAsk::Look(self.id, e));
+                }
+            }
+            FolderMsg::FilesPasted { win, from, dest, paths } => {
+                if self.takes_file_copies() && !paths.is_empty() {
+                    ask(FolderAsk::Incoming { win, from, dest, files: crate::IncomingFiles::Paths(paths) });
                 }
             }
             FolderMsg::Pasted(dir, found) => {
@@ -3541,11 +3604,11 @@ impl View for FolderWin {
     }
 
     fn takes_drops(&self) -> bool {
-        self.may_change()
+        self.may_change() || self.takes_file_copies()
     }
 
     fn drop_over(&mut self, offer: Option<&DropOffer>, at: Point<Pixels>, cx: &mut Cx<Self>) -> Option<DropAccept> {
-        if !self.may_change() {
+        if !self.takes_drops() {
             return None;
         }
         let was = self.dropping;
@@ -4007,7 +4070,8 @@ pub fn open_with_kind(entries: &[Entry]) -> Option<String> {
 /// 99%" the widest (at 106, a review found them cut;
 /// `list_columns_fit_a_new_window`).
 pub fn list_columns() -> [Column; 4] {
-    [Column::new("Name", 196.0), Column::new("Size", 74.0).right(), Column::new("Modified", 146.0), Column::new("Kind", 122.0)]
+    let modified = olo_kit::file_panel::modified_width();
+    [Column::new("Name", 342.0 - modified), Column::new("Size", 74.0).right(), Column::new("Modified", modified), Column::new("Kind", 122.0)]
 }
 
 #[cfg(test)]
@@ -4086,6 +4150,7 @@ mod tests {
             app_icon: None,
             downloading: Some(Some(total)),
             leads_out: None,
+            launcher: None,
             shown: Default::default(),
         };
         for (done, total) in [(3_250_000, 10_485_760), (1023, 1023), (999 << 20, 1023 << 20), (5 << 30, 9 << 30)] {
@@ -4142,7 +4207,8 @@ mod tests {
     #[test]
     fn a_folders_menu_pastes_into_it() {
         use super::{clipboard_items, paste_place};
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-paste-into");
+        let scratch = crate::test_dir::new("paste-into-");
+        let dir = scratch.path().to_owned();
         std::fs::create_dir(dir.join("Pictures")).unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         let (folder, file) = (crate::fs::entry(&dir.join("Pictures")).unwrap(), crate::fs::entry(&dir.join("notes.txt")).unwrap());
@@ -4154,7 +4220,6 @@ mod tests {
         assert!(of_folder.find_action("paste-into").is_some_and(|a| a.enabled) && of_folder.find_action("paste").is_none(), "a folder's menu has no Paste into Folder");
         assert!(menu(std::slice::from_ref(&file), true).find_action("paste").is_some_and(|a| a.enabled), "a file's menu has no Paste");
         assert!(menu(std::slice::from_ref(&folder), false).find_action("paste-into").is_some_and(|a| !a.enabled), "offered with nothing to paste");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -4213,7 +4278,8 @@ mod tests {
     #[test]
     fn local_path_resolution_distinguishes_dirs_hidden_files_and_missing() {
         use super::{LocalResolution, resolve_local_path};
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-addr-resolve");
+        let scratch = crate::test_dir::new("addr-resolve-");
+        let dir = scratch.path();
         let sub = dir.join("sub");
         std::fs::create_dir(&sub).unwrap();
         let vis = dir.join("readme.txt");
@@ -4225,7 +4291,6 @@ mod tests {
         assert!(matches!(resolve_local_path(&vis), Ok(LocalResolution::File { hidden: false, .. })));
         assert!(matches!(resolve_local_path(&hid), Ok(LocalResolution::File { hidden: true, .. })));
         assert!(matches!(resolve_local_path(&dir.join("nope")), Ok(LocalResolution::Missing)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4359,7 +4424,8 @@ mod tests {
         use super::{AddressOutcome, PathResolveJob, resolve_and_verify};
         use olo_files::progress::CancelWake;
 
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-verify-listing");
+        let scratch = crate::test_dir::new("verify-listing-");
+        let dir = scratch.path().to_owned();
         let good = dir.join("readable");
         let locked = dir.join("locked");
         std::fs::create_dir(&good).unwrap();
@@ -4418,7 +4484,6 @@ mod tests {
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(matches!(out_no_exec, AddressOutcome::Error(_)), "mode-0444 populated directory must fail strict verification instead of appearing empty");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

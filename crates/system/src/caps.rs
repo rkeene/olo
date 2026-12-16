@@ -10,11 +10,14 @@
 //! copies the calling thread's credentials until they are dropped or the
 //! child executes an ordinary file. The session prepares its current thread
 //! for an exec only for its seat compositor or its own replacement.
+//! A private copy of either launcher can inspect its parent. It drops
+//! the bit before replying to Passwords or the locker (see passwords).
 
 /// `CAP_SYS_NICE`.
 pub const SYS_NICE: u32 = 23;
 
 mod choice;
+pub mod passwords;
 pub use choice::{CHOICE_DIR, OLD_SWITCH, chosen, set_choice};
 
 /// Whether process `pid` may use `cap` now, as anyone can read it (its
@@ -147,7 +150,7 @@ mod tests {
     #[test]
     fn the_choice_is_the_owners_file_and_nothing_else() {
         use std::os::unix::fs::PermissionsExt as _;
-        let scratch = tempfile::Builder::new().prefix("olo-caps-choice-").tempdir_in("/var/tmp").unwrap();
+        let scratch = crate::test_dir::new("caps-choice-");
         let root = scratch.path();
         // SAFETY: getuid has no preconditions.
         let me = unsafe { libc::getuid() };

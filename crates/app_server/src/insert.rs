@@ -75,7 +75,13 @@ impl std::fmt::Debug for Pressing {
 
 impl std::fmt::Debug for Inserting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Inserting").field("text", &self.text).field("from", &self.from).field("offered", &self.offered).finish()
+        f.debug_struct("Inserting").field("pending", &self.text.is_some()).field("from", &self.from).field("offered", &self.offered).finish()
+    }
+}
+
+impl Inserting {
+    pub(crate) fn pending(&self) -> bool {
+        self.text.is_some()
     }
 }
 
@@ -89,6 +95,7 @@ impl<B: Backend> AnvilState<B> {
         if text.is_empty() {
             return Some(Reply::Ok);
         }
+        self.screen_fill_cancel();
         self.insert_done(Err("Other text came to put in first.".into()));
         self.inserting.text = Some(text);
         self.inserting.from = conn.peer_pid();

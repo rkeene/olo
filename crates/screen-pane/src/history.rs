@@ -56,10 +56,11 @@ const MAX_BYTES: u64 = 8 << 20;
 pub const IDLE_MS: u64 = 60_000;
 
 /// One action on a screen.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     /// When it began (milliseconds since the epoch), and how long it took.
     pub at: u64,
+    #[serde(default)]
     pub ms: u64,
     pub kind: String,
     /// Its arguments after the screen's name, as given.
@@ -70,6 +71,23 @@ pub struct Action {
     pub result: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<FillOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FillOutcome {
+    Completed(FillComplete),
+    Refused(olo_screen_fill_wire::Refusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillComplete {
+    Dispatched,
 }
 
 impl Action {
@@ -88,6 +106,13 @@ impl Action {
             return "—  Action too large to show".to_owned();
         }
         let time = clock(self.at);
+        if let Some(outcome) = self.outcome {
+            let status = match outcome {
+                FillOutcome::Completed(_) => "Dispatched.",
+                FillOutcome::Refused(reason) => reason.words(),
+            };
+            return format!("{time}  fill  {}  {status}", self.actor.as_deref().unwrap_or_default());
+        }
         let args = self.args.iter().map(|a| if a.contains(' ') || a.is_empty() { format!("{a:?}") } else { a.clone() }).collect::<Vec<_>>().join(" ");
         let what = if args.is_empty() { self.kind.clone() } else { format!("{} {args}", self.kind) };
         let outcome = match (&self.error, self.matched()) {
@@ -308,10 +333,9 @@ pub(crate) fn set_archived_in(root: &Path, name: &str, on: bool) -> Result<(), S
     }
 }
 
-/// Screen `name`'s history, its recordings, stats and title, to the Trash
-/// (where it can be put back from), as Delete does.
+/// Erase the screen's history and move its remaining files to Trash.
 pub fn trash(name: &str) -> Result<(), String> {
-    trash_in(&root_dir(), name)
+    crate::screens::delete(name)
 }
 
 pub(crate) fn trash_in(root: &Path, name: &str) -> Result<(), String> {
@@ -388,6 +412,43 @@ pub fn record(name: &str, action: &Action) {
     record_in(&root_dir(), name, action);
 }
 
+/// Guarded fills carry only their actor and outcome. Build the record
+/// here so an argument, field label, title or payload cannot be attached.
+pub fn record_fill(name: &str, at: u64, actor: &str, reason: Option<olo_screen_fill_wire::Refusal>) {
+    let actor = actor.chars().filter(|c| !c.is_control()).take(128).collect();
+    let outcome = reason.map_or(FillOutcome::Completed(FillComplete::Dispatched), FillOutcome::Refused);
+    record(name, &Action { at, kind: "fill".into(), actor: Some(actor), outcome: Some(outcome), ..Default::default() });
+}
+
+fn action_line(action: &Action) -> serde_json::Result<String> {
+    if let Some(outcome) = action.outcome {
+        serde_json::to_string(&serde_json::json!({ "at": action.at, "kind": "fill", "actor": action.actor, "outcome": outcome }))
+    } else {
+        serde_json::to_string(action)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_guarded_fill_record_contains_only_metadata() {
+    let action = Action {
+        at: 42,
+        kind: "fill".into(),
+        actor: Some("dana".into()),
+        outcome: Some(FillOutcome::Refused(olo_screen_fill_wire::Refusal::FocusChanged)),
+        args: vec!["field marker".into()],
+        result: Some(serde_json::json!({ "title": "window marker" })),
+        error: Some("error marker".into()),
+        ms: 50,
+    };
+    let line = action_line(&action).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(kept, serde_json::json!({ "at": 42, "kind": "fill", "actor": "dana", "outcome": "focus_changed" }));
+    let round_trip: Action = serde_json::from_str(&line).unwrap();
+    assert_eq!(round_trip.outcome, action.outcome);
+    assert_eq!(round_trip.actor, action.actor);
+}
+
 pub(crate) fn record_in(root: &Path, name: &str, action: &Action) {
     let Ok(dfd) = ensure_screen_dir_fd(root, name) else { return };
     if let Ok(f) = openat_regular(&dfd, "actions.jsonl", libc::O_RDONLY, 0)
@@ -395,7 +456,7 @@ pub(crate) fn record_in(root: &Path, name: &str, action: &Action) {
     {
         let all = read_in(root, name);
         let keep = &all[all.len() / 2..];
-        let text: String = keep.iter().filter_map(|a| serde_json::to_string(a).ok()).map(|l| l + "\n").collect();
+        let text: String = keep.iter().filter_map(|a| action_line(a).ok()).map(|l| l + "\n").collect();
         let tmp_name = format!(".actions.{}.tmp", std::process::id());
         if let Ok(mut tf) = openat_regular(&dfd, &tmp_name, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC, 0o644)
             && tf.write_all(text.as_bytes()).is_ok()
@@ -413,9 +474,10 @@ pub(crate) fn record_in(root: &Path, name: &str, action: &Action) {
         }
     }
     if let Ok(mut f) = openat_regular(&dfd, "actions.jsonl", libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND, 0o644)
-        && let Ok(line) = serde_json::to_string(action)
+        && let Ok(mut line) = action_line(action)
     {
-        let _ = writeln!(f, "{line}");
+        line.push('\n');
+        let _ = f.write_all(line.as_bytes());
     }
 }
 
@@ -986,7 +1048,7 @@ impl Reader {
 
 /// Forget screen `name`'s history.
 pub fn clear(name: &str) -> Result<(), String> {
-    clear_in(&root_dir(), name)
+    crate::screens::clear_history_if_stopped(name)
 }
 
 pub(crate) fn clear_in(root: &Path, name: &str) -> Result<(), String> {
@@ -1221,7 +1283,7 @@ mod tests {
     use super::*;
 
     fn act(at: u64, ms: u64, kind: &str, args: &[&str], error: Option<&str>) -> Action {
-        Action { at, ms, kind: kind.into(), args: args.iter().map(|a| (*a).to_owned()).collect(), result: None, error: error.map(str::to_owned) }
+        Action { at, ms, kind: kind.into(), args: args.iter().map(|a| (*a).to_owned()).collect(), result: None, error: error.map(str::to_owned), ..Default::default() }
     }
 
     #[test]
@@ -1276,12 +1338,12 @@ mod tests {
 
     #[test]
     fn reads_what_was_added() {
-        let state = std::path::PathBuf::from(format!("/var/tmp/olo-screen-pane-history-{}", std::process::id()));
+        let folder = crate::test_dir::new("olo-screen-pane-history-");
+        let state = folder.path();
         let root = state.join("olo/screens");
-        let _ = std::fs::remove_dir_all(&state);
         let name = "reader-test";
         let sdir = screen_dir_in(&root, name).unwrap();
-        assert!(sdir.starts_with(&state), "test path escaped scratch folder: {}", sdir.display());
+        assert!(sdir.starts_with(state), "test path escaped scratch folder: {}", sdir.display());
         let path = sdir.join("actions.jsonl");
         let mut r = Reader::default();
         assert_eq!(r.more_from(&path), (vec![], false));
@@ -1325,7 +1387,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let child = std::process::Command::new(exe)
             .args(["history::tests::reads_keychain_log_child", "--ignored", "--exact"])
-            .env("XDG_STATE_HOME", &state)
+            .env("XDG_STATE_HOME", state)
             .env("OLO_HISTORY_CHILD_NAME", name)
             .status()
             .unwrap();
@@ -1335,23 +1397,24 @@ mod tests {
         assert_eq!((got[0].kind.as_str(), got[0].args.as_slice()), ("passkey", &["example.com".to_owned(), "Example (ann)".to_owned()][..]));
         assert!(got[0].line().contains("passkey example.com \"Example (ann)\""), "{}", got[0].line());
         assert!(got[0].mentions("example.com") && got[0].at > 1_700_000_000_000);
-        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
     #[ignore]
     fn reads_keychain_log_child() {
         let state = std::env::var_os("XDG_STATE_HOME").expect("XDG_STATE_HOME must point to scratch dir");
-        assert!(Path::new(&state).starts_with("/var/tmp"), "refusing to run outside /var/tmp: {:?}", state);
+        let state = std::fs::canonicalize(state).unwrap();
+        assert_eq!(state.parent(), Some(crate::test_dir::root().as_path()), "refusing to run outside test scratch");
+        assert!(state.file_name().unwrap().as_encoded_bytes().starts_with(b"olo-screen-pane-history-"), "unexpected history folder: {state:?}");
         let name = std::env::var("OLO_HISTORY_CHILD_NAME").unwrap_or_else(|_| "reader-test".into());
         olo_keychain::shared::log(&name, "passkey", &["example.com".into(), "Example (ann)".into()]);
     }
 
     #[test]
     fn astra_f24_history_ops_reject_path_escape_in_scratch() {
-        let scratch = std::path::PathBuf::from(format!("/var/tmp/olo-screen-pane-f24-hist-{}", std::process::id()));
+        let folder = crate::test_dir::new("olo-screen-pane-f24-hist-");
+        let scratch = folder.path();
         let root = scratch.join("screens");
-        let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&root).unwrap();
 
         for bad in ["../escape", "a/b", "", ".", ".."] {
@@ -1363,7 +1426,6 @@ mod tests {
         }
         // Guard: nothing escaped into `scratch` outside `screens/`.
         assert!(!scratch.join("escape").exists());
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -1378,9 +1440,9 @@ mod tests {
 
     #[test]
     fn review2_f6_symlink_screen_dir_rejected_and_clear_leaves_target_intact() {
-        let scratch = std::path::PathBuf::from(format!("/var/tmp/olo-screen-pane-r2-f6-{}", std::process::id()));
+        let folder = crate::test_dir::new("olo-screen-pane-r2-f6-");
+        let scratch = folder.path();
         let root = scratch.join("screens");
-        let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&root).unwrap();
 
         // Real screen `victim` with actions and a recorded `.olof` file.
@@ -1402,7 +1464,6 @@ mod tests {
         // Victim's actions and recordings MUST remain completely intact!
         assert_eq!(read_in(&root, "victim").len(), 1);
         assert!(victim_olof.is_file(), "victim's .olof must not be deleted through symlink alias");
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -1415,7 +1476,7 @@ mod tests {
 
     #[test]
     fn oversized_placeholder_detected_formatted_and_skipped_in_wall_clock_stats() {
-        let oversized = Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None };
+        let oversized = Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None, ..Default::default() };
         assert!(oversized.is_oversized());
         assert_eq!(oversized.line(), "—  Action too large to show");
         let normal = act(1_750_000_000_000, 25, "click", &["--name", "OK"], None);
@@ -1433,15 +1494,15 @@ mod tests {
         // never double-nesting `olo/olo/screens`.
         // (In this crate's tests the root is the tests' own folder, never the person's:
         // `screens::own_folders`. What a program gets is what is under it here.)
-        assert!(root().starts_with("/var/tmp") && root().ends_with("state/screens"), "{:?}", root());
+        assert!(root().starts_with(crate::test_dir::root()) && root().ends_with("state/screens"), "{:?}", root());
         let r = olo_xdg::screens_state_dir();
         let s = r.to_string_lossy();
         assert!(!s.ends_with("/olo/olo/screens"), "unexpected double-nested history root: {s}");
 
         // Finding 23: last_used_fast reads only the <=64 KiB tail and matches full read_in
         // even when actions.jsonl is well over 64 KiB (and ignores trailing oversized placeholders).
-        let scratch = PathBuf::from("/var/tmp").join(format!("olo-hist-r3-f23-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let folder = crate::test_dir::new("olo-hist-r3-f23-");
+        let scratch = folder.path();
         std::fs::create_dir_all(scratch.join("big")).unwrap();
         let mut content = String::new();
         for i in 0..800u64 {
@@ -1452,18 +1513,17 @@ mod tests {
         assert!(content.len() > 80 * 1024, "fixture must exceed 64 KiB tail window");
         let last_ts = 1_750_000_000_000 + 799 * 1000 + 15;
         // Append an oversized placeholder after the final real action: must still find `last_ts`.
-        content.push_str(&serde_json::to_string(&Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None }).unwrap());
+        content.push_str(&serde_json::to_string(&Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None, ..Default::default() }).unwrap());
         content.push('\n');
         std::fs::write(scratch.join("big/actions.jsonl"), content).unwrap();
 
-        assert_eq!(last_used_fast_in(&scratch, "big"), Some(last_ts));
-        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(last_used_fast_in(scratch, "big"), Some(last_ts));
     }
 
     #[test]
     fn final_pass_b11_f23_last_used_fast_handles_single_line_over_64kib_and_rejects_corrupt() {
-        let scratch = PathBuf::from("/var/tmp").join(format!("olo-hist-b11-f23-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let folder = crate::test_dir::new("olo-hist-b11-f23-");
+        let scratch = folder.path();
         std::fs::create_dir_all(scratch.join("huge")).unwrap();
 
         // Single action line whose payload is > 90 KiB (exceeds 64 KiB tail read):
@@ -1474,32 +1534,30 @@ mod tests {
         assert!(huge_line.len() > 90 * 1024, "test line must exceed 64 KiB");
         std::fs::write(scratch.join("huge/actions.jsonl"), format!("{earlier}\n{huge_line}\n")).unwrap();
 
-        assert_eq!(last_used_fast_checked_in(&scratch, "huge").unwrap(), Some(1_750_000_050_042));
+        assert_eq!(last_used_fast_checked_in(scratch, "huge").unwrap(), Some(1_750_000_050_042));
 
         // Corrupt non-empty file must return Err (never Ok(None)).
         std::fs::create_dir_all(scratch.join("corrupt")).unwrap();
         std::fs::write(scratch.join("corrupt/actions.jsonl"), "garbage-not-json\n").unwrap();
-        assert!(last_used_fast_checked_in(&scratch, "corrupt").is_err());
+        assert!(last_used_fast_checked_in(scratch, "corrupt").is_err());
 
         // Missing or empty file returns Ok(None).
         std::fs::create_dir_all(scratch.join("empty")).unwrap();
         std::fs::write(scratch.join("empty/actions.jsonl"), "").unwrap();
-        assert_eq!(last_used_fast_checked_in(&scratch, "empty").unwrap(), None);
-        assert_eq!(last_used_fast_checked_in(&scratch, "absent").unwrap(), None);
-
-        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(last_used_fast_checked_in(scratch, "empty").unwrap(), None);
+        assert_eq!(last_used_fast_checked_in(scratch, "absent").unwrap(), None);
     }
 
     #[test]
     fn agy_r1_f6_corrupt_trailing_line_and_oversized_kind_in_args_and_placeholder_tail() {
-        let scratch = PathBuf::from("/var/tmp").join(format!("olo-hist-agyr1-f6-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let folder = crate::test_dir::new("olo-hist-agyr1-f6-");
+        let scratch = folder.path();
 
         // 1. Valid line 1 followed by truncated/corrupt line 2 MUST fail closed (never return line 1's timestamp).
         std::fs::create_dir_all(scratch.join("trailing-corrupt")).unwrap();
         let valid = serde_json::to_string(&act(1_750_000_000_000, 10, "click", &[], None)).unwrap();
         std::fs::write(scratch.join("trailing-corrupt/actions.jsonl"), format!("{valid}\n{{\"at\":1750000010000,\"ms\":\n")).unwrap();
-        assert!(last_used_fast_checked_in(&scratch, "trailing-corrupt").is_err(), "trailing corrupt line must fail closed");
+        assert!(last_used_fast_checked_in(scratch, "trailing-corrupt").is_err(), "trailing corrupt line must fail closed");
 
         // 2. >64 KiB valid action whose `args` contain literal `"kind":"oversized"` must still return its timestamp!
         std::fs::create_dir_all(scratch.join("args-literal")).unwrap();
@@ -1507,32 +1565,29 @@ mod tests {
         let huge_with_literal = serde_json::to_string(&act(1_750_000_100_000, 33, "type", &[&payload], None)).unwrap();
         assert!(huge_with_literal.len() > 70 * 1024);
         std::fs::write(scratch.join("args-literal/actions.jsonl"), format!("{valid}\n{huge_with_literal}\n")).unwrap();
-        assert_eq!(last_used_fast_checked_in(&scratch, "args-literal").unwrap(), Some(1_750_000_100_033));
+        assert_eq!(last_used_fast_checked_in(scratch, "args-literal").unwrap(), Some(1_750_000_100_033));
 
         // 3. >64 KiB file ending with 70 KiB of valid `"oversized"` placeholders after an earlier real action
         //    scans past placeholders to find the real timestamp; a >64 KiB file of ONLY placeholders returns Ok(None).
-        let ph_line = serde_json::to_string(&Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None }).unwrap();
+        let ph_line = serde_json::to_string(&Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None, ..Default::default() }).unwrap();
         let repeat_n = (72 * 1024) / (ph_line.len() + 1) + 2;
         let ph_block = format!("{ph_line}\n").repeat(repeat_n);
         assert!(ph_block.len() > 70 * 1024);
 
         std::fs::create_dir_all(scratch.join("ph-after-real")).unwrap();
         std::fs::write(scratch.join("ph-after-real/actions.jsonl"), format!("{valid}\n{ph_block}")).unwrap();
-        assert_eq!(last_used_fast_checked_in(&scratch, "ph-after-real").unwrap(), Some(1_750_000_000_010));
+        assert_eq!(last_used_fast_checked_in(scratch, "ph-after-real").unwrap(), Some(1_750_000_000_010));
 
         std::fs::create_dir_all(scratch.join("ph-only")).unwrap();
         std::fs::write(scratch.join("ph-only/actions.jsonl"), &ph_block).unwrap();
-        assert_eq!(last_used_fast_checked_in(&scratch, "ph-only").unwrap(), None);
-
-        let _ = std::fs::remove_dir_all(&scratch);
+        assert_eq!(last_used_fast_checked_in(scratch, "ph-only").unwrap(), None);
     }
 
     #[test]
     fn agy_r2_f1_tail_read_capped_at_snapshotted_len_survives_concurrent_append() {
         use std::io::Write as _;
-        let scratch = PathBuf::from("/var/tmp").join(format!("olo-hist-agyr2-f1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
-        std::fs::create_dir_all(&scratch).unwrap();
+        let folder = crate::test_dir::new("olo-hist-agyr2-f1-");
+        let scratch = folder.path();
 
         // 1. > 64 KiB log: snapshot `len` BEFORE a concurrent append writes another JSON line.
         //    Reading `len - start` bytes (never `TAIL_BYTES + 1`) must NOT slice the appended `{`.
@@ -1567,48 +1622,44 @@ mod tests {
         appender2.flush().unwrap();
         let mut reader2 = std::fs::File::open(&p_near).unwrap();
         assert_eq!(last_used_fast_checked_from_file(&mut reader2, near_snap_len, "qa").unwrap(), Some(1_750_000_100_020));
-
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
     fn r3_polish_astra_f10_neon_f7_reader_more_checked_fails_closed_on_unreadable_and_corrupt() {
         use std::os::unix::fs::PermissionsExt as _;
-        let scratch = PathBuf::from("/var/tmp").join(format!("olo-hist-r3-f10-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&scratch);
+        let folder = crate::test_dir::new("olo-hist-r3-f10-");
+        let scratch = folder.path();
         std::fs::create_dir_all(scratch.join("qa")).unwrap();
 
         // 1. Absent or empty file -> Ok(([], _)) (verified empty).
         let mut reader = Reader::default();
-        assert_eq!(reader.more_checked_in(&scratch, "qa").unwrap().0.len(), 0);
+        assert_eq!(reader.more_checked_in(scratch, "qa").unwrap().0.len(), 0);
         let log_path = scratch.join("qa/actions.jsonl");
         std::fs::write(&log_path, "").unwrap();
-        assert_eq!(reader.more_checked_in(&scratch, "qa").unwrap().0.len(), 0);
+        assert_eq!(reader.more_checked_in(scratch, "qa").unwrap().0.len(), 0);
 
         // 2. Corrupt JSON line -> Err (never silent Ok([])).
         std::fs::write(&log_path, "not-valid-json\n").unwrap();
-        let err = reader.more_checked_in(&scratch, "qa").unwrap_err();
+        let err = reader.more_checked_in(scratch, "qa").unwrap_err();
         assert!(err.contains("corrupt") || err.contains("unreadable"), "expected corrupt error, got: {err}");
 
         // 3. Valid line followed by corrupt line -> Err (fails closed).
         let valid = serde_json::to_string(&act(1_750_000_000_000, 12, "click", &["10", "20"], None)).unwrap();
         std::fs::write(&log_path, format!("{valid}\n{{broken\n")).unwrap();
-        assert!(reader.more_checked_in(&scratch, "qa").is_err(), "corrupt trailing line must return Err");
+        assert!(reader.more_checked_in(scratch, "qa").is_err(), "corrupt trailing line must return Err");
 
         // 4. Unreadable (chmod 000) -> Err when running as non-root.
         std::fs::write(&log_path, format!("{valid}\n")).unwrap();
         std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::File::open(&log_path).is_err() {
-            assert!(reader.more_checked_in(&scratch, "qa").is_err(), "unreadable actions.jsonl must return Err");
+            assert!(reader.more_checked_in(scratch, "qa").is_err(), "unreadable actions.jsonl must return Err");
         }
         std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         // 5. Once repaired, reader recovers cleanly with reset = true and returns the valid action.
-        let (recovered, reset) = reader.more_checked_in(&scratch, "qa").expect("recover after repair");
+        let (recovered, reset) = reader.more_checked_in(scratch, "qa").expect("recover after repair");
         assert!(reset, "recovery after unreadability/corruption must emit reset = true");
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].kind, "click");
-
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

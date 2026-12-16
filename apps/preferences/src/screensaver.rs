@@ -1,5 +1,5 @@
 //! Screen Saver: R5's two tabs. Fade: when the saver starts, when the
-//! screen turns off and locks, and the corners that start it at once or
+//! screen turns off, and the corners that start it at once or
 //! hold it off. Modules: the R5 modules with a live preview in a little
 //! monitor, their settings, and Test.
 
@@ -26,11 +26,12 @@ pub struct State {
     /// What "Turn off screen" goes back to when ticked again.
     last_display_off: [Option<u32>; 2],
     scroll: ScrollHandle,
+    revealed: Option<&'static str>,
 }
 
 impl State {
     pub fn new(_: &mut Cx<PanelView>) -> State {
-        State { tab: 0, preview: Rc::default(), last_display_off: [None; 2], scroll: ScrollHandle::new() }
+        State { tab: 0, preview: Rc::default(), last_display_off: [None; 2], scroll: ScrollHandle::new(), revealed: None }
     }
 }
 
@@ -44,22 +45,29 @@ fn state_of(v: &mut PanelView) -> Option<&mut State> {
 /// The minutes the sliders step through.
 const MINUTES: &[u32] = &[1, 2, 3, 4, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180];
 
-fn minutes_text(m: u32) -> String {
-    match m {
-        1 => "1 minute".into(),
-        60 => "1 hour".into(),
-        m if m >= 60 && m % 60 == 0 => format!("{} hours", m / 60),
-        m if m > 60 => olo_kit::tr!("{} h {} min", m / 60, m % 60),
-        m => format!("{m} minutes"),
-    }
+/// A slider over [`MINUTES`] (the nearest step to `value`).
+pub fn minutes_slider(ui: &mut Ui, id: &str, label: &str, value: u32, set: impl Fn(&mut Settings, u32) + 'static) {
+    steps_slider(ui, id, label, MINUTES.to_vec(), (value, value), set);
 }
 
-/// A slider over [`MINUTES`] (the nearest step to `value`).
-fn minutes_slider(ui: &mut Ui, id: &str, label: &str, value: u32, set: impl Fn(&mut Settings, u32) + 'static) {
-    let i = MINUTES.iter().position(|&m| m >= value).unwrap_or(MINUTES.len() - 1);
-    let text = minutes_text(MINUTES[i]);
+/// A slider over [`MINUTES`] that starts at `least`. A value below
+/// `least` acts as `least` (the screen saver's lock can't come before the
+/// saver starts), so the slider shows `least` for it.
+pub fn minutes_slider_from(ui: &mut Ui, id: &str, label: &str, least: u32, value: u32, set: impl Fn(&mut Settings, u32) + 'static) {
+    let steps = std::iter::once(least).chain(MINUTES.iter().copied().filter(|&m| m > least)).collect();
+    steps_slider(ui, id, label, steps, (value.max(least), value), set);
+}
+
+/// A slider at the first step from `shown` on. Its Reset compares
+/// `saved`, the minutes in the settings, with the default.
+fn steps_slider(ui: &mut Ui, id: &str, label: &str, steps: Vec<u32>, (shown, saved): (u32, u32), set: impl Fn(&mut Settings, u32) + 'static) {
+    let last = steps.len() - 1;
+    let i = steps.iter().position(|&m| m >= shown).unwrap_or(last);
+    let text = crate::power::minutes_text(shown);
     let label = olo_kit::words::of_text(label);
-    ui.slider(id, i as f32, 0.0..=(MINUTES.len() - 1) as f32, |s| s.step(1.0).label(label).value_text(text), move |s, v| set(s, MINUTES[(v.round() as usize).min(MINUTES.len() - 1)]));
+    let set = std::rc::Rc::new(set);
+    let probe = set.clone();
+    ui.slider_with_probe(id, i as f32, 0.0..=last as f32, |s| s.step(1.0).label(label).value_text(text), move |s| probe(s, saved), move |s, v| set(s, steps[(v.round() as usize).min(last)]));
 }
 
 pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, battery: bool) {
@@ -70,6 +78,7 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, battery: bool) {
     let pick = ui.on_view(|v, i: &usize, cx| {
         if let Some(st) = state_of(v) {
             st.tab = *i;
+            st.revealed = None;
         }
         cx.notify();
     });
@@ -106,10 +115,7 @@ fn fade(ui: &mut Ui, battery: bool) {
     });
     ui.add_mark(CheckBox::new("Turn off screen", off).on_toggle(toggle));
     ui.enabled_if(off, |ui| minutes_slider(ui, "off-minutes", "Turn off after", minutes.max(1), move |s, v| s.power.set_idle_minutes(battery, false, v)));
-    ui.enabled_if(ss.enabled, |ui| {
-        ui.check("Password lock", ss.lock, |s, v| s.screen_saver.lock = v);
-        ui.enabled_if(ss.lock, |ui| minutes_slider(ui, "lock-minutes", "Lock after", ss.lock_minutes, |s, v| s.screen_saver.lock_minutes = v));
-    });
+    crate::security::open_lock_settings(ui);
     ui.add(separator());
     let desktop = s.workspace_color(0);
     ui.enabled_if(ss.enabled, |ui| {
@@ -227,10 +233,8 @@ const LIST_W: f32 = 150.0;
 
 fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
     let ss = ui.s.screen_saver.clone();
-    let current = MODULES.iter().position(|m| m.name == ss.module).unwrap_or(0);
-    let info = &MODULES[current];
-    let options = ss.options.get(info.name).cloned().unwrap_or_default();
-
+    let info = olo_screensavers::find(&ss.module).unwrap_or(&MODULES[0]);
+    let options = ss.module_options();
     // The preview monitor: its screen draws the module, a frame each time
     // the display shows one, while the tab is open.
     let stale = st.preview.borrow().as_ref().is_none_or(|(n, o, _, _)| n != info.name || *o != options);
@@ -264,17 +268,27 @@ fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
             let canvas = KitCanvas::new(g, rect, None);
             module.draw(&Frame { canvas: &canvas, rect, dt });
             canvas.finish();
-            g.paint_again_within(1.0 / 120.0);
+            if module.animates() {
+                g.paint_again_within(1.0 / 120.0);
+            }
         }
     })
     .w(px(LIST_W))
-    .h(px(110.0))
+    // The 100 pt case and its edge leave six whole rows below.
+    .h(px(102.0))
     .flex_shrink_0();
 
     // The module list.
     let p = theme::palette();
     let rows = MODULES.iter().enumerate().map(|(i, module)| {
-        let chosen = i == current;
+        let chosen = module.name == info.name;
+        if chosen && st.revealed != Some(info.name) {
+            // Open with the next choices in view too. Once the list is
+            // open, leave it where the user scrolled to pick a row.
+            let end = (i + if st.revealed.is_none() { 3 } else { 1 }).min(MODULES.len());
+            st.scroll.reveal_span(px(i as f32 * m::LIST_ROW), px(end as f32 * m::LIST_ROW));
+            st.revealed = Some(info.name);
+        }
         let name = module.name;
         let pick = ui.bind_click(chosen, move |s| s.screen_saver.module = name.to_owned());
         div()
@@ -314,6 +328,7 @@ fn modules(ui: &mut Ui, server: &Server, st: &mut State) {
     // Its settings.
     let settings = ui.collect(|ui| {
         ui.label(info.about);
+        ui.check("Show the time", ss.show_time, |s, v| s.screen_saver.show_time = v);
         for opt in info.options {
             option_ui(ui, info.name, opt, &options);
         }
@@ -356,5 +371,36 @@ fn option_ui(ui: &mut Ui, module: &'static str, opt: &Opt, opts: &Options) {
             let control = ui.control_of(&id);
             ui.add(control);
         }
+    }
+}
+
+#[test]
+fn a_still_preview_rests_until_it_has_something_to_animate() {
+    use std::{sync::mpsc, time::Duration};
+
+    const HANG_GUARD: Duration = Duration::from_secs(75);
+    let _lint = olo_kit::lint::Lint::new();
+    let panel = panel::Panel::ScreenSaver;
+    let (w, h) = panel.design();
+    for (module, clock, flash, moving) in
+        [("Blackness", false, false, false), ("Blackness", true, false, true), ("BuyNow", false, false, false), ("BuyNow", false, true, true), ("Orrery", false, false, true)]
+    {
+        let mut settings = Settings::default();
+        settings.screen_saver.module = module.into();
+        settings.screen_saver.show_time = clock;
+        if flash {
+            set_option(&mut settings, module, "flash", "true".into());
+        }
+        crate::set_for_tests(crate::Prefs { settings: Some(settings.clone()), ..crate::lint::fresh_prefs() });
+        let window = olo_kit::open_window(olo_kit::WindowOptions::new(panel.window_title(), w, h).fits_content(), move |cx| {
+            let mut view = PanelView::new(panel, settings, cx);
+            state_of(&mut view).unwrap().tab = 1;
+            view
+        });
+        let (tx, rx) = mpsc::channel();
+        window.with(move |cx| cx.flush_then(move |cx| tx.send(cx.headless_paint_asked()).unwrap()));
+        let next = rx.recv_timeout(HANG_GUARD).unwrap();
+        window.close();
+        assert_eq!(next.is_some(), moving, "{module}, clock {clock}, flash {flash}, next frame {next:?}");
     }
 }

@@ -27,6 +27,11 @@ What Olo changed, so far (see "Every frame on time" in
   behind features nothing turns on: not built, kept so the tree stays
   upstream's to merge with (their optional `x11rb` is why that name is
   still in Cargo.lock, in no build).
+- When a client destroys a window icon's buffer before the icon,
+  upstream sends the fatal `no_buffer` error. Olo drops that buffer,
+  keeps the icon's name and other sizes, and warns once per icon.
+  This keeps gamescope connected. The Wayland client in app_server's
+  `out_of_sight` test changes its window title after dropping the buffer.
 - Where a frame's time goes is told to `backend::renderer::PHASE_HOOK`:
   the DRM compositor's "planes", "atomic test" and "render_output", the
   damage tracker's "draws" and "finish" (the flush to the GPU and its
@@ -55,11 +60,22 @@ What Olo changed, so far (see "Every frame on time" in
   cycle, and a test session's app_server stopped there); the DRM
   surfaces' `commit_pending` takes the state then the pending lock, as
   everything else does, and `vrr_supported` reads its lock once.
+- Atomic DRM surfaces acquire `state`, `used_planes`, `pending` and
+  `prop_mapping` in that order wherever they need more than one.
+  Upstream's `page_flip` took `state` last, so Olo's dev app_server
+  panicked on its first flip after a modeset. Upstream's `clear_plane`
+  and `clear_state` also took `prop_mapping` too early.
 - A GPU plugged in on another seat isn't this seat's: `UdevBackend`
   passes on a device added only when its `ID_SEAT` is the backend's, as
   it already chose the GPUs it starts with (upstream offered every new
   card, and logind refused app_server the other seat's, which it logged
   as an error: found loading vkms on a seat of its own for a test).
+- On startup and after a failed display test, an atomic device's
+  `reset_state` skips a CRTC only if both `ACTIVE` and `MODE_ID` read
+  zero. A missing value or failed read still sends both reset writes.
+  Upstream names every CRTC. The contributor reports that on an M1 Pro
+  running Asahi, apple-drm rejected a reset that named the idle CRTC
+  after an HDMI disconnect. That ended the session on restart.
 - The damage tracker warns of a step of a frame over 4 ms: beginning
   it, an element's draw (naming the element, its place and kind), or
   finishing it (`slow frame: …`), so a slow frame says where it went.

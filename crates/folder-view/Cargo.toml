@@ -5,10 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-# What other crates' tests make their test folders with (`fs::tests`).
-testing = []
-
 [dependencies]
 olo-files.workspace = true
 olo-kit.workspace = true
@@ -21,3 +17,8 @@ libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+olo-kit = { workspace = true, features = ["lint"] }
+tempfile = "3"

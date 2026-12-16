@@ -6,18 +6,19 @@
 //! their display, and a portal's dialog asked from the screen showed
 //! there too.
 //!
-//! The person's accessibility bus stays the one the screen's programs
-//! use (`OLO_A11Y_BUS`, which `olo-screen` asks theirs for: given as
-//! `AT_SPI_BUS_ADDRESS`, and answered by the bus's `org.a11y.Bus`), so
-//! `olo-screen tree` reads GTK and Qt programs there as before. With it
-//! come the services the person's session runs on their bus, for the
+//! `olo-screen` passes the accessibility bus as `OLO_A11Y_BUS`. A
+//! headless screen can use the same address for both buses. Session
+//! programs get `AT_SPI_BUS_ADDRESS` and can ask `org.a11y.Bus` for it.
+//! The screen also runs the services the desktop has on its bus, for the
 //! screen's programs (`services`): its notification centre (shown on the
 //! screen) and Olo's portal, behind
 //! xdg-desktop-portal, whose permission store and document portal
 //! `olo-bus` stands in for.
 
 use std::{
+    ffi::OsStr,
     io::{BufRead, BufReader},
+    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -36,8 +37,16 @@ const A11Y_ENV: &str = "OLO_A11Y_BUS";
 /// Start the bus and point this process's environment (so everything it
 /// starts) at it. None if it couldn't be: the screen goes on with the
 /// person's.
-pub fn start(address: &str) -> Option<Bus> {
+pub fn start(address: &str, program: &Path) -> Option<Bus> {
     let a11y = std::env::var(A11Y_ENV).ok().filter(|a| !a.is_empty());
+    // SAFETY: session startup is single-threaded. Publish a private AT-SPI
+    // address only after olo-bus answers, even if it was inherited.
+    unsafe {
+        std::env::remove_var(A11Y_ENV);
+        if std::env::var_os("AT_SPI_BUS_ADDRESS").as_deref() == Some(OsStr::new(address)) {
+            std::env::remove_var("AT_SPI_BUS_ADDRESS");
+        }
+    }
     let mut argv = vec!["olo-bus".to_owned(), address.to_owned()];
     if let Some(a) = &a11y {
         argv.extend(["--a11y".to_owned(), a.clone()]);
@@ -45,11 +54,10 @@ pub fn start(address: &str) -> Option<Bus> {
     // The portal's backends, which the session starts beside the
     // frontend (`services`): waited for when it asks.
     argv.extend(["--expect".to_owned(), "org.freedesktop.impl.portal.desktop.olo".to_owned()]);
-    let program = crate::exe().parent().map(|d| d.join("olo-bus")).filter(|p| p.exists());
-    let Some(program) = program else {
+    if !program.exists() {
         log("olo-bus isn't installed: the screen shares the person's session bus");
         return None;
-    };
+    }
     let mut cmd = Command::new(program);
     cmd.args(&argv[1..]).args(["--ready", "--with-parent"]).stdin(Stdio::null()).stdout(Stdio::piped());
     // SAFETY: async-signal-safe calls only, between fork and exec: the
@@ -96,10 +104,40 @@ pub fn start(address: &str) -> Option<Bus> {
             Some(a) => std::env::set_var("AT_SPI_BUS_ADDRESS", a),
             None => std::env::remove_var("AT_SPI_BUS_ADDRESS"),
         }
-        std::env::remove_var(A11Y_ENV);
     }
     log(format!("the screen's own session bus at {address} (pid {pid})"));
     Some(Bus { address: address.to_owned(), argv, pid })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_private_bus_leaves_no_private_accessibility_address() {
+        const ADDRESS: &str = "unix:path=/dev/null/screen.bus";
+        const DESKTOP: &str = "unix:path=/dev/null/desktop.bus";
+        const CHILD: &str = "OLO_TEST_FAILED_PRIVATE_BUS";
+        if let Some(inherited) = std::env::var_os(CHILD) {
+            assert!(start(ADDRESS, Path::new("/dev/null/olo-bus")).is_none());
+            assert_eq!(std::env::var_os(A11Y_ENV), None);
+            let expected = (inherited.as_os_str() == OsStr::new(DESKTOP)).then_some(OsStr::new(DESKTOP));
+            assert_eq!(std::env::var_os("AT_SPI_BUS_ADDRESS").as_deref(), expected);
+            return;
+        }
+        for inherited in [ADDRESS, DESKTOP] {
+            let run = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", concat!(module_path!(), "::a_failed_private_bus_leaves_no_private_accessibility_address").split_once("::").unwrap().1])
+                .env_clear()
+                .env(CHILD, inherited)
+                .env(A11Y_ENV, ADDRESS)
+                .env("AT_SPI_BUS_ADDRESS", inherited)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && out.contains("1 passed"), "{out}");
+        }
+    }
 }
 
 /// What xdg-desktop-portal is started with on a screen's bus: the

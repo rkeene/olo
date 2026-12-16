@@ -78,6 +78,8 @@ const LOOK_MOST: std::time::Duration = std::time::Duration::from_millis(1500);
 pub struct Looker {
     owners: std::sync::Arc<std::sync::Mutex<Owners>>,
     held: std::sync::Arc<std::sync::Mutex<HashSet<i32>>>,
+    #[cfg(test)]
+    clock: Option<tests::Clock>,
 }
 
 /// What a look found.
@@ -114,6 +116,18 @@ struct Reading {
     finished: bool,
     /// Readers the look went on without.
     left: HashSet<u32>,
+    #[cfg(test)]
+    clock: Option<tests::Clock>,
+}
+
+impl Reading {
+    fn time(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.now;
+        }
+        std::time::Instant::now()
+    }
 }
 
 /// [`processes`], from the `/proc` at `root`: this machine's, or one a
@@ -132,18 +146,26 @@ fn processes_in(root: &Path, uid: u32, t: f64, looker: &mut Looker) -> Look {
     };
     let mut pids: Vec<i32> = all.iter().copied().filter(|pid| !passed.contains(pid)).collect();
     pids.sort_unstable();
-    let shared = std::sync::Arc::new(Shared { pids, state: Default::default(), changed: Default::default() });
+    let reading = Reading {
+        #[cfg(test)]
+        clock: looker.clock.clone(),
+        ..Default::default()
+    };
+    let began = reading.time();
+    let shared = std::sync::Arc::new(Shared { pids, state: std::sync::Mutex::new(reading), changed: Default::default() });
     let start = |id: u32| {
         let (root, shared, owners, held) = (root.to_owned(), shared.clone(), looker.owners.clone(), looker.held.clone());
         std::thread::Builder::new().name("look".into()).stack_size(256 * 1024).spawn(move || reader(id, &root, uid, t, hz, &shared, &owners, &held)).is_ok()
     };
-    let began = std::time::Instant::now();
+    #[cfg(test)]
+    let guard = std::time::Instant::now() + crate::fixtures::HANG_GUARD;
     let (mut readers, mut newly, mut cut_short) = (0u32, 0usize, !start(0));
     let mut state = shared.state.lock().unwrap();
     while !state.finished && !cut_short {
-        let over = began.elapsed() >= LOOK_MOST;
+        let now = state.time();
+        let over = now.duration_since(began) >= LOOK_MOST;
         let wait = match state.now {
-            Some((_, since, _)) => SLOW.saturating_sub(since.elapsed()),
+            Some((_, since, _)) => SLOW.saturating_sub(now.duration_since(since)),
             None => SLOW,
         };
         if (wait.is_zero() || over)
@@ -165,7 +187,14 @@ fn processes_in(root: &Path, uid: u32, t: f64, looker: &mut Looker) -> Look {
             cut_short = true;
             continue;
         }
-        state = shared.changed.wait_timeout(state, wait.max(std::time::Duration::from_millis(1))).unwrap().0;
+        let wait = wait.max(std::time::Duration::from_millis(1));
+        #[cfg(test)]
+        let wait = if state.clock.is_some() {
+            guard.checked_duration_since(std::time::Instant::now()).expect("sampler hang guard waiting for the reader to finish or reach the blocked process")
+        } else {
+            wait
+        };
+        state = shared.changed.wait_timeout(state, wait).unwrap().0;
     }
     // (A reader between two processes ends at its next step.)
     state.finished = true;
@@ -193,15 +222,28 @@ fn reader(id: u32, root: &Path, uid: u32, t: f64, hz: f64, shared: &Shared, owne
                 shared.changed.notify_all();
                 return;
             }
+            let at = state.next;
             state.next += 1;
-            state.now = Some((state.next - 1, std::time::Instant::now(), id));
-            state.next - 1
+            state.now = Some((at, state.time(), id));
+            #[cfg(test)]
+            if let Some(clock) = &mut state.clock
+                && clock.blocked == Some(shared.pids[at])
+            {
+                let _ = clock.events.send(tests::Pipe::Waiting);
+                clock.now += SLOW;
+                shared.changed.notify_one();
+            }
+            at
         };
         let pid = shared.pids[at];
         let read = read_one(root, pid, uid, t, hz, owners, &mut buffers);
         let mut state = shared.state.lock().unwrap();
         if state.left.contains(&id) {
             held.lock().unwrap().remove(&pid);
+            #[cfg(test)]
+            if let Some(clock) = &state.clock {
+                let _ = clock.events.send(tests::Pipe::Released(pid));
+            }
             return;
         }
         state.now = None;
@@ -300,6 +342,30 @@ pub fn system(pages_per_s: f32) -> System {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::{self, HANG_GUARD};
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    #[derive(Debug, PartialEq)]
+    pub(super) enum Pipe {
+        Waiting,
+        Released(i32),
+    }
+
+    /// Only a read of the fixture's pipe uses up its time. A reader
+    /// descheduled on a busy machine can still finish a healthy file.
+    #[derive(Clone)]
+    pub(super) struct Clock {
+        pub(super) now: std::time::Instant,
+        pub(super) blocked: Option<i32>,
+        pub(super) events: mpsc::Sender<Pipe>,
+    }
+
+    fn fixture(blocked: Option<i32>) -> (Looker, mpsc::Receiver<Pipe>) {
+        let (events, reads) = mpsc::channel();
+        let clock = Clock { now: std::time::Instant::now(), blocked, events };
+        (Looker { clock: Some(clock), ..Default::default() }, reads)
+    }
 
     /// A `/proc` of this test's own, with one process's entries copied
     /// from the live one (`pid`'s), and what `status` says changed where
@@ -308,7 +374,7 @@ mod tests {
     /// can block: the test would measure the machine, and took minutes in
     /// a full suite — DEVLOOP-1.)
     fn a_proc_of(pid: i32, status_says: Option<(&str, &str)>) -> tempfile::TempDir {
-        let dir = tempfile::Builder::new().prefix("olo-proc-").tempdir_in("/var/tmp").expect("a scratch folder in /var/tmp");
+        let dir = fixtures::scratch("olo-proc-");
         let mine = dir.path().join(pid.to_string());
         std::fs::create_dir(&mine).unwrap();
         for name in ["status", "stat", "io"] {
@@ -336,7 +402,7 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let me = std::process::id() as i32;
         let proc = a_proc_of(me, None);
-        let all = processes_in(proc.path(), uid, 1.0, &mut Looker::default()).procs;
+        let all = processes_in(proc.path(), uid, 1.0, &mut fixture(None).0).procs;
         let p = all.iter().find(|p| p.pid == me).expect("not found");
         assert!(p.sample.cpu >= 0.0 && p.sample.memory > 0 && p.state != 'Z', "{p:?}");
         assert!(p.name.contains("olo_supervisor"), "{p:?}");
@@ -346,21 +412,17 @@ mod tests {
         assert!(s.total > 0 && s.available > 0 && s.available <= s.total);
     }
 
-    /// A process whose records can't be read (its `status` waits, as a
-    /// real one's does for a process busy with its memory: here a named
-    /// pipe nobody writes) doesn't hold the look: the look comes back
-    /// within its limits with every other process, and says which it
-    /// passed over. It is passed over in the next looks too, at no wait,
-    /// while its reader still waits; and read again once it can be. (One
-    /// such process held every look for minutes: BUG-37.)
+    /// One blocked status read used to stall the supervisor for minutes
+    /// (BUG-37). Other processes must still appear, and only one reader
+    /// may wait on the pipe across successive looks.
     #[test]
     fn a_process_that_cannot_be_read_is_passed_over() {
         // SAFETY: plain getuid.
         let uid = unsafe { libc::getuid() };
         let me = std::process::id() as i32;
         let proc = a_proc_of(me, None);
-        // (A second process of the person's, its status a pipe: an open of it waits for a writer.)
-        let stuck = me + 1_000_000;
+        // The blocked process comes first, so a new reader must pick up ours.
+        let stuck = me - 1;
         let folder = proc.path().join(stuck.to_string());
         std::fs::create_dir(&folder).unwrap();
         for name in ["stat", "io"] {
@@ -370,25 +432,22 @@ mod tests {
         // SAFETY: a path of our own, NUL-terminated.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
 
-        let mut looker = Looker::default();
-        let began = std::time::Instant::now();
+        let mut writer = std::fs::OpenOptions::new().read(true).write(true).open(folder.join("status")).unwrap();
+        let (mut looker, reads) = fixture(Some(stuck));
         let look = processes_in(proc.path(), uid, 1.0, &mut looker);
-        assert!(began.elapsed() < LOOK_MOST, "the look took {:?}", began.elapsed());
         assert!(look.procs.iter().any(|p| p.pid == me), "the others are read");
-        assert_eq!((look.passed.clone(), look.cut_short), (vec![stuck], false));
+        assert_eq!((look.passed, look.cut_short), (vec![stuck], false));
 
-        // (While its reader waits: passed over at once, nothing new waiting on it.)
-        let began = std::time::Instant::now();
+        // Both looks must share the one blocked read.
         let look = processes_in(proc.path(), uid, 2.0, &mut looker);
-        assert!(began.elapsed() < SLOW, "the next look waited {:?} for it again", began.elapsed());
         assert_eq!((look.procs.iter().any(|p| p.pid == me), look.passed), (true, vec![stuck]));
+        assert_eq!(reads.try_iter().collect::<Vec<_>>(), [Pipe::Waiting]);
 
-        // (It can be read now: its reader's wait ends, and the look after has it.)
-        std::fs::write(folder.join("status"), std::fs::read(proc.path().join(me.to_string()).join("status")).unwrap()).unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while looker.held.lock().unwrap().contains(&stuck) && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // The late read is discarded. Wait for the reader to release
+        // its PID before making a normal status file for the next look.
+        writer.write_all(b"late\n").unwrap();
+        assert_eq!(reads.recv_timeout(HANG_GUARD).expect("sampler hang guard waiting for the blocked reader to release its PID"), Pipe::Released(stuck));
+        looker.clock.as_mut().unwrap().blocked = None;
         std::fs::remove_file(folder.join("status")).unwrap();
         std::fs::copy(proc.path().join(me.to_string()).join("status"), folder.join("status")).unwrap();
         let look = processes_in(proc.path(), uid, 3.0, &mut looker);
@@ -403,8 +462,9 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let me = std::process::id() as i32;
         let proc = a_proc_of(me, Some(("Uid", "0\t0\t0\t0")));
-        let all = processes_in(proc.path(), uid, 1.0, &mut Looker::default()).procs;
-        assert!(!all.iter().any(|p| p.pid == me), "{all:?}");
+        let look = processes_in(proc.path(), uid, 1.0, &mut fixture(None).0);
+        assert!(!look.cut_short && look.passed.is_empty());
+        assert!(!look.procs.iter().any(|p| p.pid == me), "{:?}", look.procs);
     }
 
     /// Root's processes have their status read once, and are kept as not

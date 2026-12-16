@@ -14,8 +14,8 @@ use crate::{
     display::{OnDisplay, display},
 };
 
-/// The types text is offered as.
-const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
+/// The plain-text formats accepted by Paste.
+pub const TEXT_TYPES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
 /// What's on the clipboard, as the display thread last heard.
 #[derive(Default)]
@@ -35,7 +35,7 @@ pub(crate) fn refresh(on: &OnDisplay) {
         // (No display: this program's own copy is all there is.)
         None => {
             let own = OFFER.read().unwrap_or_else(|e| e.into_inner()).own.clone();
-            (if own.as_ref().is_some_and(|o| o.text().is_some()) { TEXT_TYPES.iter().map(|t| (*t).to_owned()).collect() } else { Vec::new() }, own)
+            (own.as_ref().map(|item| item.mime_types(&TEXT_TYPES)).unwrap_or_default(), own)
         }
     };
     *OFFER.write().unwrap_or_else(|e| e.into_inner()) = Offer { types, own };
@@ -108,10 +108,10 @@ pub fn paste_item(then: impl FnOnce(Option<ClipboardItem>) + Send + 'static) {
             None => String::from_utf8(bytes).ok().map(|t| ClipboardItem::new_string(t.replace("\r\n", "\n"))),
             Some(format) => Some(ClipboardItem::new_image(&crate::Image::from_bytes(format, bytes))),
         };
-        match client.receive_clipboard(&mime) {
+        match client.receive_clipboard(&mime, usize::MAX) {
             None => then(None),
-            Some(ClipboardReceipt::Ready(bytes)) => then(make(bytes)),
-            Some(ClipboardReceipt::Read(read)) => olo_app::pool::run(move || then(read().and_then(make))).detach(),
+            Some(ClipboardReceipt::Ready(bytes)) => then(bytes.ok().and_then(make)),
+            Some(ClipboardReceipt::Read(read)) => olo_app::pool::run(move || then(read().ok().and_then(make))).detach(),
         }
     });
 }
@@ -132,10 +132,57 @@ pub fn paste_as(wanted: Vec<String>, then: impl FnOnce(Option<(String, Vec<u8>)>
             then(None);
             return;
         };
-        match client.receive_clipboard(&mime) {
+        match client.receive_clipboard(&mime, usize::MAX) {
             None => then(None),
-            Some(ClipboardReceipt::Ready(bytes)) => then(Some((mime, bytes))),
-            Some(ClipboardReceipt::Read(read)) => olo_app::pool::run(move || then(read().map(|bytes| (mime, bytes)))).detach(),
+            Some(ClipboardReceipt::Ready(bytes)) => then(bytes.ok().map(|bytes| (mime, bytes))),
+            Some(ClipboardReceipt::Read(read)) => olo_app::pool::run(move || then(read().ok().map(|bytes| (mime, bytes)))).detach(),
         }
+    });
+}
+
+/// Why a representation from a clipboard offer could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    TooLarge,
+    Unavailable,
+}
+
+pub type Transfer = Result<Vec<u8>, ReadError>;
+
+/// Choose exact formats and byte ceilings from one clipboard offer. All
+/// chosen transfers are opened on the display thread in that turn, so a
+/// fallback representation still comes from the original selection.
+/// A size refusal is distinct from a lost offer or a failed transfer.
+pub fn paste_bounded(choose: impl FnOnce(&[String]) -> Vec<(&'static str, usize)> + Send + 'static, then: impl FnOnce(Vec<(&'static str, Transfer)>) + Send + 'static) {
+    display().post(move |on| {
+        let Some(client) = on.client.wayland() else {
+            let offer = OFFER.read().unwrap_or_else(|e| e.into_inner());
+            let data = choose(&offer.types)
+                .into_iter()
+                .map(|(mime, limit)| {
+                    let item = offer.own.as_ref().ok_or(ReadError::Unavailable);
+                    (mime, item.and_then(|item| item.bytes_for_at_most(mime, limit)))
+                })
+                .collect();
+            drop(offer);
+            olo_app::pool::run(move || then(data)).detach();
+            return;
+        };
+        let receipts: Vec<_> = choose(&client.clipboard_types()).into_iter().map(|(mime, limit)| (mime, client.receive_clipboard(mime, limit))).collect();
+        olo_app::pool::run(move || {
+            let data = receipts
+                .into_iter()
+                .map(|(mime, receipt)| {
+                    let bytes = match receipt {
+                        Some(ClipboardReceipt::Ready(bytes)) => bytes,
+                        Some(ClipboardReceipt::Read(read)) => read(),
+                        None => Err(ReadError::Unavailable),
+                    };
+                    (mime, bytes)
+                })
+                .collect();
+            then(data);
+        })
+        .detach();
     });
 }

@@ -54,6 +54,7 @@ pub struct Card {
     title: SharedString,
     figure: Option<SharedString>,
     caption: Option<SharedString>,
+    whole_title: bool,
     selected: bool,
     figure_ink: Option<Hsla>,
     on_click: Option<ClickFn>,
@@ -63,7 +64,7 @@ pub struct Card {
 impl Card {
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Card {
         // (Its title in the language chosen: a literal looked up.)
-        Card { id: id.into(), title: crate::words::of(title), figure: None, caption: None, selected: false, figure_ink: None, on_click: None, children: SmallVec::new() }
+        Card { id: id.into(), title: crate::words::of(title), figure: None, caption: None, whole_title: false, selected: false, figure_ink: None, on_click: None, children: SmallVec::new() }
     }
 
     pub fn figure(mut self, figure: impl Into<SharedString>) -> Self {
@@ -100,6 +101,20 @@ impl Card {
     pub fn height(content: f32, caption: bool) -> f32 {
         head(caption) + content + m::CARD_INSET
     }
+
+    /// Room for the whole title beside the figure, with the card's insets.
+    pub fn title_width(&self) -> f32 {
+        let bold = style::ui_font(FontWeight::BOLD);
+        let title = style::text_width(self.title.clone(), style::PLAIN_SIZE, bold.clone());
+        let figure = self.figure.as_ref().map_or(px(0.0), |f| style::text_width(f.clone(), FIGURE_SIZE, bold) + px(m::SPACING));
+        f32::from(title + figure).ceil() + 2.0 * m::CARD_INSET
+    }
+
+    /// Review the title as a label that needs to show whole.
+    pub fn whole_title(mut self) -> Self {
+        self.whole_title = true;
+        self
+    }
 }
 
 impl ParentElement for Card {
@@ -110,7 +125,7 @@ impl ParentElement for Card {
 
 impl IntoElement for Card {
     fn into_element(self) -> Element {
-        let Card { id, title, figure, caption, selected, figure_ink, on_click, children } = self;
+        let Card { id, title, figure, caption, whole_title, selected, figure_ink, on_click, children } = self;
         let has_caption = caption.is_some();
         // The inks: the card's, or the selection's.
         let inks = move |p: &olo_theme::Palette| {
@@ -150,14 +165,18 @@ impl IntoElement for Card {
         // The head: laid out with what's under it, so its title starts
         // where they do on whatever device pixel layout puts them.
         let head_h = head(has_caption) - m::CARD_INSET;
-        let head_key = style::key((&title, &figure, &caption, selected, style::ink_key(figure_ink)));
+        let head_key = style::key((&title, &figure, &caption, selected, style::ink_key(figure_ink), whole_title));
         let head = canvas(move |g, inner| {
             let p = theme::palette();
             let (ink, dim) = inks(&p);
             let (bold, plain) = (style::ui_font(FontWeight::BOLD), style::ui_font(FontWeight::NORMAL));
             let title_mid = inner.top() + px(TITLE_ROW / 2.0);
             let figure_w = figure.as_ref().map_or(0.0, |f| f32::from(style::text_width(f.clone(), FIGURE_SIZE, bold.clone())) + m::SPACING);
-            let t = style::label_fit(g, inner.left(), title_mid, style::Align::Left, title.clone(), style::PLAIN_SIZE, bold.clone(), ink, (inner.size.width - px(figure_w)).max(px(0.0)));
+            let room = (inner.size.width - px(figure_w)).max(px(0.0));
+            let t = style::label_fit(g, inner.left(), title_mid, style::Align::Left, title.clone(), style::PLAIN_SIZE, bold.clone(), ink, room);
+            if whole_title && review::recording(g) && style::text_width(title.clone(), style::PLAIN_SIZE, bold.clone()) > room {
+                review::cut_name(g, t, &title);
+            }
             g.agent(agent::Node { role: "Heading", name: Some(title.clone()), value: figure.clone(), bounds: t, enabled: true, ..Default::default() });
             if let Some(f) = &figure {
                 let fink = figure_ink.filter(|_| !selected).unwrap_or(ink);

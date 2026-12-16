@@ -8,6 +8,16 @@
 //!   each contact's size and shape, pressure, place, speed, age and the
 //!   others down ([`FEATURES`]); a hovering contact (no pressure) isn't
 //!   on the glass yet.
+//! - [`Kind::MacBookSpi`]: an M1 MacBook's pad ("Apple SPI Trackpad",
+//!   through `hid_magicmouse`), with a MacBook's features and a model of
+//!   its own. Measured on a MacBook Pro 14" (M1 Pro,
+//!   `data/macbook-m1-pro-2026-12-11.json`, docs/TOUCHPAD.md): palms
+//!   resting as when typing press 0–79 and are mostly no larger than a
+//!   fingertip (median 618–740 against a fingertip's 600–822), where on
+//!   the M2 pads Olo's MacBook model was made on most were 3000–3800;
+//!   pointing fingers press about 40 (up to 91), a click 125 and on, and
+//!   it reports no hover. The MacBook model caught 36% of its palms and
+//!   took a pointing finger for one.
 //! - [`Kind::ThinkPad`]: the ThinkPad P1 Gen 9's Goodix GXTP5420
 //!   (27C6:0F90), and any pad that reports no contact size. Measured on
 //!   Ben's hands (`data/thinkpad-2026-11-05.json`, docs/TOUCHPAD.md): its
@@ -30,7 +40,7 @@
 //!   at once), how it moves and presses, and its age, not where it is;
 //!   it is judged from its first report.
 
-use olo_protocol::touchpad::{PadAxes, PalmModel, TouchContact};
+use olo_protocol::touchpad::{APPLE_SPI_TRACKPAD, DeviceKind, InputDeviceInfo, PadAxes, PalmModel, TouchContact, TouchFilter};
 
 use crate::FEATURES;
 
@@ -38,6 +48,7 @@ use crate::FEATURES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     MacBook,
+    MacBookSpi,
     ThinkPad,
 }
 
@@ -52,7 +63,7 @@ pub const THINKPAD_FEATURES: usize = 8;
 pub const THINKPAD_HIDDEN: usize = 6;
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::MacBook, Kind::ThinkPad];
+    pub const ALL: [Kind; 3] = [Kind::MacBook, Kind::MacBookSpi, Kind::ThinkPad];
 
     /// The kind of the pad with `axes`: by its name, else by what it
     /// reports (a pad with no contact size is a ThinkPad's kind).
@@ -60,10 +71,22 @@ impl Kind {
         let n = &axes.name;
         if n.contains("GXTP5420") || n.contains("27C6:0F90") {
             Kind::ThinkPad
+        } else if n.contains(APPLE_SPI_TRACKPAD) {
+            Kind::MacBookSpi
         } else if n.contains("Apple") || !axes.size_from_pressure {
             Kind::MacBook
         } else {
             Kind::ThinkPad
+        }
+    }
+
+    /// The model applicable to a device app_server reported.
+    pub fn for_device(device: &InputDeviceInfo) -> Option<Self> {
+        match device.kind {
+            DeviceKind::Thinkpad => Some(Self::ThinkPad),
+            DeviceKind::AppleSpi if device.name.contains(APPLE_SPI_TRACKPAD) => Some(Self::MacBookSpi),
+            DeviceKind::AppleSpi | DeviceKind::Mouse => None,
+            _ => Some(Self::MacBook),
         }
     }
 
@@ -76,6 +99,7 @@ impl Kind {
     pub fn from_id(id: &str) -> Kind {
         match id {
             "thinkpad" => Kind::ThinkPad,
+            "macbook-spi" => Kind::MacBookSpi,
             _ => Kind::MacBook,
         }
     }
@@ -83,6 +107,7 @@ impl Kind {
     pub fn id(self) -> &'static str {
         match self {
             Kind::MacBook => "macbook",
+            Kind::MacBookSpi => "macbook-spi",
             Kind::ThinkPad => "thinkpad",
         }
     }
@@ -91,6 +116,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::MacBook => "MacBook trackpad",
+            Kind::MacBookSpi => "MacBook trackpad (M1)",
             Kind::ThinkPad => "ThinkPad touchpad",
         }
     }
@@ -99,7 +125,7 @@ impl Kind {
     /// [`FEATURES`] slots are 0).
     pub fn features(self) -> usize {
         match self {
-            Kind::MacBook => FEATURES,
+            Kind::MacBook | Kind::MacBookSpi => FEATURES,
             Kind::ThinkPad => THINKPAD_FEATURES,
         }
     }
@@ -108,11 +134,12 @@ impl Kind {
     /// says palms too, and the trainer can draw a contact as large as it
     /// is).
     pub fn sized(self) -> bool {
-        self == Kind::MacBook
+        matches!(self, Kind::MacBook | Kind::MacBookSpi)
     }
 
-    /// Whether a click is the contacts' pressure (a MacBook's driver makes
-    /// it so) or the pad's button (a ThinkPad's haptic click).
+    /// Whether a click is the contacts' pressure (an M2 MacBook's driver
+    /// makes it so) or the pad's button (an M1's firmware click, a
+    /// ThinkPad's haptic one).
     pub fn clicks_by_pressure(self) -> bool {
         self == Kind::MacBook
     }
@@ -126,7 +153,7 @@ impl Kind {
     /// Whether contact `c` is on the glass (not hovering above it).
     pub(crate) fn touching(self, axes: &PadAxes, c: &TouchContact) -> bool {
         match self {
-            Kind::MacBook => axes.pressure_max <= 0 || c.pressure > 0,
+            Kind::MacBook | Kind::MacBookSpi => axes.pressure_max <= 0 || c.pressure > 0,
             // (It reports no hover: a palm laid flat weighs nothing.)
             Kind::ThinkPad => true,
         }
@@ -137,14 +164,17 @@ impl Kind {
     pub fn base_model(self) -> PalmModel {
         match self {
             Kind::MacBook => crate::default_model(),
+            Kind::MacBookSpi => macbook_spi_model(),
             Kind::ThinkPad => thinkpad_model(),
         }
     }
 
-    /// Its hand-written model, before any hands (training's very start).
+    /// Its hand-written model, before any hands (training's very start):
+    /// an M1's is Olo's own MacBook model, which its own was trained from.
     pub fn baseline(self) -> PalmModel {
         match self {
             Kind::MacBook => crate::baseline(),
+            Kind::MacBookSpi => PalmModel { kind: Kind::MacBookSpi.id().into(), ..crate::default_model() },
             Kind::ThinkPad => thinkpad_baseline(),
         }
     }
@@ -155,6 +185,19 @@ impl Kind {
         match person {
             Some(m) if Kind::of_model(m) == self && crate::fits(m) => m.clone(),
             _ => self.base_model(),
+        }
+    }
+
+    pub fn saved_model(self, filter: &TouchFilter) -> Option<&PalmModel> {
+        let model = if self == Self::MacBookSpi { &filter.spi_palm_model } else { &filter.palm_model };
+        model.as_ref().filter(|m| Self::of_model(m) == self && crate::fits(m))
+    }
+
+    pub fn save_model(self, filter: &mut TouchFilter, model: Option<PalmModel>) {
+        if self == Self::MacBookSpi {
+            filter.spi_palm_model = model;
+        } else {
+            filter.palm_model = model;
         }
     }
 }
@@ -260,6 +303,36 @@ pub fn thinkpad_model() -> PalmModel {
     }
 }
 
+mod macbook_spi_model;
+
+/// An M1 MacBook's model: Olo's own MacBook model trained on hands on a
+/// MacBook Pro 14"'s pad (`data/macbook-m1-pro-2026-12-11.json`), written
+/// into `macbook_spi_model.rs` by `make_macbook_spi_model` (with how it
+/// did).
+pub fn macbook_spi_model() -> PalmModel {
+    use macbook_spi_model as d;
+    let base = Kind::MacBookSpi.baseline();
+    if d::MEAN.len() != FEATURES || d::W1.len() != base.w1.len() {
+        return base;
+    }
+    PalmModel {
+        mean: d::MEAN.to_vec(),
+        std: d::STD.to_vec(),
+        lo: d::LO.to_vec(),
+        hi: d::HI.to_vec(),
+        w1: d::W1.to_vec(),
+        b1: d::B1.to_vec(),
+        w2: d::W2.to_vec(),
+        b2: d::B2,
+        threshold: d::THRESHOLD,
+        trained: 0,
+        contacts: d::CONTACTS,
+        palms_caught: d::PALMS_CAUGHT,
+        fingers_lost: d::FINGERS_LOST,
+        ..base
+    }
+}
+
 /// A recording of hands on a pad, as kept in `data/`: each report as the
 /// kernel's slots stood after it, and what each step of it was.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -270,8 +343,10 @@ pub struct Capture {
     /// heel resting while a finger points).
     #[serde(default)]
     pub palms: Vec<i32>,
-    /// (microseconds, the button, contacts as [id, x, y, pressure, tool]).
-    pub reports: Vec<(u64, i32, Vec<[i32; 5]>)>,
+    /// (microseconds, the button, contacts as [id, x, y, pressure, tool],
+    /// and on a pad that reports sizes [.., major, minor, width,
+    /// orientation]).
+    pub reports: Vec<(u64, i32, Vec<Vec<i32>>)>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -296,22 +371,33 @@ impl Capture {
         let mut open: std::collections::HashMap<i32, (crate::Labelled, u64)> = std::collections::HashMap::new();
         let mut done = Vec::new();
         for (time_us, _, cs) in &self.reports {
-            let contacts: Vec<TouchContact> = cs.iter().map(|&[id, x, y, pressure, tool]| TouchContact { id, x, y, pressure, tool, ..Default::default() }).collect();
+            let at = |c: &[i32], i: usize| c.get(i).copied().unwrap_or(0);
+            let contacts: Vec<TouchContact> = cs
+                .iter()
+                .map(|c| TouchContact { id: at(c, 0), x: at(c, 1), y: at(c, 2), pressure: at(c, 3), tool: at(c, 4), major: at(c, 5), minor: at(c, 6), width: at(c, 7), orientation: at(c, 8) })
+                .collect();
             for gone in open.keys().copied().filter(|id| !contacts.iter().any(|c| c.id == *id)).collect::<Vec<_>>() {
-                done.push(open.remove(&gone).expect("open"));
+                let (contact, at) = open.remove(&gone).expect("open");
+                done.push((at, gone, contact));
             }
             for (id, f, age_ms) in tracker.frame(&self.pad, *time_us, &contacts) {
                 let step = self.steps.iter().find(|s| (s.from_us..s.to_us).contains(time_us));
                 let palm = step.is_some_and(|s| s.palm) || self.palms.contains(&id);
                 let (c, _) = open.entry(id).or_insert_with(|| (crate::Labelled { frames: Vec::new(), palm, size: 0 }, *time_us));
+                // (Its largest, for the size rule: 0 where the pad reports none.)
+                if let Some(t) = contacts.iter().find(|t| t.id == id) {
+                    c.size = c.size.max(t.major.max(t.minor));
+                }
                 if age_ms >= model.min_age_ms && age_ms <= model.decide_ms {
                     c.frames.push(f);
                 }
             }
         }
-        done.extend(open.into_values());
-        done.sort_by_key(|(_, at)| *at);
-        done.into_iter().filter(|(c, at)| !c.frames.is_empty() && self.steps.iter().any(|s| (s.from_us..s.to_us).contains(at))).map(|(c, _)| c).collect()
+        done.extend(open.into_iter().map(|(id, (contact, at))| (at, id, contact)));
+        // Training holds back every fifth contact. Ties in start time must
+        // land in the same order regardless of when either contact ended.
+        done.sort_unstable_by_key(|(at, id, _)| (*at, *id));
+        done.into_iter().filter(|(at, _, contact)| !contact.frames.is_empty() && self.steps.iter().any(|s| (s.from_us..s.to_us).contains(at))).map(|(_, _, contact)| contact).collect()
     }
 }
 
@@ -324,6 +410,220 @@ mod tests {
     /// fingertips), then fingers (and a heel resting while one points).
     fn bens() -> Capture {
         Capture::parse(include_bytes!("../data/thinkpad-2026-11-05.json")).expect("the capture")
+    }
+
+    /// Hands on a MacBook Pro 14" (M1 Pro)'s pad, 2026-12-11.
+    fn m1_pro() -> Capture {
+        Capture::parse(include_bytes!("../data/macbook-m1-pro-2026-12-11.json")).expect("the capture")
+    }
+
+    #[test]
+    fn capture_orders_simultaneous_contacts_by_tracking_id() {
+        let pad = m1_pro().pad;
+        let model = PalmModel { min_age_ms: 0, ..Kind::MacBookSpi.baseline() };
+        let palm = vec![2, 0, 0, 30, 0, 700, 650, 650, 0];
+        let finger = vec![7, 100, 100, 40, 0, 650, 600, 600, 0];
+        for first_report in [vec![finger.clone(), palm.clone()], vec![palm.clone(), finger]] {
+            let capture = Capture {
+                pad: pad.clone(),
+                steps: vec![Step { from_us: 0, to_us: 30_000, palm: false, what: String::new() }],
+                palms: vec![2],
+                reports: vec![(0, 0, first_report), (10_000, 0, vec![palm.clone()]), (20_000, 0, vec![])],
+            };
+            let palms: Vec<_> = capture.labelled(&model).into_iter().map(|contact| contact.palm).collect();
+            assert_eq!(palms, [true, false]);
+        }
+    }
+
+    /// An M1 MacBook's pad has a model of its own, made from hands on
+    /// one: on that capture it catches every palm (resting as when
+    /// typing, laid flat, a heel, one resting at the edge while a finger
+    /// points) and takes no finger (pointing, swiping, tapping, clicking,
+    /// scrolling). The MacBook's model, made on M2 pads, caught 12 of its
+    /// 33 palms and took a pointing finger for one.
+    #[test]
+    fn an_m1_pad_has_a_model_of_its_own() {
+        let cap = m1_pro();
+        let kind = Kind::of(&cap.pad);
+        let m = kind.base_model();
+        let cs = cap.labelled(&m);
+        let r = judge(&m, &cs.iter().collect::<Vec<_>>(), 1600);
+        assert_eq!((kind, r.palms, r.fingers), (Kind::MacBookSpi, 33, 69));
+        assert_eq!((r.palms_caught, r.fingers_lost), (1.0, 0.0), "{}", line("its own", &m, &cs));
+    }
+
+    #[test]
+    fn training_an_m1_keeps_the_older_macbook_model_separate() {
+        #[derive(serde::Deserialize)]
+        struct OlderFilter {
+            palm_model: Option<PalmModel>,
+        }
+
+        let m1 = Kind::MacBookSpi;
+        let m2 = Kind::MacBook;
+        let mut settings = olo_protocol::TouchpadSettings::default();
+        let m1_model = PalmModel { trained: 101, ..m1.base_model() };
+        let m2_model = PalmModel { trained: 202, ..m2.base_model() };
+
+        m1.save_model(&mut settings.filter, Some(m1_model.clone()));
+        let saved = serde_json::to_vec(&settings.filter).unwrap();
+        assert!(serde_json::from_slice::<OlderFilter>(&saved).unwrap().palm_model.is_none());
+        assert_eq!(m1.saved_model(&serde_json::from_slice(&saved).unwrap()), Some(&m1_model));
+
+        m2.save_model(&mut settings.filter, Some(m2_model.clone()));
+        settings.apply_profile("macbook");
+        let saved = serde_json::to_vec(&settings.filter).unwrap();
+        assert_eq!(serde_json::from_slice::<OlderFilter>(&saved).unwrap().palm_model, Some(m2_model.clone()));
+        let mut restored: TouchFilter = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(m1.saved_model(&restored), Some(&m1_model));
+        assert_eq!(m2.saved_model(&restored), Some(&m2_model));
+        m1.save_model(&mut restored, None);
+        assert!(m1.saved_model(&restored).is_none());
+        assert_eq!(m2.saved_model(&restored), Some(&m2_model));
+    }
+
+    /// A fingertip resting still (or barely moving) on an M1's pad,
+    /// pressing lightly, as fingertips do there (20–40), is a finger
+    /// anywhere in the pad's middle: the capture has no still fingertip,
+    /// and a palm there rests about as large and only a little lighter.
+    #[test]
+    fn a_still_fingertip_on_an_m1_pad_is_a_finger() {
+        let axes = m1_pro().pad;
+        let m = Kind::MacBookSpi.base_model();
+        for (x, y) in [(250, -3600), (-3000, -1500), (3500, -5500), (0, -6500)] {
+            for (jitter, pressure) in [(0, 20), (6, 20), (0, 40), (6, 40)] {
+                let mut t = crate::Tracker::default();
+                let mut c = Labelled::default();
+                for k in 0..30i32 {
+                    let wobble = if k % 2 == 0 { jitter } else { -jitter };
+                    let contact = TouchContact { id: 1, x: x + wobble, y: y - wobble, major: 330 + wobble, minor: 640, pressure: pressure + wobble, ..Default::default() };
+                    for (_, f, age) in t.frame(&axes, k as u64 * 8000, &[contact]) {
+                        if (m.min_age_ms..=m.decide_ms).contains(&age) {
+                            c.frames.push(f);
+                        }
+                    }
+                }
+                let top = c.frames.iter().map(|f| score(&m, f)).fold(f32::MIN, f32::max);
+                assert!(!is_palm(&m, &c), "at ({x}, {y}), jitter {jitter}, pressure {pressure}: {top} against {}", m.threshold);
+            }
+        }
+    }
+
+    /// Fingertips resting still or barely moving on the pad of `axes`, as
+    /// the tracker follows them, each somewhere in its middle (an eighth
+    /// in from every edge), pressing 15–45, as large as the M1 Pro
+    /// capture's fingertips: what the capture doesn't show (it has no
+    /// still fingertip, and its only light contacts near the top are palms
+    /// resting at the top corners).
+    fn still_fingertips(axes: &PadAxes, count: usize, seed: u64) -> Vec<Labelled> {
+        let mut rng = crate::Rng(seed | 1);
+        let base = Kind::MacBookSpi.baseline();
+        (0..count)
+            .map(|_| {
+                let at = |lo: i32, hi: i32, r: f32| lo + ((hi - lo) as f32 * (0.125 + 0.75 * r)) as i32;
+                let (x, y) = (at(axes.x_min, axes.x_max, rng.next()), at(axes.y_min, axes.y_max, rng.next()));
+                let (pressure, jitter) = (15 + (rng.next() * 30.0) as i32, (rng.next() * 8.0) as i32);
+                let (major, minor) = (300 + (rng.next() * 60.0) as i32, 600 + (rng.next() * 100.0) as i32);
+                let mut t = crate::Tracker::default();
+                let mut c = Labelled { size: minor, ..Default::default() };
+                for k in 0..30i32 {
+                    let wobble = if k % 2 == 0 { jitter } else { -jitter };
+                    let contact = TouchContact { id: 1, x: x + wobble, y: y - wobble, major: major + wobble, minor, pressure: pressure + wobble, ..Default::default() };
+                    for (_, f, age) in t.frame(axes, k as u64 * 8000, &[contact]) {
+                        if (base.min_age_ms..=base.decide_ms).contains(&age) {
+                            c.frames.push(f);
+                        }
+                    }
+                }
+                c
+            })
+            .collect()
+    }
+
+    /// Writes an M1 MacBook's model, Olo's own MacBook model trained on
+    /// the M1 Pro capture and on still fingertips made for what it doesn't
+    /// show ([`still_fingertips`]), into `kind/macbook_spi_model.rs` with
+    /// how it did on the capture: `jato test --release -p olo-palm
+    /// make_macbook_spi_model -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn make_macbook_spi_model() {
+        let cap = m1_pro();
+        let base = Kind::MacBookSpi.baseline();
+        let cs = cap.labelled(&base);
+        // (Interleaved, so that every fifth kept back to judge it holds
+        // some of each.)
+        let made = still_fingertips(&cap.pad, cs.len() / 2, 7);
+        let mut both: Vec<Labelled> = Vec::new();
+        for (i, c) in cs.iter().enumerate() {
+            both.push(c.clone());
+            if i % 2 == 1 {
+                both.push(made[i / 2].clone());
+            }
+        }
+        let (m, r) = train_from(&base, &both, 1600, |_| {}).expect("enough to train on");
+        let all = judge(&m, &cs.iter().collect::<Vec<_>>(), 1600);
+        let still = judge(&m, &still_fingertips(&cap.pad, 200, 99).iter().collect::<Vec<_>>(), 1600);
+        println!("  still fingertips it never saw: took {:.1}% for palms", still.fingers_lost * 100.0);
+        let before = judge(&base, &cs.iter().collect::<Vec<_>>(), 1600);
+        println!("{} contacts; kept back: {r:?}", cs.len());
+        println!("  {}", line("trained", &m, &cs));
+        println!("  {}", line("the MacBook's", &base, &cs));
+        let missed: Vec<usize> = cs.iter().enumerate().filter(|(_, c)| c.palm != is_palm(&m, c)).map(|(i, _)| i).collect();
+        assert!(missed.is_empty(), "wrong on {missed:?}");
+        let list = |v: &[f32]| v.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>().join(", ");
+        let text = format!(
+            "//! An M1 MacBook's palm model (`macbook_spi_model`): Olo's own\n\
+             //! MacBook model trained on hands on a MacBook Pro 14\" (M1 Pro)'s pad\n\
+             //! (`data/macbook-m1-pro-2026-12-11.json`: palms resting as when\n\
+             //! typing, a palm resting and shifting, laid flat, a heel on the\n\
+             //! bottom edge; a finger pointing to every edge and corner, swipes,\n\
+             //! taps and clicks, two fingers scrolling, a palm resting at the\n\
+             //! left edge while a finger points and clicks), and on still\n\
+             //! fingertips made for what it doesn't show, by\n\
+             //! `make_macbook_spi_model` (don't edit: run it again). On the\n\
+             //! capture's {} contacts ({} palms, {} fingers) it catches {:.1}% of the\n\
+             //! palms and takes {:.1}% of the fingers for palms (on the {} kept back\n\
+             //! from training, real and made: {:.1}% and {:.1}%; the MacBook's model on the\n\
+             //! capture: {:.1}% and {:.1}%), and {:.1}% of 200 still fingertips it\n\
+             //! never saw.\n\n\
+             pub(crate) const CONTACTS: u32 = {};\n\
+             pub(crate) const PALMS_CAUGHT: f32 = {:?};\n\
+             pub(crate) const FINGERS_LOST: f32 = {:?};\n\
+             pub(crate) const THRESHOLD: f32 = {:?};\n\
+             pub(crate) const B2: f32 = {:?};\n\
+             pub(crate) const MEAN: &[f32] = &[{}];\n\
+             pub(crate) const STD: &[f32] = &[{}];\n\
+             pub(crate) const LO: &[f32] = &[{}];\n\
+             pub(crate) const HI: &[f32] = &[{}];\n\
+             pub(crate) const B1: &[f32] = &[{}];\n\
+             pub(crate) const W2: &[f32] = &[{}];\n\
+             pub(crate) const W1: &[f32] = &[{}];\n",
+            cs.len(),
+            all.palms,
+            all.fingers,
+            all.palms_caught * 100.0,
+            all.fingers_lost * 100.0,
+            r.contacts,
+            r.palms_caught * 100.0,
+            r.fingers_lost * 100.0,
+            before.palms_caught * 100.0,
+            before.fingers_lost * 100.0,
+            still.fingers_lost * 100.0,
+            cs.len(),
+            all.palms_caught,
+            all.fingers_lost,
+            m.threshold,
+            m.b2,
+            list(&m.mean),
+            list(&m.std),
+            list(&m.lo),
+            list(&m.hi),
+            list(&m.b1),
+            list(&m.w2),
+            list(&m.w1),
+        );
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kind/macbook_spi_model.rs"), text).unwrap();
     }
 
     fn captures() -> Vec<Capture> {

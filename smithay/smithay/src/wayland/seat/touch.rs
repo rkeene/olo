@@ -29,12 +29,13 @@ where
     <D as SeatHandler>::TouchFocus: WaylandFocus,
 {
     pub(crate) fn new_touch(&self, touch: WlTouch) {
-        let mut guard = self.arc.known_instances.lock().unwrap();
-        guard.push(touch.downgrade());
+        // Sending touch input takes the contact state before inspecting
+        // the protocol objects. Use that order while adding one, too.
+        let guard = self.arc.inner.lock().unwrap();
+        self.arc.known_instances.lock().unwrap().push(touch.downgrade());
 
         let mut time = None;
         let data = touch.data::<TouchUserData<D>>().unwrap();
-        let guard = self.arc.inner.lock().unwrap();
         let mut sent = false;
         for (slot, state) in &guard.focus {
             if let Some((focus, location)) = &state.focus {

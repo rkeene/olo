@@ -14,6 +14,7 @@ pub mod endpoints;
 pub mod folder_brings;
 pub mod engine;
 pub mod harness;
+pub mod helm_preview;
 pub mod holds;
 pub mod host_sync;
 pub mod jobs;
@@ -24,6 +25,10 @@ pub mod screens;
 pub mod skills;
 pub mod temp;
 pub mod vault;
+mod vault_backend;
+mod vault_release;
+pub mod vault_store;
+pub mod vault_wire;
 
 pub use agy_auth::AgyAuthManager;
 pub use db::{Db, DbError};

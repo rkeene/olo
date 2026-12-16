@@ -105,6 +105,8 @@ pub struct Shown {
     /// The person is one of its guests: what they've answered (not yet,
     /// too). None: it isn't an invitation of theirs.
     pub going: Option<olo_calendar::event::Answer>,
+    /// The account may change the organizer’s event fields.
+    pub editable: bool,
     /// Takes no time (shown lighter).
     pub free: bool,
 }
@@ -145,6 +147,7 @@ struct Said {
     location: Arc<str>,
     tentative: bool,
     going: Option<olo_calendar::event::Answer>,
+    editable: bool,
     free: bool,
 }
 
@@ -182,7 +185,7 @@ impl Book {
 
     /// The occurrences on the days from `from` to `to` (not `to` itself)
     /// of every calendar shown, in order: by start, the longer first.
-    pub fn shown(&self, from: Date, to: Date, zone: &TimeZone, me: &[String], choices: &Choices) -> Vec<Shown> {
+    pub fn shown(&self, from: Date, to: Date, zone: &TimeZone, me: &[(String, String)], choices: &Choices) -> Vec<Shown> {
         self.shown_where(from, to, zone, me, choices, |_| true, || false)
     }
 
@@ -193,7 +196,7 @@ impl Book {
     /// the ones round `today`: a quarter before it, the rest from it on.
     /// Given up (nothing found) as soon as `stop` says so: a search the
     /// next letter typed has overtaken.
-    pub fn find(&self, query: &olo_kit::search::Query, span: (Date, Date), today: Date, zone: &TimeZone, me: &[String], choices: &Choices, most: usize, stop: impl Fn() -> bool) -> Found {
+    pub fn find(&self, query: &olo_kit::search::Query, span: (Date, Date), today: Date, zone: &TimeZone, me: &[(String, String)], choices: &Choices, most: usize, stop: impl Fn() -> bool) -> Found {
         let mut list = self.shown_where(span.0, span.1, zone, me, choices, |e| query.words_in(&[&e.summary, &e.location, &e.description]), stop);
         let total = list.len();
         let now = today.at(0, 0, 0, 0);
@@ -211,7 +214,7 @@ impl Book {
     /// [`Book::shown`], of the events (or the occurrences changed by
     /// themselves) that `keep` keeps: one none of whose forms it keeps
     /// has no occurrence worked out at all.
-    fn shown_where(&self, from: Date, to: Date, zone: &TimeZone, me: &[String], choices: &Choices, keep: impl Fn(&Event) -> bool, stop: impl Fn() -> bool) -> Vec<Shown> {
+    fn shown_where(&self, from: Date, to: Date, zone: &TimeZone, me: &[(String, String)], choices: &Choices, keep: impl Fn(&Event) -> bool, stop: impl Fn() -> bool) -> Vec<Shown> {
         let (Ok(a), Ok(b)) = (from.at(0, 0, 0, 0).to_zoned(zone.clone()), to.at(0, 0, 0, 0).to_zoned(zone.clone())) else { return Vec::new() };
         let mut out = Vec::new();
         for (i, cal) in self.cals.iter().enumerate() {
@@ -219,6 +222,7 @@ impl Book {
                 continue;
             }
             let hue = self.hue(i, choices);
+            let address = me.iter().find(|(account, _)| account == &cal.kept.account).map(|(_, address)| address.as_str());
             for stored in &cal.events {
                 if stored.event.status == Status::Cancelled {
                     continue;
@@ -237,12 +241,17 @@ impl Book {
                     if !keep(e) {
                         return None;
                     }
-                    let mine = e.attendees.iter().find(|p| me.iter().any(|m| m.eq_ignore_ascii_case(&p.address)));
+                    let organizer = e.organizer.as_ref().or(stored.event.organizer.as_ref());
+                    let organizes = organizer.is_some_and(|o| address.is_some_and(|address| o.address.eq_ignore_ascii_case(address)));
+                    let mine = address.filter(|_| !organizes).and_then(|address| e.attendees.iter().find(|p| p.address.eq_ignore_ascii_case(address)));
+                    let invited = mine.is_some() || address.is_some_and(|address| stored.event.attendees.iter().any(|p| p.address.eq_ignore_ascii_case(address)));
+                    let editable = cal.kept.writable && (organizes || (organizer.is_none() && !invited));
                     Some(Said {
                         title: Arc::from(if e.summary.trim().is_empty() { "(No title)" } else { e.summary.trim() }),
                         location: Arc::from(e.location.trim()),
                         tentative: e.status == Status::Tentative,
                         going: mine.map(|p| p.answer),
+                        editable,
                         free: e.free,
                     })
                 };
@@ -267,6 +276,7 @@ impl Book {
                         repeats,
                         tentative: it.tentative,
                         going: it.going,
+                        editable: it.editable,
                         free: it.free,
                     });
                 }
@@ -279,6 +289,21 @@ impl Book {
     /// The event an occurrence is of.
     pub fn stored(&self, shown: &Shown) -> Option<&Stored> {
         self.cals.get(shown.cal)?.events.iter().find(|s| *s.href == *shown.href)
+    }
+
+    /// A guest copy with only a detached occurrence still has a
+    /// recurrence ID. Its own DTSTART may be the meeting's moved time.
+    pub fn invitation_occurrence(&self, shown: &Shown) -> (Option<When>, bool) {
+        if shown.repeats && shown.id.is_some() {
+            return (shown.id.clone(), true);
+        }
+        let stored = self.stored(shown);
+        let id = shown.id.clone().or_else(|| {
+            let event = &stored?.event;
+            event.recurrence_id.clone().or_else(|| shown.repeats.then(|| event.start.clone()))
+        });
+        let ask_scope = id.is_some() && (shown.repeats || stored.is_some_and(|s| !s.overrides.is_empty()));
+        (id, ask_scope)
     }
 }
 
@@ -334,29 +359,59 @@ mod tests {
         assert!(book.find(&q, (from, to), today, &zone, &[], &all, 100, || true).list.is_empty());
     }
 
-    /// An invitation says what the person answered (whichever of their
-    /// addresses was asked, whatever its case); an event they aren't a
-    /// guest of says nothing.
+    /// An invitation shows the calendar account's answer, even when
+    /// another signed-in account appears first on the guest list.
     #[test]
     fn what_the_person_answered() {
         let zone = TimeZone::get("Europe/Amsterdam").unwrap();
         let at = |h: u8, more: &str| format!("DTSTART;TZID=Europe/Amsterdam:20261118T{h:02}0000\nDTEND;TZID=Europe/Amsterdam:20261118T{h:02}3000\n{more}");
-        let work = kept(
+        let mut work = kept(
             "Work",
             None,
             &[
                 &at(9, "SUMMARY:Mine"),
                 &at(10, "SUMMARY:Asked\nORGANIZER:mailto:kim@example.org\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:Me@Example.org"),
-                &at(11, "SUMMARY:Declined\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org\nATTENDEE;PARTSTAT=ACCEPTED:mailto:kim@example.org"),
+                &at(11, "SUMMARY:Declined\nATTENDEE;PARTSTAT=ACCEPTED:mailto:dana@example.org\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org"),
                 &at(12, "SUMMARY:Others\nATTENDEE;PARTSTAT=ACCEPTED:mailto:kim@example.org"),
             ],
         );
+        work.writable = true;
         let book = Book::new(vec![Arc::new(Cal::read(work))], &["a".to_owned()]);
         let day = jiff::civil::date(2026, 11, 18);
-        let shown = book.shown(day, day.tomorrow().unwrap(), &zone, &["me@example.org".to_owned()], &Choices::default());
+        let accounts = [("a".to_owned(), "me@example.org".to_owned()), ("b".to_owned(), "dana@example.org".to_owned())];
+        let shown = book.shown(day, day.tomorrow().unwrap(), &zone, &accounts, &Choices::default());
         use olo_calendar::event::Answer;
         let going: Vec<(&str, Option<Answer>)> = shown.iter().map(|s| (&*s.title, s.going)).collect();
         assert_eq!(going, [("Mine", None), ("Asked", Some(Answer::NotYet)), ("Declined", Some(Answer::No)), ("Others", None)]);
+        assert_eq!(shown.iter().map(|occurrence| occurrence.editable).collect::<Vec<_>>(), [true, false, false, true]);
+    }
+
+    #[test]
+    fn an_invitation_to_one_occurrence_names_its_original_time() {
+        let mut work = kept("Work", None, &[
+            "SUMMARY:Moved meeting\nDTSTART:20261118T150000Z\nDTEND:20261118T160000Z\nRECURRENCE-ID:20261118T140000Z\nORGANIZER:mailto:sam@example.org\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ana@example.org",
+        ]);
+        work.writable = true;
+        let account = ("a".to_owned(), "ana@example.org".to_owned());
+        let book = |kept| Book::new(vec![Arc::new(Cal::read(kept))], std::slice::from_ref(&account.0));
+        let day = jiff::civil::date(2026, 11, 18);
+        let shown_by = |book: &Book| book.shown(day, day.tomorrow().unwrap(), &TimeZone::UTC, std::slice::from_ref(&account), &Choices::default());
+        let single = book(work.clone());
+        let shown = shown_by(&single);
+        let [meeting] = shown.as_slice() else { panic!("expected one meeting, got {shown:?}") };
+        assert_eq!(meeting.going, Some(event::Answer::NotYet));
+        assert!(!meeting.repeats);
+        assert_eq!(meeting.start, day.at(15, 0, 0, 0));
+        let (id, ask_scope) = single.invitation_occurrence(meeting);
+        assert_eq!(id.map(|id| id.local()), Some(day.at(14, 0, 0, 0)));
+        assert!(!ask_scope);
+
+        let item = work.items.values_mut().next().unwrap();
+        item.ics = item.ics.replace("END:VCALENDAR", "BEGIN:VEVENT\nUID:Work0\nSUMMARY:Also invited\nDTSTART:20261118T170000Z\nDTEND:20261118T180000Z\nRECURRENCE-ID:20261118T170000Z\nORGANIZER:mailto:sam@example.org\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ana@example.org\nEND:VEVENT\nEND:VCALENDAR");
+        let multiple = book(work);
+        let shown = shown_by(&multiple);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|meeting| multiple.invitation_occurrence(meeting).1));
     }
 
     #[test]

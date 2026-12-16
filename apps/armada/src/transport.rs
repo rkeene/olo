@@ -11,11 +11,11 @@
 //!   automatically to multiplexed SSH channels (`olo-armadad stdio-bridge`).
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::ToSocketAddrs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use olo_armada_proto::{AuthLevel, CallerContext, ENV_SOCK, PROTOCOL_VERSION, QUIC_ALPN, Request, ResponseData, RpcEnvelope, RpcReply, SOCKET_NAME, ServerPush, UserIdentity, op_cli};
 use russh::keys::HashAlg;
@@ -52,38 +52,123 @@ pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(30);
 /// host started, beyond what the daemon may hold it.
 const SSH_ANSWER_WAIT: Duration = Duration::from_secs(35);
 
+/// The dial, Hello, presence and initial listing share this deadline.
+pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(75);
+
+pub(crate) fn remaining(deadline: Instant) -> Result<Duration, String> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or_else(|| olo_kit::en!("the host didn't answer").to_owned())
+}
+
+async fn until<T>(deadline: Option<Instant>, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    match deadline {
+        Some(end) => tokio::time::timeout_at(end.into(), work).await.map_err(|_| olo_kit::en!("the host didn't answer").to_owned())?,
+        None => work.await,
+    }
+}
+
+/// A dial can reuse the key already unlocked for this host choice. A late
+/// reply from another dial must never change whether this one can retry.
+#[derive(Default)]
+pub(crate) struct SignIn {
+    target: Option<(String, String, SshAuth)>,
+    key: std::sync::OnceLock<Arc<russh::keys::PrivateKey>>,
+    needs_person: AtomicBool,
+    pub(super) background: AtomicBool,
+    cancelled: AtomicBool,
+    wake: tokio::sync::Notify,
+    socket: std::sync::Mutex<Option<std::os::unix::net::UnixStream>>,
+    opening: std::sync::OnceLock<std::sync::Weak<Heard>>,
+}
+
+impl SignIn {
+    pub(crate) fn matches(&self, host: &HostEntry) -> bool {
+        self.target.as_ref().is_some_and(|(id, address, auth)| *id == host.id && *address == host.address && *auth == host.effective_ssh_auth())
+    }
+
+    pub(crate) fn next(&self, host: &HostEntry) -> Self {
+        Self { target: Some((host.id.clone(), host.address.clone(), host.effective_ssh_auth())), key: if self.matches(host) { self.key.clone() } else { Default::default() }, ..Self::default() }
+    }
+
+    // Each dial has one worker. Wake the part it is waiting for, without
+    // waiting for that worker on the window thread.
+    pub(super) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.wake.notify_one();
+        if let Some(stream) = self.socket.lock().unwrap().take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(heard) = self.opening.get().and_then(std::sync::Weak::upgrade) {
+            heard.end();
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) { Err(String::new()) } else { Ok(()) }
+    }
+
+    fn watch(&self, stream: &std::os::unix::net::UnixStream) -> Result<Watching<'_>, String> {
+        let watched = stream.try_clone().map_err(|e| e.to_string())?;
+        let mut socket = self.socket.lock().unwrap();
+        self.check()?;
+        *socket = Some(watched);
+        Ok(Watching(self))
+    }
+
+    pub(crate) fn needs_person(&self) -> bool {
+        self.needs_person.load(Ordering::Acquire)
+    }
+}
+
+struct Watching<'a>(&'a SignIn);
+
+impl Drop for Watching<'_> {
+    fn drop(&mut self) {
+        self.0.socket.lock().unwrap().take();
+    }
+}
+
+async fn during_dial<T>(dial: Option<&SignIn>, work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let Some(dial) = dial else { return work.await };
+    dial.check()?;
+    tokio::select! {
+        _ = dial.wake.notified() => Err(String::new()),
+        result = work => result,
+    }
+}
+
 /// Live connection handle usable from the client's worker thread.
+#[derive(Clone)]
 pub enum ArmadaConn {
     #[cfg(unix)]
     LocalUnix {
         sock_path: PathBuf,
         user: UserIdentity,
-        next_id: AtomicU64,
+        next_id: Arc<AtomicU64>,
         /// [`ANSWER_WAIT`]; a test's own, shorter.
         wait: Duration,
     },
     RemoteQuic {
-        rt: tokio::runtime::Runtime,
+        rt: Arc<tokio::runtime::Runtime>,
         conn: quinn::Connection,
         /// The SSH connection the bridge was started over: commands run as the account
         /// there go down it too ([`HostShell`]).
         ssh: Arc<russh::client::Handle<SshClientHandler>>,
         token: String,
         user: UserIdentity,
-        next_id: AtomicU64,
+        next_id: Arc<AtomicU64>,
         /// Its bridge was started with the person in its flags, the host's daemon older
         /// than `bridge` ([`ArmadaConn::person_on_command_line`]).
         older: bool,
     },
     RemoteSshStdio {
-        rt: tokio::runtime::Runtime,
+        rt: Arc<tokio::runtime::Runtime>,
         ssh: Arc<russh::client::Handle<SshClientHandler>>,
         user: UserIdentity,
         key_fp: Option<String>,
-        next_id: AtomicU64,
+        next_id: Arc<AtomicU64>,
         /// The host's daemon is older than `bridge`, as the first bridge started found:
         /// its bridges are started with the person in their flags.
-        older: AtomicBool,
+        older: Arc<AtomicBool>,
         /// TCP connect round trip measured when opening the SSH session.
         rtt: Duration,
     },
@@ -190,8 +275,30 @@ impl ArmadaConn {
 
     /// Connect to either `"local"` Unix socket or a remote SSH -> CNSA 2.0 QUIC (or SSH fallback) host.
     pub fn connect(host: &HostEntry, local_user: &LocalUserConfig) -> Result<(Self, ResponseData), String> {
+        let sign_in = SignIn::default();
+        let deadline = Instant::now() + CONNECT_WAIT;
+        let conn = Self::connect_until(host, local_user, &sign_in, deadline)?;
+        let hello = conn.hello(&sign_in, deadline)?;
+        Ok((conn, hello))
+    }
+
+    pub(super) fn hello(&self, dial: &SignIn, deadline: Instant) -> Result<ResponseData, String> {
+        let request = Request::Hello { protocol_version: PROTOCOL_VERSION, client_name: "olo-armada".into(), user: self.user().clone() };
+        self.read_until(request, dial, deadline)
+    }
+
+    pub(super) fn read_until(&self, request: Request, dial: &SignIn, deadline: Instant) -> Result<ResponseData, String> {
+        let reply = self.call_reply_until(request, Some(deadline), Some(dial))?;
+        if !reply.ok {
+            return Err(reply.error.unwrap_or_else(|| olo_kit::en!("daemon error").into()));
+        }
+        Ok(reply.data.unwrap_or(ResponseData::Ok))
+    }
+
+    pub(super) fn connect_until(host: &HostEntry, local_user: &LocalUserConfig, sign_in: &SignIn, deadline: Instant) -> Result<Self, String> {
         #[cfg(test)]
         test_roads::may_connect(host, "ArmadaConn::connect");
+        sign_in.check()?;
         if host.is_local() {
             #[cfg(unix)]
             {
@@ -206,9 +313,7 @@ impl ArmadaConn {
                 };
                 let user =
                     UserIdentity { handle: local_user.handle.clone(), email: local_user.email.clone(), display_name: local_user.display_name.clone(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
-                let conn = Self::LocalUnix { sock_path, user: user.clone(), next_id: AtomicU64::new(1), wait: ANSWER_WAIT };
-                let hello = conn.call(Request::Hello { protocol_version: PROTOCOL_VERSION, client_name: "olo-armada".into(), user })?;
-                return Ok((conn, hello));
+                return Ok(Self::LocalUnix { sock_path, user, next_id: Arc::new(AtomicU64::new(1)), wait: ANSWER_WAIT });
             }
             #[cfg(not(unix))]
             return Err("local unix socket not supported on this OS".into());
@@ -229,35 +334,57 @@ impl ArmadaConn {
 
         // (The person's SSH keys reach the host's terminals by the keys channel, not by an
         // agent forwarded: `keys_channel.rs`.)
-        let connected = rt.block_on(async {
-            let (handle, key_info, rtt) = connect_and_auth_ssh_timed(&ssh_user, &ssh_host, ssh_port, &auth, None).await?;
-            let ssh = Arc::new(handle);
-            // Try primary CNSA 2.0 QUIC bridge first; if UDP is firewalled or bound loopback-only
-            // on a remote host, fall back transparently to SSH-multiplexed `stdio-bridge`.
-            // (A host QUIC didn't reach a little while ago isn't tried again each time:
-            // four seconds of every connection, and of each try at connecting again, went
-            // on waiting for UDP that a firewall drops.)
-            let place = format!("{ssh_host}:{ssh_port}");
-            let tried = if quic_lately_failed(&place) { Err("it didn’t pass a little while ago".to_owned()) } else { try_bootstrap_quic(ssh.clone(), &ssh_host, local_user, &key_info, &older).await };
-            match tried {
-                Ok((conn, token, user)) => Ok::<Connected, String>(Connected::Quic { conn, ssh, token, user }),
-                Err(quic_err) => {
-                    quic_failed(&place, &quic_err);
-                    tracing::info!("QUIC bootstrap unavailable ({quic_err}); falling back to the SSH bridge");
-                    let auth_level = AuthLevel::VerifiedKey { fingerprint: key_info.fingerprint.clone() };
-                    let user = UserIdentity { handle: local_user.handle.clone(), email: local_user.email.clone(), display_name: local_user.display_name.clone(), auth_level };
-                    Ok(Connected::SshStdio { ssh, user, key_fp: Some(key_info.fingerprint), rtt })
+        let connected = rt.block_on(during_dial(
+            Some(sign_in),
+            until(Some(deadline), async {
+                let (handle, key_info, rtt, peer) = connect_and_auth_ssh_timed(&ssh_user, &ssh_host, ssh_port, &auth, None, sign_in).await?;
+                let ssh = Arc::new(handle);
+                // Try primary CNSA 2.0 QUIC bridge first; if UDP is firewalled or bound loopback-only
+                // on a remote host, fall back transparently to SSH-multiplexed `stdio-bridge`.
+                // (A host QUIC didn't reach a little while ago isn't tried again each time:
+                // four seconds of every connection, and of each try at connecting again, went
+                // on waiting for UDP that a firewall drops.)
+                let place = format!("{ssh_host}:{ssh_port}");
+                let tried = if quic_lately_failed(&place) { Err("it didn’t pass a little while ago".to_owned()) } else { try_bootstrap_quic(ssh.clone(), peer, local_user, &key_info, &older).await };
+                match tried {
+                    Ok((conn, token, user)) => Ok::<Connected, String>(Connected::Quic { conn, ssh, token, user }),
+                    Err(quic_err) => {
+                        quic_failed(&place, &quic_err);
+                        tracing::info!("QUIC bootstrap unavailable ({quic_err}); falling back to the SSH bridge");
+                        let auth_level = AuthLevel::VerifiedKey { fingerprint: key_info.fingerprint.clone() };
+                        let user = UserIdentity { handle: local_user.handle.clone(), email: local_user.email.clone(), display_name: local_user.display_name.clone(), auth_level };
+                        Ok(Connected::SshStdio { ssh, user, key_fp: Some(key_info.fingerprint), rtt })
+                    }
                 }
+            }),
+        ));
+        let connected = match connected {
+            Ok(connected) => connected,
+            Err(why) => {
+                // The system resolver can still be finishing a lookup after its timeout.
+                rt.shutdown_background();
+                return Err(why);
             }
-        })?;
-
-        let (conn, user) = match connected {
-            Connected::Quic { conn, ssh, token, user } => (Self::RemoteQuic { rt, conn, ssh, token, user: user.clone(), next_id: AtomicU64::new(1), older: older.into_inner() }, user),
-            Connected::SshStdio { ssh, user, key_fp, rtt } => (Self::RemoteSshStdio { rt, ssh, user: user.clone(), key_fp, next_id: AtomicU64::new(1), older, rtt }, user),
         };
 
-        let hello = conn.call(Request::Hello { protocol_version: PROTOCOL_VERSION, client_name: "olo-armada".into(), user })?;
-        Ok((conn, hello))
+        Ok(match connected {
+            Connected::Quic { conn, ssh, token, user } => Self::RemoteQuic { rt: Arc::new(rt), conn, ssh, token, user, next_id: Arc::new(AtomicU64::new(1)), older: older.into_inner() },
+            Connected::SshStdio { ssh, user, key_fp, rtt } => Self::RemoteSshStdio { rt: Arc::new(rt), ssh, user, key_fp, next_id: Arc::new(AtomicU64::new(1)), older: Arc::new(older), rtt },
+        })
+    }
+
+    /// A route change can leave QUIC working while SSH, which keeps the bridge
+    /// open and carries shell commands, still uses the old address.
+    pub(crate) fn probe(self: &Arc<Self>) -> bool {
+        const WAIT: Duration = Duration::from_secs(5);
+        let (rt, ssh) = match &**self {
+            Self::RemoteQuic { rt, ssh, .. } | Self::RemoteSshStdio { rt, ssh, .. } => (rt, ssh),
+            #[cfg(unix)]
+            Self::LocalUnix { .. } => return true,
+        };
+        // Even sending the ping can stall on the old route. Reconnect this
+        // window without closing the handle under a transfer still using it.
+        matches!(rt.block_on(ssh.probe_alive(WAIT)), russh::client::PingProbe::Alive) && self.ordered().call_reply(Request::DaemonStatus, WAIT).is_ok()
     }
 
     /// How commands are run as the host's account: here for this computer's own, over
@@ -300,6 +427,10 @@ impl ArmadaConn {
     /// (`ok` false, with its words and code). `Err` is for an answer that never came: the
     /// connection, the bridge on the host, the daemon not there to ask.
     pub fn call_reply(&self, request: Request) -> Result<RpcReply, String> {
+        self.call_reply_until(request, None, None)
+    }
+
+    fn call_reply_until(&self, request: Request, deadline: Option<Instant>, dial: Option<&SignIn>) -> Result<RpcReply, String> {
         // (Waited past what the daemon may hold it, on every road: a pin's run asked for now
         // is answered once it ends, at its deadline. Over QUIC no bound is the app's: the
         // host's server waits `Request::answered_within`, which holds it too.)
@@ -313,6 +444,7 @@ impl ArmadaConn {
                 #[cfg(test)]
                 test_roads::socket(sock_path, "a call to the daemon");
                 let mut stream = UnixStream::connect(sock_path).map_err(|e| olo_kit::en!("cannot connect to {}: {}", sock_path.display(), e))?;
+                let _watch = dial.map(|d| d.watch(&stream)).transpose()?;
                 let _ = stream.set_read_timeout(Some(*wait + held));
                 let line = env.line().map_err(|e| e.to_string())?;
                 stream.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())?;
@@ -326,18 +458,21 @@ impl ArmadaConn {
             Self::RemoteQuic { rt, conn, token, user, next_id, .. } => {
                 let id = next_id.fetch_add(1, Ordering::Relaxed);
                 let env = RpcEnvelope { id, caller: CallerContext { user: Some(user.clone()), ..Default::default() }, request };
-                rt.block_on(async {
-                    use tokio::io::{AsyncBufReadExt as _, BufReader as TokioBufReader};
-                    let (mut send, recv) = conn.open_bi().await.map_err(|e| format!("QUIC open_bi: {e}"))?;
-                    let body = env.line().map_err(|e| e.to_string())?;
-                    send.write_all(format!("AUTH {token} RPC\n{body}\n").as_bytes()).await.map_err(|e| format!("QUIC write: {e}"))?;
-                    let _ = send.finish();
-                    let mut reader = TokioBufReader::new(recv);
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.map_err(|e| format!("QUIC read: {e}"))?;
-                    let reply: RpcReply = serde_json::from_str(&line).map_err(|e| format!("decode reply: {e}"))?;
-                    Ok(reply)
-                })
+                rt.block_on(during_dial(
+                    dial,
+                    until(deadline, async {
+                        use tokio::io::{AsyncBufReadExt as _, BufReader as TokioBufReader};
+                        let (mut send, recv) = conn.open_bi().await.map_err(|e| format!("QUIC open_bi: {e}"))?;
+                        let body = env.line().map_err(|e| e.to_string())?;
+                        send.write_all(format!("AUTH {token} RPC\n{body}\n").as_bytes()).await.map_err(|e| format!("QUIC write: {e}"))?;
+                        let _ = send.finish();
+                        let mut reader = TokioBufReader::new(recv);
+                        let mut line = String::new();
+                        reader.read_line(&mut line).await.map_err(|e| format!("QUIC read: {e}"))?;
+                        let reply: RpcReply = serde_json::from_str(&line).map_err(|e| format!("decode reply: {e}"))?;
+                        Ok(reply)
+                    }),
+                ))
             }
             Self::RemoteSshStdio { rt, ssh, user, key_fp, next_id, older, .. } => {
                 let id = next_id.fetch_add(1, Ordering::Relaxed);
@@ -347,7 +482,7 @@ impl ArmadaConn {
                     let flags = older.load(Ordering::Relaxed);
                     let (cmd, mut input) = bridge_start("rpc", user, key_fp.as_deref(), None, flags);
                     input.extend_from_slice(format!("{body}\n").as_bytes());
-                    let out = rt.block_on(ssh_exec(ssh, "Asking the host's daemon", &cmd, LinePath::Account, Some(&input), SSH_ANSWER_WAIT + held, |_| {}))?;
+                    let out = rt.block_on(during_dial(dial, until(deadline, ssh_exec(ssh, "Asking the host's daemon", &cmd, LinePath::Account, Some(&input), SSH_ANSWER_WAIT + held, |_| {}))))?;
                     // (A daemon older than `bridge` refuses it before it reads anything: asked
                     // again with the flags, as every bridge of this connection is from now.)
                     if !flags && olo_armada_proto::bridge::refused_by_older(Some(out.exit_code), &out.stdout, &out.stderr) {
@@ -392,7 +527,7 @@ impl ArmadaConn {
     /// (snapshots, host checks). Keeps one persistent stream over both SSH and QUIC and
     /// enforces `wait` on all three transports.
     pub fn ordered(self: &Arc<Self>) -> OrderedLink {
-        OrderedLink { conn: self.clone(), channel: None, quic: None, pending: String::new() }
+        OrderedLink { conn: self.clone(), channel: None, quic: None, pending: ReplyLines::default() }
     }
 
     /// Opens one full-duplex, ordered JSON-lines RPC pipe for pipelined terminal input
@@ -489,7 +624,7 @@ impl ArmadaConn {
                             return;
                         }
                     };
-                    let mut pending = String::new();
+                    let mut pending = ReplyLines::default();
                     let mut buf = [0u8; 8192];
                     let mut broken: Option<String> = None;
                     loop {
@@ -506,14 +641,13 @@ impl ArmadaConn {
                             },
                             read = recv.read(&mut buf) => match read {
                                 Ok(Some(n)) => {
-                                    pending.push_str(&String::from_utf8_lossy(&buf[..n]));
-                                    while let Some(end) = pending.find('\n') {
-                                        let line: String = pending.drain(..=end).collect();
-                                        let trimmed = line.trim();
+                                    pending.receive(&buf[..n]);
+                                    while let Some(line) = pending.next_line() {
+                                        let trimmed = line.trim_ascii();
                                         if trimmed.is_empty() {
                                             continue;
                                         }
-                                        match serde_json::from_str::<RpcReply>(trimmed) {
+                                        match serde_json::from_slice::<RpcReply>(trimmed) {
                                             Ok(reply) => on_event(PipeEvent::Reply(Box::new(reply))),
                                             Err(e) => {
                                                 broken = Some(format!("decode reply: {e}"));
@@ -578,7 +712,7 @@ impl ArmadaConn {
                             return;
                         }
                     };
-                    let mut pending = String::new();
+                    let mut pending = ReplyLines::default();
                     let mut broken: Option<String> = None;
                     loop {
                         tokio::select! {
@@ -594,14 +728,13 @@ impl ArmadaConn {
                             },
                             said = channel.wait() => match said {
                                 Some(russh::ChannelMsg::Data { data }) => {
-                                    pending.push_str(&String::from_utf8_lossy(&data));
-                                    while let Some(end) = pending.find('\n') {
-                                        let line: String = pending.drain(..=end).collect();
-                                        let trimmed = line.trim();
+                                    pending.receive(&data);
+                                    while let Some(line) = pending.next_line() {
+                                        let trimmed = line.trim_ascii();
                                         if trimmed.is_empty() {
                                             continue;
                                         }
-                                        match serde_json::from_str::<RpcReply>(trimmed) {
+                                        match serde_json::from_slice::<RpcReply>(trimmed) {
                                             Ok(reply) => on_event(PipeEvent::Reply(Box::new(reply))),
                                             Err(e) => {
                                                 broken = Some(format!("decode reply: {e}"));
@@ -649,7 +782,7 @@ impl ArmadaConn {
             Self::RemoteQuic { rt, conn, token, .. } => quic_stream(rt, conn, format!("AUTH {token} {keys} {writer}\n")),
             Self::RemoteSshStdio { rt, ssh, user, key_fp, older, .. } => {
                 let (cmd, first) = bridge_start("keys", user, key_fp.as_deref(), Some(writer), older.load(Ordering::Relaxed));
-                ssh_stream(rt, ssh, "The host's keys", cmd, first)
+                ssh_stream(rt, ssh, "The host's keys", cmd, first, false)
             }
         }
     }
@@ -683,7 +816,7 @@ impl ArmadaConn {
             #[cfg(unix)]
             Self::LocalUnix { sock_path, .. } => local_stream(sock_path, format!("{JOB_LOG_HEADER} {json}\n")),
             Self::RemoteQuic { rt, conn, token, .. } => quic_stream(rt, conn, format!("AUTH {token} {JOB_LOG_HEADER}\n{json}\n")),
-            Self::RemoteSshStdio { rt, ssh, .. } => ssh_stream(rt, ssh, "The host's job log", job_log_command(), format!("{json}\n").into_bytes()),
+            Self::RemoteSshStdio { rt, ssh, .. } => ssh_stream(rt, ssh, "The host's job log", job_log_command(), format!("{json}\n").into_bytes(), false),
         }
     }
 
@@ -698,8 +831,12 @@ impl ArmadaConn {
     ///
     /// Not opened, `on_end` is called at once, as a push stream that ends.
     pub fn spawn_presence(&self, replaces: Option<u64>, on_push: impl Fn(ServerPush) + Send + 'static, on_end: impl FnOnce() + Send + 'static) -> Option<PresenceOut> {
+        self.spawn_presence_version(replaces, olo_armada_proto::quick::VERSION, on_push, on_end)
+    }
+
+    pub(super) fn spawn_presence_version(&self, replaces: Option<u64>, quick: u8, on_push: impl Fn(ServerPush) + Send + 'static, on_end: impl FnOnce() + Send + 'static) -> Option<PresenceOut> {
         let ended = Ended(Some(on_end));
-        let (stream, reader) = match self.open_presence(replaces) {
+        let (stream, reader) = match self.open_presence(replaces, quick) {
             Ok(both) => both,
             Err(e) => {
                 tracing::debug!("presence channel not opened: {e}");
@@ -714,9 +851,9 @@ impl ArmadaConn {
                 }
             }
         });
-        let (tx, rx) = std::sync::mpsc::channel::<olo_armada_proto::presence::Place>();
+        let (tx, rx) = std::sync::mpsc::channel::<olo_armada_proto::presence::PresenceSays>();
         let write = std::thread::Builder::new().name("armada-present-out".into()).spawn(move || say_places(stream, &rx));
-        (read.is_ok() && write.is_ok()).then_some(PresenceOut { tx })
+        (read.is_ok() && write.is_ok()).then_some(PresenceOut { tx, quick })
     }
 
     /// The host's pushes on this connection, to `on_push` till they stop (`on_end`): on
@@ -740,18 +877,21 @@ impl ArmadaConn {
     /// it is open: what is pushed from then comes to it. (An older daemon's push stream is
     /// asked for first too, but says nothing as it opens: what it pushes is heard from when
     /// the daemon has read the ask, which nothing tells.)
-    pub fn hear(&self, presence: bool, replaces: Option<u64>) -> Result<Hearing, String> {
+    pub(super) fn hear_until(&self, presence: bool, replaces: Option<u64>, wait: Duration, dial: &SignIn) -> Result<Hearing, String> {
+        dial.check()?;
         let heard = Arc::new(Heard::default());
+        let _ = dial.opening.set(Arc::downgrade(&heard));
+        dial.check()?;
         let (pushed, ended) = (heard.clone(), heard.clone());
         let (out, stream) = self.listen(presence, replaces, move |push| pushed.hear(push), move || ended.end());
         let hearing = Hearing(Arc::new(Held { heard, out: std::sync::Mutex::new(out), _stream: stream }));
         if presence && olo_armada_proto::presence::presents(&self.user().handle) {
-            hearing.0.heard.wait_open(Duration::from_secs(30))?;
+            hearing.0.heard.wait_open(wait.min(ANSWER_WAIT))?;
         }
         Ok(hearing)
     }
 
-    fn user(&self) -> &UserIdentity {
+    pub(super) fn user(&self) -> &UserIdentity {
         match self {
             #[cfg(unix)]
             Self::LocalUnix { user, .. } => user,
@@ -760,7 +900,7 @@ impl ArmadaConn {
     }
 
     /// [`ArmadaConn::spawn_presence`]'s channel, opened: its two ends, to write and to read.
-    fn open_presence(&self, replaces: Option<u64>) -> Result<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream), String> {
+    fn open_presence(&self, replaces: Option<u64>, quick: u8) -> Result<(std::os::unix::net::UnixStream, std::os::unix::net::UnixStream), String> {
         use olo_armada_proto::presence::{PRESENT_HEADER, Presenting};
         let user = match self {
             #[cfg(unix)]
@@ -771,7 +911,17 @@ impl ArmadaConn {
         // channel of its own this one replaces.)
         // (It draws a pin for its agent, asked: `pin_draw`.)
         let draws = vec![olo_armada_proto::presence::DRAWS_PIN.to_owned()];
-        let header = serde_json::to_string(&Presenting { user: Some(user.clone()), via: None, replaces, draws, scoped_pty: true }).map_err(|e| e.to_string())?;
+        let header = serde_json::to_string(&Presenting {
+            quick,
+            ports: olo_armada_proto::ports::Support { version: olo_armada_proto::ports::VERSION, ..Default::default() },
+            wire: olo_armada_proto::WIRE_LEVEL,
+            user: Some(user.clone()),
+            via: None,
+            replaces,
+            draws,
+            scoped_pty: true,
+        })
+        .map_err(|e| e.to_string())?;
         let stream = match self {
             #[cfg(unix)]
             Self::LocalUnix { sock_path, .. } => local_stream(sock_path, format!("{PRESENT_HEADER} {header}\n"))?,
@@ -780,6 +930,44 @@ impl ArmadaConn {
         };
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         Ok((stream, reader))
+    }
+
+    pub(super) fn open_helm(&self) -> Result<std::os::unix::net::UnixStream, String> {
+        self.helm_stream(olo_armada_proto::helm::HEADER, "helm")
+    }
+
+    pub(super) fn open_helm_preview(&self) -> Result<std::os::unix::net::UnixStream, String> {
+        self.helm_stream(olo_armada_proto::helm_preview::HELM_PREVIEW_HEADER, "helm-preview")
+    }
+
+    fn helm_stream(&self, word: &str, mode: &str) -> Result<std::os::unix::net::UnixStream, String> {
+        let header = serde_json::to_string(self.user()).map_err(|e| e.to_string())?;
+        match self {
+            Self::LocalUnix { sock_path, .. } => local_stream(sock_path, format!("{word} {header}\n")),
+            Self::RemoteQuic { rt, conn, token, .. } => quic_stream(rt, conn, format!("AUTH {token} {word}\n{header}\n")),
+            Self::RemoteSshStdio { rt, ssh, user, key_fp, older, .. } => bridge_stream(rt, ssh, mode, user, key_fp.as_deref(), older, format!("{header}\n").as_bytes()),
+        }
+    }
+
+    pub fn open_port(&self, ticket: String, id: String, revision: u64) -> Result<std::os::unix::net::UnixStream, String> {
+        use olo_armada_proto::ports::{HEADER, Open, VERSION};
+        let header = serde_json::to_string(&Open { version: VERSION, ticket, user: self.user().clone(), id, revision }).map_err(|e| e.to_string())?;
+        match self {
+            Self::LocalUnix { sock_path, .. } => local_stream(sock_path, format!("{HEADER} {header}\n")),
+            Self::RemoteQuic { rt, conn, token, .. } => quic_stream(rt, conn, format!("AUTH {token} {HEADER}\n{header}\n")),
+            Self::RemoteSshStdio { rt, ssh, user, key_fp, older, .. } => bridge_stream(rt, ssh, "port", user, key_fp.as_deref(), older, format!("{header}\n").as_bytes()),
+        }
+    }
+
+    pub fn open_login(&self, ticket: String, program: olo_armada_proto::CliKind) -> Result<std::os::unix::net::UnixStream, String> {
+        use olo_armada_proto::account_login::{HEADER, Open, VERSION};
+        let open = Open { version: VERSION, ticket, program, user: self.user().clone() };
+        let header = serde_json::to_string(&open).map_err(|e| e.to_string())?;
+        match self {
+            Self::LocalUnix { sock_path, .. } => local_stream(sock_path, format!("{HEADER} {header}\n")),
+            Self::RemoteQuic { rt, conn, token, .. } => quic_stream(rt, conn, format!("AUTH {token} {HEADER}\n{header}\n")),
+            Self::RemoteSshStdio { rt, ssh, user, key_fp, older, .. } => bridge_stream(rt, ssh, "login", user, key_fp.as_deref(), older, format!("{header}\n").as_bytes()),
+        }
     }
 
     /// A file manager's stream over the host's home (`olo_armada_proto::folders`): this
@@ -866,27 +1054,45 @@ impl<F: FnOnce()> Drop for Ended<F> {
 
 /// Where this app says what it has in front of it, on its presence channel
 /// ([`ArmadaConn::spawn_presence`]). Let go, the channel closes.
+#[derive(Clone)]
 pub struct PresenceOut {
-    tx: std::sync::mpsc::Sender<olo_armada_proto::presence::Place>,
+    pub(super) quick: u8,
+    tx: std::sync::mpsc::Sender<olo_armada_proto::presence::PresenceSays>,
+}
+
+#[cfg(test)]
+impl PresenceOut {
+    pub(super) fn finish_places(&self) {
+        self.tx.send(olo_armada_proto::presence::PresenceSays::Unknown).unwrap();
+    }
 }
 
 impl PresenceOut {
     /// Says `place`, at most one every [`olo_armada_proto::presence::PLACES_PUSHED_EVERY_MS`]:
     /// what comes between, the latest. Never waits.
     pub fn say(&self, place: olo_armada_proto::presence::Place) {
-        let _ = self.tx.send(place);
+        let _ = self.tx.send(olo_armada_proto::presence::PresenceSays::Place { place });
+    }
+
+    /// Only a scoped channel with a positive handshake may announce a visit.
+    pub(super) fn visit(&self, version: u8, place: olo_armada_proto::presence::Place, visit: u64, showing: Option<olo_armada_proto::quick::Showing>) {
+        if version == olo_armada_proto::quick::VERSION {
+            let _ = self.tx.send(olo_armada_proto::presence::PresenceSays::Viewing { place, visit, showing });
+        } else {
+            self.say(place);
+        }
     }
 
     /// One whose places go to the receiver given with it: what a test reads the app saying
     /// on its presence channel.
     #[cfg(test)]
-    pub fn heard() -> (PresenceOut, std::sync::mpsc::Receiver<olo_armada_proto::presence::Place>) {
+    pub fn heard() -> (PresenceOut, std::sync::mpsc::Receiver<olo_armada_proto::presence::PresenceSays>) {
         let (tx, rx) = std::sync::mpsc::channel();
-        (PresenceOut { tx }, rx)
+        (PresenceOut { tx, quick: 0 }, rx)
     }
 }
 
-/// A connection's pushes, heard from before its window lists the host ([`ArmadaConn::hear`]):
+/// A connection's pushes, heard from before its window lists the host ([`ArmadaConn::hear_until`]):
 /// kept, in the order the host sent them, till the window has the listing and takes them
 /// ([`Hearing::take`]), and from then each passed on as it comes. (Heard only once the
 /// listing was back, a change pushed between the two was never shown: an agent refused a
@@ -993,7 +1199,7 @@ impl Heard {
     }
 }
 
-/// A connection's pushes as its window holds them ([`ArmadaConn::hear`]): let go when the
+/// A connection's pushes as its window holds them ([`ArmadaConn::hear_until`]): let go when the
 /// last of its clones is, and its presence channel closed, or an older daemon's push
 /// stream ended.
 #[derive(Clone)]
@@ -1036,20 +1242,27 @@ impl Hearing {
 /// Writes each place `rx` gives on `stream`, the latest of those within the least time
 /// between two; at rest, waits on `rx` alone. Ends when the app lets go, closing the
 /// channel (its reader ends with it), or when the host does.
-fn say_places(mut stream: std::os::unix::net::UnixStream, rx: &std::sync::mpsc::Receiver<olo_armada_proto::presence::Place>) {
+fn say_places(mut stream: std::os::unix::net::UnixStream, rx: &std::sync::mpsc::Receiver<olo_armada_proto::presence::PresenceSays>) {
     use olo_armada_proto::presence::{PLACES_PUSHED_EVERY_MS, PresenceSays};
     let every = Duration::from_millis(PLACES_PUSHED_EVERY_MS);
     let mut last: Option<std::time::Instant> = None;
-    while let Ok(mut place) = rx.recv() {
+    while let Ok(mut line) = rx.recv() {
         // (Within the least time of the last: what else comes till then, the latest.)
-        if let Some(due) = last.map(|at| at + every) {
+        if matches!(line, PresenceSays::Place { .. }) && let Some(due) = last.map(|at| at + every) {
             loop {
                 let left = due.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
                     break;
                 }
                 match rx.recv_timeout(left) {
-                    Ok(newer) => place = newer,
+                    Ok(newer) => {
+                        line = newer;
+                        // A visit supersedes any typing update. A later one
+                        // must never replace this visit in the queue.
+                        if !matches!(line, PresenceSays::Place { .. }) {
+                            break;
+                        }
+                    }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                         let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -1058,7 +1271,7 @@ fn say_places(mut stream: std::os::unix::net::UnixStream, rx: &std::sync::mpsc::
                 }
             }
         }
-        let Ok(line) = serde_json::to_string(&PresenceSays::Place { place }) else { continue };
+        let Ok(line) = serde_json::to_string(&line) else { continue };
         if stream.write_all(format!("{line}\n").as_bytes()).is_err() {
             break;
         }
@@ -1112,7 +1325,7 @@ fn local_stream(sock_path: &std::path::Path, first: String) -> Result<std::os::u
 }
 
 /// A stream of the QUIC connection that says `header` first, as this app's end of a
-/// socket: either way ending ends both (the app let go, or the host closed it).
+/// socket. TCP must keep the reply direction open after the request ends.
 fn quic_stream(rt: &tokio::runtime::Runtime, conn: &quinn::Connection, header: String) -> Result<std::os::unix::net::UnixStream, String> {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
     theirs.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -1125,6 +1338,19 @@ fn quic_stream(rt: &tokio::runtime::Runtime, conn: &quinn::Connection, header: S
             return;
         }
         let (mut from_app, mut to_app) = theirs.into_split();
+        if header.split_whitespace().nth(2) == Some(olo_armada_proto::ports::HEADER) {
+            tokio::join!(
+                async {
+                    let _ = tokio::io::copy(&mut recv, &mut to_app).await;
+                    let _ = to_app.shutdown().await;
+                },
+                async {
+                    let _ = tokio::io::copy(&mut from_app, &mut send).await;
+                    let _ = send.finish();
+                }
+            );
+            return;
+        }
         tokio::select! {
             _ = tokio::io::copy(&mut recv, &mut to_app) => {}
             _ = tokio::io::copy(&mut from_app, &mut send) => {}
@@ -1136,7 +1362,7 @@ fn quic_stream(rt: &tokio::runtime::Runtime, conn: &quinn::Connection, header: S
 }
 
 /// `cmd` run on the host over SSH, `first` its first input, as this app's end of a socket.
-fn ssh_stream(rt: &tokio::runtime::Runtime, ssh: &Arc<russh::client::Handle<SshClientHandler>>, what: &str, cmd: String, first: Vec<u8>) -> Result<std::os::unix::net::UnixStream, String> {
+fn ssh_stream(rt: &tokio::runtime::Runtime, ssh: &Arc<russh::client::Handle<SshClientHandler>>, what: &str, cmd: String, first: Vec<u8>, port: bool) -> Result<std::os::unix::net::UnixStream, String> {
     let line = carried(what, &cmd, LinePath::Account)?;
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
     theirs.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -1153,6 +1379,7 @@ fn ssh_stream(rt: &tokio::runtime::Runtime, ssh: &Arc<russh::client::Handle<SshC
         }
         let (mut from_app, mut to_app) = theirs.into_split();
         let mut buf = vec![0u8; 16 << 10];
+        let mut sent_eof = false;
         loop {
             tokio::select! {
                 said = channel.wait() => match said {
@@ -1164,7 +1391,11 @@ fn ssh_stream(rt: &tokio::runtime::Runtime, ssh: &Arc<russh::client::Handle<SshC
                     Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close) | None => break,
                     Some(_) => {}
                 },
-                read = from_app.read(&mut buf) => match read {
+                read = from_app.read(&mut buf), if !sent_eof => match read {
+                    Ok(0) if port => {
+                        if channel.eof().await.is_err() { break; }
+                        sent_eof = true;
+                    }
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         if channel.data(&buf[..n]).await.is_err() {
@@ -1237,6 +1468,55 @@ impl Drop for RpcPipe {
     }
 }
 
+/// A snapshot can span thousands of packets. Search each byte once and
+/// keep a split UTF-8 character intact until the line is complete.
+#[derive(Default)]
+struct ReplyLines {
+    bytes: Vec<u8>,
+    start: usize,
+    scanned: usize,
+}
+
+impl ReplyLines {
+    // A persistent pipe forgets earlier replies. A one-shot SSH command
+    // returns its entire output, so it appends directly to the same buffer.
+    fn receive(&mut self, data: &[u8]) {
+        self.bytes.drain(..self.start);
+        self.scanned -= self.start;
+        self.start = 0;
+        self.bytes.extend_from_slice(data);
+    }
+
+    fn next_line(&mut self) -> Option<&[u8]> {
+        let Some(at) = self.bytes[self.scanned..].iter().position(|b| *b == b'\n') else {
+            self.scanned = self.bytes.len();
+            return None;
+        };
+        self.scanned += at + 1;
+        let start = self.start;
+        self.start = self.scanned;
+        Some(&self.bytes[start..self.start - 1])
+    }
+
+    fn report(&mut self, data: &[u8], on_line: &mut impl FnMut(&str)) {
+        self.bytes.extend_from_slice(data);
+        while let Some(bytes) = self.next_line() {
+            let line = String::from_utf8_lossy(bytes);
+            if !line.trim().is_empty() {
+                on_line(line.trim());
+            }
+        }
+    }
+
+    fn finish(self, on_line: &mut impl FnMut(&str)) -> String {
+        let last = String::from_utf8_lossy(&self.bytes[self.start..]);
+        if !last.trim().is_empty() {
+            on_line(last.trim());
+        }
+        String::from_utf8(self.bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    }
+}
+
 /// [`ArmadaConn::ordered`].
 pub struct OrderedLink {
     conn: Arc<ArmadaConn>,
@@ -1245,7 +1525,7 @@ pub struct OrderedLink {
     /// Persistent bidirectional QUIC RPC stream, once there is one.
     quic: Option<(quinn::SendStream, tokio::io::BufReader<quinn::RecvStream>)>,
     /// What the bridge has said that isn't a whole line yet.
-    pending: String,
+    pending: ReplyLines,
 }
 
 impl OrderedLink {
@@ -1253,6 +1533,13 @@ impl OrderedLink {
     /// one persistent stream open over both SSH and QUIC. An answer that doesn't come within
     /// `wait` is an error, and the stream is given up so the next request opens another.
     pub fn call_reply(&mut self, request: Request, wait: Duration) -> Result<RpcReply, String> {
+        self.ask(request, wait, None)
+    }
+
+    pub(super) fn ask(&mut self, request: Request, wait: Duration, dial: Option<&SignIn>) -> Result<RpcReply, String> {
+        if let Some(dial) = dial {
+            dial.check()?;
+        }
         match &*self.conn {
             #[cfg(unix)]
             ArmadaConn::LocalUnix { sock_path, user, next_id, .. } => {
@@ -1262,6 +1549,7 @@ impl OrderedLink {
                 #[cfg(test)]
                 test_roads::socket(sock_path, "an ordered call to the daemon");
                 let mut stream = UnixStream::connect(sock_path).map_err(|e| olo_kit::en!("cannot connect to {}: {}", sock_path.display(), e))?;
+                let _watch = dial.map(|d| d.watch(&stream)).transpose()?;
                 let _ = stream.set_read_timeout(Some(wait));
                 let _ = stream.set_write_timeout(Some(wait));
                 let line = env.line().map_err(|e| e.to_string())?;
@@ -1277,7 +1565,7 @@ impl OrderedLink {
                 let env = RpcEnvelope { id, caller: CallerContext { user: Some(user.clone()), ..Default::default() }, request };
                 let body = env.line().map_err(|e| e.to_string())?;
                 let quic = &mut self.quic;
-                let asked = rt.block_on(async {
+                let asked = rt.block_on(during_dial(dial, async {
                     use tokio::io::AsyncBufReadExt as _;
                     let deadline = tokio::time::Instant::now() + wait;
                     tokio::time::timeout_at(deadline, async {
@@ -1303,7 +1591,7 @@ impl OrderedLink {
                     })
                     .await
                     .map_err(|_| olo_kit::en!("the host didn't answer").to_owned())?
-                });
+                }));
                 if asked.is_err() {
                     self.let_go();
                 }
@@ -1314,7 +1602,7 @@ impl OrderedLink {
                 let env = RpcEnvelope { id, caller: CallerContext { user: Some(user.clone()), ..Default::default() }, request };
                 let body = env.line().map_err(|e| e.to_string())?;
                 let (channel, pending) = (&mut self.channel, &mut self.pending);
-                let asked = rt.block_on(async {
+                let asked = rt.block_on(during_dial(dial, async {
                     let deadline = tokio::time::Instant::now() + wait;
                     tokio::time::timeout_at(deadline, async {
                         if channel.is_none() {
@@ -1324,21 +1612,20 @@ impl OrderedLink {
                             if !hello.is_empty() {
                                 opened.data(&hello[..]).await.map_err(|e| format!("SSH write: {e}"))?;
                             }
-                            pending.clear();
+                            *pending = ReplyLines::default();
                             *channel = Some(opened);
                         }
                         let Some(open) = channel.as_mut() else { return Err("no channel".to_owned()) };
                         open.data(format!("{body}\n").as_bytes()).await.map_err(|e| format!("SSH write: {e}"))?;
                         loop {
-                            if let Some(end) = pending.find('\n') {
-                                let line: String = pending.drain(..=end).collect();
-                                if line.trim().is_empty() {
+                            if let Some(line) = pending.next_line() {
+                                if line.trim_ascii().is_empty() {
                                     continue;
                                 }
-                                return serde_json::from_str::<RpcReply>(line.trim()).map_err(|e| format!("decode reply: {e}"));
+                                return serde_json::from_slice::<RpcReply>(line).map_err(|e| format!("decode reply: {e}"));
                             }
                             match open.wait().await {
-                                Some(russh::ChannelMsg::Data { data }) => pending.push_str(&String::from_utf8_lossy(&data)),
+                                Some(russh::ChannelMsg::Data { data }) => pending.receive(&data),
                                 Some(russh::ChannelMsg::Eof | russh::ChannelMsg::Close | russh::ChannelMsg::ExitStatus { .. }) | None => {
                                     return Err(olo_kit::en!("the bridge on the host ended").to_owned());
                                 }
@@ -1348,7 +1635,7 @@ impl OrderedLink {
                     })
                     .await
                     .map_err(|_| olo_kit::en!("the host didn't answer").to_owned())?
-                });
+                }));
                 if asked.is_err() {
                     self.let_go();
                 }
@@ -1372,7 +1659,7 @@ impl OrderedLink {
                 let _ = recv.into_inner().stop(0u32.into());
             });
         }
-        self.pending.clear();
+        self.pending = ReplyLines::default();
     }
 }
 
@@ -1428,15 +1715,15 @@ impl HostKey {
 /// Where host keys are known: the person's own `~/.ssh/known_hosts`.
 fn known_hosts_file() -> PathBuf {
     #[cfg(test)]
-    if let Some(file) = TEST_KNOWN_HOSTS.get() {
-        return file.clone();
+    if let Some(dir) = TEST_KNOWN_HOSTS.lock().unwrap().upgrade() {
+        return dir.join("known_hosts");
     }
     crate::config::account_file(PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".ssh/known_hosts"))
 }
 
 /// A known-hosts file of the tests' own: a test never writes in the person's.
 #[cfg(test)]
-pub(crate) static TEST_KNOWN_HOSTS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) static TEST_KNOWN_HOSTS: std::sync::Mutex<std::sync::Weak<crate::test_dir::TestDir>> = std::sync::Mutex::new(std::sync::Weak::new());
 
 /// Where a test of the app may connect: a daemon's socket in a test's own folder (a fake
 /// daemon's, in a [`crate::test_dir::TestDir`]), and a host over SSH or QUIC only where the
@@ -1454,6 +1741,7 @@ pub(crate) static TEST_KNOWN_HOSTS: std::sync::OnceLock<PathBuf> = std::sync::On
 /// wasn't on PATH, and its answer listed the host again under the test's asserts.)
 #[cfg(test)]
 pub(crate) mod test_roads {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
@@ -1464,17 +1752,21 @@ pub(crate) mod test_roads {
     /// The answers of each test that gave them, by its host's socket.
     static SHELLS: Mutex<Vec<(PathBuf, Answers)>> = Mutex::new(Vec::new());
 
-    /// The ports on loopback of the hosts the tests have started: SSH's, and QUIC's where one
-    /// is forwarded.
-    static STARTED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    // Each test host forwards SSH on 127.0.0.1. Only the VMs forward QUIC.
+    static STARTED: Mutex<BTreeMap<u16, Option<u16>>> = Mutex::new(BTreeMap::new());
 
-    /// A host a test has started on this computer, at `ports` on loopback.
-    pub(crate) fn host_started(ports: &[u16]) {
-        STARTED.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(ports);
+    #[must_use]
+    pub(crate) struct Started(u16);
+
+    pub(crate) fn host_started(ssh: u16, quic: Option<u16>) -> Started {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).insert(ssh, quic);
+        Started(ssh)
     }
 
-    fn started(port: u16) -> bool {
-        STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&port)
+    impl Drop for Started {
+        fn drop(&mut self) {
+            STARTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
     }
 
     /// `host` connected to by `road`: its socket a test's own, or a host the test started.
@@ -1497,13 +1789,13 @@ pub(crate) mod test_roads {
 
     /// A host at `name`:`port`, reached by `road`.
     pub(crate) fn host(name: &str, port: u16, road: &str) {
-        let on_loopback = matches!(name, "127.0.0.1" | "::1" | "[::1]" | "localhost");
-        assert!(on_loopback && started(port), "a test reached a host it didn't start, by {road}: no test of the app reaches a host over the network; a live test starts its own (TestHost)");
+        let started = name == "127.0.0.1" && STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&port);
+        assert!(started, "a test reached a host it didn't start, by {road}: no test of the app reaches a host over the network; a live test starts its own (TestHost)");
     }
 
     /// Whether QUIC may go to `addr`: a port forwarded to a host the test started.
     pub(crate) fn quic(addr: std::net::SocketAddr) -> bool {
-        addr.ip().is_loopback() && started(addr.port())
+        addr.ip() == std::net::Ipv4Addr::LOCALHOST && STARTED.lock().unwrap_or_else(|e| e.into_inner()).values().any(|&port| port == Some(addr.port()))
     }
 
     /// The desktop asked for the person's SSH keys, for a host.
@@ -1658,7 +1950,7 @@ pub async fn connect_and_auth_ssh(
     auth: &SshAuth,
     key_passphrase: Option<&str>,
 ) -> Result<(russh::client::Handle<SshClientHandler>, AuthenticatedKeyInfo), String> {
-    let (handle, info, _) = connect_and_auth_ssh_timed(ssh_user, ssh_host, ssh_port, auth, key_passphrase).await?;
+    let (handle, info, _, _) = connect_and_auth_ssh_timed(ssh_user, ssh_host, ssh_port, auth, key_passphrase, &SignIn::default()).await?;
     Ok((handle, info))
 }
 
@@ -1670,7 +1962,8 @@ async fn connect_and_auth_ssh_timed(
     ssh_port: u16,
     auth: &SshAuth,
     key_passphrase: Option<&str>,
-) -> Result<(russh::client::Handle<SshClientHandler>, AuthenticatedKeyInfo, Duration), String> {
+    sign_in: &SignIn,
+) -> Result<(russh::client::Handle<SshClientHandler>, AuthenticatedKeyInfo, Duration, IpAddr), String> {
     #[cfg(test)]
     test_roads::host(ssh_host, ssh_port, "SSH");
     let unverified = Arc::new(std::sync::Mutex::new(None));
@@ -1679,6 +1972,7 @@ async fn connect_and_auth_ssh_timed(
         let began = std::time::Instant::now();
         let stream = tokio::net::TcpStream::connect(&addrs[..]).await.map_err(|e| olo_kit::en!("SSH connect {}:{}: {}", ssh_host, ssh_port, e))?;
         let opened_in = began.elapsed();
+        let peer = stream.peer_addr().map_err(|e| e.to_string())?.ip();
         let _ = stream.set_nodelay(true);
         let mut ssh_cfg = russh::client::Config {
             inactivity_timeout: Some(Duration::from_secs(120)),
@@ -1699,58 +1993,99 @@ async fn connect_and_auth_ssh_timed(
             #[cfg(test)]
             accept_fingerprint: None,
         };
-        let handle = russh::client::connect_stream(Arc::new(ssh_cfg), stream, handler).await.map_err(|e| match unverified.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            Some(Unverified::Unknown(key)) => key.to_error(),
-            Some(Unverified::Changed(fingerprint, line)) => olo_kit::en!(
-                "{} answered with another key than the one this computer knows for it (now {}; the one known is on line {} of {}). Someone may be between you and the host, or the host was reinstalled. Nothing was sent to it. If it was reinstalled, forget the old key with: ssh-keygen -R {}",
-                ssh_host,
-                fingerprint,
-                line,
-                known_hosts_file().display(),
-                if ssh_port == 22 { ssh_host.to_owned() } else { format!("'[{ssh_host}]:{ssh_port}'") }
-            ),
-            Some(Unverified::Unreadable(why)) => olo_kit::en!("{}’s identity couldn’t be checked ({}). Nothing was sent to it.", ssh_host, why),
-            None => olo_kit::en!("SSH connect {}:{}: {}", ssh_host, ssh_port, e),
+        let handle = russh::client::connect_stream(Arc::new(ssh_cfg), stream, handler).await.map_err(|e| {
+            let refused = unverified.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if refused.is_some() {
+                sign_in.needs_person.store(true, Ordering::Release);
+            }
+            match refused {
+                Some(Unverified::Unknown(key)) => key.to_error(),
+                Some(Unverified::Changed(fingerprint, line)) => olo_kit::en!(
+                    "{} answered with another key than the one this computer knows for it (now {}; the one known is on line {} of {}). Someone may be between you and the host, or the host was reinstalled. Nothing was sent to it. If it was reinstalled, forget the old key with: ssh-keygen -R {}",
+                    ssh_host,
+                    fingerprint,
+                    line,
+                    known_hosts_file().display(),
+                    if ssh_port == 22 { ssh_host.to_owned() } else { format!("'[{ssh_host}]:{ssh_port}'") }
+                ),
+                Some(Unverified::Unreadable(why)) => olo_kit::en!("{}’s identity couldn’t be checked ({}). Nothing was sent to it.", ssh_host, why),
+                None => olo_kit::en!("SSH connect {}:{}: {}", ssh_host, ssh_port, e),
+            }
         })?;
-        Ok::<_, String>((handle, opened_in))
+        Ok::<_, String>((handle, opened_in, peer))
     };
-    let (mut handle, opened_in) = tokio::time::timeout(Duration::from_secs(15), connect_op)
-        .await
-        .map_err(|_| olo_kit::en!("timed out connecting to SSH at {}:{}", ssh_host, ssh_port))??;
+    let (mut handle, opened_in, peer) = tokio::time::timeout(Duration::from_secs(15), connect_op).await.map_err(|_| olo_kit::en!("timed out connecting to SSH at {}:{}", ssh_host, ssh_port))??;
 
     let rsa_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
 
+    // An agent can ask the person to sign. After one attempt, wait for the
+    // whole connection to succeed before asking that agent again.
+    let mut used_agent = false;
     let info = match auth {
         SshAuth::OpRef { reference } => {
-            let pem = op_cli::read_ssh_private_key(reference).map_err(|e| olo_kit::en!("op:// key lookup failed: {}", e))?;
-            let key = russh::keys::decode_secret_key(&pem, key_passphrase).map_err(|e| olo_kit::en!("invalid SSH private key from op://: {}", e))?;
+            let key = if let Some(key) = sign_in.key.get() {
+                key.clone()
+            } else {
+                sign_in.needs_person.store(true, Ordering::Release);
+                let reference = reference.clone();
+                let read = tokio::task::spawn_blocking(move || {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+                    op_cli::read_ssh_private_key_with(&reference, |cmd| {
+                        tokio::runtime::Handle::current().block_on(async {
+                            let mut op = tokio::process::Command::from(cmd);
+                            tokio::time::timeout_at(deadline, op.kill_on_drop(true).output()).await.map_err(std::io::Error::other)?
+                        })
+                    })
+                });
+                let pem = zeroize::Zeroizing::new(read.await.map_err(|e| e.to_string())?.map_err(|e| olo_kit::en!("op:// key lookup failed: {}", e))?);
+                let key = Arc::new(russh::keys::decode_secret_key(&pem, key_passphrase).map_err(|e| olo_kit::en!("invalid SSH private key from op://: {}", e))?);
+                sign_in.key.get_or_init(|| key).clone()
+            };
+            sign_in.needs_person.store(false, Ordering::Release);
             let pubkey = key.public_key();
             let fp = pubkey.fingerprint(HashAlg::Sha256).to_string();
             let openssh = pubkey_openssh_line(pubkey);
             let hash = if key.algorithm().is_rsa() { rsa_hash } else { None };
-            let key_with_alg = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            let key_with_alg = russh::keys::PrivateKeyWithHashAlg::new(key, hash);
             let res = handle.authenticate_publickey(ssh_user, key_with_alg).await.map_err(|e| olo_kit::en!("SSH public-key auth failed for {}@{}: {}", ssh_user, ssh_host, e))?;
             if !res.success() {
+                // russh also returns Failure when its reply channel closes.
+                if handle.is_closed() {
+                    return Err(olo_kit::en!("the host didn't answer").into());
+                }
+                sign_in.needs_person.store(true, Ordering::Release);
                 return Err(olo_kit::en!("SSH server rejected op:// key for {}@{}", ssh_user, ssh_host));
             }
             AuthenticatedKeyInfo { openssh_pubkey: openssh, fingerprint: fp }
         }
-        SshAuth::KeyFile { path } => try_auth_key_file(&mut handle, ssh_user, &expand_tilde(path), rsa_hash, key_passphrase).await?,
-        SshAuth::Agent { key_fingerprint } => try_auth_agent(&mut handle, ssh_user, rsa_hash, key_fingerprint.as_deref()).await?,
-        SshAuth::Auto => {
+        SshAuth::KeyFile { path } => try_auth_key_file(&mut handle, ssh_user, &expand_tilde(path), rsa_hash, key_passphrase, sign_in).await?,
+        SshAuth::Agent { .. } | SshAuth::Auto => {
+            let only_fp = if let SshAuth::Agent { key_fingerprint } = auth { key_fingerprint.as_deref() } else { None };
+            sign_in.needs_person.store(true, Ordering::Release);
             let mut reasons = Vec::new();
             let mut found = None;
-            match try_auth_agent(&mut handle, ssh_user, rsa_hash, None).await {
-                Ok(info) => found = Some(info),
+            match try_auth_agent(&mut handle, ssh_user, rsa_hash, only_fp).await {
+                Ok(info) => {
+                    used_agent = true;
+                    found = Some(info);
+                }
+                // The route can disappear while the agent is signing. A key
+                // file can't help on that connection either.
+                Err(_) if handle.is_closed() => {
+                    sign_in.needs_person.store(false, Ordering::Release);
+                    return Err(olo_kit::en!("the host didn't answer").into());
+                }
+                Err(e) if matches!(auth, SshAuth::Agent { .. }) => return Err(e),
                 Err(e) => reasons.push(format!("SSH agent: {e}")),
             }
             if found.is_none() {
-                for key_path in default_identity_files() {
-                    match try_auth_key_file(&mut handle, ssh_user, &key_path, rsa_hash, key_passphrase).await {
+                for key_path in tokio::task::spawn_blocking(default_identity_files).await.map_err(|e| e.to_string())? {
+                    match try_auth_key_file(&mut handle, ssh_user, &key_path, rsa_hash, key_passphrase, sign_in).await {
                         Ok(info) => {
                             found = Some(info);
                             break;
                         }
+                        Err(e) if !sign_in.needs_person() => return Err(e),
                         Err(e) => reasons.push(format!("{}: {e}", key_path.display())),
                     }
                 }
@@ -1761,7 +2096,8 @@ async fn connect_and_auth_ssh_timed(
             }
         }
     };
-    Ok((handle, info, opened_in))
+    sign_in.needs_person.store(used_agent, Ordering::Release);
+    Ok((handle, info, opened_in, peer))
 }
 
 async fn try_auth_key_file(
@@ -1770,26 +2106,65 @@ async fn try_auth_key_file(
     path: &Path,
     rsa_hash: Option<HashAlg>,
     passphrase: Option<&str>,
+    sign_in: &SignIn,
 ) -> Result<AuthenticatedKeyInfo, String> {
-    if !path.is_file() {
-        return Err(olo_kit::en!("key file not found at {}", path.display()));
-    }
-    let key = russh::keys::load_secret_key(path, passphrase).map_err(|e| olo_kit::en!("could not load {}: {}", path.display(), e))?;
+    sign_in.needs_person.store(true, Ordering::Release);
+    // A home directory can itself be on the network. Keep the dial's timer
+    // running while the file system answers.
+    let file = path.to_owned();
+    let passphrase = passphrase.map(|s| zeroize::Zeroizing::new(s.to_owned()));
+    let key = tokio::task::spawn_blocking(move || {
+        if !file.is_file() {
+            return Err(olo_kit::en!("key file not found at {}", file.display()));
+        }
+        russh::keys::load_secret_key(&file, passphrase.as_ref().map(|s| s.as_str())).map_err(|e| olo_kit::en!("could not load {}: {}", file.display(), e))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let pubkey = key.public_key();
     let fp = pubkey.fingerprint(HashAlg::Sha256).to_string();
     let openssh = pubkey_openssh_line(pubkey);
     let hash = if key.algorithm().is_rsa() { rsa_hash } else { None };
     let key_with_alg = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+    // A transport failure while sending the key is not a refusal.
+    sign_in.needs_person.store(false, Ordering::Release);
     let res = handle.authenticate_publickey(ssh_user, key_with_alg).await.map_err(|e| olo_kit::en!("SSH key auth error: {}", e))?;
     if !res.success() {
+        if handle.is_closed() {
+            return Err(olo_kit::en!("the host didn't answer").into());
+        }
+        sign_in.needs_person.store(true, Ordering::Release);
         return Err(olo_kit::en!("server rejected key {}", path.display()));
     }
     Ok(AuthenticatedKeyInfo { openssh_pubkey: openssh, fingerprint: fp })
 }
 
+/// Public fingerprints only, using the same sockets as Set Up's SSH sign-in.
+pub(crate) fn elevation_agent_keys() -> Result<Vec<String>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    Ok(runtime.block_on(async {
+        let mut found = Vec::new();
+        for socket in discover_agent_sockets() {
+            let Ok(mut agent) = AgentClient::connect_uds(&socket).await else { continue };
+            let Ok(identities) = agent.request_identities().await else { continue };
+            for identity in identities {
+                let fingerprint = match identity {
+                    AgentIdentity::PublicKey { key, .. } => key.fingerprint(HashAlg::Sha256),
+                    AgentIdentity::Certificate { certificate, .. } => russh::keys::PublicKey::from(certificate.public_key().clone()).fingerprint(HashAlg::Sha256),
+                }
+                .to_string();
+                if !found.contains(&fingerprint) {
+                    found.push(fingerprint);
+                }
+            }
+        }
+        found
+    }))
+}
+
 #[cfg(unix)]
 async fn try_auth_agent(handle: &mut russh::client::Handle<SshClientHandler>, ssh_user: &str, rsa_hash: Option<HashAlg>, only_fp: Option<&str>) -> Result<AuthenticatedKeyInfo, String> {
-    let sockets = discover_agent_sockets();
+    let sockets = tokio::task::spawn_blocking(discover_agent_sockets).await.map_err(|e| e.to_string())?;
     if sockets.is_empty() {
         return Err(olo_kit::en!("no SSH agent socket found (start Olo Passwords, 1Password SSH agent, or ssh-agent)").into());
     }
@@ -1849,9 +2224,8 @@ pub async fn ssh_exec(handle: &russh::client::Handle<SshClientHandler>, what: &s
         channel.eof().await.map_err(|e| format!("SSH stdin eof: {e}"))?;
     }
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    let mut pending_line = String::new();
+    let mut stdout = ReplyLines::default();
+    let mut stderr = ReplyLines::default();
     let mut exit_code: Option<u32> = None;
 
     let deadline = tokio::time::Instant::now() + timeout;
@@ -1862,28 +2236,8 @@ pub async fn ssh_exec(handle: &russh::client::Handle<SshClientHandler>, what: &s
             return Err(olo_kit::en!("remote command timed out after {}s", timeout.as_secs()));
         }
         match tokio::time::timeout(deadline - now, channel.wait()).await {
-            Ok(Some(russh::ChannelMsg::Data { data })) => {
-                let s = String::from_utf8_lossy(&data);
-                stdout.push_str(&s);
-                pending_line.push_str(&s);
-                while let Some(nl) = pending_line.find('\n') {
-                    let line = pending_line[..nl].trim();
-                    if !line.is_empty() {
-                        on_line(line);
-                    }
-                    pending_line.drain(..=nl);
-                }
-            }
-            Ok(Some(russh::ChannelMsg::ExtendedData { data, .. })) => {
-                let s = String::from_utf8_lossy(&data);
-                stderr.push_str(&s);
-                for line in s.lines() {
-                    let t = line.trim();
-                    if !t.is_empty() {
-                        on_line(t);
-                    }
-                }
-            }
+            Ok(Some(russh::ChannelMsg::Data { data })) => stdout.report(&data, &mut on_line),
+            Ok(Some(russh::ChannelMsg::ExtendedData { data, .. })) => stderr.report(&data, &mut on_line),
             Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => {
                 exit_code = Some(exit_status);
             }
@@ -1895,16 +2249,14 @@ pub async fn ssh_exec(handle: &russh::client::Handle<SshClientHandler>, what: &s
             }
         }
     }
-    if !pending_line.trim().is_empty() {
-        on_line(pending_line.trim());
-    }
-
+    let stdout = stdout.finish(&mut on_line);
+    let stderr = stderr.finish(&mut on_line);
     Ok(ExecOutput { exit_code: exit_code.unwrap_or(0), stdout, stderr })
 }
 
 async fn try_bootstrap_quic(
     handle: Arc<russh::client::Handle<SshClientHandler>>,
-    ssh_host: &str,
+    peer: IpAddr,
     local_user: &LocalUserConfig,
     key_info: &AuthenticatedKeyInfo,
     older: &AtomicBool,
@@ -1973,7 +2325,7 @@ async fn try_bootstrap_quic(
             let token = ready["token"].as_str().ok_or("missing token")?.to_owned();
             let auth_level: AuthLevel = serde_json::from_value(ready["auth_level"].clone()).unwrap_or(AuthLevel::VerifiedKey { fingerprint: key_info.fingerprint.clone() });
 
-            let is_local_ssh = matches!(ssh_host, "localhost" | "127.0.0.1" | "::1");
+            let is_local_ssh = peer.is_loopback();
             if (bound_ip == "127.0.0.1" || bound_ip == "::1") && !is_local_ssh {
                 return Err(format!("the host's QUIC bridge bound loopback {bound_ip} only").into());
             }
@@ -1989,10 +2341,11 @@ async fn try_bootstrap_quic(
             let quic_crypto = quinn::crypto::rustls::QuicClientConfig::with_initial(Arc::new(tls_cfg), olo_pqc::tls::quic_initial_suite()).map_err(|e| format!("QUIC client crypto: {e}"))?;
             let mut client_cfg = quinn::ClientConfig::new(Arc::new(quic_crypto));
             let mut transport = quinn::TransportConfig::default();
-            transport.keep_alive_interval(Some(Duration::from_secs(15)));
+            transport.keep_alive_interval(Some(Duration::from_secs(10)));
             client_cfg.transport_config(Arc::new(transport));
 
-            let addr = (ssh_host, port).to_socket_addrs().map_err(|e| format!("resolve {ssh_host}:{port}: {e}"))?.next().ok_or_else(|| format!("no IP address for {ssh_host}"))?;
+            // Use the address that actually answered SSH, even on a host with several.
+            let addr = std::net::SocketAddr::new(peer, port);
             #[cfg(test)]
             if !test_roads::quic(addr) {
                 return Err("under test, QUIC goes only to a port of a host the test started".into());
@@ -2081,10 +2434,11 @@ fn bridge_stream(
         "files" => "The host's files",
         "present" => "Presence on the host",
         "folders" => "The host's folders",
+        "port" => "Port forwarding",
         "push" => "The host's notices",
         _ => "A bridge on the host",
     };
-    ssh_stream(rt, ssh, what, cmd, first)
+    ssh_stream(rt, ssh, what, cmd, first, mode == "port")
 }
 
 /// A job's log's bridge, over SSH ([`ArmadaConn::open_job_log`]): nothing of the person on
@@ -2382,7 +2736,23 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("roads-test");
         let unix = UnixListener::bind(dir.join("d.sock")).unwrap();
         unix.set_nonblocking(true).unwrap();
-        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // A later listener can get the same port. Bind it again here
+        // instead of waiting for the kernel to pick it a second time.
+        // Try a fresh pair if another test takes a port as we release it.
+        let (tcp, udp) = (0..3)
+            .find_map(|_| {
+                let ssh = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                let addr = ssh.local_addr().unwrap();
+                let quic = udp.local_addr().unwrap();
+                let host = test_roads::host_started(addr.port(), Some(quic.port()));
+                test_roads::host("127.0.0.1", addr.port(), "SSH");
+                assert!(test_roads::quic(quic));
+                drop((host, ssh, udp));
+                Some((std::net::TcpListener::bind(addr).ok()?, std::net::UdpSocket::bind(quic).ok()?))
+            })
+            .expect("could not bind the test host's ports again");
+        assert!(!test_roads::quic(udp.local_addr().unwrap()), "another listener inherited the test host's QUIC port");
         tcp.set_nonblocking(true).unwrap();
         let port = tcp.local_addr().unwrap().port();
         // (The test's own socket, by a path from outside its folder.)
@@ -2473,7 +2843,7 @@ mod tests {
         let (fp, writer) = ("SHA256:zq0fpQ", "zq-writer-42");
         let theirs = ["zoe-quill", "zoe.quill", "Zoe", "Quill", "zq0fpQ", "zq-writer-42"];
         let mut commands = Vec::new();
-        for mode in ["quic", "rpc", "push", "present", "keys", "files", "folders"] {
+        for mode in ["quic", "rpc", "push", "present", "keys", "files", "folders", "port"] {
             let (command, first) = bridge_start(mode, &person, Some(fp), (mode == "keys").then_some(writer), false);
             assert!(command.contains(&format!("bridge '{mode}'")), "{mode}: {command}");
             let hello = BridgeHello::read(&first).unwrap_or_else(|e| panic!("{mode}: {e}"));
@@ -2513,6 +2883,85 @@ mod tests {
                 assert!(!command.contains(word), "“{word}” is on a command line the app starts on a host: {command}");
             }
         }
+    }
+
+    // The previous daemon reads the header, and each previous bridge
+    // rebuilds it from the fields it knows. None can send Ready.
+    #[test]
+    fn quick_answers_leave_the_terminal_on_an_old_connection() {
+        use olo_armada_proto::{
+            presence::{Place, PresenceSays, Presenting},
+            quick,
+        };
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Before {
+            user: Option<UserIdentity>,
+            wire: u32,
+            ports: olo_armada_proto::ports::Support,
+            draws: Vec<String>,
+            replaces: Option<u64>,
+            scoped_pty: bool,
+            via: Option<olo_armada_proto::presence::PresenceVia>,
+        }
+        let dir = crate::test_dir::TestDir::new("older");
+        let sock = dir.join("d.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let user = UserIdentity { handle: "sam".into(), email: String::new(), display_name: "Sam".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
+        let conn = ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: ANSWER_WAIT };
+        let (write, read) = conn.open_presence(Some(9), quick::VERSION).unwrap();
+        let (mut daemon, _) = listener.accept().unwrap();
+        daemon.set_read_timeout(Some(Duration::from_secs(75))).unwrap();
+        read.set_read_timeout(Some(Duration::from_secs(75))).unwrap();
+        let mut reader = BufReader::new(read);
+        let mut lines = BufReader::new(daemon.try_clone().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        let header = first.strip_prefix("PRESENT ").unwrap();
+        assert_eq!(serde_json::from_str::<Presenting>(header).unwrap().quick, quick::VERSION);
+        let old: Before = serde_json::from_str(header).unwrap();
+        assert_eq!(old.replaces, Some(9));
+        assert!(old.scoped_pty);
+        let rebuilt: Presenting = serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        assert_eq!(rebuilt.quick, 0);
+        assert!(rebuilt.scoped_pty);
+        writeln!(daemon, "{}", serde_json::to_string(&ServerPush::Present { conn: 10 }).unwrap()).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(matches!(serde_json::from_str(&line), Ok(ServerPush::Present { conn: 10 })));
+        let (out, rx) = PresenceOut::heard();
+        out.visit(rebuilt.quick, Place::default(), 1, None);
+        drop(out);
+        say_places(write, &rx);
+        assert!(matches!(serde_json::from_str(&lines.next().unwrap().unwrap()), Ok(PresenceSays::Place { .. })));
+    }
+
+    #[test]
+    fn quick_answers_keep_visits_in_order_when_typing_is_coalesced() {
+        use olo_armada_proto::presence::{Place, PlaceTab, PresenceSays, TypingInto};
+        let (out, rx) = PresenceOut::heard();
+        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.set_read_timeout(Some(Duration::from_secs(75))).unwrap();
+        let here = Place { tree_id: Some("site".into()), agent: Some("ana".into()), tab: Some(PlaceTab::Agent), ..Default::default() };
+        let showing = olo_armada_proto::quick::Showing { view_seq: 4, question_id: "one".into(), pty_id: "term".into() };
+        for version in [0, 2] {
+            out.visit(version, here.clone(), 1, Some(showing.clone()));
+            assert!(matches!(rx.try_recv(), Ok(PresenceSays::Place { .. })));
+        }
+        out.visit(1, here.clone(), 1, Some(showing.clone()));
+        out.say(Place { typing: Some(TypingInto::Bar), ..here.clone() });
+        out.say(here.clone());
+        out.visit(1, here.clone(), 2, None);
+        out.visit(1, here, 3, Some(showing));
+        drop(out);
+        say_places(writer, &rx);
+        let visits: Vec<_> = BufReader::new(reader)
+            .lines()
+            .map(|line| serde_json::from_str::<PresenceSays>(&line.unwrap()).unwrap())
+            .filter_map(|line| match line {
+                PresenceSays::Viewing { visit, showing, .. } => Some((visit, showing.is_some())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visits, [(1, true), (2, false), (3, true)]);
     }
 
     /// The app speaks to each daemon in what it knows: to one with a presence channel,
@@ -2579,7 +3028,7 @@ mod tests {
         let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
         let user = UserIdentity { handle: "jo".into(), email: String::new(), display_name: "Jo".into(), auth_level: AuthLevel::LocalPeer { uid: 0 } };
         let conn = ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Default::default(), wait: ANSWER_WAIT };
-        let hearing = conn.hear(false, None).unwrap();
+        let hearing = conn.hear_until(false, None, ANSWER_WAIT, &SignIn::default()).unwrap();
         let (daemon, _) = listener.accept().unwrap();
         daemon.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut said = BufReader::new(daemon);
@@ -2758,6 +3207,7 @@ pub(crate) mod test_rpc {
     #[derive(Default)]
     pub(crate) struct MockRpcController {
         pub(crate) streams_opened: AtomicUsize,
+        stdout: std::sync::Mutex<Option<Vec<Vec<u8>>>>,
         pub(crate) requests: std::sync::Mutex<Vec<ReceivedReq>>,
         pub(crate) pty_written: std::sync::Mutex<Vec<u8>>,
         seen_seqs: std::sync::Mutex<HashSet<(String, u64)>>,
@@ -2908,7 +3358,21 @@ pub(crate) mod test_rpc {
                 });
             }
         });
-        Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user: dana_user(), next_id: AtomicU64::new(1), wait: ANSWER_WAIT })
+        Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user: dana_user(), next_id: Arc::new(AtomicU64::new(1)), wait: ANSWER_WAIT })
+    }
+
+    #[test]
+    fn ssh_keeps_a_split_character_and_the_last_unterminated_line() {
+        let ctrl = MockRpcController::new();
+        let out = "  {\"name\":\"René\"}\r\n\nnext\nlast";
+        let split = out.find('é').unwrap() + 1;
+        *ctrl.stdout.lock().unwrap() = Some(vec![out.as_bytes()[..split].to_vec(), out.as_bytes()[split..].to_vec()]);
+        let conn = ssh_conn(ctrl);
+        let ArmadaConn::RemoteSshStdio { rt, ssh, .. } = &*conn else { unreachable!() };
+        let mut lines = Vec::new();
+        let got = rt.block_on(ssh_exec(ssh, "Reading the reply", "demo", LinePath::Account, None, SSH_ANSWER_WAIT, |line| lines.push(line.to_owned()))).unwrap();
+        assert_eq!(got.stdout, out);
+        assert_eq!(lines, ["{\"name\":\"René\"}", "next", "last"]);
     }
 
     /// Starts an in-process `russh::server` SSH mock bridge driven by `ctrl` and returns an
@@ -2962,6 +3426,15 @@ pub(crate) mod test_rpc {
                 let handle = session.handle();
                 let ctrl = self.ctrl.clone();
                 tokio::spawn(async move {
+                    let stdout = ctrl.stdout.lock().unwrap().take();
+                    if let Some(chunks) = stdout {
+                        for piece in chunks {
+                            handle.data(channel, piece).await.unwrap();
+                        }
+                        let _ = handle.eof(channel).await;
+                        let _ = handle.close(channel).await;
+                        return;
+                    }
                     let mut sent = 0usize;
                     while let Some(reply) = rep_rx.recv().await {
                         ctrl.wait_released_async().await;
@@ -3026,7 +3499,6 @@ pub(crate) mod test_rpc {
             srv_cfg.keys.push(host_key);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            test_roads::host_started(&[addr.port()]);
             tokio::spawn(async move {
                 let mut srv = MockSshServer { ctrl };
                 let _ = srv.run_on_socket(Arc::new(srv_cfg), &listener).await;
@@ -3049,7 +3521,7 @@ pub(crate) mod test_rpc {
             assert!(handle.authenticate_none("dana").await.unwrap().success());
             (Arc::new(handle), rtt)
         });
-        Arc::new(ArmadaConn::RemoteSshStdio { rt, ssh, user: dana_user(), key_fp: None, next_id: AtomicU64::new(1), older: AtomicBool::new(false), rtt })
+        Arc::new(ArmadaConn::RemoteSshStdio { rt: Arc::new(rt), ssh, user: dana_user(), key_fp: None, next_id: Arc::new(AtomicU64::new(1)), older: Arc::default(), rtt })
     }
 
     /// Starts an in-process CNSA 2.0 `quinn` QUIC server driven by `ctrl` (matching
@@ -3112,7 +3584,6 @@ pub(crate) mod test_rpc {
             let srv_cfg = quinn::ServerConfig::with_crypto(Arc::new(srv_crypto));
             let srv_ep = quinn::Endpoint::server(srv_cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
             let quic_addr = srv_ep.local_addr().unwrap();
-            test_roads::host_started(&[ssh_addr.port(), quic_addr.port()]);
             let token = "test-quic-token".to_owned();
             let expected_auth = format!("AUTH {token} RPC");
 
@@ -3196,6 +3667,6 @@ pub(crate) mod test_rpc {
             let quic = cli_ep.connect(quic_addr, "olo-armadad").unwrap().await.unwrap();
             (quic, Arc::new(ssh), token)
         });
-        Arc::new(ArmadaConn::RemoteQuic { rt, conn: quic, ssh, token, user: dana_user(), next_id: AtomicU64::new(1), older: false })
+        Arc::new(ArmadaConn::RemoteQuic { rt: Arc::new(rt), conn: quic, ssh, token, user: dana_user(), next_id: Arc::new(AtomicU64::new(1)), older: false })
     }
 }

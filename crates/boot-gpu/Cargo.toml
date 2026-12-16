@@ -1,0 +1,11 @@
+[package]
+name = "olo-boot-gpu"
+description = "Which GPU the computer started on, read from sysfs: what the kit draws with and what Olo keeps NVIDIA's driver out for"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

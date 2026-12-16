@@ -234,3 +234,9 @@ version = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies.serde_json]
 version = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies.olo-boot-gpu]
+path = "../../crates/boot-gpu"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies.tempfile]
+version = "3"

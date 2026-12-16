@@ -129,6 +129,30 @@ impl WindowOptions {
         self.list = true;
         self
     }
+
+    pub(crate) fn kit_options(&self) -> olo_kit::WindowOptions {
+        let (w, h) = match &self.alert {
+            Some(message) => {
+                let w = widgets::alert::alert_width(&["Cancel", "Close Anyway"]);
+                (w, widgets::alert::alert_height(message, w))
+            }
+            None => (self.size.0 as f32, self.size.1 as f32),
+        };
+        let mut options = if self.alert.is_some() { olo_kit::WindowOptions::alert(self.title.clone(), w, h) } else { olo_kit::WindowOptions::new(self.title.clone(), w, h) };
+        options.panel = self.alert.is_some() || !matches!(self.title.as_str(), "Terminal");
+        options.min_size = self.min_size.map(|(w, h)| (w as f32, h as f32));
+        options.max_size = self.max_size.map(|(w, h)| (w as f32, h as f32));
+        if self.max_size.is_some_and(|max| Some(max) == self.min_size) {
+            options.fixed = true;
+        }
+        if self.dialog {
+            options = options.dialog();
+            options.fixed = true;
+        }
+        options.under_pointer = self.under_pointer;
+        options.restore_key = self.restore_key.clone();
+        options
+    }
 }
 
 /// A window as the kit has it, and what Terminal asks of it without
@@ -246,27 +270,9 @@ impl Cx {
             wins.next += 1;
             WindowId(wins.next)
         };
-        let (w, h) = match &o.alert {
-            Some(message) => {
-                let w = widgets::alert::alert_width(&["Cancel", "Close Anyway"]);
-                (w, widgets::alert::alert_height(message, w))
-            }
-            None => (o.size.0 as f32, o.size.1 as f32),
-        };
-        let mut options = if o.alert.is_some() { olo_kit::WindowOptions::alert(o.title.clone(), w, h) } else { olo_kit::WindowOptions::new(o.title.clone(), w, h) };
-        options.panel = o.alert.is_some() || !matches!(o.title.as_str(), "Terminal");
-        options.min_size = o.min_size.map(|(w, h)| (w as f32, h as f32));
-        options.max_size = o.max_size.map(|(w, h)| (w as f32, h as f32));
-        if o.max_size.is_some_and(|max| Some(max) == o.min_size) {
-            options.fixed = true;
-        }
-        if o.dialog {
-            options = options.dialog();
-            options.fixed = true;
-        }
-        options.under_pointer = o.under_pointer;
-        options.restore_key = o.restore_key.clone();
-        let (field, list) = (o.field.clone(), o.list);
+        let options = o.kit_options();
+        let (w, h) = options.size;
+        let (field, list) = (o.field, o.list);
         let text = field.as_ref().map(|f| f.text.clone()).unwrap_or_default();
         let window = olo_kit::open_window(options, move |cx| Shell::new(id, field, list, cx));
         wins().map.insert(id, Handle { window, size: (w as u32, h as u32), here: true, surface: None, text });
@@ -565,7 +571,7 @@ impl View for Shell {
             } else {
                 ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"].into_iter().find(|t| o.types.iter().any(|x| x == t))
             }?;
-            terminal().screen_at(self.id, at).then(|| DropAccept { target: "screen".into(), mime: mime.into(), action: DragAction::Copy })
+            terminal().screen_at(self.id, at).then(|| DropAccept { target: "screen".into(), mime: mime.into(), action: DragAction::Copy, allow_copy: false })
         });
         if self.dropping != over.is_some() {
             self.dropping = over.is_some();
@@ -931,6 +937,7 @@ impl Terminal {
             Some(Win::Find { .. }) => return self.render_find(sh, cx),
             Some(Win::NameGroup { .. }) => return self.render_name_group(sh, cx),
             Some(Win::KeepGoingMessage { .. }) => return self.render_keep_going_message(sh, cx),
+            Some(Win::RenameTab { .. }) => return self.render_rename_tab(sh, cx),
             Some(Win::Daemon(_)) => return self.render_daemon(sh, cx),
             Some(Win::Sudo(_)) => return self.render_sudo(sh, cx),
             Some(Win::Worktree(_)) => return self.render_worktree(sh, cx),
@@ -1171,7 +1178,7 @@ impl Terminal {
         } else {
             (behind, fore)
         };
-        let mut strip = TabStrip::new(format!("terminal-tabs-{}", id.0), tabs, t.active).groups(strip_groups).content(front, front_ink).in_window(cx.surface_id());
+        let mut strip = TabStrip::new(format!("terminal-tabs-{}", id.0), tabs, t.active).groups(strip_groups).content(front, front_ink).tint_chosen(self.tint_tabs).in_window(cx.surface_id());
         if tiled {
             strip = strip.closed();
             // Tile All Tabs: a group's chip chooses which are tiled; each
@@ -1833,7 +1840,11 @@ impl Terminal {
             StripAction::Menu(i, pos) => {
                 let shell = t.tabs[i].session.id;
                 let (place, label) = if side { ("tabs-top", "Tabs Along the Top") } else { ("tabs-side", "Tabs Down the Side") };
-                let menu = Menu::new("").item("New Tab", "new-tab").separator().item(olo_kit_base::tracker::LABEL, format!("{}:{shell}", olo_kit_base::tracker::COMMAND));
+                let menu = Menu::new("")
+                    .item("New Tab", "new-tab")
+                    .item("Rename Tab\u{2026}", format!("tab-rename:{shell}"))
+                    .separator()
+                    .item(olo_kit_base::tracker::LABEL, format!("{}:{shell}", olo_kit_base::tracker::COMMAND));
                 let Some(Win::Term(t)) = self.windows.get(&id) else { return };
                 let menu = self
                     .tab_repo_menu(&t.tabs[i], menu)
@@ -2014,6 +2025,32 @@ impl Terminal {
                 .child(TextControl::new(cx, field))
                 .child(div().h(px(m::TIGHT)).flex_shrink_0())
                 .child(widgets::paragraph(default).text_color(style::disabled_text(&p)))
+                .child(div().flex_1().min_h(px(m::SPACING)))
+                .child(row),
+        )
+    }
+}
+
+impl Terminal {
+    /// Rename Tab…: the name a tab goes by, whatever runs in it.
+    fn render_rename_tab(&mut self, sh: &mut Shell, cx: &mut ShellCx) -> Element {
+        let id = sh.id;
+        let Some(Win::RenameTab { about, .. }) = self.windows.get(&id) else { return div() };
+        let Some(field) = &sh.field else { return div() };
+        let about = about.clone();
+        let p = theme::palette();
+        let row = widgets::button_row()
+            .child(Button::new("Cancel").on_click(on(move |t, _: &olo_kit::ClickEvent, _| t.tab_name_done(&mut Cx, id, false))))
+            .child(Button::new("Rename").default(true).on_click(on(move |t, _: &olo_kit::ClickEvent, _| t.tab_name_done(&mut Cx, id, true))));
+        Terminal::sheet(sh, Terminal::tab_name_done).child(
+            widgets::AlertFrame::new("terminal")
+                .child(widgets::alert::alert_title("Rename Tab"))
+                .child(div().h(px(m::TIGHT)).flex_shrink_0())
+                .child(widgets::paragraph(about))
+                .child(div().h(px(m::SPACING)).flex_shrink_0())
+                .child(TextControl::new(cx, field))
+                .child(div().h(px(m::TIGHT)).flex_shrink_0())
+                .child(widgets::paragraph(olo_kit::words::tr(crate::RENAME_TAB_NOTE)).text_color(style::disabled_text(&p)))
                 .child(div().flex_1().min_h(px(m::SPACING)))
                 .child(row),
         )

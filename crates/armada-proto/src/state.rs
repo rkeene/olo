@@ -38,9 +38,11 @@ pub const CODEX_HOOKS_REVIEW_DIALOG: &str = "codex_hooks_review";
 /// enter open"), where it stands after a person's no to its folder's trust or their ← at
 /// its prompt: a person's screen, never typed into. Seen, 0.174.
 pub const CODEX_COMMAND_CENTER_DIALOG: &str = "codex_command_center";
-/// Codex's offer at the account's rate limits to switch the conversation's model
-/// ("Approaching rate limits / Switch to … for lower credit usage?"): a person's, its 1
-/// changing the conversation's model and its 3 kept in the account's settings. Seen, 0.174.
+/// Codex offers to update the shared CLI. A person can skip it with Escape.
+pub const CODEX_UPDATE_OFFER_DIALOG: &str = "codex_update_offer";
+/// Codex can update or restart the background server shared by all projects.
+pub const CODEX_DAEMON_MENU_DIALOG: &str = "codex_daemon_menu";
+/// The question's `dialog` when Armada leaves Codex's rate-limit menu for a person.
 pub const CODEX_RATE_LIMIT_SWITCH_DIALOG: &str = "codex_rate_limit_switch";
 /// The `dialog` of [`AgentState::QuotaExhausted`] while Claude Code's menu at its account's
 /// usage limit stands (`/rate-limit-options`: stop and wait, wait here and go on, switch to
@@ -214,7 +216,7 @@ impl AgentState {
         !matches!(self, Self::Stopped | Self::Exited { .. } | Self::Done)
     }
 
-    /// True when an approval, question, slow-response menu, or auth prompt needs attention.
+    /// True when an approval, question, slow-response menu, auth prompt, quota stop, content filter stop, or resume mismatch needs attention.
     pub fn needs_attention(&self) -> bool {
         matches!(
             self,
@@ -224,6 +226,7 @@ impl AgentState {
                 | Self::SlowResponseMenu { .. }
                 | Self::AuthExpired { .. }
                 | Self::QuotaExhausted { .. }
+                | Self::ContentFiltered { .. }
                 | Self::ResumeMismatch { .. }
         )
     }
@@ -316,9 +319,28 @@ pub struct ResourceStats {
     pub proc_count: u32,
 }
 
+/// The screen details included in a project tree listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentScreenSummary {
+    pub screen_id: String,
+    pub name: String,
+    pub state: AgentScreenState,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentScreenState {
+    Running,
+    Stopped,
+}
+
 /// Full live snapshot of one agent node for `oa list --json` and the desktop UI sidebar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_hold: Option<crate::AccountHold>,
     pub agent_id: String,
     pub handle: String,
     pub tree_id: String,
@@ -326,6 +348,9 @@ pub struct AgentView {
     pub parent_handle: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
+    /// Present when requested, including when this agent or terminal has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Vec<AgentScreenSummary>>,
     #[serde(default)]
     pub tags: Vec<String>,
     /// The names of the variables its entry sets for its runs, never their values (a
@@ -363,6 +388,10 @@ pub struct AgentView {
     pub owner_label: Option<String>,
     #[serde(default)]
     pub has_pty: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub codex_wait_menu_dismissals: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub codex_rate_limit_keeps: u64,
     #[serde(default)]
     pub pty_id: Option<String>,
     #[serde(default)]
@@ -388,6 +417,8 @@ pub struct AgentView {
     pub keep_going: bool,
     #[serde(default)]
     pub full_permissions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<crate::ElevationView>,
     /// Its harness's sandbox, where a person chose one (Codex's: its policy's or its own
     /// flags', `harness::codex_sandbox_of`); none where it has none (codex-no-sandbox) or Full
     /// Permissions or Codex's bypass flag sets it aside, and from a daemon from before.
@@ -515,6 +546,20 @@ pub struct AutoAnswer {
 }
 
 impl AgentView {
+    pub fn live_codex_footer(&self) -> Option<&(String, String)> {
+        self.lineage.codex_footer.as_deref().filter(|_| self.cli == CliKind::Codex && self.has_pty && self.state.is_live())
+    }
+
+    pub fn shown_effort(&self) -> Option<Effort> {
+        if let Some((_, effort)) = self.live_codex_footer() {
+            return Effort::parse(effort);
+        }
+        if self.cli == CliKind::Codex && self.has_pty && self.state.is_live() && self.restart_pending {
+            return self.lineage.started_with.as_ref().and_then(|s| s.effort);
+        }
+        self.effort
+    }
+
     /// Whether this view is older than `shown`, one of the same agent: news already passed,
     /// to be let go where views are ordered (a push that waited behind a list read after
     /// it, or one the daemon sent late, put a working terminal back to "Starting").

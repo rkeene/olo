@@ -3,7 +3,7 @@
 //! and when the login keyring needs its password (keyring.rs).
 //!
 //! It registers with polkitd as the authentication agent for this login
-//! session and stays in the background; each request opens a BAlert-style
+//! session and stays in the background. Interactive requests open a BAlert-style
 //! window with polkit's message and a password field. The PAM conversation
 //! runs in polkit's own helper (`olo_system::polkit::Helper`), which goes
 //! one way at a time (the face, Touch ID, the password); so once it
@@ -39,7 +39,7 @@ use olo_kit::{
     Child, Cx, Element, FocusHandle, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, SharedString, Styled as _, View, WindowHandle, WindowId, WindowOptions, div,
     instance::{self, Launch},
     metrics as m, px, tip,
-    widgets::{self, AlertFrame, Button, Conversation, ConversationField, MenuField, TextField, TextFieldEvent, button_row, paragraph, paragraph_height, text_field},
+    widgets::{self, AlertFrame, Button, Conversation, ConversationField, MenuField, TextField, TextFieldEvent, button_row, paragraph, text_field},
 };
 use olo_system::{
     keyring_prompt::{self, Prompter},
@@ -51,22 +51,19 @@ mod keyring;
 const APP_ID: &str = "olo.polkit-agent";
 pub const WIDTH: f32 = 420.0;
 const ICON: &str = "authentication";
+const HELPER_UNAVAILABLE: &str = "The authentication helper is unavailable.";
 /// Text column: the alert's width less its stripe, icon and margins.
 pub const COLUMN: f32 = WIDTH - widgets::ALERT_TEXT_X - m::WINDOW_INSET;
 /// Where the fields begin after their labels.
 pub const DIVIDER: f32 = 72.0;
 
-/// The window's height: the title, `message`, an Identity menu when
-/// more than one user may answer, the password and the note under it,
-/// and the buttons.
-fn height(message: &str, identities: bool) -> f32 {
-    let fixed = 2.0 * m::WINDOW_INSET + m::LABEL_ROW + m::TIGHT + 3.0 * m::SPACING + 2.0 * m::CONTROL_HEIGHT + m::LABEL_ROW;
-    let menu = if identities { m::CONTROL_HEIGHT + m::SPACING } else { 0.0 };
-    (fixed + menu + paragraph_height(message, COLUMN)).ceil()
+fn authentication_window() -> WindowOptions {
+    WindowOptions::alert("Authenticate", WIDTH, 120.0)
 }
 
 pub enum Msg {
     Polkit(Event),
+    Unlock(u64, bool),
     Helper(WindowId, u64, HelperEvent),
     Registered(Result<(), String>),
     Keyring(keyring_prompt::Event),
@@ -91,10 +88,15 @@ pub static PROMPTER: OnceLock<Arc<Prompter>> = OnceLock::new();
 pub struct Agents {
     /// Each request's window, and polkit's cookie for it.
     auths: HashMap<WindowId, (String, WindowHandle<Auth>)>,
+    unlocks: HashMap<u64, (Request, olo_system::polkit::PendingUnlock)>,
+    next_unlock: u64,
+    notes: Option<olo_kit::notify::Notifier>,
     /// Each keyring prompt's window, and the prompt's id.
     pub asks: HashMap<WindowId, (u64, WindowHandle<keyring::Ask>)>,
-    /// `--self-test`: quit once its one request is done.
+    /// This agent serves only its own test process.
     self_test: bool,
+    /// Polkit has answered the self-test's authorization check.
+    checked: bool,
 }
 
 /// What a request's window is told.
@@ -118,6 +120,7 @@ pub struct Auth {
     action_id: SharedString,
     users: Vec<SharedString>,
     user: usize,
+    self_test: bool,
     helper: Option<Helper>,
     /// The second helper, asking for the password while the first listens
     /// for a finger (`listening`), and whether the prompt answered is its.
@@ -145,7 +148,7 @@ pub struct Auth {
 }
 
 impl Auth {
-    fn new(request: Request, cx: &mut Cx<Self>) -> Auth {
+    fn new(request: Request, self_test: bool, cx: &mut Cx<Self>) -> Auth {
         let field = text_field(cx, |f| f.name("Password").password(true));
         cx.subscribe(&field, |a: &mut Auth, e: &TextFieldEvent, cx| match e {
             TextFieldEvent::Entered => a.submit(cx),
@@ -162,6 +165,7 @@ impl Auth {
             action_id: request.action_id.clone().into(),
             users: request.users.iter().map(|u| u.clone().into()).collect(),
             user: 0,
+            self_test,
             request: Some(request),
             helper: None,
             second: None,
@@ -230,19 +234,16 @@ impl Auth {
             return;
         }
         let Some(password) = self.key_password.take() else { return };
-        let r = self.asking().map(|h| h.respond(&password));
-        self.field.update(cx, |f, cx| f.clear_secret(cx));
-        self.conv.sent();
-        if !matches!(r, Some(Ok(()))) {
-            self.conv.checking = false;
-            self.conv.error = "The authentication helper stopped.".into();
-        }
-        self.sync_field(cx);
+        self.send_answer(password, cx);
     }
 
-    /// The helper whose prompt is answered.
-    fn asking(&mut self) -> Option<&mut Helper> {
-        if self.asking_second { self.second.as_mut() } else { self.helper.as_mut() }
+    fn send_answer(&mut self, answer: zeroize::Zeroizing<String>, cx: &mut Cx<Self>) {
+        let helper = if self.asking_second { self.second.as_ref() } else { self.helper.as_ref() };
+        let Some(helper) = helper else { return };
+        helper.respond(answer);
+        self.field.update(cx, |f, cx| f.clear_secret(cx));
+        self.conv.sent();
+        self.sync_field(cx);
     }
 
     /// A helper for the chosen user, its events tagged with a new run.
@@ -250,11 +251,13 @@ impl Auth {
         let user = self.users.get(self.user)?.clone();
         self.run += 1;
         let (proxy, run, id) = (olo_kit::proxy(), self.run, cx.window_id());
-        match Helper::start(&user, &self.cookie, move |e| proxy.send(Msg::Helper(id, run, e))) {
+        let on = move |e| proxy.send(Msg::Helper(id, run, e));
+        let started = if self.self_test { Helper::start_self_test(&user, &self.cookie, on) } else { Helper::start(&user, &self.cookie, on) };
+        match started {
             Ok(h) => Some((h, run)),
             Err(e) => {
                 tracing::warn!("polkit helper: {e}");
-                self.conv.error = "The authentication helper couldn't be started.".into();
+                self.conv.error = olo_kit::words::tr(HELPER_UNAVAILABLE).into();
                 None
             }
         }
@@ -336,7 +339,7 @@ impl Auth {
                 self.answer_with_key(cx);
             }
             HelperEvent::Info(t) => {
-                if first && self.second.is_none() && olo_system::fingerprint::listening(&t) {
+                if first && !self.listening && self.second.is_none() && olo_system::fingerprint::listening(&t) {
                     // pam_fprintd has the sensor: ask for the password
                     // alongside.
                     self.listening = true;
@@ -359,6 +362,24 @@ impl Auth {
                     r.finish(true);
                 }
                 self.close(cx);
+            }
+            HelperEvent::Unavailable => {
+                if first && self.second.is_some() {
+                    self.finger_over();
+                } else {
+                    if second && self.helper.is_some() {
+                        self.second = None;
+                        self.asking_second = false;
+                    } else {
+                        self.let_go(cx);
+                        self.listening = false;
+                    }
+                    self.conv.prompt = None;
+                    self.conv.checking = false;
+                    self.conv.info.clear();
+                    self.sync_field(cx);
+                }
+                self.conv.error = olo_kit::words::tr(HELPER_UNAVAILABLE).into();
             }
             HelperEvent::Done(false) => {
                 self.field.update(cx, |f, cx| f.clear_secret(cx));
@@ -388,16 +409,8 @@ impl Auth {
         if !self.can_submit(cx) {
             return;
         }
-        let answer = self.field.read(cx).text().to_owned();
-        let r = self.asking().map(|h| h.respond(&answer));
-        drop(zeroed(answer));
-        self.field.update(cx, |f, cx| f.clear_secret(cx));
-        self.conv.sent();
-        if !matches!(r, Some(Ok(()))) {
-            self.conv.checking = false;
-            self.conv.error = "The authentication helper stopped.".into();
-        }
-        self.sync_field(cx);
+        let answer = zeroize::Zeroizing::new(self.field.read(cx).text().to_owned());
+        self.send_answer(answer, cx);
         cx.invalidate();
     }
 
@@ -416,14 +429,6 @@ impl Auth {
         self.let_go(cx);
         cx.close_window();
     }
-}
-
-/// A copy of a password, its bytes zeroed before it goes.
-fn zeroed(mut s: String) -> String {
-    // SAFETY: zero bytes keep the string valid UTF-8.
-    unsafe { s.as_bytes_mut().fill(0) };
-    s.clear();
-    s
 }
 
 impl View for Auth {
@@ -473,7 +478,7 @@ impl View for Auth {
         form = form.child(ConversationField::new(cx, &self.conv, &self.field, DIVIDER));
         let can = self.can_submit(cx);
         div()
-            .size_full()
+            .w_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|a: &mut Self, e: &KeyDownEvent, cx| {
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
@@ -483,12 +488,12 @@ impl View for Auth {
             }))
             .child(
                 AlertFrame::new(ICON)
-                    .child(widgets::alert_title("Authentication Required"))
+                    .child(widgets::alert_title(olo_kit::words::tr("Authentication Required")))
                     .child(div().h(px(m::TIGHT)))
                     .child(tip::on(paragraph(self.message.clone()), "message", self.action_id.clone()))
                     .child(div().h(px(m::SPACING)))
                     .child(form)
-                    .child(div().flex_1())
+                    .child(div().h(px(m::SPACING)).flex_shrink_0())
                     .child(
                         button_row()
                             .child(Button::new("Cancel").on_click(cx.listener(|a: &mut Self, _, cx| a.close(cx))))
@@ -499,11 +504,23 @@ impl View for Auth {
     }
 }
 
+/// A late answer after cancellation must neither reopen the dialog
+/// nor announce a grant. A refusal returns the same request for the dialog.
+fn unlock_result<T>(pending: &mut HashMap<u64, T>, id: u64, approved: bool) -> Option<(T, Option<olo_kit::notify::Note>)> {
+    let request = pending.remove(&id)?;
+    let note = approved.then(|| {
+        let mut note = olo_kit::notify::Note::new("1Password").body(olo_kit::words::tr("Olo approved an unlock request without asking."));
+        note.silent = true;
+        note
+    });
+    Some((request, note))
+}
+
 /// Opens a window for polkit's request.
 fn begin(agents: &mut Agents, request: Request) {
-    let h = height(&request.message, request.users.len() > 1);
     let cookie = request.cookie.clone();
-    let handle = olo_kit::open_window(WindowOptions::alert("Authenticate", WIDTH, h), move |cx| Auth::new(request, cx));
+    let self_test = agents.self_test;
+    let handle = olo_kit::open_window(authentication_window(), move |cx| Auth::new(request, self_test, cx));
     agents.auths.insert(handle.id(), (cookie, handle));
 }
 
@@ -520,8 +537,36 @@ fn message(agents: &mut Agents, message: Box<dyn std::any::Any + Send>) {
         }
     };
     match *m {
-        Msg::Polkit(Event::Begin(r)) => begin(agents, r),
+        Msg::Polkit(Event::Begin(mut r)) => {
+            if let Some((&id, _)) = agents.unlocks.iter().find(|(_, (other, _))| other.cookie == r.cookie) {
+                // A repeated cookie must never cause two attempts.
+                agents.unlocks.remove(&id);
+                begin(agents, r);
+                return;
+            }
+            if !agents.self_test && !agents.auths.values().any(|(cookie, _)| cookie == &r.cookie) {
+                let id = agents.next_unlock;
+                let proxy = olo_kit::proxy();
+                if let Some(pending) = r.try_unlock(move |ok| proxy.send(Msg::Unlock(id, ok))) {
+                    agents.next_unlock += 1;
+                    agents.unlocks.insert(id, (r, pending));
+                    return;
+                }
+            }
+            begin(agents, r);
+        }
+        Msg::Unlock(id, approved) => {
+            let Some(((request, _), note)) = unlock_result(&mut agents.unlocks, id, approved) else { return };
+            if let Some(note) = note {
+                request.finish(true);
+                let notes = agents.notes.get_or_insert_with(|| olo_kit::notify::Notifier::new(olo_kit::proxy(), "Olo", APP_ID));
+                notes.show(None, note);
+            } else {
+                begin(agents, request);
+            }
+        }
         Msg::Polkit(Event::Cancel(cookie)) => {
+            agents.unlocks.retain(|_, (r, _)| r.cookie != cookie);
             for (c, window) in agents.auths.values() {
                 if *c == cookie {
                     window.messenger().send(AuthMsg::Cancelled);
@@ -545,12 +590,13 @@ fn message(agents: &mut Agents, message: Box<dyn std::any::Any + Send>) {
             agents.auths.remove(&id);
             agents.asks.remove(&id);
             // (The self-test ends with its one request.)
-            if agents.self_test && agents.auths.is_empty() {
+            if agents.checked && agents.auths.is_empty() {
                 olo_kit::quit();
             }
         }
         // (Answered without asking, or after its window closed.)
         Msg::Checked => {
+            agents.checked = true;
             if agents.auths.is_empty() {
                 olo_kit::quit();
             }
@@ -586,7 +632,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     olo_kit::run(APP_ID, move |app| {
-        olo_kit::stay_resident();
+        olo_kit::background_app();
         let mut agents = Agents { self_test: self_test.is_some(), ..Default::default() };
         olo_kit::message_handler(app, move |m, _| message(&mut agents, m));
         if self_test.is_none() && !keyring_test {
@@ -646,4 +692,67 @@ fn main() -> std::process::ExitCode {
             .expect("thread");
     });
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olo_kit::lint::{Lint, assert_clean};
+    use olo_system::polkit::parse_helper_line;
+
+    struct MessageAlert {
+        conv: Conversation,
+        field: Child<TextField>,
+    }
+
+    impl View for MessageAlert {
+        type Message = ();
+
+        fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+            AlertFrame::new(ICON).child(ConversationField::new(cx, &self.conv, &self.field, DIVIDER)).into_element()
+        }
+    }
+
+    #[test]
+    fn a_silent_note_for_each_grant_and_a_dialog_on_refusal() {
+        let mut pending = HashMap::from([(1, "one"), (2, "two"), (3, "three"), (4, "four")]);
+        pending.remove(&2);
+        let mut grants = Vec::new();
+        let mut dialogs = Vec::new();
+        for (id, ok) in [(3, true), (2, true), (1, false), (4, true), (3, true), (2, false)] {
+            match unlock_result(&mut pending, id, ok) {
+                Some((cookie, Some(note))) => {
+                    assert!(note.silent && note.actions.is_empty());
+                    grants.push(cookie);
+                }
+                Some((cookie, None)) => dialogs.push(cookie),
+                None => {}
+            }
+        }
+        assert_eq!(grants, ["three", "four"]);
+        assert_eq!(dialogs, ["one"]);
+    }
+
+    #[test]
+    fn ui_lint_long_pam_messages() {
+        let mut lint = Lint::new();
+        for line in [
+            "PAM_ERROR_MSG The authentication module could not open /usr/lib/example/security/pam_garden.so. Contact the administrator if the same message appears again.",
+            "PAM_TEXT_INFO Your garden account uses a separate password. Enter the password issued for this account and wait for the administrator's login check to finish.",
+            "PAM_PROMPT_ECHO_OFF Enter the password issued for your garden account to confirm that you can change the settings for this greenhouse:",
+        ] {
+            let findings = lint.window(&authentication_window(), move |cx| {
+                let mut conv = Conversation::default();
+                match parse_helper_line(line).unwrap() {
+                    HelperEvent::Error(text) => conv.error = text,
+                    HelperEvent::Info(text) => conv.info = text,
+                    HelperEvent::Prompt { text, echo } => conv.ask(text, echo),
+                    _ => unreachable!("expected a PAM message"),
+                }
+                let field = text_field(cx, |f| f.name("Password").password(true));
+                MessageAlert { conv, field }
+            });
+            assert_clean(line, &findings);
+        }
+    }
 }

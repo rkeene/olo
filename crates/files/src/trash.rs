@@ -368,10 +368,83 @@ pub fn move_to_trash_in(
     from: &Path,
     name: impl AsRef<OsStr>,
     origin: &Path,
+    check: impl FnMut() -> io::Result<()>,
+    move_into: impl FnMut(&Path, &Path) -> Result<(), Moved>,
+) -> io::Result<PathBuf> {
+    place(trash, from, name.as_ref(), origin, check, move_into).map(|(slot, _, ())| slot.target)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Identity {
+    dev: u64,
+    ino: u64,
+    created: Option<std::time::SystemTime>,
+    changed: (i64, i64),
+}
+
+impl Identity {
+    fn of(md: &fs::Metadata) -> Self {
+        Self { dev: md.dev(), ino: md.ino(), created: md.created().ok(), changed: (md.ctime(), md.ctime_nsec()) }
+    }
+
+    fn at(&self, path: &Path) -> io::Result<bool> {
+        match fs::symlink_metadata(path) {
+            Ok(md) => Ok(*self == Self::of(&md)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// What Tracker needs to undo one move. Keeping metadata instead of open
+/// files lets Empty Trash free the space even while the step is in history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Receipt {
+    pub origin: PathBuf,
+    pub at: PathBuf,
+    info: PathBuf,
+    item: Identity,
+    record: Identity,
+}
+
+impl Receipt {
+    /// Claim only the pair we moved. A missing or replaced entry ends
+    /// this Undo step. A busy lock or an I/O error can be tried again.
+    pub fn claim(&self) -> io::Result<Option<Claim>> {
+        if !self.item.at(&self.at)? || !self.record.at(&self.info)? {
+            return Ok(None);
+        }
+        let held = claim(&self.at)?;
+        if held.origin().as_os_str() != self.origin.as_os_str() || Identity::of(&held.record.metadata()?) != self.record || !self.item.at(&self.at)? {
+            return Ok(None);
+        }
+        Ok(Some(held))
+    }
+}
+
+/// Like [`move_to_trash_in`], but for Undo. The mover opens the item
+/// before publishing it (the staged copy on a different volume). Compare
+/// it with the file that arrived while both it and the record are open.
+pub fn move_to_trash_recorded(trash: &Path, from: &Path, origin: &Path, check: impl FnMut() -> io::Result<()>, move_into: impl FnMut(&Path, &Path) -> Result<File, Moved>) -> io::Result<Receipt> {
+    let name = origin.file_name().unwrap_or_default();
+    let origin = std::path::absolute(origin)?;
+    let (slot, there, published) = place(trash, from, name, &origin, check, move_into)?;
+    let item = Identity::of(&published.metadata()?);
+    if item != Identity::of(&there) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the item moved to the Trash is gone"));
+    }
+    Ok(Receipt { origin, at: slot.target, info: slot.info, item, record: Identity::of(&slot.record.metadata()?) })
+}
+
+fn place<T>(
+    trash: &Path,
+    from: &Path,
+    name: &OsStr,
+    origin: &Path,
     mut check: impl FnMut() -> io::Result<()>,
-    mut move_into: impl FnMut(&Path, &Path) -> Result<(), Moved>,
-) -> std::io::Result<PathBuf> {
-    let name = check_name(name.as_ref())?;
+    mut move_into: impl FnMut(&Path, &Path) -> Result<T, Moved>,
+) -> io::Result<(Slot, fs::Metadata, T)> {
+    let name = check_name(name)?;
     // (As a person reads it, in what is said of it.)
     let said = name.to_string_lossy();
     let mut next = 1;
@@ -379,7 +452,7 @@ pub fn move_to_trash_in(
         check()?;
         let slot = reserve(trash, name, origin, &mut next, &mut check)?;
         match move_into(from, &slot.target) {
-            Ok(()) => {
+            Ok(published) => {
                 // (It is there only if nothing has taken it, or its record,
                 // meanwhile: nothing is ever moved back over what another
                 // writer has put there.)
@@ -396,7 +469,7 @@ pub fn move_to_trash_in(
                 }
                 match hold {
                     Hold::Ours => match fs::symlink_metadata(&slot.target) {
-                        Ok(_) => return Ok(slot.target),
+                        Ok(there) => return Ok((slot, there, published)),
                         // (Nothing there is not the same as nothing to be seen:
                         // a lookup that fails for another reason is said as it
                         // is, never taken for the item having gone.)
@@ -617,9 +690,8 @@ mod tests {
     #[test]
     fn writers_of_one_name_at_once_each_keep_their_file() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = PathBuf::from(format!("/var/tmp/olo-xdg-new-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("new-");
+        let dir = scratch.path();
         let source = dir.join("source.bin");
         fs::write(&source, b"copied").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).unwrap();
@@ -653,38 +725,24 @@ mod tests {
             }
         }
         assert_eq!((written.len(), copied), (writers * each / 2, writers * each / 2));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// How many rounds two Deletes starting at once are tried.
     const ROUNDS: u32 = 200;
 
-    /// A folder of a test's own under /var/tmp, made new (never one that was
-    /// there: another run's, or a process with the same id in another
-    /// namespace, is not taken or deleted); the test deletes it.
-    struct Scratch(PathBuf);
+    struct Scratch(tempfile::TempDir);
 
     impl Scratch {
         fn new(what: &str) -> Scratch {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            loop {
-                let dir = PathBuf::from(format!("/var/tmp/olo-trash-{what}-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-                match fs::create_dir(&dir) {
-                    Ok(()) => return Scratch(dir),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => panic!("a test folder: {e}"),
-                }
-            }
+            Scratch(crate::test_dir::new(what))
         }
 
         fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
+            self.0.path().join(name)
         }
 
         fn trash(&self) -> PathBuf {
-            self.0.join("Trash")
+            self.0.path().join("Trash")
         }
 
         /// `from` moved into this Trash, as a caller does: a rename only.
@@ -711,9 +769,9 @@ mod tests {
 
     /// A folder of a test's own on /dev/shm (another file system here), made
     /// new; None where it is missing or is this one, said.
-    fn on_another_volume(prefix: &str) -> Option<PathBuf> {
+    fn on_another_volume(prefix: &str, here: &Path) -> Option<tempfile::TempDir> {
         use std::os::unix::fs::MetadataExt as _;
-        let (shm, here) = (Path::new("/dev/shm"), Path::new("/var/tmp"));
+        let shm = Path::new("/dev/shm");
         match (fs::metadata(shm), fs::metadata(here)) {
             (Ok(a), Ok(b)) if a.dev() != b.dev() => {}
             _ => {
@@ -721,23 +779,7 @@ mod tests {
                 return None;
             }
         }
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        loop {
-            let dir = shm.join(format!("{prefix}-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            match fs::create_dir(&dir) {
-                Ok(()) => return Some(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("a test folder: {e}"),
-            }
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        Some(crate::test_dir::create(shm, prefix, 6))
     }
 
     /// How long a test waits for a thread to reach its mark before saying so.
@@ -939,7 +981,7 @@ mod tests {
         fs::write(&from, b"mine").unwrap();
         let taken = s.path("taken.txt");
         let mut first = true;
-        let moved = move_into_free(&s.0, "taken.txt", &from, |f: &Path, t: &Path| {
+        let moved = move_into_free(s.0.path(), "taken.txt", &from, |f: &Path, t: &Path| {
             if first {
                 first = false;
                 fs::write(&taken, b"theirs").unwrap();
@@ -1189,16 +1231,15 @@ mod tests {
     /// copies across is Tracker's, with progress: its own test.
     #[test]
     fn across_file_systems() {
-        let Some(other) = on_another_volume("olo-trash-exdev") else { return };
         let s = Scratch::new("exdev");
-        let from = other.join("across.txt");
+        let Some(other) = on_another_volume("trash-", s.0.path()) else { return };
+        let from = other.path().join("across.txt");
         fs::write(&from, b"across").unwrap();
         let e = s.trash_it(&from).unwrap_err();
         assert_eq!(e.raw_os_error(), Some(libc::EXDEV), "{e}");
         assert_eq!(fs::read(&from).unwrap(), b"across");
         assert_eq!(s.names("files"), Vec::<String>::new());
         assert_eq!(s.names("info"), Vec::<String>::new(), "no record left behind");
-        let _ = fs::remove_dir_all(&other);
     }
 
     /// A name is a name, not a path: one with a "/" in it (or none at all) is

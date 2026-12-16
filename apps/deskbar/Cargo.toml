@@ -24,3 +24,7 @@ libc = "0.2"
 zeroize = "1"
 zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
 image = { version = "0.25", default-features = false }
+
+[dev-dependencies]
+olo-kit = { workspace = true, features = ["lint"] }
+tempfile = "3"

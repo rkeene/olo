@@ -5,6 +5,7 @@
 //! notifications, answerable from the banner. `OLO_TELEGRAM_DEMO=1`
 //! shows a pretend account (tests, screenshots).
 
+mod attachments;
 mod bubble;
 mod conv;
 mod list;
@@ -52,6 +53,8 @@ struct Saved {
     /// The chat list put away (View ▸ Hide Chat List).
     #[serde(default)]
     list_hidden: bool,
+    #[serde(default)]
+    drafts: Vec<(Thread, String, Vec<attachments::SavedFile>)>,
 }
 
 /// What a file panel's choice is for.
@@ -60,6 +63,13 @@ type PanelDone = Box<dyn FnOnce(&mut Tg, Vec<PathBuf>, &mut Cx<Tg>)>;
 /// What a file panel chose (nothing: cancelled).
 struct Chosen(Vec<PathBuf>);
 
+type Thread = (ChatId, Option<MsgId>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Draft(Thread, u64);
+
+struct Pasted(Draft, Result<attachments::Paste, attachments::PasteError>);
+
 /// The Deskbar clock's style (24-hour or not).
 struct Clock(bool);
 
@@ -67,6 +77,10 @@ pub struct Tg {
     backend: Backend,
     store: store::Store,
     pics: pics::Pics,
+    thumbs: HashMap<(usize, u32), conv::Square>,
+    next_square: u64,
+    next_attachment: usize,
+    draft_generation: u64,
     /// Animated stickers playing.
     stickers: stickers::Stickers,
     status: Status,
@@ -101,7 +115,7 @@ pub struct Tg {
     voice_to: HashMap<u64, (ChatId, Option<MsgId>, Option<MsgId>)>,
     focused: bool,
     /// What's typed in each chat's field, kept when switching.
-    drafts: HashMap<ChatId, String>,
+    drafts: HashMap<Thread, (String, Vec<conv::Staged>)>,
     /// The messages of chats left lately, laid out: going back is instant.
     kept: Vec<(ChatId, conv::Layouts)>,
     banner: Notice,
@@ -295,22 +309,28 @@ impl Tg {
         let text = self.field.read(cx).text().to_owned();
         if let Some(mut c) = self.conv.take() {
             let old = self.store.chats.get(&c.chat).and_then(|x| x.draft.clone()).unwrap_or_default();
-            if text.trim() != old.trim() {
+            if c.topic.is_none() && text.trim() != old.trim() {
                 self.backend.send(Cmd::Draft { chat: c.chat, text: text.clone() });
             }
-            self.drafts.insert(c.chat, text);
+            self.drafts.insert((c.chat, c.topic), (text, c.files));
             self.kept.retain(|k| k.0 != c.chat);
             self.kept.push((c.chat, std::mem::take(&mut c.layouts)));
             if self.kept.len() > 12 {
                 self.kept.remove(0);
             }
         }
-        let text = self.drafts.remove(&chat).or_else(|| self.store.chats.get(&chat).and_then(|c| c.draft.clone())).unwrap_or_default();
+        self.draft_generation += 1;
+        self.thumbs.clear();
+        let (text, files) = self.drafts.remove(&(chat, topic)).unwrap_or_else(|| {
+            let draft = self.store.chats.get(&chat).filter(|_| topic.is_none()).and_then(|c| c.draft.clone());
+            (draft.unwrap_or_default(), Vec::new())
+        });
         self.field.update(cx, move |f, cx| {
             f.set_text(text, cx);
             f.caret_to_end(cx);
         });
         let mut c = conv::Conv::new(chat, topic);
+        c.files = files;
         if let Some(i) = self.kept.iter().position(|k| k.0 == chat) {
             c.layouts = self.kept.remove(i).1;
         }
@@ -340,6 +360,7 @@ impl Tg {
         let text = self.field.read(cx).text().trim_end().to_owned();
         let Some(c) = &mut self.conv else { return };
         if let Some(id) = c.edit.take() {
+            self.draft_generation += 1;
             self.backend.send(Cmd::Edit { chat: c.chat, id, text, entities: Vec::new() });
             self.field.update(cx, move |f, cx| f.set_text("", cx));
             cx.invalidate();
@@ -350,11 +371,12 @@ impl Tg {
         }
         self.next_local += 1;
         let local = self.next_local;
-        let files = std::mem::take(&mut c.files);
+        self.draft_generation += 1;
+        let staged = std::mem::take(&mut c.files);
         let reply = c.reply.take();
-        let media = files.first().map(|f| {
-            let name = f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            Media::File { name, size: std::fs::metadata(f).map_or(0, |m| m.len()), mime: String::new() }
+        let media = staged.first().map(|f| {
+            let name = f.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            Media::File { name, size: f.size, mime: String::new() }
         });
         let reply_to = reply.and_then(|r| {
             let m = self.store.threads.get(&(c.chat, None))?.msgs.get(&r)?;
@@ -373,9 +395,10 @@ impl Tg {
             pending: Some((local, Pending::Sending)),
             ..Message::default()
         };
-        self.backend.send(Cmd::Send(Outgoing { chat: c.chat, topic: c.topic, text, entities: Vec::new(), reply_to: reply, files, as_files: false, voice: None, local }));
+        let message = Outgoing { chat: c.chat, topic: c.topic, text, reply_to: reply, local, ..Outgoing::default() };
+        self.backend.send(Cmd::Send(attachments::outgoing(staged, message)));
         c.at_bottom = true;
-        self.drafts.remove(&c.chat);
+        self.thumbs.clear();
         self.store.pending(pending);
         self.field.update(cx, move |f, cx| f.set_text("", cx));
         cx.invalidate();
@@ -740,6 +763,8 @@ impl Tg {
         self.backend.send(Cmd::Chats);
         self.store = store::Store::default();
         self.conv = None;
+        self.drafts.clear();
+        self.thumbs.clear();
         self.kept.clear();
         self.me = None;
         self.status = Status::Connecting;
@@ -866,6 +891,7 @@ impl Tg {
                 c.focus_field = true;
             }
             "edit" if m.out => {
+                self.draft_generation += 1;
                 c.edit = Some(id);
                 c.reply = None;
                 c.focus_field = true;
@@ -1096,24 +1122,58 @@ impl Tg {
         });
     }
 
+    fn draft(&self) -> Option<Draft> {
+        self.conv.as_ref().map(|c| Draft((c.chat, c.topic), self.draft_generation))
+    }
+
     fn attach(&mut self, cx: &mut Cx<Self>) {
-        if self.conv.is_none() {
+        let Some(draft) = self.draft() else { return };
+        let dir = olo_xdg::user_dir("PICTURES").unwrap_or_else(home);
+        self.open_panel("Attach Files", FilePanel::open(dir).multiple(), move |tg, paths, cx| tg.stage(draft, paths, cx), cx);
+    }
+
+    fn stage(&mut self, draft: Draft, paths: Vec<PathBuf>, cx: &mut Cx<Self>) {
+        if self.draft() == Some(draft) && !paths.is_empty() {
+            cx.work(move || attachments::files(paths), move |files| Box::new(Pasted(draft, Ok(attachments::Paste::Files(files)))));
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Cx<Self>) {
+        let Some(draft) = self.draft() else { return };
+        let me = cx.messenger();
+        clipboard::paste_bounded(attachments::choose, move |data| {
+            me.send(Box::new(Pasted(draft, attachments::prepare(data, olo_tg::account::private_dir))));
+        });
+    }
+
+    fn pasted(&mut self, Pasted(draft, result): Pasted, cx: &mut Cx<Self>) {
+        if self.draft() != Some(draft) {
             return;
         }
-        let dir = olo_xdg::user_dir("PICTURES").unwrap_or_else(home);
-        self.open_panel(
-            "Attach Files",
-            FilePanel::open(dir).multiple(),
-            |tg, paths, _| {
-                if let Some(c) = &mut tg.conv
-                    && !paths.is_empty()
-                {
-                    c.files.extend(paths);
-                    c.focus_field = true;
+        let Some(c) = &mut self.conv else { return };
+        match result {
+            Ok(attachments::Paste::Text(text)) => self.field.update(cx, move |f, cx| f.insert(&text, cx)),
+            Ok(attachments::Paste::Files(mut files)) => {
+                if files.is_empty() {
+                    return;
                 }
-            },
-            cx,
-        );
+                for file in &mut files {
+                    self.next_attachment += 1;
+                    file.id = self.next_attachment;
+                }
+                c.files.extend(files);
+            }
+            Err(e) => {
+                if let Some(w) = self.alert.take() {
+                    w.close(cx);
+                }
+                let message = e.message();
+                self.alert = open_alert(cx, "Couldn’t Paste the Picture", "stop", &message, &["OK"], |_, _| {});
+                return;
+            }
+        }
+        c.focus_field = true;
+        cx.invalidate();
     }
 
     fn open_forward(&mut self, from: ChatId, ids: Vec<MsgId>, cx: &mut Cx<Self>) {
@@ -1278,6 +1338,7 @@ impl Tg {
             conv::Act::CancelReply => {
                 if let Some(c) = &mut self.conv {
                     if c.edit.take().is_some() {
+                        self.draft_generation += 1;
                         self.field.update(cx, move |f, cx| f.set_text("", cx));
                     }
                     c.reply = None;
@@ -1286,9 +1347,10 @@ impl Tg {
             }
             conv::Act::Unstage(i) => {
                 if let Some(c) = &mut self.conv
-                    && i < c.files.len()
+                    && let Some(index) = c.files.iter().position(|f| f.id == i)
                 {
-                    c.files.remove(i);
+                    c.files.remove(index);
+                    self.thumbs.retain(|(id, _), _| *id != i);
                 }
                 cx.invalidate();
             }
@@ -1343,6 +1405,10 @@ impl Tg {
         // (Its settings: signing in, in Integrations, and its notifications.)
         let file = Menu::new("File").app_items(Some("telegram")).item("Contacts", "contacts").key("k").enabled(ready).close_quit();
         let edit = Menu::new("Edit")
+            .item("Paste", "paste")
+            .key("v")
+            .enabled(chat.is_some())
+            .separator()
             .item("Find…", "find")
             .key("f")
             .enabled(ready)
@@ -1404,6 +1470,7 @@ impl Tg {
             "contacts" => self.open_contacts(cx),
             "find" => self.search.update(cx, |s, cx| s.focus(cx)),
             "attach" => self.attach(cx),
+            "paste" => self.paste(cx),
             "record-voice" => self.voice_start(false, cx),
             "send-voice" => self.voice_end(true, cx),
             "cancel-voice" => self.voice_end(false, cx),
@@ -1508,6 +1575,23 @@ impl Tg {
             }
             Err(m) => m,
         };
+        let message = match message.downcast::<Pasted>() {
+            Ok(p) => return self.pasted(*p, cx),
+            Err(m) => m,
+        };
+        let message = match message.downcast::<conv::Thumb>() {
+            Ok(t) => {
+                let conv::Thumb(id, px, request, img) = *t;
+                if let Some(slot) = self.thumbs.get_mut(&(id, px))
+                    && slot.request == request
+                {
+                    slot.image = img;
+                    cx.invalidate();
+                }
+                return;
+            }
+            Err(m) => m,
+        };
         let message = match message.downcast::<Picked>() {
             Ok(picked) => return self.picked(*picked, cx),
             Err(m) => m,
@@ -1562,13 +1646,26 @@ impl Tg {
         }
     }
 
-    fn saved(&self) -> Saved {
+    fn saved(&self, cx: &Cx<Self>) -> Saved {
+        let mut drafts = Vec::new();
+        let mut keep = |thread, text: &str, files: &[conv::Staged]| {
+            if !text.is_empty() || !files.is_empty() {
+                drafts.push((thread, text.to_owned(), files.iter().map(attachments::SavedFile::save).collect()));
+            }
+        };
+        for (&thread, (text, files)) in &self.drafts {
+            keep(thread, text, files);
+        }
+        if let Some(c) = &self.conv {
+            keep((c.chat, c.topic), self.field.read(cx).text(), &c.files);
+        }
         Saved {
             chat: self.conv.as_ref().map(|c| c.chat),
             topic: self.conv.as_ref().and_then(|c| c.topic),
             folder: self.view.folder,
             list_width: Some(self.side.width()),
             list_hidden: self.side.collapsed(),
+            drafts,
         }
     }
 }
@@ -1597,8 +1694,8 @@ impl View for Tg {
         cx.invalidate();
     }
 
-    fn save_state(&mut self, _: &mut Cx<Self>) -> Option<String> {
-        serde_json::to_string(&self.saved()).ok()
+    fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
+        serde_json::to_string(&self.saved(cx)).ok()
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
@@ -1829,10 +1926,8 @@ impl View for Tg {
             .size_full()
             .relative()
             .on_drop(cx.listener(|tg: &mut Tg, paths: &ExternalPaths, cx| {
-                if let Some(c) = &mut tg.conv {
-                    c.files.extend(paths.paths().iter().cloned());
-                    c.focus_field = true;
-                    cx.invalidate();
+                if let Some(draft) = tg.draft() {
+                    tg.stage(draft, paths.paths().to_vec(), cx);
                 }
             }))
             .child(layer)
@@ -2187,10 +2282,25 @@ fn main() {
 }
 
 impl Tg {
-    fn new(backend: Backend, restored: Saved, cx: &mut Cx<Self>) -> Tg {
+    fn new(backend: Backend, mut restored: Saved, cx: &mut Cx<Self>) -> Tg {
+        let mut next_attachment = 0;
+        let root = olo_tg::account::dir();
+        let mut drafts = HashMap::new();
+        for (thread, text, files) in std::mem::take(&mut restored.drafts) {
+            let files = files
+                .into_iter()
+                .filter_map(|f| f.restore(&root))
+                .map(|mut f| {
+                    next_attachment += 1;
+                    f.id = next_attachment;
+                    f
+                })
+                .collect();
+            drafts.insert(thread, (text, files));
+        }
         let proxy = olo_kit::proxy();
         let search = search_field(cx, "Search");
-        let field = text_field(cx, |f| f.multiline(true).font_size(bubble::TEXT).name("Message").hint("Message"));
+        let field = text_field(cx, |f| f.multiline(true).font_size(bubble::TEXT).name("Message").hint("Message").window_handles_paste());
         cx.subscribe(&search, |tg: &mut Tg, e: &SearchEvent, cx| {
             if let SearchEvent::Changed = e {
                 tg.search_changed(cx);
@@ -2238,7 +2348,7 @@ impl Tg {
             voice_ended: HashMap::new(),
             voice_to: HashMap::new(),
             focused: true,
-            drafts: HashMap::new(),
+            drafts,
             kept: Vec::new(),
             banner: Notice::default(),
             searched: String::new(),
@@ -2258,6 +2368,10 @@ impl Tg {
             list_rect: Bounds::default(),
             conv_rect: Bounds::default(),
             composer_rect: Bounds::default(),
+            thumbs: HashMap::new(),
+            next_square: 0,
+            next_attachment,
+            draft_generation: 0,
         }
     }
 }

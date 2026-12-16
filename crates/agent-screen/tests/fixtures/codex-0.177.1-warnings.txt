@@ -1,0 +1,12 @@
+  Warnings · 1 of 1 · Startup
+
+  `--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.
+
+
+
+
+
+
+
+
+  k keep & next · esc dismiss & close · ^o copy

@@ -6,9 +6,9 @@
 
 use std::collections::HashSet;
 
-use olo_protocol::{Frame, OutputConfig, Reply, Request, SyntheticEvent, ZoomAxis};
+use olo_protocol::{DragKey, Frame, OutputConfig, Reply, Request, SyntheticEvent, WindowInfo, ZoomAxis};
 
-use crate::fuzz::{Fuzz, R, Step, Wins, contains, fmt_p, fr, fr_of, inside, opt, overlap, tab_rect, tab_slot};
+use crate::fuzz::{Failure, Fuzz, R, Step, Wins, contains, fmt_p, fr, fr_of, inside, opt, overlap, rect, tab_rect, tab_slot};
 
 pub const APPS: [&str; 3] = ["olo-terminal", "olo-styled-edit", "olo-tracker"];
 /// How to ask each for a window: StyledEdit and Tracker bring theirs
@@ -62,6 +62,7 @@ pub const SHIFT: u32 = 42;
 pub const ALT: u32 = 56;
 pub const CMD: u32 = 125;
 pub const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 // The window decoration's measures (olo_theme::deco) and ⌘-dragging's
 // (app_server's shell/tabdrag.rs).
 pub const TAB_H: i32 = 21;
@@ -101,7 +102,7 @@ const KEYS: [(&str, &[u32]); 24] = [
 type Op = fn(&mut Fuzz, &Wins, &[u64]) -> Step;
 
 /// Every step, by name (as `--only` takes them) and weight.
-pub const OPS: [(&str, u32, Op); 26] = [
+pub const OPS: [(&str, u32, Op); 28] = [
     ("shortcut", 12, op_shortcut),
     ("keys", 6, op_keys),
     ("arrange", 5, op_arrange),
@@ -128,7 +129,18 @@ pub const OPS: [(&str, u32, Op); 26] = [
     ("ungroup_window", 2, op_ungroup_window),
     ("move_tab", 2, op_move_tab),
     ("app_resize", 4, op_app_resize),
+    ("modifier_drag", 3, op_modifier_drag),
+    ("modifier_click", 2, op_modifier_click),
 ];
+
+pub fn start(f: &mut Fuzz) -> Step {
+    if f.only.is_empty() || f.only.contains("modifier_drag") || f.only.contains("modifier_click") {
+        let Reply::Settings { mut settings } = f.req(Request::GetSettings)? else { return Err(Failure("get_settings did not return settings".into())) };
+        settings.keyboard.drag_windows = Some(DragKey::Alt);
+        f.req(Request::SetSettings { settings })?;
+    }
+    Ok(())
+}
 
 pub fn step(f: &mut Fuzz) -> Step {
     let wins = f.windows()?;
@@ -583,6 +595,153 @@ fn op_place(f: &mut Fuzz, wins: &Wins, shown: &[u64]) -> Step {
     // Its group goes with it: as it was, and as it is now.
     let skip: HashSet<u64> = Fuzz::mates(wins, w).union(&Fuzz::mates(&after, w)).copied().collect();
     f.check_unchanged(&format!("placing {w}"), wins, &after, &skip)
+}
+
+fn content_drag_window(w: &WindowInfo) -> bool {
+    w.focused && !w.minimized && !w.tiled && !w.zoomed && w.zoomed_along.is_none() && !w.rolled && !w.fullscreen && w.popups.is_empty()
+}
+
+fn content_covered(wins: &Wins, w: &WindowInfo, at: (f64, f64)) -> bool {
+    wins.values().any(|o| {
+        o.workspace == w.workspace
+            && o.output == w.output
+            && !o.minimized
+            && !o.behind
+            && !o.covered
+            && o.stack.zip(w.stack).is_some_and(|(front, back)| front < back)
+            && (fr(o).is_some_and(|r| inside(at, r)) || o.popups.iter().any(|p| inside(at, rect(p))))
+    })
+}
+
+fn swapped(before: &Wins, after: &Wins, id: u64, from: R, to: R) -> bool {
+    from != to && before.iter().any(|(&other, window)| other != id && fr(window) == Some(to) && fr_of(after, other) == Some(from))
+}
+
+fn content_drag(f: &mut Fuzz, button: u32, start: (f64, f64), to: (f64, f64)) -> Step {
+    let mut events = vec![SyntheticEvent::Move { x: start.0, y: start.1 }, SyntheticEvent::Key { key: ALT, pressed: true }, SyntheticEvent::Button { button, pressed: true }];
+    if start != to {
+        events.push(SyntheticEvent::Move { x: to.0, y: to.1 });
+    }
+    events.extend([SyntheticEvent::Button { button, pressed: false }, SyntheticEvent::Key { key: ALT, pressed: false }]);
+    f.req(Request::Synthetic { events })?;
+    Ok(())
+}
+
+/// Left Alt and the left button move a floating window. With the right
+/// button, the corner under the pointer moves and the opposite one stays.
+fn op_modifier_drag(f: &mut Fuzz, _: &Wins, shown: &[u64]) -> Step {
+    let Some(w) = f.pick(shown.iter().copied()) else { return Ok(()) };
+    f.req(Request::Activate { id: w })?;
+    let wins = f.settle()?;
+    let Some(x) = wins.get(&w).filter(|x| content_drag_window(x)) else { return Ok(()) };
+    let (Some(r), Some(c)) = (fr(x), x.content.as_ref().map(rect)) else { return Ok(()) };
+    let (_, area) = f.area()?;
+    let Some(area) = area else { return Ok(()) };
+    let resize = f.rng.below(2) == 1;
+    // Where in the content: the middle to move; a corner's third (a sixth
+    // in from each of its sides) to resize from that corner.
+    let (fx, fy) = if resize { (*f.rng.choice(&[1.0 / 6.0, 5.0 / 6.0]), *f.rng.choice(&[1.0 / 6.0, 5.0 / 6.0])) } else { (0.5, 0.5) };
+    let at = (c.x as f64 + c.w as f64 * fx, c.y as f64 + c.h as f64 * fy);
+    let dx = f.rng.int(20, 60) as i32 * *f.rng.choice(&[-1, 1]);
+    let dy = f.rng.int(20, 60) as i32 * *f.rng.choice(&[-1, 1]);
+    let d = (f64::from(dx), f64::from(dy));
+    let to = (at.0 + d.0, at.1 + d.1);
+    let moved = R { x: r.x + dx, y: r.y + dy, ..r };
+    let (left, top) = (fx < 0.5, fy < 0.5);
+    let least = x.least.unwrap_or([0, 0]);
+    let resized_width = (r.w + if left { -dx } else { dx }).max(least[0]);
+    let resized_height = (r.h + if top { -dy } else { dy }).max(least[1]);
+    let resized = R {
+        x: if left { r.x + r.w - resized_width } else { r.x },
+        y: if top { r.y + r.h - resized_height } else { r.y },
+        w: resized_width,
+        h: resized_height,
+    };
+    // Other steps check how a frame is brought back within reach.
+    if content_covered(&wins, x, at) || !inside(at, area) || !inside(to, area) || !contains(area, if resize { resized } else { moved }) {
+        return Ok(());
+    }
+    let button = if resize { BTN_RIGHT } else { BTN_LEFT };
+    f.log(&format!("Alt-{} {w} {} at {} by {}", if resize { "right-drag" } else { "drag" }, if resize { "resized" } else { "moved" }, fmt_p(at), fmt_p(d)));
+    content_drag(f, button, at, to)?;
+    let after = f.settle()?;
+    f.check_sane(&after)?;
+    let Some(a) = fr_of(&after, w) else {
+        return f.fail(&format!("Alt-dragging {w}: it's no longer on screen"));
+    };
+    if !resize {
+        // A snap can tile this window or swap it with another.
+        if after[&w].tiled || swapped(&wins, &after, w, r, a) {
+            return Ok(());
+        }
+        if a != moved {
+            f.fail(&format!("Alt-dragging {w} by {}: its frame is {a}, not {moved}", fmt_p(d)))?;
+        }
+    } else {
+        // Each dragged edge moves with the pointer, subject to the
+        // window's minimum size. The opposite edges stay in place.
+        let (right_edge, bottom_edge) = (r.x + r.w, r.y + r.h);
+        let (a_right, a_bottom) = (a.x + a.w, a.y + a.h);
+        let fixed_ok = (if left { a_right == right_edge } else { a.x == r.x }) && (if top { a_bottom == bottom_edge } else { a.y == r.y });
+        let grows = |was: i32, now: i32, by: i32, toward: bool, least: i32| {
+            let wanted = if toward { -by } else { by };
+            if wanted > 0 { now > was } else { now < was || now <= least }
+        };
+        let w_ok = grows(r.w, a.w, dx, left, least[0]);
+        let h_ok = grows(r.h, a.h, dy, top, least[1]);
+        if !(fixed_ok && w_ok && h_ok) {
+            f.fail(&format!("Alt-right-dragging {w} from its {}{} corner by {}: its frame went from {r} to {a}", if top { "top-" } else { "bottom-" }, if left { "left" } else { "right" }, fmt_p(d)))?;
+        }
+    }
+    f.check_unchanged(&format!("Alt-dragging {w}"), &wins, &after, &Fuzz::mates(&after, w))
+}
+
+/// A resize with no motion must end on release. After the next move,
+/// redrawing on activation must leave the window where it was dropped.
+fn op_modifier_click(f: &mut Fuzz, _: &Wins, shown: &[u64]) -> Step {
+    let Some(w) = f.pick(shown.iter().copied()) else { return Ok(()) };
+    let Some(other) = f.pick(shown.iter().copied().filter(|&i| i != w)) else { return Ok(()) };
+    f.req(Request::Activate { id: w })?;
+    let wins = f.settle()?;
+    let Some(x) = wins.get(&w).filter(|x| content_drag_window(x)) else { return Ok(()) };
+    let (Some(r), Some(c)) = (fr(x), x.content.as_ref().map(rect)) else { return Ok(()) };
+    let (_, area) = f.area()?;
+    let Some(area) = area else { return Ok(()) };
+    let at = (c.x as f64 + c.w as f64 / 6.0, c.y as f64 + c.h as f64 / 6.0);
+    let mid = (c.x as f64 + c.w as f64 / 2.0, c.y as f64 + c.h as f64 / 2.0);
+    // Toward the middle of the tiling area, so it stays inside it.
+    let toward = |a: i32, aw: i32, b: i32, bw: i32| if 2 * a + aw < 2 * b + bw { 1.0 } else { -1.0 };
+    let d = (f.rng.int(40, 80) as f64 * toward(r.x, r.w, area.x, area.w), f.rng.int(40, 80) as f64 * toward(r.y, r.h, area.y, area.h));
+    let to = (mid.0 + d.0, mid.1 + d.1);
+    if content_covered(&wins, x, at) || content_covered(&wins, x, mid) || !contains(area, R { x: r.x + d.0 as i32, y: r.y + d.1 as i32, ..r }) {
+        return Ok(());
+    }
+    f.log(&format!("Alt-right-click {w} at {}, then moved by {}", fmt_p(at), fmt_p(d)));
+    content_drag(f, BTN_RIGHT, at, at)?;
+    let clicked = f.settle()?;
+    if fr_of(&clicked, w) != Some(r) {
+        return f.fail(&format!("Alt-right-clicking {w}: its frame went from {r} to {}", opt(fr_of(&clicked, w))));
+    }
+    content_drag(f, BTN_LEFT, mid, to)?;
+    let moved = f.settle()?;
+    let Some(m) = fr_of(&moved, w) else { return f.fail(&format!("Alt-dragging {w}: its window disappeared")) };
+    if moved[&w].tiled || swapped(&clicked, &moved, w, r, m) {
+        return Ok(());
+    }
+    let expected = R { x: r.x + d.0 as i32, y: r.y + d.1 as i32, ..r };
+    if m != expected {
+        return f.fail(&format!("Alt-dragging {w} after a resize click: its frame is {m}, expected {expected}"));
+    }
+    f.req(Request::Activate { id: other })?;
+    f.settle()?;
+    f.req(Request::Activate { id: w })?;
+    let after = f.settle()?;
+    f.check_sane(&after)?;
+    let a = fr_of(&after, w);
+    if a != Some(m) {
+        return f.fail(&format!("{w}, moved to {m} after an Alt-right-click at {}: activated, it went to {}", fmt_p(at), opt(a)));
+    }
+    Ok(())
 }
 
 /// Terminal resizing its own window: a new tab (its tab strip comes),

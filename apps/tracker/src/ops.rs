@@ -31,6 +31,7 @@ use std::{
 };
 
 use crate::fs;
+use olo_files::trash::Receipt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -38,6 +39,7 @@ pub enum Kind {
     Move,
     Duplicate,
     Trash,
+    RequestedTrash,
     /// Put items in the Trash back where they came from.
     Restore,
     EmptyTrash,
@@ -94,6 +96,20 @@ impl Job {
     }
 }
 
+/// An Undo of a Trash move needs the original pair, even when its
+/// slot has the same name as the item there today.
+#[derive(Debug, PartialEq)]
+pub enum Targets {
+    Paths(Vec<PathBuf>),
+    Trashed(Vec<Receipt>),
+}
+
+impl From<Vec<PathBuf>> for Targets {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self::Paths(paths)
+    }
+}
+
 /// What a finished job did.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -101,6 +117,9 @@ pub struct Outcome {
     pub created: Vec<PathBuf>,
     /// What was moved (moved, put back, trashed, restored): from, to.
     pub moved: Vec<(PathBuf, PathBuf)>,
+    pub trashed: Vec<Receipt>,
+    /// Drop this entry from Undo even if something else occupies its slot.
+    pub stale_trash: bool,
     pub error: Option<String>,
     pub cancelled: bool,
     /// An archive wants a password: none was given (false), or the one
@@ -123,7 +142,7 @@ fn title(kind: Kind, sources: &[PathBuf], dest: Option<&Path>) -> String {
         Kind::Copy => format!("Copying {what}{to}"),
         Kind::Move => format!("Moving {what}{to}"),
         Kind::Duplicate => format!("Duplicating {what}"),
-        Kind::Trash => olo_kit::tr!("Moving {} to the Trash", what),
+        Kind::Trash | Kind::RequestedTrash => olo_kit::tr!("Moving {} to the Trash", what),
         Kind::Restore => format!("Restoring {what}"),
         Kind::EmptyTrash => olo_kit::words::tr("Emptying the Trash").into(),
         Kind::Delete => olo_kit::tr!("Deleting {}", what),
@@ -141,15 +160,16 @@ fn finished(kind: Kind, sources: &[PathBuf], dest: Option<&Path>) -> String {
     format!("Finished {first}{}", lower.as_str())
 }
 
-/// Start a job on a worker thread (`targets`: each source's own, for
-/// `Kind::PutBack`); `done` runs on that thread when it ends.
+/// Start a job on a worker thread. Targets hold paths for Put Back or
+/// receipts for Undo. The worker calls `done` when the job ends.
 #[cfg(test)]
-pub fn start(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: Vec<PathBuf>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+pub fn start(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: impl Into<Targets>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
     start_with(id, kind, sources, dest, targets, None, done)
 }
 
 /// `start`, with an archive's password (Compress, Extract).
-pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: Vec<PathBuf>, password: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, targets: impl Into<Targets>, password: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) -> Job {
+    let targets = targets.into();
     let job = Job {
         id,
         kind,
@@ -168,9 +188,13 @@ pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathB
         .spawn(move || {
             let w = Worker { p: &progress, cancel: &cancel, cancel_wake: &cancel_wake };
             let mut out = Outcome::default();
+            let (targets, receipts) = match targets {
+                Targets::Paths(paths) => (paths, None),
+                Targets::Trashed(items) => (Vec::new(), Some(items)),
+            };
             let r = match kind {
                 Kind::Compress(_) | Kind::Extract => w.archive(kind, &sources, dest.as_deref(), targets.first().map(PathBuf::as_path), password.as_deref(), &mut out),
-                _ => w.run(kind, &sources, dest.as_deref(), &targets, &mut out),
+                _ => w.run(kind, &sources, dest.as_deref(), &targets, receipts.as_deref(), &mut out),
             };
             match r {
                 Ok(()) => {}
@@ -181,6 +205,59 @@ pub fn start_with(id: u64, kind: Kind, sources: Vec<PathBuf>, dest: Option<PathB
         })
         .expect("thread");
     job
+}
+
+/// Keep the checked directory open until the last move finishes. The
+/// Trash record needs the actual file name, never a temporary fd path.
+struct CheckedSource {
+    _parent: File,
+    at: PathBuf,
+    origin: PathBuf,
+}
+
+fn trash_sources(sources: &[PathBuf], trash: &Path, home: &Path) -> io::Result<Vec<CheckedSource>> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, olo_kit::words::tr("Choose separate items outside the Trash. Leave your home folder and folders that contain the Trash in place."));
+    let disjoint = |a: &Path, b: &Path| !a.starts_with(b) && !b.starts_with(a);
+    let check = |p: &Path, trash: &Path, home: &Path| {
+        if p.to_str().is_none() || !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) || !disjoint(p, trash) || home.starts_with(p) {
+            return Err(invalid());
+        }
+        Ok(())
+    };
+    for p in sources {
+        check(p, trash, home)?;
+    }
+    // Check both spellings. A parent can be an alias for the Trash.
+    sfs::create_dir_all(trash)?;
+    real_folders(&trash.join("files"), &trash.join("info")).map_err(|_| invalid())?;
+    let real_trash = trash.canonicalize()?;
+    let real_home = home.canonicalize()?;
+    let mut checked = Vec::with_capacity(sources.len());
+    for p in sources {
+        let leaf = p.file_name().ok_or_else(invalid)?;
+        let parent = sfs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(p.parent().ok_or_else(invalid)?)?;
+        let handle = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
+        let resolved = sfs::read_link(&handle)?;
+        let actual = parent.metadata()?;
+        let named = sfs::metadata(&resolved)?;
+        if (actual.dev(), actual.ino()) != (named.dev(), named.ino()) {
+            return Err(invalid());
+        }
+        let origin = resolved.join(leaf);
+        check(&origin, &real_trash, &real_home)?;
+        let at = handle.join(leaf);
+        sfs::symlink_metadata(&at)?;
+        checked.push(CheckedSource { _parent: parent, at, origin });
+    }
+    for mut names in [sources.iter().collect::<Vec<_>>(), checked.iter().map(|item| &item.origin).collect()] {
+        names.sort_unstable();
+        if names.windows(2).any(|pair| !disjoint(pair[0], pair[1])) {
+            return Err(invalid());
+        }
+    }
+    Ok(checked)
 }
 
 struct Worker<'a> {
@@ -245,7 +322,7 @@ impl Worker<'_> {
         if self.cancel.load(Ordering::Relaxed) { Err(cancelled()) } else { Ok(()) }
     }
 
-    fn run(&self, kind: Kind, sources: &[PathBuf], dest: Option<&Path>, targets: &[PathBuf], out: &mut Outcome) -> io::Result<()> {
+    fn run(&self, kind: Kind, sources: &[PathBuf], dest: Option<&Path>, targets: &[PathBuf], receipts: Option<&[Receipt]>, out: &mut Outcome) -> io::Result<()> {
         let created = &mut out.created;
         let moved = &mut out.moved;
         let any_remote = sources.iter().any(|s| fs::is_remote(s)) || dest.is_some_and(fs::is_remote) || targets.iter().any(|t| fs::is_remote(t));
@@ -319,41 +396,53 @@ impl Worker<'_> {
                     self.p.done_items.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Kind::Trash => {
-                let into = standing(&fs::trash_dir());
-                self.measure_moves(sources.iter().map(|s| (s.as_path(), into.clone())))?;
-                for s in sources {
+            Kind::Trash | Kind::RequestedTrash => {
+                let trash = fs::trash_dir();
+                let checked = (kind == Kind::RequestedTrash).then(|| trash_sources(sources, &trash, &fs::home())).transpose()?;
+                let items = sources.iter().enumerate().map(|(i, p)| checked.as_ref().map_or((p, p), |items| (&items[i].at, &items[i].origin)));
+                let into = standing(&trash);
+                self.measure_moves(items.clone().map(|(s, _)| (s.as_path(), into.clone())))?;
+                for (s, origin) in items {
                     self.check()?;
-                    self.p.set_current(fs::leaf_name(s));
-                    let name = s.file_name().unwrap_or_default();
+                    self.p.set_current(fs::leaf_name(origin));
                     // (A copy across volumes is staged in the Trash's own folder,
                     // out of `files` and `info`, so an Empty Trash can't retire
                     // the copy; its record is in `info`, which one running
                     // alongside can still retire — BUG-22.)
-                    let trash = fs::trash_dir();
                     let mut mover = Moving::new(self, s, &trash);
-                    let went = fs::move_to_trash_in(&trash, s, name, s, || self.check(), |_, to| mover.to(to)).map_err(|e| context(e, s));
-                    let target = moved_or(went, &mut mover, s, &mut out.stayed)?;
-                    moved.push((s.clone(), target));
+                    let receipt = olo_files::trash::move_to_trash_recorded(&trash, s, origin, || self.check(), |_, to| mover.publish_to_trash(to)).map_err(|e| context(e, origin))?;
+                    let target = moved_or(Ok(receipt.at.clone()), &mut mover, origin, &mut out.stayed)?;
+                    moved.push((origin.clone(), target));
+                    out.trashed.push(receipt);
                     self.p.done_items.fetch_add(1, Ordering::Relaxed);
                 }
             }
             Kind::Restore => {
-                // (Where each goes back to, by its record; one without is met
-                // below, and said there.)
-                self.measure_moves(sources.iter().map(|s| (s.as_path(), fs::trash_origin(s).ok().and_then(|(origin, _)| origin.parent().map(standing)).unwrap_or_else(|| s.to_path_buf()))))?;
-                for s in sources {
+                if let Some(items) = receipts {
+                    if items.iter().map(|r| &r.at).ne(sources) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Undo needs one receipt per Trash item"));
+                    }
+                    self.measure_moves(items.iter().map(|r| (r.at.as_path(), r.origin.parent().map(standing).unwrap_or_else(|| r.at.clone()))))?;
+                } else {
+                    self.measure_moves(sources.iter().map(|s| (s.as_path(), fs::trash_origin(s).ok().and_then(|(origin, _)| origin.parent().map(standing)).unwrap_or_else(|| s.to_path_buf()))))?;
+                }
+                for (i, s) in sources.iter().enumerate() {
                     self.check()?;
                     self.p.set_current(fs::leaf_name(s));
-                    // (Emptied, or put back by hand, since: an undo said so.)
-                    if sfs::symlink_metadata(s).is_err() {
-                        return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", s.file_name().unwrap_or_default().to_string_lossy())));
-                    }
-                    // (Held for this restore alone, with its record: another
-                    // window's Put Back of it, or an undo's, waits its end
-                    // and finds it gone, never something newly deleted that
-                    // took its place.)
-                    let claim = fs::claim(s)?;
+                    // Hold the claim through publication and removal of the record.
+                    // No destination folder is made for a stale Undo.
+                    let claim = if let Some(items) = receipts {
+                        let Some(claim) = items[i].claim()? else {
+                            out.stale_trash = true;
+                            return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", fs::leaf_name(&items[i].origin))));
+                        };
+                        claim
+                    } else {
+                        if sfs::symlink_metadata(s).is_err() {
+                            return Err(io::Error::other(olo_kit::tr!("“{}” isn't in the Trash any more", s.file_name().unwrap_or_default().to_string_lossy())));
+                        }
+                        fs::claim(s)?
+                    };
                     let origin = claim.origin().to_owned();
                     let dir = origin.parent().ok_or_else(|| io::Error::other("no folder to restore into"))?;
                     // Its folder may have gone too; something new in its
@@ -928,6 +1017,15 @@ struct Staged {
     child: OsString,
 }
 
+fn sync_volume(dir: &File) {
+    // SAFETY: the directory stays open for the call.
+    let _result = unsafe { libc::syncfs(dir.as_raw_fd()) };
+    #[cfg(test)]
+    if _result == 0 {
+        tests::SYNCED_DEVICE.set(Some(dir.metadata().unwrap().dev()));
+    }
+}
+
 impl<'a, 'w> Moving<'a, 'w> {
     fn new(w: &'a Worker<'w>, from: &'a Path, stage_in: &'a Path) -> Self {
         Self { w, from, stage_in, manifest: None, staged: None, left: None }
@@ -938,9 +1036,38 @@ impl<'a, 'w> Moving<'a, 'w> {
     /// other failure, `There` where it is published and only part of the source
     /// could not be let go of.
     fn to(&mut self, to: &Path) -> Result<(), fs::Moved> {
+        self.publish(to, |_| Ok(()))
+    }
+
+    fn publish_to_trash(&mut self, to: &Path) -> Result<File, fs::Moved> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut held = None;
+        let from = self.from;
+        let result = self.publish(to, |stage| {
+            let child;
+            let at = match stage {
+                None => from,
+                Some(stage) => {
+                    child = PathBuf::from(format!("/proc/self/fd/{}", stage.fd.as_raw_fd())).join(&stage.child);
+                    &child
+                }
+            };
+            held = Some(sfs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(at)?);
+            Ok(())
+        });
+        // A whole copy reached the Trash even if part of the source
+        // stayed behind. Keep its receipt and report the leftovers.
+        match result {
+            Ok(()) | Err(fs::Moved::There(_)) => Ok(held.expect("opened before publication")),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn publish(&mut self, to: &Path, mut before: impl FnMut(Option<&Staged>) -> io::Result<()>) -> Result<(), fs::Moved> {
         // (Stop between names, before anything is committed.)
         self.w.check().map_err(fs::Moved::Nowhere)?;
         if self.staged.is_none() {
+            before(None)?;
             match fs::rename_new(self.from, to) {
                 Ok(()) => return Ok(()),
                 Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
@@ -972,6 +1099,7 @@ impl<'a, 'w> Moving<'a, 'w> {
         // published, and before every publish after a name taken.)
         self.w.check().map_err(fs::Moved::Nowhere)?;
         let staged = self.staged.as_ref().expect("a stage");
+        before(Some(staged))?;
         match fs::rename_new_from(&staged.fd, &staged.child, to) {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(fs::Moved::Nowhere(io::Error::from_raw_os_error(libc::EEXIST))),
@@ -993,8 +1121,7 @@ impl<'a, 'w> Moving<'a, 'w> {
         // (And on the disk, before any of the source goes: after a power cut
         // there is the copy or the source, never neither — BUG-25. One call
         // for the destination's file system, where the copy just went.)
-        // SAFETY: the stage's descriptor, open for as long as the call.
-        unsafe { libc::syncfs(staged.fd.as_raw_fd()) };
+        sync_volume(&staged.fd);
         self.finish();
         manifest.remove_verified().map_err(|e| {
             // (Where it is now, and why its source stayed: the move
@@ -1032,7 +1159,7 @@ impl<'a, 'w> Moving<'a, 'w> {
 /// moving" (it moved: QA 021). Any other failure is the caller's.
 fn moved_or(result: io::Result<PathBuf>, mover: &mut Moving, from: &Path, stayed: &mut Option<Leftovers>) -> io::Result<PathBuf> {
     match (result, mover.left.take()) {
-        (Err(_), Some((at, why))) => {
+        (_, Some((at, why))) => {
             stayed.get_or_insert_with(|| Leftovers {
                 title: "Tracker",
                 message: format!(
@@ -1879,19 +2006,56 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
 
-    /// How long a test waits for a worker before saying so.
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    // Each job has its own worker. Its completion callback reads the
+    // device that worker flushed, even when other moves run in parallel.
+    thread_local! {
+        pub(super) static SYNCED_DEVICE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn wait_for_worker<T>(kind: Kind, rx: mpsc::Receiver<T>) -> T {
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+        rx.recv_timeout(HANG_GUARD).unwrap_or_else(|e| panic!("{kind:?} worker: {e}"))
+    }
 
     fn run(kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>) -> Outcome {
         let (tx, rx) = mpsc::channel();
         start(1, kind, sources, dest, Vec::new(), move |o| tx.send(o).unwrap());
-        rx.recv_timeout(WAIT).unwrap_or_else(|_| panic!("{kind:?}: the worker didn't finish within {WAIT:?}"))
+        wait_for_worker(kind, rx)
+    }
+
+    #[test]
+    fn a_parent_alias_cannot_redirect_a_checked_move() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = crate::test_dir::new("alias");
+        let home = scratch.path();
+        let (folder, other, alias) = (home.join("first"), home.join("second"), home.join("current"));
+        for dir in [&folder, &other] {
+            sfs::create_dir(dir).unwrap();
+            sfs::write(dir.join("notes"), dir.file_name().unwrap().as_encoded_bytes()).unwrap();
+        }
+        symlink(&folder, &alias).unwrap();
+        let trash = home.join("Trash");
+        let requested = alias.join("notes");
+        sfs::create_dir(&trash).unwrap();
+        symlink(&other, trash.join("files")).unwrap();
+        assert!(trash_sources(std::slice::from_ref(&requested), &trash, home).is_err());
+        sfs::remove_file(trash.join("files")).unwrap();
+        assert!(trash_sources(&[folder.clone(), requested.clone()], &trash, home).is_err());
+        let sources = trash_sources(&[requested], &trash, home).unwrap();
+        sfs::remove_file(&alias).unwrap();
+        symlink(&other, &alias).unwrap();
+        let item = &sources[0];
+        let moved = fs::move_to_trash_in(&trash, &item.at, "notes", &item.origin, || Ok(()), |from, to| fs::rename_new(from, to).map_err(fs::Moved::Nowhere)).unwrap();
+        assert_eq!(sfs::read(moved).unwrap(), b"first");
+        assert!(!folder.join("notes").exists());
+        assert_eq!(sfs::read(other.join("notes")).unwrap(), b"second");
     }
 
     #[test]
     fn an_emptying_swaps_and_puts_back_what_is_left() {
-        let dir = std::env::temp_dir().join(format!("olo-empty-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("empty-");
+        let dir = scratch.path();
         let (files, info, old_files, old_info) = (dir.join("files"), dir.join("info"), dir.join("s/files"), dir.join("s/info"));
         for d in [&files, &info, &old_files, &old_info] {
             sfs::create_dir_all(d).unwrap();
@@ -1907,7 +2071,6 @@ mod tests {
         put_back(&old_files, &old_info, &files, &info);
         assert_eq!(sfs::read_to_string(files.join("a 2.txt")).unwrap(), "a");
         assert!(info.join("a 2.txt.trashinfo").exists() && sfs::read_dir(&old_files).unwrap().next().is_none());
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// A Trash holding a folder with a read-only part, as a stick or share
@@ -1918,8 +2081,8 @@ mod tests {
     /// QA 026, BUG-36.)
     #[test]
     fn emptying_removes_a_read_only_folder_and_the_files_beside_it() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-empty-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("empty-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(files.join("Reports/locked")).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -1934,16 +2097,15 @@ mod tests {
         }
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
-        let stayed = w.empty_trash_at(&trash).expect("the Trash is emptied");
+        let stayed = w.empty_trash_at(trash).expect("the Trash is emptied");
         assert_eq!(stayed, None, "nothing stayed");
         assert!(sfs::read_dir(&files).unwrap().next().is_none(), "the Trash's files are gone");
         assert!(sfs::read_dir(&info).unwrap().next().is_none(), "and their records");
         // (No stage of its own left behind: what is there is the Trash's own
         // two folders, in whatever order the folder lists them.)
-        let mut left: Vec<_> = sfs::read_dir(&trash).unwrap().flatten().map(|e| e.file_name()).collect();
+        let mut left: Vec<_> = sfs::read_dir(trash).unwrap().flatten().map(|e| e.file_name()).collect();
         left.sort();
         assert_eq!(left, ["files", "info"], "no .emptying left");
-        let _ = sfs::remove_dir_all(&trash);
     }
 
     /// One item that can't go doesn't stop the rest: it goes back into the
@@ -1952,8 +2114,8 @@ mod tests {
     /// here, as a file another user owns or an immutable one would fail.)
     #[test]
     fn an_item_that_cant_go_stays_with_its_record_and_the_rest_go() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-stay-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("stay-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(files.join("Reports")).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -1966,7 +2128,7 @@ mod tests {
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
         let stayed = w
-            .empty_trash_at_with(&trash, &mut |q, gone| {
+            .empty_trash_at_with(trash, &mut |q, gone| {
                 if q.file_name().is_some_and(|n| n == "Reports") { Err(io::Error::new(io::ErrorKind::PermissionDenied, "Permission denied (os error 13)")) } else { w.remove(q, gone) }
             })
             .expect("the emptying goes on");
@@ -1976,7 +2138,6 @@ mod tests {
         assert!(info.join("Reports.trashinfo").exists(), "with its record");
         assert!(!files.join("screenshot1.png").exists() && !files.join("screenshot1 2.png").exists(), "the rest went");
         assert!(!info.join("screenshot1.png.trashinfo").exists());
-        let _ = sfs::remove_dir_all(&trash);
     }
 
     /// What can't be put back is not deleted with the stage: it stays there,
@@ -1987,8 +2148,8 @@ mod tests {
     /// renamed out of it.)
     #[test]
     fn what_cant_be_put_back_stays_in_its_stage_and_is_said_there() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-kept-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("kept-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -2000,7 +2161,7 @@ mod tests {
         sfs::set_permissions(stage.join("files"), sfs::Permissions::from_mode(0o555)).unwrap();
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
-        let left = w.empty_trash_at(&trash).expect("the emptying goes on").expect("it is said");
+        let left = w.empty_trash_at(trash).expect("the emptying goes on").expect("it is said");
         // (Named, counted as what it is — not in the Trash — with where it
         // is, and that folder to show.)
         let place = fs::display_path(&stage.join("files"));
@@ -2010,11 +2171,10 @@ mod tests {
         assert!(stage.join("info/Reports.txt.trashinfo").exists(), "with its record");
         // (Its folder writable again: the next emptying puts it back.)
         sfs::set_permissions(stage.join("files"), sfs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(w.empty_trash_at(&trash).expect("the next emptying"), None);
+        assert_eq!(w.empty_trash_at(trash).expect("the next emptying"), None);
         assert_eq!(sfs::read_to_string(files.join("Reports.txt")).unwrap(), "r", "back in the Trash");
         assert!(info.join("Reports.txt.trashinfo").exists(), "with its record");
-        assert!(sfs::read_dir(&trash).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(EMPTYING)), "and no stage is left");
-        let _ = sfs::remove_dir_all(&trash);
+        assert!(sfs::read_dir(trash).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(EMPTYING)), "and no stage is left");
     }
 
     /// A folder that survives a failure or a Stop has its own mode again, not
@@ -2022,8 +2182,8 @@ mod tests {
     /// `0755` before).
     #[test]
     fn a_folder_that_survives_a_stop_has_its_own_mode_again() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-ops-mode-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("mode-");
+        let dir = scratch.path();
         sfs::create_dir_all(dir.join("box")).unwrap();
         sfs::write(dir.join("box/a.txt"), "a").unwrap();
         sfs::write(dir.join("box/b.txt"), "b").unwrap();
@@ -2047,15 +2207,14 @@ mod tests {
         assert_eq!(sfs::metadata(dir.join("box")).unwrap().permissions().mode() & 0o777, 0o555, "its own mode again");
         assert!(dir.join("box").exists(), "the folder survives");
         sfs::set_permissions(dir.join("box"), sfs::Permissions::from_mode(0o755)).unwrap();
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// An item that stopped part way — some of what was in it gone — is said
     /// so, not left looking whole.
     #[test]
     fn a_walk_that_stops_part_way_says_what_it_removed() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-ops-walk-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("walk-");
+        let dir = scratch.path();
         sfs::create_dir_all(dir.join("box")).unwrap();
         sfs::write(dir.join("box/a.txt"), "a").unwrap();
         sfs::write(dir.join("box/b.txt"), "b").unwrap();
@@ -2080,7 +2239,6 @@ mod tests {
         assert_eq!(sfs::metadata(dir.join("box")).unwrap().permissions().mode() & 0o777, 0o555, "its own mode again");
         assert!(dir.join("box").exists(), "the folder survives");
         sfs::set_permissions(dir.join("box"), sfs::Permissions::from_mode(0o755)).unwrap();
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// An emptying deletes what it swapped out itself and nothing else: an
@@ -2088,8 +2246,8 @@ mod tests {
     /// Trash, its item and record, never emptied — the person sees it again.
     #[test]
     fn an_earlier_stages_item_comes_back_instead_of_being_deleted() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-earlier-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("earlier-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -2104,12 +2262,11 @@ mod tests {
         sfs::write(info.join("gone.txt.trashinfo"), "[Trash Info]\nPath=/var/tmp/y\n").unwrap();
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
-        assert_eq!(w.empty_trash_at(&trash).expect("the Trash is emptied"), None);
+        assert_eq!(w.empty_trash_at(trash).expect("the Trash is emptied"), None);
         assert!(!files.join("gone.txt").exists(), "what the person emptied went");
         assert_eq!(sfs::read_to_string(files.join("kept.txt")).unwrap(), "k", "the earlier stage's item is back");
         assert!(info.join("kept.txt.trashinfo").exists(), "with its record");
         assert!(!earlier.exists(), "and its stage is closed");
-        let _ = sfs::remove_dir_all(&trash);
     }
 
     /// What an emptying that never finished left — Tracker killed as it
@@ -2121,8 +2278,8 @@ mod tests {
     /// folder kept the mode the walk gave it. QA 032.)
     #[test]
     fn what_a_dead_emptying_left_comes_back_when_tracker_starts() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-dead-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("dead-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         let stage = trash.join(EMPTYING);
         for d in [&files, &info, &stage.join("files/Big/in%side"), &stage.join("info")] {
@@ -2139,16 +2296,15 @@ mod tests {
         note_mode(&journal, &root, &stage.join("files/Big"), 0o555);
         note_mode(&journal, &root, &stage.join("files/Big/in%side"), 0o555);
         // (An emptying still running: its stage is its own.)
-        let turn = trash_turn(&trash, &mut || Ok(())).unwrap();
-        assert_eq!(recover_trash(&trash), 0, "nothing while an emptying has its turn");
+        let turn = trash_turn(trash, &mut || Ok(())).unwrap();
+        assert_eq!(recover_trash(trash), 0, "nothing while an emptying has its turn");
         assert!(stage.join("files/plain.txt").exists());
         drop(turn);
-        assert_eq!(recover_trash(&trash), 2, "both items came back");
+        assert_eq!(recover_trash(trash), 2, "both items came back");
         let mode = |p: &Path| sfs::metadata(p).unwrap().permissions().mode() & 0o7777;
         let (big, inside, record) = (mode(&files.join("Big")), mode(&files.join("Big/in%side")), info.join("Big.trashinfo").exists() && info.join("plain.txt.trashinfo").exists());
-        let (whole, left) = (sfs::read_to_string(files.join("Big/in%side/a.txt")).ok(), entries(&trash));
-        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(&trash).status();
-        let _ = sfs::remove_dir_all(&trash);
+        let (whole, left) = (sfs::read_to_string(files.join("Big/in%side/a.txt")).ok(), entries(trash));
+        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(trash).status();
         assert_eq!((big, inside), (0o555, 0o555), "each folder has its own mode again");
         assert!(record, "with their records");
         assert_eq!(whole.as_deref(), Some("a"), "and what was in them");
@@ -2166,8 +2322,8 @@ mod tests {
     #[test]
     fn an_emptying_touches_only_the_trashs_own_and_puts_back_whole() {
         let names = |dir: &Path| entries(dir).into_iter().map(|n| n.to_string_lossy().into_owned()).collect::<Vec<String>>();
-        let root = PathBuf::from(format!("/var/tmp/olo-ops-bug22-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&root);
+        let scratch = crate::test_dir::new("bug22-");
+        let root = scratch.path();
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
 
@@ -2223,7 +2379,6 @@ mod tests {
         assert_eq!(sfs::read_to_string(trash.join("files").join(&back[0])).unwrap(), "staged");
         assert!(trash.join("info").join(format!("{}.trashinfo", back[0])).exists(), "with its record");
         assert_eq!(names(&trash), ["files", "info"], "and its stage closed");
-        let _ = sfs::remove_dir_all(&root);
     }
 
     /// Where the file system can't swap two folders, an emptying still
@@ -2235,8 +2390,8 @@ mod tests {
     #[test]
     fn an_emptying_without_a_swap_and_a_delete_between_two() {
         let names = |dir: &Path| entries(dir).into_iter().map(|n| n.to_string_lossy().into_owned()).collect::<Vec<String>>();
-        let root = PathBuf::from(format!("/var/tmp/olo-ops-bug22-swap-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&root);
+        let scratch = crate::test_dir::new("bug22-swap-");
+        let root = scratch.path();
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
         let fill = |trash: &Path, names: &[&str]| {
@@ -2281,7 +2436,6 @@ mod tests {
         assert_eq!(left, None);
         assert_eq!((names(&trash.join("files")), names(&trash.join("info"))), (vec!["new.txt".to_owned()], vec!["new.txt.trashinfo".to_owned()]), "what was just deleted is there with its record");
         assert_eq!(names(&trash), ["files", "info"]);
-        let _ = sfs::remove_dir_all(&root);
     }
 
     /// A read-only folder of the person's own that an emptying didn't
@@ -2292,8 +2446,8 @@ mod tests {
     /// stayed hidden in `.emptying`: QA 029 and 030.)
     #[test]
     fn a_read_only_folder_that_stays_comes_back_into_the_trash() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-earlier-ro-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("earlier-ro-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&info).unwrap();
         let earlier = trash.join(".emptying 4");
@@ -2307,7 +2461,7 @@ mod tests {
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
         // (This emptying's own item is one it can't remove.)
-        let left = w.empty_trash_at_with(&trash, &mut |_, _| Err(io::Error::from_raw_os_error(libc::EBUSY))).expect("the emptying goes on");
+        let left = w.empty_trash_at_with(trash, &mut |_, _| Err(io::Error::from_raw_os_error(libc::EBUSY))).expect("the emptying goes on");
         assert_eq!(left, Some(Leftovers { title: "Empty Trash", message: "“Mine” stayed in the Trash.\n\nWhat is in use can’t be removed yet.".into(), show: None }));
         for name in ["Reports", "Mine"] {
             assert_eq!(sfs::read_to_string(files.join(name).join("a.txt")).unwrap(), "a", "{name} is back in the Trash, whole");
@@ -2315,8 +2469,7 @@ mod tests {
             assert!(info.join(format!("{name}.trashinfo")).exists(), "{name}: with its record");
             sfs::set_permissions(files.join(name), sfs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert_eq!(entries(&trash), ["files", "info"], "no stage is left");
-        let _ = sfs::remove_dir_all(&trash);
+        assert_eq!(entries(trash), ["files", "info"], "no stage is left");
     }
 
     /// Empty Trash empties folders of the person's own that their mode
@@ -2327,8 +2480,8 @@ mod tests {
     /// stayed, with everything beside it: QA 029.)
     #[test]
     fn emptying_removes_folders_their_owner_cant_read() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-noread-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("noread-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&info).unwrap();
         for (item, shut, bits) in [("Deep", "Deep/none", 0o000), ("WriteOnly", "WriteOnly/wx", 0o300), ("Top0000", "Top0000", 0o000)] {
@@ -2340,13 +2493,12 @@ mod tests {
         }
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
-        let left = w.empty_trash_at(&trash).expect("the Trash is emptied");
+        let left = w.empty_trash_at(trash).expect("the Trash is emptied");
         let there = |dir: &Path| sfs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>()).unwrap_or_default();
         // (Whatever is left, its modes are opened up again before the test
         // folder goes: a failure here shouldn't leave a tree nobody can remove.)
-        let (in_files, in_info, in_trash) = (there(&files), there(&info), entries(&trash));
-        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(&trash).status();
-        let _ = sfs::remove_dir_all(&trash);
+        let (in_files, in_info, in_trash) = (there(&files), there(&info), entries(trash));
+        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(trash).status();
         assert_eq!(left, None, "nothing stayed");
         assert!(in_files.is_empty() && in_info.is_empty(), "all of it went, with its records: {in_files:?} {in_info:?}");
         assert_eq!(in_trash, ["files", "info"], "no stage is left");
@@ -2359,7 +2511,8 @@ mod tests {
     /// move a folder it can't write `..` in. QA 027.)
     #[test]
     fn a_read_only_folder_is_trashed_restored_and_moved_with_its_modes() {
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-own-ro");
+        let scratch = crate::test_dir::new("own-ro-");
+        let dir = scratch.path();
         let (work, trash) = (dir.join("Work"), dir.join("Trash"));
         let from = work.join("HomeRO");
         sfs::create_dir_all(from.join("sub")).unwrap();
@@ -2387,8 +2540,7 @@ mod tests {
         let o = run(Kind::Move, vec![from.clone()], Some(work.join("A")));
         assert!(o.error.is_none(), "{o:?}");
         whole(&work.join("A/HomeRO"), "moved");
-        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(&dir).status();
-        sfs::remove_dir_all(&dir).unwrap();
+        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(dir).status();
     }
 
     /// A read-only folder of the person's own moved to another disk leaves
@@ -2396,8 +2548,8 @@ mod tests {
     /// ended with the copy made and all of the source left behind.)
     #[test]
     fn a_read_only_folder_moved_to_another_disk_leaves_nothing_behind() {
-        let Some(other) = on_another_volume("olo-tracker-ro-exdev") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-ro-exdev-test");
+        let Some((disk, shm)) = move_folders("ro-exdev-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         let from = other.join("box");
         sfs::create_dir_all(from.join("ro")).unwrap();
         sfs::write(from.join("ro/mine.txt"), b"mine").unwrap();
@@ -2406,9 +2558,7 @@ mod tests {
         }
         let o = run(Kind::Move, vec![from.clone()], Some(dir.clone()));
         let (error, left, copied) = (o.error.clone(), from.exists(), sfs::read(dir.join("box/ro/mine.txt")).ok());
-        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(&other).arg(&dir).status();
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
+        let _ = std::process::Command::new("chmod").args(["-R", "u+rwx"]).arg(other).arg(&dir).status();
         assert!(error.is_none(), "{error:?}");
         assert_eq!(copied.as_deref(), Some(&b"mine"[..]), "the copy is whole");
         assert!(!left, "and nothing is left where it was");
@@ -2419,8 +2569,8 @@ mod tests {
     /// yet — are all back with their records, and no stage is left.
     #[test]
     fn a_stop_leaves_the_trash_as_it_was() {
-        let trash = PathBuf::from(format!("/var/tmp/olo-ops-stop-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&trash);
+        let scratch = crate::test_dir::new("stop-");
+        let trash = scratch.path();
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -2438,7 +2588,7 @@ mod tests {
         let (p, cancel, wake) = (Progress::default(), AtomicBool::new(false), CancelWake::new());
         let w = Worker { p: &p, cancel: &cancel, cancel_wake: &wake };
         let e = w
-            .empty_trash_at_with(&trash, &mut |_q, _gone| {
+            .empty_trash_at_with(trash, &mut |_q, _gone| {
                 // (Before anything of this emptying's own has gone.)
                 cancel.store(true, Ordering::Relaxed);
                 Err(cancelled())
@@ -2449,17 +2599,16 @@ mod tests {
             assert!(files.join(n).exists(), "{n} is in the Trash");
             assert!(info.join(format!("{n}.trashinfo")).exists(), "{n}'s record is too");
         }
-        let stages: Vec<String> = sfs::read_dir(&trash).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".emptying")).collect();
+        let stages: Vec<String> = sfs::read_dir(trash).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(".emptying")).collect();
         assert!(stages.is_empty(), "no stage is left: {stages:?}");
-        let _ = sfs::remove_dir_all(&trash);
     }
 
     /// A link in the Trash is removed as a link: what it names, a read-only
     /// folder outside it, is neither opened nor made writable nor touched.
     #[test]
     fn a_link_in_the_trash_goes_and_what_it_names_is_untouched() {
-        let base = PathBuf::from(format!("/var/tmp/olo-ops-link-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&base);
+        let scratch = crate::test_dir::new("link-");
+        let base = scratch.path();
         let (trash, outside) = (base.join("Trash"), base.join("outside"));
         let (files, info) = (trash.join("files"), trash.join("info"));
         sfs::create_dir_all(&files).unwrap();
@@ -2476,21 +2625,20 @@ mod tests {
         assert_eq!(sfs::read_to_string(outside.join("mine.txt")).unwrap(), "mine", "what it named is there");
         assert_eq!(sfs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o555, "and its mode is as it was");
         sfs::set_permissions(&outside, sfs::Permissions::from_mode(0o755)).unwrap();
-        let _ = sfs::remove_dir_all(&base);
     }
 
     fn run_pw(kind: Kind, sources: Vec<PathBuf>, dest: Option<PathBuf>, password: Option<&str>) -> Outcome {
         let (tx, rx) = mpsc::channel();
         start_with(1, kind, sources, dest, Vec::new(), password.map(str::to_owned), move |o| tx.send(o).unwrap());
-        rx.recv().unwrap()
+        wait_for_worker(kind, rx)
     }
 
     /// Compress beside, extract beside (into a folder named for it when
     /// it holds several things), a password asked for and checked.
     #[test]
     fn compress_and_extract() {
-        let dir = std::env::current_exe().unwrap().parent().unwrap().join(format!("olo-arch-ops-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("arch-ops-");
+        let dir = scratch.path();
         sfs::create_dir_all(dir.join("photos/sub")).unwrap();
         sfs::write(dir.join("photos/sub/a.txt"), "a").unwrap();
         sfs::write(dir.join("notes.txt"), "n").unwrap();
@@ -2511,13 +2659,12 @@ mod tests {
         assert!(o.needs_password == Some(true) || o.error.is_some(), "{o:?}");
         let o = run_pw(Kind::Extract, vec![dir.join("notes.txt.7z")], Some(dir.join("photos")), Some("pw"));
         assert_eq!(o.created, [dir.join("photos/notes.txt")], "{o:?}");
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     #[test]
     fn copy_move_duplicate() {
-        let dir = std::env::temp_dir().join(format!("olo-ops-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("tracker-");
+        let dir = scratch.path();
         sfs::create_dir_all(dir.join("a/sub")).unwrap();
         sfs::create_dir_all(dir.join("b")).unwrap();
         sfs::write(dir.join("a/sub/big.bin"), vec![7u8; 3 << 20]).unwrap();
@@ -2536,7 +2683,6 @@ mod tests {
         let o = run(Kind::Move, vec![dir.join("a/x copy.txt")], Some(dir.join("b")));
         assert_eq!(o.created, [dir.join("b/x copy.txt")]);
         assert!(!dir.join("a/x copy.txt").exists());
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// A name that isn't UTF-8 keeps its bytes through the Trash and back:
@@ -2546,7 +2692,8 @@ mod tests {
     #[test]
     fn a_name_that_isnt_utf8_comes_back_from_the_trash_as_it_was() {
         use std::os::unix::ffi::OsStrExt as _;
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-bytes");
+        let scratch = crate::test_dir::new("bytes-");
+        let dir = scratch.path();
         let (work, trash) = (dir.join("work"), dir.join("Trash"));
         sfs::create_dir_all(&work).unwrap();
         sfs::create_dir_all(&trash).unwrap();
@@ -2560,7 +2707,6 @@ mod tests {
         let o = run(Kind::Restore, vec![trashed], None);
         assert!(o.error.is_none(), "{o:?}");
         assert_eq!(entries(&work), [from.file_name().unwrap().to_os_string()], "back at the path it came from");
-        sfs::remove_dir_all(&dir).unwrap();
     }
 
     /// An item moved into the folder it is already in — Cut, then Paste
@@ -2568,21 +2714,21 @@ mod tests {
     /// Undo. (It was renamed "shots 2", its own name counted as taken.)
     #[test]
     fn a_move_into_its_own_folder_does_nothing() {
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-same-folder");
+        let scratch = crate::test_dir::new("same-folder-");
+        let dir = scratch.path().to_owned();
         sfs::write(dir.join("shots"), "s").unwrap();
         let o = run(Kind::Move, vec![dir.join("shots")], Some(dir.clone()));
         assert!(o.error.is_none(), "{o:?}");
         assert_eq!(entries(&dir), ["shots"], "as it was");
         assert!(o.moved.is_empty() && o.created.is_empty(), "and nothing to undo: {o:?}");
-        sfs::remove_dir_all(&dir).unwrap();
     }
 
     /// Items go back where their .trashinfo says, into folders made again
     /// if need be, never over something that has taken their place.
     #[test]
     fn restore_from_the_trash() {
-        let dir = std::env::temp_dir().join(format!("olo-ops-r-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
+        let scratch = crate::test_dir::new("restore-");
+        let dir = scratch.path();
         let (files, info) = (dir.join("Trash/files"), dir.join("Trash/info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
@@ -2608,7 +2754,6 @@ mod tests {
         let o = run(Kind::Restore, vec![files.join("orphan")], None);
         assert!(o.error.is_some_and(|e| e.contains("no record")));
         assert!(files.join("orphan").exists());
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// What is in a folder, sorted (an entry that can't be read is a failure,
@@ -2623,29 +2768,20 @@ mod tests {
         v
     }
 
-    /// A folder of the test's own on /dev/shm (another file system here), made
-    /// new; None where it is missing or is this one, said.
-    fn on_another_volume(prefix: &str) -> Option<PathBuf> {
-        use std::os::unix::fs::MetadataExt as _;
+    /// Move from disk to tmpfs. Tracker calls syncfs on the destination
+    /// before removing the source. In the other direction even a four-byte
+    /// move waits for unrelated writes on the build disk.
+    fn move_folders(prefix: &str) -> Option<(tempfile::TempDir, tempfile::TempDir)> {
+        let disk = crate::test_dir::new(prefix);
         let shm = Path::new("/dev/shm");
-        match (sfs::metadata(shm), sfs::metadata("/var/tmp")) {
+        match (sfs::metadata(shm), sfs::metadata(disk.path())) {
             (Ok(a), Ok(b)) if a.dev() != b.dev() => {}
             _ => {
                 eprintln!("{prefix}: skipped, /dev/shm is not another file system here");
                 return None;
             }
         }
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        loop {
-            let dir = shm.join(format!("{prefix}-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            match sfs::create_dir(&dir) {
-                Ok(()) => return Some(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("a test folder: {e}"),
-            }
-        }
+        Some((disk, crate::test_dir::create(shm, prefix, 6)))
     }
 
     /// A move across file systems counts what was chosen, and knows its
@@ -2655,8 +2791,8 @@ mod tests {
     /// read "3 of 4 items" and the bar went backwards. QA 019.)
     #[test]
     fn a_move_across_file_systems_counts_what_was_chosen() {
-        let Some(other) = on_another_volume("olo-tracker-counts") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-counts-test");
+        let Some((disk, shm)) = move_folders("counts-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         for (name, bytes) in [("clip", 3000), ("shots", 5000)] {
             sfs::create_dir_all(other.join(name).join("in")).unwrap();
             sfs::write(other.join(name).join("in/a.bin"), vec![1u8; bytes]).unwrap();
@@ -2664,12 +2800,10 @@ mod tests {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let job = start(1, Kind::Move, vec![other.join("clip"), other.join("shots")], Some(dir.clone()), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv().unwrap();
+        let o = wait_for_worker(Kind::Move, rx);
         let p = &job.progress;
         let read = |n: &AtomicU64| n.load(Ordering::Relaxed);
         let counts = ((read(&p.done_items), read(&p.total_items)), (read(&p.done_bytes), read(&p.total_bytes)));
-        sfs::remove_dir_all(&other).unwrap();
-        sfs::remove_dir_all(&dir).unwrap();
         assert!(o.error.is_none(), "{o:?}");
         assert_eq!(counts, ((2, 2), (16_000, 16_000)), "(items done, of), (bytes done, of)");
     }
@@ -2681,16 +2815,14 @@ mod tests {
     /// person was told the source "couldn't all be removed".)
     #[test]
     fn hard_links_moved_to_another_disk_leave_nothing_and_say_nothing() {
-        let Some(other) = on_another_volume("olo-tracker-links") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-links-test");
+        let Some((disk, shm)) = move_folders("links-") else { return };
+        let (other, dir) = (disk.path(), shm.path().to_owned());
         let from = other.join("pair");
         sfs::create_dir_all(&from).unwrap();
         sfs::write(from.join("a.bin"), b"same").unwrap();
         sfs::hard_link(from.join("a.bin"), from.join("b.bin")).unwrap();
         let o = run(Kind::Move, vec![from.clone()], Some(dir.clone()));
         let (left, a, b) = (from.exists(), sfs::read(dir.join("pair/a.bin")).ok(), sfs::read(dir.join("pair/b.bin")).ok());
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
         assert!(o.error.is_none() && o.stayed.is_none(), "{o:?}");
         assert!(!left, "nothing is left where it was");
         assert_eq!((a.as_deref(), b.as_deref()), (Some(&b"same"[..]), Some(&b"same"[..])), "both names came");
@@ -2702,7 +2834,8 @@ mod tests {
     #[test]
     fn a_named_pipe_in_a_folder_is_copied_without_waiting_on_it() {
         use std::os::unix::{ffi::OsStrExt as _, fs::FileTypeExt as _};
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-fifo");
+        let scratch = crate::test_dir::new("fifo-");
+        let dir = scratch.path();
         sfs::create_dir_all(dir.join("box")).unwrap();
         sfs::create_dir_all(dir.join("into")).unwrap();
         sfs::write(dir.join("box/a.txt"), "a").unwrap();
@@ -2710,11 +2843,10 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let (tx, rx) = std::sync::mpsc::channel();
         let _job = start(1, Kind::Copy, vec![dir.join("box")], Some(dir.join("into")), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the copy ends");
+        let o = wait_for_worker(Kind::Copy, rx);
         assert!(o.error.is_none(), "{o:?}");
         assert!(sfs::symlink_metadata(dir.join("into/box/pipe")).unwrap().file_type().is_fifo(), "the pipe is in the copy");
         assert_eq!(sfs::read_to_string(dir.join("into/box/a.txt")).unwrap(), "a");
-        sfs::remove_dir_all(&dir).unwrap();
     }
 
     /// A Move across file systems into a name that is taken keeps both — what
@@ -2724,8 +2856,8 @@ mod tests {
     /// and all, while the move was said to have failed.)
     #[test]
     fn across_file_systems_into_a_taken_name_keeps_both() {
-        let Some(other) = on_another_volume("olo-tracker-exdev") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-exdev-test");
+        let Some((disk, shm)) = move_folders("exdev-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         sfs::create_dir_all(other.join("photos")).unwrap();
@@ -2742,24 +2874,21 @@ mod tests {
         assert_eq!(sfs::read_to_string(dest.join("photos 2/ours.txt")).unwrap(), "ours");
         assert!(!other.join("photos").exists(), "the source went with its copy");
         assert_eq!(entries(&dest).len(), 2, "and nothing of the copy is left beside it");
-        // (And back: a Trash on this volume, the folder it came from on the
-        // other, with something new of its own name there.)
-        let (files, info) = (dir.join("Trash/files"), dir.join("Trash/info"));
+        // Restore from the disk into a taken name on tmpfs too.
+        let (files, info) = (other.join("Trash/files"), other.join("Trash/info"));
         sfs::create_dir_all(&files).unwrap();
         sfs::create_dir_all(&info).unwrap();
         sfs::write(files.join("kept.txt"), "kept").unwrap();
-        let origin = other.join("kept.txt");
+        let origin = dir.join("kept.txt");
         sfs::write(&origin, "new").unwrap();
         sfs::write(info.join("kept.txt.trashinfo"), format!("[Trash Info]\nPath={}\nDeletionDate=2026-11-30T10:00:00\n", origin.display())).unwrap();
         let o = run(Kind::Restore, vec![files.join("kept.txt")], None);
         assert!(o.error.is_none(), "{o:?}");
-        assert_eq!(o.created, [other.join("kept 2.txt")]);
+        assert_eq!(o.created, [dir.join("kept 2.txt")]);
         assert_eq!(sfs::read_to_string(&origin).unwrap(), "new", "what came since is untouched");
-        assert_eq!(sfs::read_to_string(other.join("kept 2.txt")).unwrap(), "kept");
+        assert_eq!(sfs::read_to_string(dir.join("kept 2.txt")).unwrap(), "kept");
         assert!(!files.join("kept.txt").exists(), "the Trash's copy is gone");
         assert_eq!(entries(&info).len(), 0, "and its record");
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// A copy that can't be finished leaves no stage of its own behind, leaves a
@@ -2769,8 +2898,9 @@ mod tests {
     /// copy.)
     #[test]
     fn a_copy_that_fails_leaves_no_stage_of_its_own() {
-        let Some(other) = on_another_volume("olo-tracker-stage") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-stage-test");
+        let Some((disk, shm)) = move_folders("stage-") else { return };
+        // The copy fails before publication. Keep the socket path short.
+        let (other, dir) = (shm.path(), disk.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         // (A lookalike stage, which isn't this move's: it and its file stay.)
@@ -2788,8 +2918,6 @@ mod tests {
         assert_eq!(sfs::read(decoy.join("theirs")).unwrap(), b"theirs", "a lookalike stage isn't ours to remove");
         assert_eq!(entries(&dest), [decoy.file_name().unwrap()], "no stage of its own, nothing published");
         assert_eq!(sfs::read(folder.join("a.txt")).unwrap(), b"a", "the source is untouched");
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// Once a copy is staged, a name taken costs another publish and nothing
@@ -2799,8 +2927,8 @@ mod tests {
     /// reported it as a source that had changed.)
     #[test]
     fn a_retry_publishes_the_stage_never_the_source_again() {
-        let Some(other) = on_another_volume("olo-tracker-retry") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-retry-test");
+        let Some((disk, shm)) = move_folders("retry-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         // (Two names taken where it is going.)
@@ -2840,8 +2968,6 @@ mod tests {
             _ => panic!("not a copy published with its source left"),
         }
         assert_eq!(entries(&dest).len(), 3, "two taken names and the published copy, nothing else");
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// A name taken costs one more publish, never another copy: three taken
@@ -2849,8 +2975,8 @@ mod tests {
     /// beside ten taken names copying the whole thing eleven times.)
     #[test]
     fn one_copy_for_three_taken_names() {
-        let Some(other) = on_another_volume("olo-tracker-copy-once") else { return };
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-copy-once-test");
+        let Some((disk, shm)) = move_folders("copy-once-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let dest = dir.join("dest");
         sfs::create_dir_all(&dest).unwrap();
         for name in ["big", "big 2", "big 3"] {
@@ -2859,15 +2985,14 @@ mod tests {
         let size = 1 << 20;
         sfs::write(other.join("big"), vec![7u8; size]).unwrap();
         let (tx, rx) = mpsc::channel();
-        let job = start(1, Kind::Move, vec![other.join("big")], Some(dest.clone()), Vec::new(), move |o| tx.send(o).unwrap());
-        let o = rx.recv_timeout(WAIT).expect("the move");
+        let job = start(1, Kind::Move, vec![other.join("big")], Some(dest.clone()), Vec::new(), move |o| tx.send((o, SYNCED_DEVICE.take())).unwrap());
+        let (o, synced) = wait_for_worker(Kind::Move, rx);
         assert!(o.error.is_none(), "{o:?}");
+        assert_eq!(synced, Some(sfs::metadata(&dest).unwrap().dev()), "the move must flush the destination");
         assert_eq!(o.moved, [(other.join("big"), dest.join("big 4"))]);
         let (done, total) = (job.progress.done_bytes.load(Ordering::Relaxed), job.progress.total_bytes.load(Ordering::Relaxed));
         assert_eq!((done, total), (size as u64, size as u64), "one copy of it, counted once");
         assert_eq!(sfs::read(dest.join("big 4")).unwrap().len(), size);
-        let _ = sfs::remove_dir_all(&other);
-        let _ = sfs::remove_dir_all(&dir);
     }
 
     /// A Trash move across volumes whose source can't all be let go of keeps its
@@ -2876,15 +3001,14 @@ mod tests {
     /// can put it back — and an error that said "notes is notes".)
     #[test]
     fn a_trash_whose_source_cannot_all_be_removed_keeps_its_record() {
-        let Some(other) = on_another_volume("olo-tracker-there") else { return };
         // (As root a read-only child is removable too, so there is no failure
         // to be had here: said, and passed over.)
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("olo-tracker: root removes from a read-only folder too; this case needs a plain user");
-            let _ = sfs::remove_dir_all(&other);
             return;
         }
-        let dir = crate::fs::testing::fresh_test_dir("olo-tracker-there-test");
+        let Some((disk, shm)) = move_folders("there-") else { return };
+        let (other, dir) = (disk.path(), shm.path());
         let trash = dir.join("Trash");
         sfs::create_dir_all(&trash).unwrap();
         // (A folder in one that can't be written to: it copies, and what is
@@ -2913,14 +3037,13 @@ mod tests {
         assert_eq!(entries(&trash), ["files", "info"], "no stage of its own is left");
         // (Write access back, and the fixtures go.)
         sfs::set_permissions(other.join("held"), sfs::Permissions::from_mode(0o755)).unwrap();
-        sfs::remove_dir_all(&other).unwrap();
-        sfs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn hop_stage_dirs_are_exclusive_0700_and_clean_up_readonly_subdirs() {
-        let h1 = StageDir::claim(Path::new("/var/tmp")).unwrap();
-        let h2 = StageDir::claim(Path::new("/var/tmp")).unwrap();
+        let scratch = crate::test_dir::new("hop-");
+        let h1 = StageDir::claim(scratch.path()).unwrap();
+        let h2 = StageDir::claim(scratch.path()).unwrap();
         assert_ne!(h1.0, h2.0, "concurrent host-to-host hops must never share an outer stage");
         assert_eq!(sfs::metadata(&h1.0).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(sfs::metadata(&h2.0).unwrap().permissions().mode() & 0o777, 0o700);
@@ -2938,9 +3061,8 @@ mod tests {
 
     #[test]
     fn verify_local_source_manifest_protects_replaced_modified_and_new_descendants() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-ops-snap-{}", std::process::id()));
-        let _ = sfs::remove_dir_all(&dir);
-        sfs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("snap-");
+        let dir = scratch.path();
 
         // 1. Single file replaced atomically with same length: manifest refuses deletion.
         let src = dir.join("doc.txt");
@@ -2987,7 +3109,5 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("nowhere"), &d1).unwrap();
         assert_eq!(fs::rename_new(&s1, &d1).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert!(s1.exists());
-
-        let _ = sfs::remove_dir_all(&dir);
     }
 }

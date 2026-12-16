@@ -240,8 +240,8 @@ pub fn openai_body(feature: &AiFeature, ask: &Ask) -> Value {
             _ => json!({"type": "input_text", "text": b["text"]}),
         })
         .collect();
-    // Its efforts stop at xhigh.
-    let effort = if feature.effort == "max" { "xhigh" } else { feature.effort.as_str() };
+    // Earlier models use xhigh for Max. Astra 6.3 accepts max in Responses.
+    let effort = if feature.effort == "max" && feature.model != "gpt-6.3-astra" { "xhigh" } else { feature.effort.as_str() };
     let mut input: Vec<Value> = Vec::new();
     for t in &ask.history {
         input.push(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": t.question}]}));
@@ -474,6 +474,11 @@ mod tests {
         let b = openai_body(&f, &ask);
         assert_eq!(b["instructions"], "s");
         assert_eq!(b["reasoning"]["effort"], "xhigh");
+        let astra = AiFeature { model: "gpt-6.3-astra".into(), ..f };
+        assert_eq!((astra.model_id(), astra.model_name()), ("gpt-6.3-astra", "Astra 6.3"));
+        let body = openai_body(&astra, &ask);
+        assert_eq!(body["model"], "gpt-6.3-astra");
+        assert_eq!(body["reasoning"]["effort"], "max");
         assert_eq!(b["input"][0]["content"][0]["type"], "input_image");
         assert!(b["input"][0]["content"][0]["image_url"].as_str().unwrap().starts_with("data:image/png;base64,"));
         assert_eq!(b["input"][0]["content"][1], json!({"type": "input_text", "text": "hi"}));

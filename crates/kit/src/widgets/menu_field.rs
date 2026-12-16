@@ -24,7 +24,7 @@ use std::rc::Rc;
 use olo_interface::{Bounds, ContentMask, Corner, Element, FontWeight, Hsla, IntoElement, Painter, PathBuilder, Pixels, SharedString, WindowCx, point, px};
 use olo_kit_base::metrics as m;
 
-use super::control::control;
+use super::control::{Control, control};
 use crate::menu::DetailText;
 use crate::{Menu, agent, menu, style, theme};
 
@@ -63,6 +63,9 @@ pub struct MenuField {
     name: Option<SharedString>,
     quiet: bool,
     divider: Option<f32>,
+    /// Its label still in view while its menu is open
+    /// ([`MenuField::label_shown_open`]).
+    label_open: bool,
     options: Vec<SharedString>,
     selected: usize,
     notify_reselect: bool,
@@ -108,6 +111,7 @@ impl MenuField {
             name: None,
             quiet: false,
             divider: None,
+            label_open: false,
             options,
             selected,
             notify_reselect: false,
@@ -127,12 +131,6 @@ impl MenuField {
     /// Also notify when the displayed fallback is explicitly selected.
     pub fn notify_reselect(mut self, on: bool) -> Self {
         self.notify_reselect = on;
-        self
-    }
-
-    /// Names supplied by files or another program, rather than UI copy.
-    pub fn verbatim_options(mut self, options: Vec<SharedString>) -> Self {
-        self.options = options;
         self
     }
 
@@ -172,6 +170,16 @@ impl MenuField {
     /// least: a wider label (another language's) pushes it over.
     pub fn divider(mut self, x: f32) -> Self {
         self.divider = Some(x);
+        self
+    }
+
+    /// Its label stays in view while its menu is open: the field starts
+    /// far enough after the label that the menu, which opens with the
+    /// chosen item's words on the field's (its check column to their
+    /// left), stops short of it. For a lone field, as on Camera's bar;
+    /// a form's fields line up by their `divider` instead.
+    pub fn label_shown_open(mut self) -> Self {
+        self.label_open = true;
         self
     }
 
@@ -250,8 +258,13 @@ fn mark_width(figures: &str) -> f32 {
     m::MARK_GAP + style::count_width(figures, super::tabs::TAB_BADGE, super::tabs::TAB_BADGE_FONT_SIZE)
 }
 
-impl IntoElement for MenuField {
-    fn into_element(self) -> Element {
+impl MenuField {
+    /// The width of the label and the widest choice before a width is set.
+    pub fn natural_width(&self) -> f32 {
+        (self.label_width() + self.choice_width()).ceil()
+    }
+
+    fn choice_width(&self) -> f32 {
         let font = style::ui_font(FontWeight::NORMAL);
         let widest = self
             .options
@@ -261,18 +274,29 @@ impl IntoElement for MenuField {
             .chain(&self.empty)
             .map(|o| f32::from(style::text_width(o.clone(), style::PLAIN_SIZE, font.clone())))
             .fold(0.0, f32::max);
+        let marked = self.mark.as_ref().map_or(0.0, |(figures, _, _)| mark_width(figures));
+        m::TEXT_INSET + widest + marked + 12.0 + 18.0
+    }
+
+    fn label_width(&self) -> f32 {
         // (A divider given is where the field starts at the least: a
         // label wider than it, as a translation can be, pushes the field
         // over rather than being drawn under it.)
-        let label_w = match &self.label {
+        match &self.label {
             Some(l) => {
-                let own = f32::from(style::text_width(l.clone(), style::PLAIN_SIZE, font.clone())).ceil() + m::LABEL_GAP;
+                let gap = if self.label_open { crate::menu::POPUP_REACH + m::TIGHT } else { m::LABEL_GAP };
+                let own = f32::from(style::text_width(l.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil() + gap;
                 self.divider.map_or(own, |d| d.max(own))
             }
             None => 0.0,
-        };
-        let marked = self.mark.as_ref().map_or(0.0, |(figures, _, _)| mark_width(figures));
-        let width = self.width.unwrap_or((label_w + m::TEXT_INSET + widest + marked + 12.0 + 18.0).ceil());
+        }
+    }
+}
+
+impl IntoElement for MenuField {
+    fn into_element(self) -> Element {
+        let label_w = self.label_width();
+        let width = self.width.unwrap_or_else(|| (label_w + self.choice_width()).ceil());
         let current = match &self.many {
             Some((chosen, none)) => {
                 let on: Vec<&str> = self.options.iter().zip(chosen).filter(|(_, c)| **c).map(|(o, _)| o.as_ref()).collect();
@@ -299,7 +323,7 @@ impl IntoElement for MenuField {
             let value_color = if unchosen { style::disabled_text(&p) } else { color };
             let named = label.as_ref().map(|l| style::label(g, r.left(), r.center().y, style::Align::Left, l.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL), label_color));
             let field = field_bounds(r, label_w);
-            let inside = paint_field(g, field, color, &p);
+            let inside = paint_field(g, field, color, &p, s.enabled);
             // (Cut short with "…" when the field is narrower than its
             // choice: it's no wider than what it's in.)
             // (Its words inset from its frame's edge as that's drawn, on
@@ -313,7 +337,9 @@ impl IntoElement for MenuField {
             if let Some((figures, fill, tip)) = &mark {
                 let (size, font_size) = (super::tabs::TAB_BADGE, super::tabs::TAB_BADGE_FONT_SIZE);
                 let x = inside.right() - px(style::count_width(figures, size, font_size));
-                let disc = style::count(g, x, field.center().y, figures, size, font_size, style::c(*fill), style::ink_on(*fill), (field.top(), field.bottom()));
+                let disc = g.with_element_opacity((!s.enabled).then_some(olo_interface::DISABLED_OPACITY), |g| {
+                    style::count(g, x, field.center().y, figures, size, font_size, style::c(*fill), style::ink_on(*fill), (field.top(), field.bottom()))
+                });
                 crate::cut::note(g, tip.clone(), disc);
                 g.agent(agent::Node { role: "Status", name: Some(tip.clone()), value: Some(figures.clone()), bounds: disc, enabled: true, ..Default::default() });
                 room = disc.left() - px(m::MARK_GAP) - left;
@@ -328,7 +354,6 @@ impl IntoElement for MenuField {
             }
         })
         .look((&self.label, &current, quiet, label_w.to_bits(), unchosen, &self.mark))
-        .enabled(self.enabled)
         .shrinks()
         .focusable()
         .agent_value("ComboBox", name, current)
@@ -386,6 +411,7 @@ impl IntoElement for MenuField {
                 }
             });
         });
+        let field = enable_field(field, self.enabled);
         match tip {
             Some(tip) => field.tip(tip).into_element(),
             None => field.into_element(),
@@ -393,15 +419,26 @@ impl IntoElement for MenuField {
     }
 }
 
-/// A pop-up field's look, filling `field`: raised, with the drop-down
+/// In a dark look the field draws its own disabled face and ink. Only
+/// light looks fade the raised field as a whole.
+pub(super) fn enable_field(field: Control, enabled: bool) -> Control {
+    let field = field.enabled(enabled);
+    if !enabled && super::buttons::dims_itself() { field.unfaded() } else { field }
+}
+
+/// A pop-up field's look, filling `field`, with the drop-down
 /// mark at its right in `ink`. Returns where its choice goes (left of the
 /// mark). A menu field's, and a tool bar's pickers'.
-pub(crate) fn paint_field(g: &mut Painter, field: Bounds<Pixels>, ink: Hsla, p: &olo_theme::Palette) -> Bounds<Pixels> {
-    let base = p.menu_background;
-    let inner = style::inset(g, field, 1.0);
-    style::vgradient(g, inner, style::tint(base, 0.82), style::shade(p, base, 1.05));
-    style::frame_rect(g, field, style::shade(p, p.panel_background, 1.55));
-    style::bevel(g, inner, style::c(p.shine), style::shade(p, base, 1.2));
+pub(super) fn paint_field(g: &mut Painter, field: Bounds<Pixels>, ink: Hsla, p: &olo_theme::Palette, enabled: bool) -> Bounds<Pixels> {
+    if enabled {
+        let base = p.menu_background;
+        let inner = style::inset(g, field, 1.0);
+        style::vgradient(g, inner, style::tint(base, 0.82), style::shade(p, base, 1.05));
+        style::frame_rect(g, field, style::shade(p, p.panel_background, 1.55));
+        style::bevel(g, inner, style::c(p.shine), style::shade(p, base, 1.2));
+    } else {
+        super::buttons::disabled_face(g, field, p, p.button_face(false, false).border);
+    }
     let ax = field.right() - px(11.0);
     let ay = px(f32::from(field.center().y).round());
     let mut path = PathBuilder::fill();

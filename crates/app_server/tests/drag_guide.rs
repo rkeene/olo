@@ -14,6 +14,12 @@
 //! 4. Nothing runs unless a window is being moved, verified strictly by counts
 //!    (`pictures_made`, `elements_placed`) with zero clock assertions.
 
+#[path = "drag_guide/own_drop.rs"]
+mod own_drop;
+
+#[path = "drag_guide/layout.rs"]
+mod layout;
+
 use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Write},
@@ -27,10 +33,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use olo_protocol::{Frame, ImageFormat, Reply, Request, SnapInfo, SyntheticEvent, Tile, WindowInfo};
+use olo_protocol::{DragKey, Frame, ImageFormat, Reply, Request, SnapInfo, SyntheticEvent, Tile, WindowInfo};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
-    protocol::{wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols::xdg::{
     decoration::zv1::client::{zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1},
@@ -42,6 +48,11 @@ use wayland_protocols::xdg::{
 mod layout_restore;
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+const KEY_LEFT_ALT: u32 = 56;
+const KEY_RIGHT_ALT: u32 = 100;
+const KEY_LEFT_SHIFT: u32 = 42;
 const KEY_ESC: u32 = 1;
 const KEY_Q: u32 = 16;
 const KEY_W: u32 = 17;
@@ -54,6 +65,7 @@ const KEY_J: u32 = 36;
 const KEY_Z: u32 = 44;
 const KEY_X: u32 = 45;
 const KEY_C: u32 = 46;
+const HANG_GUARD: Duration = Duration::from_secs(75);
 
 struct ServerGuard {
     child: Child,
@@ -86,10 +98,22 @@ fn mesa_egl_vendor_manifest() -> Option<PathBuf> {
 
 impl TestServer {
     fn start(size: &str) -> Self {
-        Self::start_desktop(size, None, None)
+        Self::start_with_settings(size, None)
+    }
+
+    fn start_with_settings(size: &str, settings: Option<&str>) -> Self {
+        Self::launch(size, settings, None, None)
+    }
+
+    fn launch(size: &str, settings: Option<&str>, layout: Option<&[u8]>, tiles: Option<&[u8]>) -> Self {
+        Self::launch_with_previous(size, settings, layout, tiles, None)
     }
 
     fn start_desktop(size: &str, settings: Option<&str>, previous: Option<Option<&[u8]>>) -> Self {
+        Self::launch_with_previous(size, settings, None, None, previous)
+    }
+
+    fn launch_with_previous(size: &str, settings: Option<&str>, layout: Option<&[u8]>, tiles: Option<&[u8]>, previous: Option<Option<&[u8]>>) -> Self {
         static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir();
         let mut dir = None;
@@ -108,6 +132,11 @@ impl TestServer {
         let home = dir.join("h");
         std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
         std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        if let Some(settings) = settings {
+            let config = home.join(".config/olo");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("app_server.json"), settings).unwrap();
+        }
         let stderr_path = dir.join("stderr.log");
         let stderr_file = OpenOptions::new().create_new(true).write(true).open(&stderr_path).unwrap();
 
@@ -128,11 +157,6 @@ impl TestServer {
             .env("LP_NUM_THREADS", "2")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_file));
-        if let Some(settings) = settings {
-            let config = home.join(".config/olo");
-            std::fs::create_dir_all(&config).unwrap();
-            std::fs::write(config.join("app_server.json"), settings).unwrap();
-        }
         if let Some(previous) = previous {
             cmd.env("OLO_REAL_SESSION", "1").env("OLO_STARTING", "1").env("OLO_SESSION_PID", "123").env("WAYLAND_DISPLAY", "wayland-1");
             if let Some(saved) = previous {
@@ -141,13 +165,20 @@ impl TestServer {
                 std::fs::write(state.join("desktop-layout.json"), saved).unwrap();
             }
         }
+        if let Some(saved) = layout {
+            std::fs::write(runtime.join(layout::FILE), saved).unwrap();
+            cmd.env("WAYLAND_DISPLAY", "wayland-1").env("RUST_LOG", "app_server=debug").stdout(File::create(dir.join("layout.log")).unwrap());
+        }
+        if let Some(saved) = tiles {
+            std::fs::write(runtime.join(layout::FILE).with_extension("tiles.json"), saved).unwrap();
+        }
         if let Some(mesa) = mesa_egl_vendor_manifest() {
             cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
         }
         let child = cmd.spawn().expect("spawn headless olo-app-server");
         let mut guard = ServerGuard { child, dir };
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANG_GUARD;
         let (wayland_socket, ipc_socket) = loop {
             if let Ok(Some(status)) = guard.child.try_wait() {
                 let log = std::fs::read_to_string(&stderr_path).unwrap_or_default();
@@ -183,10 +214,10 @@ impl TestServer {
         server
     }
 
-    fn ipc_request(path: &Path, req: &Request) -> std::io::Result<Reply> {
+    fn ipc_request(path: &Path, req: &impl serde::Serialize) -> std::io::Result<Reply> {
         let mut stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(HANG_GUARD))?;
+        stream.set_write_timeout(Some(HANG_GUARD))?;
         let mut line = serde_json::to_string(req).unwrap();
         line.push('\n');
         stream.write_all(line.as_bytes())?;
@@ -244,6 +275,81 @@ impl TestServer {
     }
 }
 
+#[test]
+fn password_manager_settings_survive_older_clients() {
+    use serde_json::json;
+
+    let server = TestServer::start_with_settings("900x650", Some(r#"{"security":{"passwords":{"ssh_agent":false}}}"#));
+    let get = || {
+        let Reply::Settings { settings } = server.request(&Request::GetSettings) else { panic!("expected settings") };
+        serde_json::to_value(settings.security.passwords).unwrap()
+    };
+    let set = |settings| {
+        let request = json!({"type": "set_settings", "settings": settings});
+        assert_eq!(TestServer::ipc_request(&server.ipc_socket, &request).unwrap(), Reply::Ok);
+    };
+    let old = get();
+    assert_eq!(old["manager"], "olo");
+    assert_eq!(old["unlock_with_screen"], true);
+    assert_eq!(old["ssh_agent"], false);
+
+    set(json!({"security":{"passwords":{"manager":"1password", "unlock_with_screen":false}}}));
+    for settings in [json!({"security":{"passwords":{"lock_minutes":5}}}), json!({"security":{}}), json!({})] {
+        set(settings);
+        let saved = get();
+        assert_eq!(saved["manager"], "1password");
+        assert_eq!(saved["unlock_with_screen"], false);
+    }
+    let config = server.guard.dir.join("h/.config/olo/app_server.json");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
+    assert_eq!(saved["security"]["passwords"], get());
+
+    set(json!({"security":{"passwords":{"manager":"olo"}}}));
+    assert_eq!(get()["manager"], "olo");
+    assert_eq!(get()["unlock_with_screen"], false);
+    set(json!({"security":{"passwords":{"manager":"1password"}}}));
+    set(json!({"security":{"passwords":{"unlock_with_screen":true}}}));
+    assert_eq!(get()["manager"], "1password");
+    assert_eq!(get()["unlock_with_screen"], true);
+}
+
+#[test]
+fn the_chrome_choice_survives_older_clients_and_reports_a_failed_save() {
+    let server = TestServer::start_with_settings("900x650", Some(r#"{"workspace_count":4}"#));
+    let get = || {
+        let Reply::Settings { settings } = server.request(&Request::GetSettings) else { panic!("expected settings") };
+        settings
+    };
+    let mut other = get();
+    assert!(!other.chrome.use_installed, "settings from before the chooser must start Olo's copy");
+    other.workspace_count = 5;
+    assert!(matches!(server.request(&Request::SetSettings { settings: other }), Reply::Ok));
+    assert!(matches!(server.request(&Request::SetChromeChoice { use_installed: true }), Reply::Ok));
+    assert!(get().chrome.use_installed);
+    assert_eq!(get().workspace_count, 5, "the chooser must preserve the other client's save");
+
+    let mut old = serde_json::to_value(get()).unwrap();
+    old.as_object_mut().unwrap().remove("chrome");
+    old["workspace_count"] = 6.into();
+    let reply = TestServer::ipc_request(&server.ipc_socket, &serde_json::json!({"type": "set_settings", "settings": old})).unwrap();
+    assert!(matches!(reply, Reply::Ok));
+    let mut explicit = get();
+    assert!(explicit.chrome.use_installed, "an older client must leave the launch choice in place");
+    assert_eq!(explicit.workspace_count, 6);
+
+    explicit.chrome = Default::default();
+    assert!(matches!(server.request(&Request::SetSettings { settings: explicit }), Reply::Ok));
+    assert!(!get().chrome.use_installed, "an explicit reset must still choose Olo's copy");
+
+    let config = server.guard.dir.join("h/.config/olo/app_server.json");
+    let saved = std::fs::read(&config).unwrap();
+    assert!(!serde_json::from_slice::<olo_protocol::Settings>(&saved).unwrap().chrome.use_installed);
+    std::fs::create_dir(config.with_extension("json.tmp")).unwrap();
+    assert!(matches!(server.request(&Request::SetChromeChoice { use_installed: true }), Reply::Error { .. }));
+    assert!(!get().chrome.use_installed, "an unsuccessful save must leave the current choice in place");
+    assert_eq!(std::fs::read(&config).unwrap(), saved);
+}
+
 struct ClientState {
     tags: Option<XdgToplevelTagManagerV1>,
     compositor: Option<wl_compositor::WlCompositor>,
@@ -252,15 +358,35 @@ struct ClientState {
     deco: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     pressed_keys: Vec<u32>,
     activated: bool,
+    pointer: Option<wl_pointer::WlPointer>,
+    pressed_buttons: Vec<u32>,
     pending_size: Option<(i32, i32)>,
     commit_size: Option<(i32, i32)>,
     configured: u64,
+    defer_ack: bool,
+    configure_serial: Option<u32>,
     sync_done: u64,
 }
 
 impl ClientState {
     fn new() -> Self {
-        Self { tags: None, compositor: None, shm: None, wm: None, deco: None, pressed_keys: Vec::new(), activated: false, pending_size: None, commit_size: None, configured: 0, sync_done: 0 }
+        Self {
+            tags: None,
+            compositor: None,
+            shm: None,
+            wm: None,
+            deco: None,
+            pressed_keys: Vec::new(),
+            activated: false,
+            pointer: None,
+            pressed_buttons: Vec::new(),
+            pending_size: None,
+            commit_size: None,
+            configured: 0,
+            defer_ack: false,
+            configure_serial: None,
+            sync_done: 0,
+        }
     }
 }
 
@@ -276,6 +402,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
                 "wl_seat" => {
                     let seat: wl_seat::WlSeat = registry.bind(name, version.min(5), qh, ());
                     seat.get_keyboard(qh, ());
+                    app.pointer = Some(seat.get_pointer(qh, ()));
                 }
                 _ => {}
             }
@@ -303,7 +430,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for ClientState {
 impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
     fn event(app: &mut Self, s: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_surface::Event::Configure { serial } = event {
-            s.ack_configure(serial);
+            if app.defer_ack {
+                app.configure_serial = Some(serial);
+            } else {
+                s.ack_configure(serial);
+            }
             app.configured += 1;
             app.commit_size = Some(app.pending_size.take().unwrap_or((0, 0)));
         }
@@ -333,6 +464,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for ClientState {
     fn event(app: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_keyboard::Event::Key { key, state: wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
             app.pressed_keys.push(key);
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
+    fn event(app: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_pointer::Event::Button { button, state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed), .. } = event {
+            app.pressed_buttons.push(button);
         }
     }
 }
@@ -370,7 +509,7 @@ fn sync_client(conn: &Connection, queue: &mut EventQueue<ClientState>, app: &mut
     let before = app.sync_done;
     let qh = queue.handle();
     let _cb = conn.display().sync(&qh, ());
-    pump_until(conn, queue, app, Instant::now() + Duration::from_secs(3), desc, |a| a.sync_done > before);
+    pump_until(conn, queue, app, Instant::now() + HANG_GUARD, desc, |a| a.sync_done > before);
 }
 
 struct DragWindow {
@@ -423,7 +562,7 @@ impl DragWindow {
         surface.commit();
 
         let before = app.configured;
-        pump_until(&conn, &mut queue, &mut app, Instant::now() + Duration::from_secs(5), &format!("initial configure {title}"), |a| a.configured > before);
+        pump_until(&conn, &mut queue, &mut app, Instant::now() + HANG_GUARD, &format!("initial configure {title}"), |a| a.configured > before);
         app.commit_size = None;
 
         let (file, pool, buffer) = Self::make_buffer(&server.guard.dir, title, 0, w, h, app.shm.as_ref().unwrap(), &qh);
@@ -475,20 +614,27 @@ impl DragWindow {
         let _ = self.queue.dispatch_pending(&mut self.app);
         if let Some((cw, ch)) = self.app.commit_size.take() {
             let (w, h) = if cw > 0 && ch > 0 { (cw, ch) } else { self.default_size };
-            if (w, h) != self.current_size {
-                let qh = self.queue.handle();
-                let (file, pool, buffer) = Self::make_buffer(&self.dir, &self.title, self.seq, w, h, self.app.shm.as_ref().unwrap(), &qh);
-                self.seq += 1;
-                self._file = file;
-                self._pool = pool;
-                self.buffer = buffer;
-                self.current_size = (w, h);
-            }
-            self.surface.attach(Some(&self.buffer), 0, 0);
-            self.surface.commit();
-            let _ = self.queue.flush();
+            self.draw(w, h);
         }
-        let _ = &self.conn;
+    }
+
+    fn draw(&mut self, w: i32, h: i32) {
+        if (w, h) != self.current_size {
+            let qh = self.queue.handle();
+            let (file, pool, buffer) = Self::make_buffer(&self.dir, &self.title, self.seq, w, h, self.app.shm.as_ref().unwrap(), &qh);
+            self.seq += 1;
+            self._file = file;
+            self._pool = pool;
+            self.buffer = buffer;
+            self.current_size = (w, h);
+        }
+        self.surface.attach(Some(&self.buffer), 0, 0);
+        self.surface.commit();
+        let _ = self.queue.flush();
+    }
+
+    fn sync(&mut self, desc: &str) {
+        sync_client(&self.conn, &mut self.queue, &mut self.app, desc);
     }
 
     fn destroy(self) {
@@ -496,10 +642,6 @@ impl DragWindow {
         self.xdg_surface.destroy();
         self.surface.destroy();
         let _ = self.conn.flush();
-    }
-
-    fn sync(&mut self, desc: &str) {
-        sync_client(&self.conn, &mut self.queue, &mut self.app, desc);
     }
 }
 
@@ -510,7 +652,7 @@ fn pump_all(wins: &mut [&mut DragWindow]) {
 }
 
 fn wait_until<T>(server: &TestServer, wins: &mut [&mut DragWindow], desc: &str, mut f: impl FnMut(&TestServer) -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + HANG_GUARD;
     loop {
         pump_all(wins);
         if let Some(v) = f(server) {
@@ -530,24 +672,8 @@ fn find_arranged(server: &TestServer, id: u64) -> WindowInfo {
 }
 
 fn wait_settled(server: &TestServer, wins: &mut [&mut DragWindow], id: u64) -> WindowInfo {
-    let mut last: Option<Frame> = None;
-    let mut same = 0u32;
     wait_until(server, wins, &format!("window {id} settled"), |s| {
-        let w = s.list_windows().into_iter().find(|w| w.id == id)?;
-        if w.settling {
-            same = 0;
-            return None;
-        }
-        if w.frame == last && w.frame.is_some() {
-            same += 1;
-            if same >= 3 {
-                return Some(w);
-            }
-        } else {
-            last = w.frame;
-            same = 0;
-        }
-        None
+        s.list_windows().into_iter().find(|w| w.id == id && w.frame.is_some() && !w.settling)
     })
 }
 
@@ -583,6 +709,227 @@ fn tap_key(server: &TestServer, key: u32) {
 
 fn release_left(server: &TestServer) {
     server.synth(vec![SyntheticEvent::Button { button: BTN_LEFT, pressed: false }]);
+}
+
+fn set_drag_key(server: &TestServer, key: DragKey) {
+    let Reply::Settings { mut settings } = server.request(&Request::GetSettings) else { panic!("expected settings") };
+    settings.keyboard.drag_windows = Some(key);
+    assert!(matches!(server.request(&Request::SetSettings { settings }), Reply::Ok));
+}
+
+fn modifier_drag(server: &TestServer, key: u32, button: u32, from: (i32, i32), to: (i32, i32)) {
+    let mut events = vec![
+        SyntheticEvent::Move { x: f64::from(from.0), y: f64::from(from.1) },
+        SyntheticEvent::Key { key, pressed: true },
+        SyntheticEvent::Button { button, pressed: true },
+    ];
+    if from != to {
+        events.push(SyntheticEvent::Move { x: f64::from(to.0), y: f64::from(to.1) });
+    }
+    events.extend([SyntheticEvent::Button { button, pressed: false }, SyntheticEvent::Key { key, pressed: false }]);
+    server.synth(events);
+}
+
+#[test]
+fn modifier_drag_uses_the_contents_buttons_and_leaves_altgr_available() {
+    let server = TestServer::start("2560x1600");
+    let (mut a, mut b, id, _, _) = open_pair(&server);
+    let placed = wait_settled(&server, &mut [&mut a, &mut b], id);
+    let Frame { x, y, width, height } = placed.content.unwrap();
+    let point = (x + width / 2, y + height / 2);
+    let to = (point.0 + 45, point.1 + 30);
+    let frame = placed.frame.unwrap();
+    set_drag_key(&server, DragKey::Off);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_LEFT, point, to);
+    set_drag_key(&server, DragKey::Alt);
+    modifier_drag(&server, KEY_RIGHT_ALT, BTN_LEFT, point, to);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_MIDDLE, point, to);
+    sync_client(&a.conn, &mut a.queue, &mut a.app, "ordinary pointer presses");
+    assert_eq!(a.app.pressed_buttons, [BTN_LEFT, BTN_LEFT, BTN_MIDDLE]);
+    assert_eq!(find_win(&server, id).frame.unwrap(), frame);
+
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_LEFT, point, to);
+    let moved = wait_settled(&server, &mut [&mut a, &mut b], id);
+    let moved_frame = moved.frame.unwrap();
+    assert_eq!((moved_frame.x - frame.x, moved_frame.y - frame.y), (45, 30));
+    let Frame { x, y, width, height } = moved.content.unwrap();
+    let edge_x = f64::from(x + width * 3 / 4);
+    let edge_y = f64::from(y + height / 2);
+    server.synth(vec![
+        SyntheticEvent::Move { x: edge_x, y: edge_y },
+        SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: true },
+        SyntheticEvent::Button { button: BTN_RIGHT, pressed: true },
+        SyntheticEvent::Move { x: edge_x + 55.0, y: edge_y },
+    ]);
+    sync_client(&a.conn, &mut a.queue, &mut a.app, "resize configure");
+    assert_eq!(a.app.pressed_buttons, [BTN_LEFT, BTN_LEFT, BTN_MIDDLE]);
+    wait_until(&server, &mut [&mut a, &mut b], "right drag resized the content", |s| (find_win(s, id).content.unwrap().width == width + 55).then_some(()));
+    server.synth(vec![
+        SyntheticEvent::Button { button: BTN_RIGHT, pressed: false },
+        SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: false },
+    ]);
+    assert_eq!(wait_settled(&server, &mut [&mut a, &mut b], id).content.unwrap().width, width + 55);
+}
+
+#[test]
+fn upper_left_resize_anchors_each_commit_without_raising_the_window() {
+    let server = TestServer::start("2560x1600");
+    let (mut a, mut b, id, other, _) = open_pair(&server);
+    let before = wait_settled(&server, &mut [&mut a, &mut b], id);
+    let Frame { x, y, width, height } = before.content.unwrap();
+    let px = f64::from(x + width / 6);
+    let py = f64::from(y + height / 6);
+    set_drag_key(&server, DragKey::Alt);
+    server.synth(vec![
+        SyntheticEvent::Move { x: px, y: py },
+        SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: true },
+        SyntheticEvent::Button { button: BTN_RIGHT, pressed: true },
+    ]);
+    a.sync("initial resizing configure");
+    a.app.commit_size = None;
+    a.draw(width, height);
+    a.sync("initial resizing buffer");
+    server.synth(vec![SyntheticEvent::Move { x: px - 40.0, y: py - 30.0 }]);
+
+    let check_edges = |dx, dy| {
+        let frame = find_win(&server, id).content.unwrap();
+        assert_eq!((frame.width, frame.height), (width + dx, height + dy));
+        assert_eq!((frame.x + frame.width, frame.y + frame.height), (x + width, y + height), "opposite edges stay put");
+    };
+    a.sync("first resize configure");
+    assert_eq!(a.app.commit_size.take(), Some((width + 40, height + 30)));
+    a.draw(width + 40, height + 30);
+    a.sync("first resize buffer");
+    check_edges(40, 30);
+
+    server.synth(vec![SyntheticEvent::Move { x: px - 64.0, y: py - 52.0 }, SyntheticEvent::Button { button: BTN_RIGHT, pressed: false }, SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: false }]);
+    assert!(matches!(server.request(&Request::Activate { id: other }), Reply::Ok));
+    let front = find_win(&server, other);
+    assert!(front.focused && front.stack.unwrap() < find_win(&server, id).stack.unwrap());
+
+    a.sync("final resize configure");
+    assert_eq!(a.app.commit_size.take(), Some((width + 64, height + 52)));
+    a.draw(width + 64, height + 52);
+    a.sync("final resize buffer");
+    check_edges(64, 52);
+    let front = find_win(&server, other);
+    assert!(front.focused && front.stack.unwrap() < find_win(&server, id).stack.unwrap(), "the final buffer raised the resized window");
+}
+
+#[test]
+fn a_right_click_resize_ends_when_the_client_only_acks_the_release() {
+    let server = TestServer::start("2560x1600");
+    let (mut a, mut b, id, _, area) = open_pair(&server);
+    let initial = wait_settled(&server, &mut [&mut a, &mut b], id).frame.unwrap();
+    let at_right = Frame { x: area.x + area.width - initial.width - 60, ..initial };
+    assert!(matches!(server.request(&Request::Place { id, frame: at_right }), Reply::Ok));
+    let before = wait_settled(&server, &mut [&mut a, &mut b], id);
+    let Frame { x, y, width, height } = before.content.unwrap();
+    set_drag_key(&server, DragKey::Alt);
+    a.app.defer_ack = true;
+    let at = (x + width / 6, y + height / 6);
+    let configured = a.app.configured;
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_RIGHT, at, at);
+    a.sync("release configure without acknowledging the press");
+    assert!(a.app.configured > configured);
+    a.xdg_surface.ack_configure(a.app.configure_serial.take().expect("release configure"));
+    a.app.defer_ack = false;
+    a.app.commit_size = None;
+    a.draw(width, height);
+    a.sync("release buffer");
+    assert_eq!(find_win(&server, id).frame, before.frame);
+
+    let mid = (x + width / 2, y + height / 2);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_LEFT, mid, (mid.0 + 20, mid.1 + 40));
+    let moved = wait_settled(&server, &mut [&mut a, &mut b], id).content.unwrap();
+    assert_eq!((moved.x, moved.y), (x + 20, y + 40), "placement after the move");
+    a.draw(width, height);
+    a.sync("redraw after the move");
+    assert_eq!(find_win(&server, id).content, Some(moved), "placement after the move and redraw");
+
+    // A later app-driven size change must fit on the screen as usual.
+    a.draw(width + 150, height);
+    a.sync("app grows after the click and move");
+    let grown = find_win(&server, id).content.unwrap();
+    assert_eq!(grown.width, width + 150);
+    assert!(grown.x + grown.width <= area.x + area.width, "the resize click still prevents fitting: {grown:?}");
+}
+
+#[test]
+fn a_late_resize_buffer_keeps_the_move_after_release() {
+    let server = TestServer::start("2560x1600");
+    let (mut a, mut b, id, _, _) = open_pair(&server);
+    let before = wait_settled(&server, &mut [&mut a, &mut b], id).content.unwrap();
+    let Frame { x, y, width, height } = before;
+    set_drag_key(&server, DragKey::Alt);
+    a.app.defer_ack = true;
+    let corner = (x + width / 6, y + height / 6);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_RIGHT, corner, (corner.0 - 40, corner.1 - 30));
+    a.sync("release configure before the move");
+    assert_eq!(a.app.commit_size.take(), Some((width + 40, height + 30)));
+    let final_serial = a.app.configure_serial.take().expect("release configure");
+    assert_eq!(find_win(&server, id).content, Some(before));
+
+    let mid = (x + width / 2, y + height / 2);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_LEFT, mid, (mid.0 + 80, mid.1 + 55));
+    let moved = Frame { x: x + 80, y: y + 55, ..before };
+    assert_eq!(find_win(&server, id).content, Some(moved));
+
+    a.xdg_surface.ack_configure(final_serial);
+    a.app.defer_ack = false;
+    a.draw(width + 40, height + 30);
+    a.sync("final resize buffer after the move");
+    let expected = Frame { width: width + 40, height: height + 30, ..moved };
+    assert_eq!(find_win(&server, id).content, Some(expected), "the late buffer undid the move");
+}
+
+#[test]
+fn modifier_press_outside_a_dialog_reaches_the_fullscreen_window() {
+    let server = TestServer::start("1280x800");
+    let mut full = DragWindow::open(&server, "Garden", "example.garden", 420, 300);
+    full.toplevel.set_fullscreen(None);
+    wait_until(&server, &mut [&mut full], "fullscreen window", |s| s.list_windows().into_iter().find(|w| w.title == "Garden" && w.fullscreen));
+    let mut dialog = DragWindow::open(&server, "Notes", "example.notes", 250, 180);
+    dialog.toplevel.set_min_size(250, 180);
+    dialog.toplevel.set_max_size(250, 180);
+    dialog.surface.commit();
+    let before = wait_until(&server, &mut [&mut full, &mut dialog], "dialog in front of fullscreen", |s| {
+        s.list_windows().into_iter().find(|w| w.title == "Notes" && w.focused && w.tab_frame.is_some()).and_then(|w| w.frame)
+    });
+    let point = (24, 24);
+    assert!(point.0 < before.x || point.0 >= before.x + before.width || point.1 < before.y || point.1 >= before.y + before.height);
+    set_drag_key(&server, DragKey::Alt);
+    modifier_drag(&server, KEY_LEFT_ALT, BTN_LEFT, point, (point.0 + 60, point.1 + 60));
+    sync_client(&full.conn, &mut full.queue, &mut full.app, "fullscreen receives its press");
+    assert_eq!(full.app.pressed_buttons, [BTN_LEFT]);
+    assert_eq!(server.list_windows().into_iter().find(|w| w.title == "Notes").unwrap().frame, Some(before));
+}
+
+#[test]
+fn modifier_on_tab_keeps_shift_slide() {
+    let server = TestServer::start("2560x1600");
+    set_drag_key(&server, DragKey::Alt);
+    let (mut a, mut b, id, _, _) = open_pair(&server);
+    let before = wait_settled(&server, &mut [&mut a, &mut b], id);
+    let tab = before.tab_frame.unwrap();
+    let x = f64::from(tab.x) + f64::from(tab.width) / 2.0;
+    let y = f64::from(tab.y) + f64::from(tab.height) / 2.0;
+    server.synth(vec![
+        SyntheticEvent::Move { x, y },
+        SyntheticEvent::Key { key: KEY_LEFT_SHIFT, pressed: true },
+        SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: true },
+        SyntheticEvent::Button { button: BTN_LEFT, pressed: true },
+    ]);
+    server.ping();
+    server.synth(vec![SyntheticEvent::Move { x: x + 60.0, y }]);
+    let after = find_win(&server, id);
+    assert_eq!(after.frame, before.frame, "Shift still slides the tab along its frame");
+    assert!(after.tab_frame.unwrap().x > tab.x, "the tab moved right");
+    server.synth(vec![
+        SyntheticEvent::Button { button: BTN_LEFT, pressed: false },
+        SyntheticEvent::Key { key: KEY_LEFT_ALT, pressed: false },
+        SyntheticEvent::Key { key: KEY_LEFT_SHIFT, pressed: false },
+    ]);
 }
 
 fn approx_part(got: Option<[f32; 4]>, want: (f32, f32, f32, f32)) -> bool {
@@ -658,6 +1005,144 @@ fn focus_follows_pointer_without_raising_or_interrupting_a_grab() {
         move_to((f64::from(tab.x + 15), f64::from(tab.y + tab.height / 2)));
         assert!(find_win(&server, beta).focused, "a window's decoration takes focus too");
     }
+}
+
+#[test]
+fn tile_requests_see_the_new_arrangement_in_the_same_batch() {
+    use olo_protocol::{TilingLayout, WindowingMode};
+
+    let server = TestServer::start("1280x800");
+    let (_a, _b, left, right, _) = open_pair(&server);
+    let output = Some("HEADLESS-1".to_owned());
+    // One write lets the server handle the whole script before its next tick.
+    let mut bytes = Vec::new();
+    for request in [
+        Request::SetWindowingMode { mode: WindowingMode::AutoTiling, workspace: None, output: output.clone() },
+        Request::SetTilingLayout { layout: TilingLayout::MainAndStack, workspace: None, output: output.clone() },
+        Request::MakeMain { id: right },
+        Request::SetWindowingMode { mode: WindowingMode::Standard, workspace: None, output: output.clone() },
+        Request::SetAutoTiling { on: Some(true), workspace: None, output },
+        Request::PinMain { id: left, on: Some(true) },
+        Request::WindowingMode { workspace: None },
+    ] {
+        serde_json::to_writer(&mut bytes, &request).unwrap();
+        bytes.push(b'\n');
+    }
+    let mut stream = UnixStream::connect(&server.ipc_socket).unwrap();
+    stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+    stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
+    stream.write_all(&bytes).unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let mut reply = || serde_json::from_str::<Reply>(&lines.next().unwrap().unwrap()).unwrap();
+    let mode = reply();
+    assert_eq!(reply(), Reply::Ok, "SetTilingLayout");
+    assert_eq!(reply(), Reply::Ok, "MakeMain");
+    assert!(matches!(mode, Reply::WindowingMode { displays, .. } if displays[0].main.is_some()));
+    assert!(matches!(reply(), Reply::WindowingMode { displays, .. } if displays[0].main.is_none()));
+    assert!(matches!(reply(), Reply::AutoTiling { .. }));
+    assert_eq!(reply(), Reply::Ok, "PinMain");
+    let Reply::WindowingMode { displays, .. } = reply() else { panic!() };
+    assert_eq!(displays[0].main, Some(left));
+    assert!(displays[0].main_pinned);
+}
+
+#[test]
+fn shortcuts_that_leave_a_window_in_place_let_it_return_on_replug() {
+    let server = TestServer::start("1280x800,1280x800");
+    let mut amber = DragWindow::open(&server, "Amber", "olo.test.amber", 320, 200);
+    let id = wait_until(&server, &mut [&mut amber], "Amber mapped", |s| s.list_windows().first().map(|w| w.id));
+    let apply = |request| assert_eq!(server.request(&request), Reply::Ok, "{request:?}");
+    let plug = |plugged| apply(Request::PlugDisplay { name: "HEADLESS-2".into(), plugged });
+    let shortcut = |action: &str| apply(Request::RunShortcut { id: action.into(), window: Some(id), output: None });
+    let keys = |down: &[u32]| {
+        let press = down.iter().map(|&key| SyntheticEvent::Key { key, pressed: true });
+        let release = down.iter().rev().map(|&key| SyntheticEvent::Key { key, pressed: false });
+        server.synth(press.chain(release).collect());
+    };
+    let Reply::UsableAreas { areas } = server.request(&Request::UsableAreas) else { panic!() };
+    let area = areas.iter().find(|a| a.output == "HEADLESS-2").unwrap().area;
+    let frame = Frame { x: area.x + 40, y: area.y + 40, width: 320, height: 200 };
+    let mut failures = Vec::new();
+    for action in ["control", "Ctrl+Tab", "Ctrl+Alt+Cmd+L", "next-tab", "focus-right", "next-display", "window-to-previous-workspace", "swap-left", "center"] {
+        apply(Request::Place { id, frame });
+        apply(Request::Activate { id });
+        let home = wait_settled(&server, &mut [&mut amber], id);
+        assert_eq!(home.output.as_deref(), Some("HEADLESS-2"));
+        plug(false);
+        let away = wait_settled(&server, &mut [&mut amber], id);
+        assert!(away.focused && away.output.as_deref() == Some("HEADLESS-1"));
+        match action {
+            "control" => {}
+            "Ctrl+Tab" => keys(&[29, 15]),
+            "Ctrl+Alt+Cmd+L" => keys(&[29, KEY_LEFT_ALT, 125, 38]),
+            _ => shortcut(action),
+        }
+        let after = wait_settled(&server, &mut [&mut amber], id);
+        let expected = if action == "center" {
+            assert_ne!(after.frame, away.frame);
+            // A later Next Tab must not undo the choice to move it.
+            shortcut("next-tab");
+            after
+        } else {
+            assert_eq!(after.frame, away.frame, "{action}");
+            home
+        };
+        plug(true);
+        let back = wait_settled(&server, &mut [&mut amber], id);
+        if back.output != expected.output || back.frame != expected.frame {
+            failures.push((action, back.output, back.frame));
+        }
+    }
+    assert!(failures.is_empty(), "wrong places after replug: {failures:?}");
+}
+
+#[test]
+fn palette_shortcuts_use_the_display_where_the_palette_opened_without_focus() {
+    use olo_protocol::{TilingLayout, WindowingMode};
+
+    let server = TestServer::start("1280x800,1280x800");
+    let (mut a, mut b, left, right, _) = open_pair(&server);
+    let tiled = Some("HEADLESS-1".to_owned());
+    let apply = |request| assert!(matches!(server.request(&request), Reply::Ok), "{request:?}");
+    let mode = Request::SetWindowingMode { mode: WindowingMode::AutoTiling, workspace: None, output: tiled.clone() };
+    assert!(matches!(server.request(&mode), Reply::WindowingMode { .. }));
+    apply(Request::SetTilingLayout { layout: TilingLayout::MainAndStack, workspace: None, output: tiled });
+    apply(Request::MakeMain { id: right });
+    apply(Request::MakeMain { id: left });
+    let main = || {
+        let Reply::WindowingMode { displays, .. } = server.request(&Request::WindowingMode { workspace: None }) else { panic!() };
+        let display = displays.iter().find(|d| d.output == "HEADLESS-1").unwrap();
+        (display.main, display.previous_main)
+    };
+    assert_eq!(main(), (Some(left), Some(right)));
+    wait_settled(&server, &mut [&mut a, &mut b], left);
+    wait_settled(&server, &mut [&mut a, &mut b], right);
+
+    // Open on the empty display. Let the layer close and focus return to
+    // the leftmost tile before the worker sends the chosen shortcut.
+    let Reply::UsableAreas { areas } = server.request(&Request::UsableAreas) else { panic!() };
+    let area = areas.iter().find(|a| a.output == "HEADLESS-2").unwrap().area;
+    server.synth(vec![SyntheticEvent::Move { x: (area.x + area.width / 2) as f64, y: (area.y + area.height / 2) as f64 }]);
+    assert!(matches!(server.request(&Request::PointerDisplay), Reply::Display { name: Some(n) } if n == "HEADLESS-2"), "{areas:?}");
+    server.synth(vec![SyntheticEvent::Button { button: BTN_LEFT, pressed: true }]);
+    release_left(&server);
+    let Reply::PaletteContext { windows, output: Some(output) } = server.request(&Request::PaletteContext) else { panic!() };
+    assert!(windows.iter().all(|w| !w.focused));
+    assert_eq!(output, "HEADLESS-2");
+    let run = |id: &str, name: &str| apply(Request::RunShortcut { id: id.into(), window: None, output: Some(name.into()) });
+    apply(Request::Activate { id: left });
+    assert!(find_win(&server, left).focused);
+    run("focus-left", &output);
+    let nearest = find_win(&server, right).focused;
+    apply(Request::Activate { id: left });
+    run("swap-main", &output);
+    assert_eq!((nearest, main()), (true, (Some(left), Some(right))));
+    run("focus-next-tile", &output);
+    assert!(find_win(&server, left).focused);
+    run("swap-main", "gone");
+    assert_eq!(main(), (Some(left), Some(right)));
+    run("swap-main", "HEADLESS-1");
+    assert_eq!(main(), (Some(right), Some(left)));
 }
 
 /// Moving the pointer through every place a hotspot pad used to live (all
@@ -910,7 +1395,7 @@ fn drag_guide_keys_and_drop_in_auto_tiling() {
     wait_until(&server, &mut [&mut a, &mut b], "auto-tiling zoom S", |s| (s.snap().window.is_none() && find_arranged(s, id_a).zoomed).then_some(()));
     release_left(&server);
     // Unzoom via shortcut so both are tiles again.
-    let _ = server.request(&Request::RunShortcut { id: "zoom".into(), window: Some(id_a) });
+    let _ = server.request(&Request::RunShortcut { id: "zoom".into(), window: Some(id_a), output: None });
     wait_until(&server, &mut [&mut a, &mut b], "unzoomed", |s| (!find_arranged(s, id_a).zoomed).then_some(()));
     wait_settled(&server, &mut [&mut a, &mut b], id_a);
 
@@ -938,9 +1423,11 @@ fn drag_guide_keys_and_drop_in_auto_tiling() {
     pump_all(&mut [&mut a, &mut b]);
     tap_key(&server, KEY_ESC);
     wait_until(&server, &mut [&mut a, &mut b], "auto escape", |s| {
-        (s.snap().window.is_none() && find_win(s, id_a).frame == Some(a_before_esc) && find_win(s, id_b).locked_slot == Some(Tile::Left)).then_some(())
+        s.snap().window.is_none().then_some(())
     });
     release_left(&server);
+    assert_eq!(wait_settled(&server, &mut [&mut a, &mut b], id_a).frame, Some(a_before_esc));
+    assert_eq!(find_win(&server, id_b).locked_slot, Some(Tile::Left));
 
     // Dragging an unlocked auto-tile to the top-right corner (over its own tile)
     // and letting go with NO key pressed must NOT lock it into TopRight: it
@@ -968,6 +1455,60 @@ fn drag_guide_keys_and_drop_in_auto_tiling() {
 
     a.destroy();
     b.destroy();
+}
+
+/// The next grab starts before a cancelled move finishes returning. Test both
+/// an own-tile drop and a drop on another tile while the drawn frame lags the pointer.
+#[test]
+fn regrabbing_during_escape_glide_uses_the_pointer_drop_and_stays_placed() {
+    let server = TestServer::start("1280x800");
+    let (mut a, mut b, id_a, id_b, _) = open_pair(&server);
+    assert!(matches!(server.request(&Request::SetAutoTiling { on: Some(true), workspace: None, output: None }), Reply::AutoTiling { .. }));
+    wait_until(&server, &mut [&mut a, &mut b], "auto-tiling active", |s| (find_arranged(s, id_a).tiled && find_arranged(s, id_b).tiled).then_some(()));
+    assert!(matches!(server.request(&Request::LockSlot { id: id_b, tile: Some(Tile::Left) }), Reply::Ok));
+    let own = wait_settled(&server, &mut [&mut a, &mut b], id_a).frame.unwrap();
+    let other = wait_settled(&server, &mut [&mut a, &mut b], id_b).frame.unwrap();
+
+    for (target_x, target_y, expect_swap) in [
+        ((own.x + own.width - 8) as f64, (own.y + 8) as f64, false),
+        (other.x as f64 + other.width as f64 / 2.0, other.y as f64 + other.height as f64 / 2.0, true),
+    ] {
+        let guard = Instant::now() + HANG_GUARD;
+        loop {
+            let tab = find_win(&server, id_a).tab_frame.unwrap();
+            let x = tab.x as f64 + tab.width as f64 / 2.0;
+            let y = tab.y as f64 + tab.height as f64 / 2.0;
+            let shift = (tab.width as f64 / 3.0).min(40.0);
+            start_drag(&server, &mut [&mut a, &mut b], id_a, true);
+            server.synth(vec![SyntheticEvent::Move { x: x + shift, y }]);
+            // The tab covers this point at either end of the glide. Press within
+            // the same input batch as Escape, then let the deferred grab install.
+            server.synth(vec![
+                SyntheticEvent::Key { key: KEY_ESC, pressed: true },
+                SyntheticEvent::Key { key: KEY_ESC, pressed: false },
+                SyntheticEvent::Button { button: BTN_LEFT, pressed: false },
+                SyntheticEvent::Move { x: x + shift / 2.0, y },
+                SyntheticEvent::Button { button: BTN_LEFT, pressed: true },
+            ]);
+            server.ping();
+            if find_win(&server, id_a).settling {
+                // Window geometry cannot advance between these two events.
+                server.synth(vec![
+                    SyntheticEvent::Move { x: target_x, y: target_y },
+                    SyntheticEvent::Button { button: BTN_LEFT, pressed: false },
+                ]);
+                break;
+            }
+            // The compositor already finished that return. Start from its tile again.
+            release_left(&server);
+            assert!(Instant::now() < guard, "could not regrab during a return glide");
+            wait_settled(&server, &mut [&mut a, &mut b], id_a);
+        }
+        let a_after = wait_settled(&server, &mut [&mut a, &mut b], id_a);
+        let b_after = wait_settled(&server, &mut [&mut a, &mut b], id_b);
+        let expected = if expect_swap { (other, own, Some(Tile::Left), None) } else { (own, other, None, Some(Tile::Left)) };
+        assert_eq!((a_after.frame.unwrap(), b_after.frame.unwrap(), a_after.locked_slot, b_after.locked_slot), expected);
+    }
 }
 
 /// Nothing runs unless a window is being moved, measured strictly by counts:

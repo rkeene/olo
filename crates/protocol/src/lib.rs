@@ -14,6 +14,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 pub mod airplay;
 pub mod airpods;
 pub mod app_keys;
@@ -24,9 +28,11 @@ pub mod diskbackup;
 pub mod doctor;
 pub mod glance;
 pub mod keyboards;
+pub mod launch;
 pub mod mice;
 pub mod notifications;
 pub mod panels;
+pub mod passwords_link;
 pub mod performance;
 pub mod phone;
 pub mod pool;
@@ -34,6 +40,7 @@ pub mod power_button;
 pub mod power_mode;
 pub mod recording;
 pub mod rescue;
+pub mod screen_fill;
 pub mod services;
 pub mod sharing;
 pub mod shortcuts;
@@ -44,14 +51,83 @@ pub mod voice;
 pub use notifications::{AppNotifications, CardSize, HistoryView, NoteApp, NoteLook, NoteStyle, NotificationSettings, NotificationState};
 pub use sharing::SharingState;
 pub use shortcuts::{
-    AppPin, AppWorkspace, AutoTiling, Chord, CommandKey, Dir, KeyboardProfile, Keys, LAYOUT_PRESETS, LayoutChoice, MAX_MAINS, MainCountChoice, MainPlaceChoice, ModeChoice, NewWindows, Pin, Platform,
-    Shortcut, ShortcutSettings, TILING_VERSION, Tile, TilingLayout, TilingSettings, WindowingMode,
+    AppPin, AppWorkspace, AutoTiling, Chord, CommandKey, Dir, KeyboardProfile, Keys, LAYOUT_PRESETS, LayoutChoice, MAX_MAINS, MainCountChoice, MainPlaceChoice, ModeChoice, NewWindowPlace, NewWindows,
+    Pin, Platform, Shortcut, ShortcutSettings, TILING_VERSION, Tile, TilingLayout, TilingSettings, WindowingMode,
 };
 
 pub const SOCKET_ENV: &str = "OLO_SOCKET";
 
 /// Opaque, stable for the lifetime of a window.
 pub type WindowId = u64;
+
+/// The frame menu needs counts and the names of excluded apps. Window IDs,
+/// titles and the selection stay with the server on this connection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum TabMenu {
+    Bundle {
+        count: u64,
+        outside: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        put: Option<TabPut>,
+    },
+    Panel {
+        count: u64,
+        selected: bool,
+        row: bool,
+        undo: bool,
+        put: Option<TabPut>,
+        hide_blocked: Option<TabBlock>,
+        #[serde(default)]
+        order: TabOrder,
+        /// On a row this is the app's setting. An unidentified app has none.
+        names_only: Option<bool>,
+    },
+    Show {
+        count: u64,
+        selected: bool,
+    },
+    Blocked(TabBlock),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TabBlock {
+    TooFew,
+    Prompt,
+    Input,
+    KeepVisible,
+    Shared,
+    Changed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TabPut {
+    In,
+    Back,
+    Blocked(TabBlock),
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TabOrder {
+    #[default]
+    Strip,
+    Name,
+    App,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TabChoice {
+    Rename,
+    Order(TabOrder),
+    NamesOnly,
+    Put,
+    Undo,
+    ShowRow,
+    Separate,
+    HideGroup,
+    Bundle,
+    ShowSelected,
+    ShowAll,
+}
 
 fn yes() -> bool {
     true
@@ -82,6 +158,25 @@ pub enum Request {
         keys: Vec<(String, String)>,
     },
     ListWindows,
+    /// A resident app joins the roster for the life of this connection.
+    /// Deskbar’s Background Applications widget can list it when it has
+    /// no windows. `app_id` is its id (`olo.mail`). The connection takes
+    /// [`Event::QuitRequested`] ([`Request::QuitApp`]). When it closes,
+    /// the program leaves the list, however the program ended.
+    Announce {
+        app_id: String,
+    },
+    /// The programs announced and still connected ([`Reply::Apps`]).
+    ListApps,
+    /// Ask the announced program `pid` to quit, as Deskbar's Quit does:
+    /// it is sent [`Event::QuitRequested`] and runs its own quit path,
+    /// which may ask the person first. An error if no announced program
+    /// has that process.
+    QuitApp {
+        pid: i32,
+    },
+    /// The windows and active display before the Command Palette takes focus.
+    PaletteContext,
     /// Each layer surface's process and namespace ([`Reply::LayerClients`]):
     /// olo-session's check that Deskbar and the desktop came back after
     /// app_server did.
@@ -103,12 +198,38 @@ pub enum Request {
     /// Chrome), comes forward, from whatever workspace. For launchers run
     /// without a click to take a token from (a link opened from a shell).
     ActivationToken,
+    /// An explicit desktop launch. Its running instance may ask with
+    /// its own token instead of the one the launcher passes to it.
+    DesktopActivationToken {
+        app: launch::DesktopApp,
+    },
+    /// The direct child of the desktop launch on this connection.
+    DesktopChild {
+        pid: u32,
+    },
+    /// The launcher still held the unreaped child when app_server
+    /// acknowledged opening the child's pidfd.
+    ConfirmDesktopChild,
+    /// An activation token for a new toplevel of the running program.
+    /// Its output and workspace are the launcher's when this is asked.
+    LaunchActivationToken {
+        pid: i32,
+    },
     /// BeOS "minimize": hide the window; Deskbar shows it greyed out.
     Minimize {
         id: WindowId,
     },
     Close {
         id: WindowId,
+    },
+    /// Replace both parts of a window's label for this login. The name
+    /// takes up to 200 Unicode scalar values on one line. An empty name
+    /// follows the app's title. Omit the emoji to clear it.
+    RenameWindow {
+        id: WindowId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emoji: Option<String>,
     },
     ToggleZoom {
         id: WindowId,
@@ -142,6 +263,16 @@ pub enum Request {
         id: WindowId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
+    },
+    /// Private to the window menu. A choice spends the offer on this socket.
+    TabMenu {
+        id: WindowId,
+        show: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<u64>,
+    },
+    ChooseTabs {
+        choice: TabChoice,
     },
     /// The windows being shared now (olo-portal's window shares): each
     /// ringed on screen while it is, so the person knows (none: none).
@@ -242,6 +373,18 @@ pub enum Request {
     /// display is composed by its own GPU.
     Gpus,
     GetSettings,
+    /// Active command names and keys for shortcut help. No arguments.
+    CommandKeys,
+    /// The person's command shortcuts ([`Reply::Commands`]). They are
+    /// kept apart from [`Settings`] in a file of app_server's own
+    /// (`commands.json`), so their programs and arguments never reach
+    /// the apps that read settings.
+    Commands,
+    /// Replace the person's command shortcuts with `commands` (an empty
+    /// list clears them) and save them. `SetSettings` never changes them.
+    SetCommands {
+        commands: Vec<shortcuts::CommandShortcut>,
+    },
     /// Every theme, the icon sets, the colours of a theme that can be
     /// changed, and the palette in use: what Preferences ▸ Themes offers.
     /// Choose with `SetSettings` (`appearance.look`; what's changed of a
@@ -259,11 +402,17 @@ pub enum Request {
     /// The keyboard hints showing now (Preferences ▸ Keyboard): each
     /// letter, where it is and what it picks.
     Hints,
-    /// The overview (⌃Space): with `show`, open it (true) or leave it
-    /// (false, everything as it was); answers what it shows.
+    /// The overview (⌃↑): with `show`, open it (true) or leave it
+    /// (false, everything as it was); answers what it shows. With `app`
+    /// (an `app_id`, as [`Request::ListWindows`] gives it) and `show:
+    /// true`, the app Overview (⌃↓): only that app's windows, on every
+    /// workspace. Neither opens while either is out, and the app
+    /// Overview opens only for an app with a window that isn't minimized.
     Overview {
         #[serde(default)]
         show: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
     },
     /// The drag guide showing while a window is moved by its tab
     /// (app_server's `shell::snap`): the guide panel's rectangle, each
@@ -345,6 +494,10 @@ pub enum Request {
     SetVideoOptions {
         options: VideoSettings,
     },
+    /// Change only which Chrome the launcher starts.
+    SetChromeChoice {
+        use_installed: bool,
+    },
     /// Keep the machine awake (no display sleep, system sleep, screen
     /// saver or lock) until turned off, or for `minutes`. With `lid`,
     /// closing the lid doesn't sleep either. Not persisted.
@@ -362,13 +515,6 @@ pub enum Request {
     KeepAwake {
         why: String,
     },
-    /// Approve requests without asking (sudo in Terminal, unlocking
-    /// Passwords) for `minutes` (5 to a day), or stop (None). Turning it
-    /// on takes the account password, checked through PAM before the
-    /// answer (`Reply::Ok`, or an error saying why); while it is on,
-    /// another length needs none. It ends at the time, when the screen
-    /// locks (sleeping locks first) and when app_server restarts. Not
-    /// persisted.
     /// Clicks and keys shown on screen (app_server's `showing`: a ring
     /// where a button is pressed, a chord on a key cap), for a recording
     /// or a demo; and the pointer as captures draw it (screen recordings,
@@ -414,6 +560,10 @@ pub enum Request {
     Countdown {
         n: u32,
     },
+    /// Approve sudo and Passwords requests for a time, or stop (None).
+    /// Approval ends at its deadline, on screen lock or on sleep, even
+    /// when the screen stays unlocked. A coordinated upgrade keeps the
+    /// original deadline through private control sockets.
     SetAutoApprove {
         minutes: Option<u32>,
         #[serde(default)]
@@ -424,6 +574,11 @@ pub enum Request {
     /// Olo's Terminal (by its executable, beside app_server's) is
     /// answered, and only while it is on.
     AutoApproveSecret,
+    /// For the session's polkit agent only. The helper authenticates the
+    /// session user. The agent receives only success or refusal.
+    ApproveOnePasswordUnlock {
+        cookie: screen_fill::SecretText,
+    },
     /// Built-in display brightness, 0.0–1.0 (perceptual).
     SetBrightness {
         level: f32,
@@ -459,6 +614,10 @@ pub enum Request {
         id: String,
         #[serde(default)]
         window: Option<WindowId>,
+        /// With no window, start Focus or Swap Main on this connector.
+        /// If it has gone, leave focus and tiles alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     /// Tile window `id` beside window `with` (the window menu's Tile
     /// With): the one further left now on the left. Auto-tiled on the
@@ -701,6 +860,22 @@ pub enum Request {
     InsertText {
         text: String,
     },
+    /// Pin the actual keyboard focus to this window without sending any text.
+    ScreenFillBegin {
+        window: WindowId,
+    },
+    /// Verify the pinned surface and prepare its Wayland text input.
+    ScreenFillReady {
+        guard: String,
+    },
+    /// Dispatch one character to the pinned Wayland text input in this turn.
+    ScreenFillChunk {
+        guard: String,
+        text: screen_fill::SecretText,
+    },
+    ScreenFillEnd {
+        guard: String,
+    },
     /// Press `keys` together and let them go (evdev codes, as a keyboard
     /// sends them: through the keyboard profile, so ⌘ is the person's
     /// command key), into whatever has the keyboard once the asking
@@ -827,12 +1002,58 @@ pub enum SyntheticEvent {
     /// An app_server from before it refuses the request whole.
     ButtonOn { window: WindowId, button: u32, pressed: bool },
     /// A touchpad's swipe of `fingers` fingers, `dx`, `dy` points in all,
-    /// begun, moved and ended at once, to the window under the pointer
-    /// (pointer-gestures' swipe): for agents and tests, a page turned (a
-    /// kit window takes three fingers or more to the right as Back, to
-    /// the left as Forward). An app_server from before it refuses the
-    /// request whole.
+    /// begun, moved and ended at once, as [`Self::SwipeBegin`],
+    /// [`Self::SwipeMove`] and [`Self::SwipeEnd`] would make it. app_server
+    /// keeps the swipes it uses: sideways with the fingers Preferences ▸
+    /// Touchpad & Mouse gives workspaces (four unless set to three), the
+    /// workspace going to the next one when `dx` is more than 200 points
+    /// to the left (half of app_server's `swipe::WORKSPACE_TRAVEL`), to
+    /// the one before when it is more than 200 to the right (the other
+    /// way round with `TouchpadSettings::natural_swipe` off); three
+    /// fingers up (`dy` negative) open the Overview, down close it. Every
+    /// other swipe goes to the window under the pointer (pointer-gestures'
+    /// swipe): a kit window takes one of three fingers or more to the
+    /// right as Back, to the left as Forward. Slow: it lands where `dx`,
+    /// `dy` leave it, never as a flick. An app_server from before it
+    /// refuses the request whole.
     Swipe { fingers: u32, dx: f64, dy: f64 },
+    /// Fingers put down on the touchpad to swipe: what the swipe is for
+    /// is decided once they have moved a little ([`Self::SwipeMove`]).
+    /// A swipe already going on ends first, cancelled. An app_server from
+    /// before it refuses the request whole.
+    SwipeBegin { fingers: u32 },
+    /// The swipe's fingers moved by `dx`, `dy` points, `ms` milliseconds
+    /// after the swipe's last event (100 unless given): a workspace being
+    /// switched follows them, as the Overview being opened or closed does.
+    /// A synthetic swipe keeps this time of its own, however fast the
+    /// requests come, so its speed is exactly what they say. Nothing
+    /// without a swipe begun.
+    SwipeMove {
+        dx: f64,
+        dy: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u32>,
+    },
+    /// The swipe's fingers lifted, `ms` milliseconds after its last event
+    /// (100 unless given, fingers that rested): a workspace being switched
+    /// settles on the nearer of the two showing, the Overview opens or
+    /// closes as it is more or less than half out. Fingers lifted less
+    /// than 100 ms after a move (libinput sends none while they lift one
+    /// by one) and moving fast (0.3 points a millisecond or more) carry on
+    /// as momentum scrolling glides, and it lands where they would have
+    /// come to rest: a flick. `cancelled`: the swipe called off, not
+    /// lifted: a workspace being switched goes back to where it was, the
+    /// Overview goes back out or away as it was when the swipe began, with
+    /// no flick, and a window's is sent as called off. (A touchpad's own
+    /// call-off, as its fingers lift one by one, is a lift.) A connection
+    /// that owns its input (`Request::OwnInput`) and goes with a swipe
+    /// begun calls it off so. Nothing without a swipe begun.
+    SwipeEnd {
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<u32>,
+    },
     /// Press or let go of the key that types `keysym` (an XKB keysym) on
     /// the keyboard's layout, with Shift (or AltGr) as that takes; one
     /// the layout has no key for is typed as it's pressed.
@@ -866,6 +1087,19 @@ pub enum TouchPhase {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Reply {
     Ok,
+    TabMenu {
+        menu: TabMenu,
+    },
+    ScreenFillStarted {
+        guard: String,
+    },
+    ScreenFillReady {
+        ready: bool,
+    },
+    ScreenFillDispatched,
+    ScreenFillRefused {
+        reason: screen_fill::Refusal,
+    },
     /// [`Request::HeldModifiers`]: the keys as pressed (Super is `logo`).
     HeldModifiers {
         ctrl: bool,
@@ -882,8 +1116,21 @@ pub enum Reply {
     ActivationToken {
         token: String,
     },
+    LaunchActivationToken {
+        token: String,
+        display: String,
+    },
     Windows {
         windows: Vec<WindowInfo>,
+    },
+    /// The programs announced ([`Request::ListApps`]), in the order they
+    /// announced.
+    Apps {
+        apps: Vec<AppInfo>,
+    },
+    PaletteContext {
+        windows: Vec<WindowInfo>,
+        output: Option<String>,
     },
     /// Each layer surface (Deskbar's, the desktop's, a banner…): the
     /// process it's of (behind olo-wlproxy too) and its namespace.
@@ -917,12 +1164,28 @@ pub enum Reply {
     },
     Keyboards {
         names: Vec<String>,
+        /// Those with Apple's top row (a Magic Keyboard's, a MacBook's
+        /// own on Apple silicon): media keys first, F1–F12 with Fn, and a
+        /// Globe key (`KeyboardSettings::fkeys_first`, `globe_emoji`).
+        #[serde(default)]
+        fn_row: Vec<String>,
+        /// app_server recognizes an ASUS laptop keyboard by name and USB vendor.
+        #[serde(default)]
+        asus_display_key: bool,
     },
     Gpus {
         gpus: Vec<GpuInfo>,
     },
     Settings {
         settings: Settings,
+    },
+    /// One row per active key, with its command's name.
+    CommandKeys {
+        keys: Vec<(String, String)>,
+    },
+    /// [`Request::Commands`]' answer.
+    Commands {
+        commands: Vec<shortcuts::CommandShortcut>,
     },
     /// [`Request::Looks`]' answer: the themes in Preferences' order, the
     /// icon sets a theme can be given, the colours of one that can be
@@ -1249,6 +1512,9 @@ pub enum EventKind {
     /// windows that fit what they show), so a program from before it,
     /// subscribed to all, never meets it.
     UsableAreas,
+    /// [`Event::AppsChanged`]: only by name (Deskbar's), so a program
+    /// from before it, subscribed to all, never meets it.
+    Apps,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1309,6 +1575,16 @@ pub enum Event {
     UsableAreasChanged {
         areas: Vec<UsableArea>,
     },
+    /// A program announced itself ([`Request::Announce`]) or its
+    /// connection closed: every announced program now, as
+    /// [`Reply::Apps`]. Only to those who ask for it by name
+    /// ([`EventKind::Apps`]).
+    AppsChanged {
+        apps: Vec<AppInfo>,
+    },
+    /// [`Request::QuitApp`] asked this program to quit (sent only to the
+    /// connection that announced it).
+    QuitRequested,
     /// A key taken with [`Request::GrabKeys`] went down or up (sent only
     /// to the connection that took it).
     KeyGrab {
@@ -1371,7 +1647,8 @@ impl Event {
             Event::PowerButton { .. } => EventKind::PowerButton,
             Event::Chord { .. } => EventKind::Chord,
             Event::UsableAreasChanged { .. } => EventKind::UsableAreas,
-            Event::KeyGrab { .. } => return None,
+            Event::AppsChanged { .. } => EventKind::Apps,
+            Event::KeyGrab { .. } | Event::QuitRequested => return None,
         })
     }
 }
@@ -1413,6 +1690,10 @@ pub struct PowerStatus {
     /// the epoch; [`Request::SetAutoApprove`]).
     #[serde(default)]
     pub auto_approve_until: Option<u64>,
+    /// Only on the PowerChanged event that tells Deskbar why approval
+    /// ended. A later status query must not repeat the notification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_approve_rejected: bool,
     /// The built-in display is dimmed: the person looked away
     /// (`PowerSettings::dim_when_looking_away`).
     #[serde(default)]
@@ -1427,11 +1708,28 @@ pub enum ZoomAxis {
     Horizontal,
 }
 
+/// A program that announced itself ([`Request::Announce`]): one of
+/// Olo's apps that can run with no windows.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppInfo {
+    /// Its app id, as its windows have it (`olo.mail`).
+    pub app_id: String,
+    /// Its process, where app_server could tell (`SO_PEERCRED`).
+    pub pid: Option<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WindowInfo {
     pub id: WindowId,
     pub app_id: String,
+    /// The app's latest title, even when the window has a custom name.
     pub title: String,
+    /// The name chosen with [`Request::RenameWindow`]. Absent when the title follows the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The original emoji sequence, independent of the name and installed fonts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
     pub pid: Option<i32>,
     pub workspace: u32,
     pub minimized: bool,
@@ -1537,9 +1835,9 @@ pub struct WindowInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub behind: bool,
     /// Where it is on screen, tab and border included (global logical
-    /// pixels), while it is on screen. Only in [`Reply::Windows`] (the
-    /// list [`Event::WindowsChanged`] carries leaves it out, or a window
-    /// being dragged would change it every frame).
+    /// pixels), while it is on screen. [`Reply::Windows`] and
+    /// [`Reply::PaletteContext`] include it. [`Event::WindowsChanged`]
+    /// omits it so dragging a window doesn't send an event every frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<Frame>,
     /// Where what the app draws is (inside the tab and border), likewise.
@@ -1558,9 +1856,9 @@ pub struct WindowInfo {
     /// menus they open from, likewise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub popups: Vec<Frame>,
-    /// Its program hasn't yet drawn what it was last asked (a size, a
-    /// state): it is on its way to another frame. Likewise only while it
-    /// is on screen; a window is settled once no window is settling.
+    /// The window's first buffer or requested size is still due, it is
+    /// gliding, or a tiling round still has to move it. Only set while
+    /// the window is on screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settling: bool,
     /// Its place in the stack of the windows on screen, every display's,
@@ -1605,6 +1903,43 @@ pub struct WorkspaceMapWindow {
     pub all_workspaces: bool,
 }
 
+/// What hides a window from a person: the `hidden` enum of Olo's
+/// Wayland protocol `olo_surface_sight_v1`
+/// (crates/interface/protocols/olo-surface-sight-v1.xml), in its order.
+/// app_server works it out; the kit hands it to apps.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Hidden {
+    /// app_server shows no window with this surface now.
+    NoWindow,
+    /// The window hasn't drawn its first frame yet, or the frame didn't
+    /// draw it.
+    NotDrawn,
+    Minimized,
+    /// Rolled up to its tab.
+    Rolled,
+    /// On a workspace no display shows, or in the scratchpad.
+    Away,
+    /// Another tab of its group is in front.
+    BehindTab,
+    /// Another window, a panel, a menu (another window's, a panel's or
+    /// the desktop's) or Focus mode's window is over it.
+    Covered,
+    /// The overview, Twitcher, keyboard hints or the upgrade's veil is
+    /// drawn over the windows.
+    Overlay,
+    /// Some of its content is off its display.
+    OffScreen,
+    /// Its display is off or asleep.
+    ScreenOff,
+    ScreenSaver,
+    Locked,
+    /// The display it was seen on was disconnected.
+    Disconnected,
+    /// It moved to another display after it was shown.
+    Moved,
+}
+
 /// Where windows go on a display (`Reply::UsableAreas`), in the
 /// desktop's points: all of it but Deskbar (beside it and its gap;
 /// folded away, it takes none) and the panels' zones.
@@ -1613,6 +1948,10 @@ pub struct UsableArea {
     /// The display's connector.
     pub output: String,
     pub area: Frame,
+    /// Space between panels in desktop coordinates, including the
+    /// column below or above a corner Deskbar. Older servers omit it.
+    #[serde(default)]
+    pub free: Option<Frame>,
 }
 
 /// Whether auto-tiling is on for a display (its connector).
@@ -1733,6 +2072,15 @@ pub struct OutputInfo {
     /// The display this one mirrors (its connector), if it does.
     #[serde(default)]
     pub mirror_of: Option<String>,
+    /// Switched off and out of the desktop (`OutputConfig::enabled`).
+    #[serde(default)]
+    pub off: bool,
+    /// Dark whatever it's set to: the built-in panel turned down to the
+    /// bottom of its brightness. In the desktop still, but nothing on it
+    /// can be seen (the lock screen's password box goes elsewhere:
+    /// [`password_displays`]).
+    #[serde(default)]
+    pub dark: bool,
     /// Its brightness, 0–1, when it can be set from here.
     #[serde(default)]
     pub brightness: Option<f32>,
@@ -1770,6 +2118,17 @@ pub struct OutputInfo {
     /// (`OutputConfig::touch`). None: no touch screen.
     #[serde(default)]
     pub touch: Option<bool>,
+    /// Its picture turned as the computer is, in tablet mode
+    /// (`OutputConfig::auto_rotate`). None: it can't be (not the built-in
+    /// display, two built-in displays, or no accelerometer of its own and
+    /// tablet switch).
+    #[serde(default)]
+    pub auto_rotate: Option<bool>,
+    /// Its brightness follows the room's light
+    /// (`OutputConfig::auto_brightness`). None: it can't (not the
+    /// built-in display, two built-in displays, or no light sensor).
+    #[serde(default)]
+    pub auto_brightness: Option<bool>,
 }
 
 /// The number display `output` (a connector) goes by, from the main
@@ -1780,7 +2139,7 @@ pub struct OutputInfo {
 /// the main one. None with only one display, which needs no number, and
 /// for a mirror (it shows another's picture).
 pub fn display_number(outputs: &[OutputInfo], output: &str) -> Option<i32> {
-    let mut shown: Vec<&OutputInfo> = outputs.iter().filter(|o| o.mirror_of.is_none()).collect();
+    let mut shown: Vec<&OutputInfo> = outputs.iter().filter(|o| o.in_desktop()).collect();
     if shown.len() < 2 {
         return None;
     }
@@ -1788,6 +2147,19 @@ pub fn display_number(outputs: &[OutputInfo], output: &str) -> Option<i32> {
     let this = shown.iter().position(|o| o.name == output)?;
     let main = shown.iter().position(|o| o.main).unwrap_or(0);
     Some(this as i32 - main as i32)
+}
+
+/// The displays a lock or login screen asks for the password on, best
+/// first: the main display, then the rest in `outputs`' order, every
+/// display that can be seen before any that is `dark`. Displays out of
+/// the desktop (switched off or mirroring another) aren't listed. The
+/// screen puts its password box on the first of these it has a window
+/// on. For the lock screen, app_server gives that window the keyboard
+/// by the same order.
+pub fn password_displays(outputs: &[OutputInfo]) -> Vec<String> {
+    let mut shown: Vec<&OutputInfo> = outputs.iter().filter(|o| o.in_desktop()).collect();
+    shown.sort_by_key(|o| (o.dark, !o.main));
+    shown.into_iter().map(|o| o.name.clone()).collect()
 }
 
 /// A display's number as shown, "0", "−1" (a minus sign, not a hyphen).
@@ -1811,6 +2183,12 @@ pub fn workspace_name(display: Option<i32>, index: u32) -> String {
 }
 
 impl OutputInfo {
+    /// Part of the desktop, with windows and a Deskbar of its own: not
+    /// mirroring another, nor switched off.
+    pub fn in_desktop(&self) -> bool {
+        self.mirror_of.is_none() && !self.off
+    }
+
     /// What people call this display: "Built-in Display", the monitor's
     /// model, or its connector.
     pub fn display_name(&self) -> String {
@@ -1866,6 +2244,27 @@ pub struct OutputConfig {
     /// Its touch screen's touches taken (a display with one). None: on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touch: Option<bool>,
+    /// The built-in display's picture turned as the computer is, in
+    /// tablet mode (one with an accelerometer and a tablet switch).
+    /// None: on. Set only through `Request::ConfigureOutput`: app_server
+    /// keeps its own over a client's copy in `SetSettings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_rotate: Option<bool>,
+    /// Automatic brightness defaults to off. Use
+    /// `Request::ConfigureOutput` to change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_brightness: Option<bool>,
+    /// How far above or below the light's own level the person keeps the
+    /// brightness (`olo_system::light::bias_for`): set by app_server as
+    /// they change it while it follows the light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_bias: Option<f32>,
+    /// Used at all: `Some(false)` switches the display off and takes it
+    /// out of the desktop (its windows go to the others), as a laptop's
+    /// screen beside a monitor. Never every display: with none other on,
+    /// it is used whatever this says. None: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 impl OutputConfig {
@@ -1886,6 +2285,10 @@ impl OutputConfig {
             hdr: self.hdr.or(other.hdr),
             sdr_nits: self.sdr_nits.or(other.sdr_nits),
             touch: self.touch.or(other.touch),
+            auto_rotate: self.auto_rotate.or(other.auto_rotate),
+            auto_brightness: self.auto_brightness.or(other.auto_brightness),
+            light_bias: self.light_bias.or(other.light_bias),
+            enabled: self.enabled.or(other.enabled),
         }
     }
 }
@@ -1965,6 +2368,17 @@ pub struct Settings {
     pub shortcuts: Option<ShortcutSettings>,
     pub tiling: TilingSettings,
     pub tracker: TrackerSettings,
+    /// Olo's Google Chrome (Preferences ▸ Google Chrome).
+    #[serde(default = "ChromeSettings::deserialized_omitted")]
+    pub chrome: ChromeSettings,
+    /// OS Updates checks in the background unless turned off. An older
+    /// client omits the choice when it saves an unrelated setting.
+    #[serde(default)]
+    pub check_for_system_updates: Option<bool>,
+    /// Camera's settings (Preferences ▸ Camera). An older client omits
+    /// them when it saves an unrelated setting.
+    #[serde(default)]
+    pub camera: CameraSettings,
     #[serde(default = "RexSettings::deserialized_omitted")]
     pub rex: RexSettings,
     /// Screen recordings (Screenshot ▸ Record).
@@ -1985,7 +2399,9 @@ pub struct Settings {
     /// the system's services) running there (`olo_system::cores`;
     /// Preferences ▸ Performance ▸ Scheduler). On by default.
     pub keep_core: bool,
+    #[serde(default = "TerminalSettings::deserialized_omitted")]
     pub terminal: TerminalSettings,
+    #[serde(default = "SecuritySettings::deserialized_omitted")]
     pub security: SecuritySettings,
     pub ai: AiSettings,
     /// Deskbar's live widgets (Preferences ▸ Deskbar).
@@ -2104,17 +2520,38 @@ impl AiFeature {
 /// The models AI features can use, the default first: id, name. OpenAI's
 /// current ones for Codex, reached through the Token Pool's Codex
 /// accounts.
-pub const AI_MODELS: &[(&str, &str)] = &[("gpt-6-astra", "Astra 6"), ("gpt-6.1-sol", "Sol 6.1"), ("gpt-6.1-terra", "Terra 6.1"), ("gpt-6-luna", "Luna 6")];
+pub const AI_MODELS: &[(&str, &str)] = &[("gpt-6-astra", "Astra 6"), ("gpt-6.3-astra", "Astra 6.3"), ("gpt-6.1-sol", "Sol 6.1"), ("gpt-6.1-terra", "Terra 6.1"), ("gpt-6-luna", "Luna 6")];
 
 /// Effort levels, least first: id, name.
 pub const AI_EFFORTS: &[(&str, &str)] = &[("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra High"), ("max", "Max")];
 
 /// Preferences ▸ Security.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SecuritySettings {
+    #[serde(default = "PasswordsSecurity::deserialized_omitted")]
     pub passwords: PasswordsSecurity,
     pub keys: SecurityKeySettings,
+    /// Some(true) pauses automatic locking. Only an older peer omits
+    /// the field. An explicit false restores the saved lock settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_lock_by_itself: Option<bool>,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self { passwords: PasswordsSecurity::default(), keys: SecurityKeySettings::default(), never_lock_by_itself: Some(false) }
+    }
+}
+
+impl SecuritySettings {
+    fn deserialized_omitted() -> Self {
+        Self { passwords: PasswordsSecurity::deserialized_omitted(), never_lock_by_itself: None, ..Self::default() }
+    }
+
+    pub fn automatic_locking(&self) -> bool {
+        self.never_lock_by_itself != Some(true)
+    }
 }
 
 /// Security keys (a YubiKey): set up in Preferences ▸ Security, a touch
@@ -2133,25 +2570,41 @@ impl Default for SecurityKeySettings {
     }
 }
 
-/// How Passwords keeps its secrets.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
+/// The password manager chosen in Preferences, Security.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PasswordManager {
+    #[default]
+    #[serde(rename = "olo")]
+    Olo,
+    #[serde(rename = "1password")]
+    OnePassword,
+}
+
+/// Password Manager and Olo Passwords settings.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PasswordsSecurity {
+    pub manager: PasswordManager,
+    /// Let Olo Passwords unlock when the screen unlocks.
+    pub unlock_with_screen: bool,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub manager_omitted: OmittedFlag,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub unlock_with_screen_omitted: OmittedFlag,
     /// Keep in step with 1Password on its own (on unlocking, every few
     /// minutes and soon after a change); off: only with File ▸ Sync Now.
     pub auto_sync: bool,
     /// Lock after this many minutes without use (0: only when asked).
     pub lock_minutes: u32,
-    /// Lock when the screen locks.
+    /// Kept for older readers. Olo now ignores this value and always locks Passwords with the screen.
     pub lock_with_screen: bool,
     /// Take copied secrets off the clipboard after this many seconds.
     pub clear_seconds: u32,
-    /// Olo's `op` (1Password's command-line tool, answered by
-    /// Passwords) is installed and answers.
+    /// Provide Olo's `op` command when Olo Passwords is selected.
     pub op_cli: bool,
-    /// Passwords is the session's SSH agent (`SSH_AUTH_SOCK`): the SSH
-    /// keys in it sign for ssh, git and the rest, each program's first
-    /// use allowed by the person. On by default.
+    /// Use the selected manager for SSH and Git at sign-in when
+    /// the login has not already set `SSH_AUTH_SOCK`. On by default.
     pub ssh_agent: bool,
     // (Programs' secrets: always Olo's now, olo-secrets, nothing of
     // GNOME's; the switch that once handed them back to GNOME Keyring,
@@ -2160,7 +2613,75 @@ pub struct PasswordsSecurity {
 
 impl Default for PasswordsSecurity {
     fn default() -> Self {
-        PasswordsSecurity { auto_sync: true, lock_minutes: 10, lock_with_screen: true, clear_seconds: 90, op_cli: true, ssh_agent: true }
+        Self {
+            manager: PasswordManager::Olo,
+            unlock_with_screen: true,
+            manager_omitted: OmittedFlag(false),
+            unlock_with_screen_omitted: OmittedFlag(false),
+            auto_sync: true,
+            lock_minutes: 10,
+            lock_with_screen: true,
+            clear_seconds: 90,
+            op_cli: true,
+            ssh_agent: true,
+        }
+    }
+}
+
+impl PasswordsSecurity {
+    /// Keep the user's choice while another manager handles passwords.
+    pub fn provides_op(&self) -> bool {
+        self.manager == PasswordManager::Olo && self.op_cli
+    }
+
+    fn deserialized_omitted() -> Self {
+        Self { manager_omitted: OmittedFlag(true), unlock_with_screen_omitted: OmittedFlag(true), ..Self::default() }
+    }
+}
+
+impl<'de> Deserialize<'de> for PasswordsSecurity {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Wire {
+            manager: Option<PasswordManager>,
+            unlock_with_screen: Option<bool>,
+            auto_sync: bool,
+            lock_minutes: u32,
+            lock_with_screen: bool,
+            clear_seconds: u32,
+            op_cli: bool,
+            ssh_agent: bool,
+        }
+        impl Default for Wire {
+            fn default() -> Self {
+                let p = PasswordsSecurity::default();
+                Self {
+                    manager: None,
+                    unlock_with_screen: None,
+                    auto_sync: p.auto_sync,
+                    lock_minutes: p.lock_minutes,
+                    lock_with_screen: p.lock_with_screen,
+                    clear_seconds: p.clear_seconds,
+                    op_cli: p.op_cli,
+                    ssh_agent: p.ssh_agent,
+                }
+            }
+        }
+        let w = Wire::deserialize(d)?;
+        let default = Self::default();
+        Ok(Self {
+            manager: w.manager.unwrap_or(default.manager),
+            unlock_with_screen: w.unlock_with_screen.unwrap_or(default.unlock_with_screen),
+            manager_omitted: OmittedFlag(w.manager.is_none()),
+            unlock_with_screen_omitted: OmittedFlag(w.unlock_with_screen.is_none()),
+            auto_sync: w.auto_sync,
+            lock_minutes: w.lock_minutes,
+            lock_with_screen: w.lock_with_screen,
+            clear_seconds: w.clear_seconds,
+            op_cli: w.op_cli,
+            ssh_agent: w.ssh_agent,
+        })
     }
 }
 
@@ -2626,6 +3147,53 @@ impl RexGrants {
     }
 }
 
+/// Olo's Google Chrome (`olo-chrome`; Preferences ▸ Google Chrome): which
+/// Chrome it starts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ChromeSettings {
+    /// The Chrome installed on the computer (Google's package, in
+    /// /opt/google/chrome) rather than Olo's own copy: the system keeps
+    /// it up to date, and Olo Passwords doesn't work in it. `olo-chrome`
+    /// asks the first time it starts with no copy of Olo's own and that
+    /// one there. Without it installed, Olo's own copy is started.
+    pub use_installed: bool,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub omitted: OmittedFlag,
+}
+
+impl ChromeSettings {
+    fn deserialized_omitted() -> Self {
+        Self { use_installed: false, omitted: OmittedFlag(true) }
+    }
+}
+
+/// Camera's settings (Preferences ▸ Camera). Each is None where a client
+/// that doesn't know it saved the settings, and app_server keeps the
+/// choice made before; None reads as off.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CameraSettings {
+    /// A photo or video another program asks for (`olo-camera --photo`,
+    /// an agent's menu command) waits for the person's OK on screen
+    /// before its countdown starts.
+    pub confirm_on_screen: Option<bool>,
+    /// Photos and videos are saved as the preview shows them (mirrored
+    /// while Camera ▸ Mirror Preview is on), not as the camera sees.
+    pub save_as_previewed: Option<bool>,
+}
+
+impl CameraSettings {
+    pub fn confirms(&self) -> bool {
+        self.confirm_on_screen.unwrap_or(false)
+    }
+
+    pub fn saves_as_previewed(&self) -> bool {
+        self.save_as_previewed.unwrap_or(false)
+    }
+}
+
 /// Tracker's settings (Preferences ▸ Tracker).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -2761,9 +3329,8 @@ pub struct ScreenRecordingSettings {
     /// A screen's recording zooms in around each click, following the
     /// pointer, and out when nothing has been done for three seconds.
     pub zoom_follow: bool,
-    /// The camera shown in a bubble while recording the screen or a
-    /// region: "" (none), "auto" (the first colour camera) or a camera's
-    /// id ("video0").
+    /// Recording camera. Leave empty to omit it, use "auto" to prefer
+    /// an external camera, or supply a key, node or unique name.
     pub camera: String,
 }
 
@@ -2786,7 +3353,7 @@ impl Default for ScreenRecordingSettings {
     }
 }
 
-/// Terminal's normal text weight; ANSI bold still uses at least bold.
+/// Older Terminal settings chose a weight instead of a named style.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u16)]
@@ -2830,18 +3397,31 @@ pub struct TerminalSettings {
     /// How its windows look: the text and its colours, where a window's
     /// tabs are (Preferences ▸ Terminal ▸ Appearance).
     pub look: TermLook,
-    /// Terminal's font family; empty selects Olo's default monospaced face.
+    /// An empty family selects Olo's default monospaced font.
     pub font_family: String,
     pub font_weight: TermFontWeight,
-    /// An upright style's name from the family's font files. Empty:
-    /// choose the regular face (or carry an older `font_weight`).
+    /// The upright style's name in the font file. An empty name uses
+    /// `font_weight`, which defaults to regular weight.
     pub font_style: String,
     /// sudo typed at a shell asks for its password in a window too (a
     /// command with no terminal, as an agent's, always does).
     pub sudo_window: bool,
+    /// The chosen tab of a group is filled with a dimmed shade of the
+    /// group's colour, not the terminal's ground (Preferences ▸ Terminal
+    /// ▸ Appearance; on by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_chosen_tab: Option<bool>,
 }
 
 impl TerminalSettings {
+    fn deserialized_omitted() -> Self {
+        Self { tint_chosen_tab: None, ..Self::default() }
+    }
+
+    pub fn tint_chosen_tab(&self) -> bool {
+        self.tint_chosen_tab.unwrap_or(true)
+    }
+
     /// Keep It Going's message, unless the person changed it.
     pub const KEEP_GOING_SAYS: &str = "Please continue";
 
@@ -2866,6 +3446,7 @@ impl Default for TerminalSettings {
             font_weight: TermFontWeight::Normal,
             font_style: String::new(),
             sudo_window: true,
+            tint_chosen_tab: Some(true),
         }
     }
 }
@@ -2961,13 +3542,25 @@ pub struct ScreenSaverSettings {
     pub fade_now: Option<Corner>,
     /// Pointer in this corner: never start.
     pub never_fade: Option<Corner>,
+    /// Show the date and time on top, whichever module is selected.
+    pub show_time: bool,
     /// Each module's own settings.
     pub options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
 }
 
+impl ScreenSaverSettings {
+    /// Preferences and the full-screen program start with the same
+    /// options. The clock follows the person from one module to the next.
+    pub fn module_options(&self) -> std::collections::BTreeMap<String, String> {
+        let mut options = self.options.get(&self.module).cloned().unwrap_or_default();
+        options.insert("clock".into(), self.show_time.to_string());
+        options
+    }
+}
+
 impl Default for ScreenSaverSettings {
     fn default() -> Self {
-        ScreenSaverSettings { enabled: true, module: "SuperString".into(), run_minutes: 5, lock: false, lock_minutes: 5, fade_now: None, never_fade: None, options: Default::default() }
+        ScreenSaverSettings { enabled: true, module: "Night Shift".into(), run_minutes: 5, lock: false, lock_minutes: 5, fade_now: None, never_fade: None, show_time: false, options: Default::default() }
     }
 }
 
@@ -2988,8 +3581,7 @@ pub struct PowerSettings {
     pub sleep_minutes: u32,
     /// Only sleep for idleness on battery, not when plugged in.
     pub sleep_on_battery_only: bool,
-    /// Lock the screen when the displays turn off for idleness. (Sleep
-    /// always locks.)
+    /// Lock when the displays turn off for idleness if Security allows automatic locks.
     pub lock_on_display_off: bool,
     /// With a presence sensor: lock the screen this many seconds after
     /// the person walks away (0: never).
@@ -3149,13 +3741,18 @@ pub struct GpuInfo {
     /// "Intel Graphics", "NVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU".
     pub name: String,
     pub driver: String,
-    /// The one the computer started on.
+    /// The kernel identifies this as the boot GPU.
     pub boot: bool,
     /// app_server's primary GPU (windows' buffers, the GPU for displays
-    /// without one of their own): the one the computer started on.
+    /// without one of their own).
     pub rendering: bool,
     /// The display connectors wired to it.
     pub connectors: Vec<String>,
+    /// A display controller with no GPU of its own (an Apple silicon
+    /// Mac's): it shows what another card draws. False from an older
+    /// app_server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scanout_only: bool,
     /// The highest priority its driver gives this compositor's work on it
     /// (Intel's xe: 0 low, 1 normal, 2 high), the driver's own answer to
     /// app_server as it took the GPU up
@@ -3230,6 +3827,19 @@ impl DisplaySettings {
         self.config(key, connector).and_then(|c| c.touch).unwrap_or(true)
     }
 
+    /// Whether the built-in display turns with the computer in tablet
+    /// mode (on unless turned off).
+    pub fn auto_rotate_for(&self, key: &str, connector: &str) -> bool {
+        self.config(key, connector).and_then(|c| c.auto_rotate).unwrap_or(true)
+    }
+
+    /// Whether the built-in display's brightness follows the light (off
+    /// until turned on), and the person's bias from the light's level.
+    pub fn auto_brightness_for(&self, key: &str, connector: &str) -> (bool, f32) {
+        let c = self.config(key, connector);
+        (c.as_ref().and_then(|c| c.auto_brightness).unwrap_or(false), c.and_then(|c| c.light_bias).unwrap_or(0.0))
+    }
+
     pub fn rotation_for(&self, key: &str, connector: &str) -> u16 {
         self.config(key, connector).and_then(|c| c.rotation).filter(|r| ROTATIONS.contains(r)).unwrap_or(0)
     }
@@ -3275,9 +3885,26 @@ pub struct Appearance {
     pub glow_new_windows: bool,
     /// For how long (seconds).
     pub glow_seconds: u32,
+    /// The pointer: empty for Olo's own (Haiku's cursors, drawn at every
+    /// scale), else an installed cursor theme by its folder's name
+    /// ("Adwaita", GNOME's; `olo_xdg::cursors::themes` lists them). A
+    /// theme that isn't there draws Olo's own. `None` from a client built
+    /// before it (app_server keeps its own), read as Olo's own:
+    /// [`Self::pointer`].
+    #[serde(default = "omitted_pointer", skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<String>,
+}
+
+fn omitted_pointer() -> Option<String> {
+    None
 }
 
 impl Appearance {
+    /// The cursor theme chosen ([`Self::pointer`]): empty for Olo's own.
+    pub fn pointer(&self) -> &str {
+        self.pointer.as_deref().unwrap_or_default()
+    }
+
     /// The palette everything draws with now.
     pub fn palette(&self) -> olo_theme::Palette {
         self.palette_of(&self.look, self.effective_theme)
@@ -3396,6 +4023,7 @@ impl Default for Appearance {
             colors: String::new(),
             glow_new_windows: false,
             glow_seconds: 5,
+            pointer: Some(String::new()),
         }
     }
 }
@@ -3530,6 +4158,25 @@ pub struct TouchpadSettings {
     pub drag_lock: String,
     /// Three-finger drag: 0 off, 3 or 4 fingers.
     pub three_finger_drag: u8,
+    /// How many fingers switch workspaces when they swipe sideways: 4
+    /// (the default), leaving three to go Back and Forward in the window
+    /// under the pointer, or 3, which gives Back and Forward to four.
+    /// app_server keeps the workspace swipe to itself, and three fingers
+    /// up or down for the Overview (`swipe.rs`). `None` from a client
+    /// built before it: app_server keeps the choice it has
+    /// ([`Self::workspace_fingers`] reads it).
+    pub workspace_swipe: Option<u8>,
+    /// Whether sideways swipes go with the fingers (the default, "Natural
+    /// swiping" in Preferences ▸ Touchpad & Mouse ▸ Gestures ▸ Swiping):
+    /// the workspace showing slides the way they go, so fingers to the
+    /// left bring in the next one, and fingers to the right go Back in a
+    /// window, as a page turns. Off, both go the other way, for someone
+    /// used to it on a Mac. Three fingers up open the Overview either way.
+    /// Like `workspace_swipe`, a personal choice no profile sets, and
+    /// `None` from a client built before it ([`Self::natural_swiping`]
+    /// reads it); the kit follows it for Back and Forward
+    /// (`olo_interface::set_natural_swiping`).
+    pub natural_swipe: Option<bool>,
     /// Two fingers pinching reach the window under them (zooming in a
     /// browser, a picture). Off by default: a pinch made by accident
     /// while scrolling zoomed Chrome's pages.
@@ -3555,6 +4202,27 @@ pub struct TouchpadSettings {
     pub pointing_stick_scroll: bool,
     /// Mice: "adaptive" or "flat".
     pub mouse_accel_profile: String,
+    /// Mice and pointing sticks scroll naturally, apart from the
+    /// touchpad; `None` (and a client that predates it) follows
+    /// `natural_scroll`, as every device did before.
+    pub mouse_natural_scroll: Option<bool>,
+}
+
+impl TouchpadSettings {
+    /// Whether mice scroll naturally: their own setting, or the touchpad's.
+    pub fn mouse_natural(&self) -> bool {
+        self.mouse_natural_scroll.unwrap_or(self.natural_scroll)
+    }
+
+    /// How many fingers swipe workspaces: 3, or 4 (the default).
+    pub fn workspace_fingers(&self) -> u8 {
+        if self.workspace_swipe == Some(3) { 3 } else { 4 }
+    }
+
+    /// Whether sideways swipes go with the fingers (the default).
+    pub fn natural_swiping(&self) -> bool {
+        self.natural_swipe.unwrap_or(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -3582,6 +4250,13 @@ pub struct KeyboardSettings {
     /// F1–F12, its printed features (brightness, volume, …) with Fn held,
     /// as macOS's "Use F1, F2, etc. keys as standard function keys".
     pub fkeys_first: Vec<String>,
+    /// An ASUS laptop's display key (Fn+F7) opens Preferences ▸ Display.
+    /// Off to begin with: the firmware sends Super, then P a millisecond
+    /// later, which a quick Super+P also does. An older client omits
+    /// this field, so app_server keeps the current value. Defaults sends
+    /// `Some(false)`. Revert sends the value from when the panel opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asus_display_key: Option<bool>,
     /// An Apple keyboard's Globe (Fn) key pressed and let go alone shows
     /// the emoji picker, as on a Mac.
     pub globe_emoji: bool,
@@ -3608,6 +4283,13 @@ pub struct KeyboardSettings {
     /// everything that can be picked (windows, controls, menu items);
     /// typing one picks it, or letters what's inside it.
     pub hints: bool,
+    /// Moving and resizing a window from anywhere in it with a key held
+    /// (Preferences ▸ Keyboard), as KDE, Xfce and X11's window managers
+    /// do: the key and the left button move it, the key and the right
+    /// button resize it from the nearest edge or corner. `None` from a
+    /// client built before it (app_server keeps its own), read as off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_windows: Option<DragKey>,
     /// How quickly a double press (Control twice, for hints) must come,
     /// in milliseconds: the second press within this of the first.
     pub double_press_ms: u32,
@@ -3709,6 +4391,9 @@ pub struct SnapPad {
 pub struct OverviewInfo {
     /// It is out (not leaving).
     pub shown: bool,
+    /// The app Overview's app: only its windows are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// Each display's workspaces, global logical pixels.
     pub panes: Vec<OverviewPane>,
     /// Each window, where it shows in its pane and the letter that picks
@@ -3790,6 +4475,9 @@ impl Default for Settings {
             shortcuts: None,
             tiling: TilingSettings::default(),
             tracker: TrackerSettings::default(),
+            chrome: ChromeSettings::default(),
+            check_for_system_updates: Some(true),
+            camera: CameraSettings::default(),
             rex: RexSettings::default(),
             screen_recording: ScreenRecordingSettings::default(),
             video: VideoSettings::default(),
@@ -3822,6 +4510,8 @@ impl Default for TouchpadSettings {
             glide: 1.0,
             drag_lock: "off".into(),
             three_finger_drag: 0,
+            workspace_swipe: None,
+            natural_swipe: None,
             pinch_zoom: false,
             tap_button_map: "lrm".into(),
             clickfinger_button_map: "lrm".into(),
@@ -3833,7 +4523,47 @@ impl Default for TouchpadSettings {
             off_with_mouse: false,
             pointing_stick_scroll: true,
             mouse_accel_profile: "adaptive".into(),
+            mouse_natural_scroll: None,
         }
+    }
+}
+
+/// The key held to move or resize a window from anywhere in it
+/// (`KeyboardSettings::drag_windows`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DragKey {
+    #[default]
+    Off,
+    /// Left Alt. Right Alt can act as AltGr.
+    Alt,
+    /// The Super key (⌘ on a Mac's keyboard, the Windows key).
+    Super,
+}
+
+impl DragKey {
+    pub const ALL: [DragKey; 3] = [DragKey::Off, DragKey::Alt, DragKey::Super];
+
+    /// Its name where it's chosen.
+    pub fn name(self) -> &'static str {
+        match self {
+            DragKey::Off => "Off",
+            DragKey::Alt => "Left Alt",
+            DragKey::Super => "Super (⌘, the Windows key)",
+        }
+    }
+}
+
+impl KeyboardSettings {
+    /// The key that moves and resizes windows from anywhere in them, if any.
+    pub fn drag_key(&self) -> DragKey {
+        self.drag_windows.unwrap_or_default()
+    }
+
+    /// Whether an ASUS laptop's display key (Fn+F7) is Olo's: off until
+    /// the person turns it on.
+    pub fn asus_display_key(&self) -> bool {
+        self.asus_display_key.unwrap_or(false)
     }
 }
 
@@ -3849,12 +4579,14 @@ impl Default for KeyboardSettings {
             profiles: Vec::new(),
             swap_alt_super: Vec::new(),
             fkeys_first: Vec::new(),
+            asus_display_key: None,
             globe_emoji: true,
             num_lock: true,
             command_key: None,
             caps_lock_control: None,
             find_on_command_tap: None,
             hints: false,
+            drag_windows: None,
             double_press_ms: 400,
             power_button: power_button::PowerButton::default(),
             terminal_apps: ["olo.terminal", "org.gnome.Ptyxis", "org.gnome.Console", "org.gnome.Terminal", "com.mitchellh.ghostty", "foot", "kitty", "Alacritty", "org.wezfurlong.wezterm"]
@@ -4060,16 +4792,64 @@ impl Client {
     /// ([`EventKind`]). An app_server from before kinds sends them all
     /// (so match on the events wanted, and filter `OwnWindows`' by pid).
     pub fn into_events_of(mut self, kinds: &[EventKind]) -> Result<impl Iterator<Item = Result<Event, ClientError>>, ClientError> {
-        match self.request(&Request::SubscribeTo { events: kinds.to_vec() }) {
-            Ok(Reply::Ok) => {}
-            Err(ClientError::Server(_)) => match self.request(&Request::Subscribe)? {
-                Reply::Ok => {}
-                other => return Err(ClientError::Server(format!("unexpected reply {other:?}"))),
-            },
-            Ok(other) => return Err(ClientError::Server(format!("unexpected reply {other:?}"))),
+        match self.subscribe_to(kinds) {
+            Ok(()) => {}
+            Err(ClientError::Server(_)) => self.subscribe()?,
             Err(e) => return Err(e),
         }
         Ok(self.events())
+    }
+
+    /// Ask for only these kinds of event on this connection, keeping the
+    /// connection for more requests ([`Client::into_subscribed_events`],
+    /// [`Request::Announce`]). An app_server that doesn't know one of the
+    /// kinds answers an error, leaving the connection open for another
+    /// subscription; the error says so.
+    pub fn subscribe_to(&mut self, kinds: &[EventKind]) -> Result<(), ClientError> {
+        match self.request(&Request::SubscribeTo { events: kinds.to_vec() })? {
+            Reply::Ok => Ok(()),
+            other => Err(ClientError::Server(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// Ask for every event (an older app_server's only subscription).
+    pub fn subscribe(&mut self) -> Result<(), ClientError> {
+        match self.request(&Request::Subscribe)? {
+            Reply::Ok => Ok(()),
+            other => Err(ClientError::Server(format!("unexpected reply {other:?}"))),
+        }
+    }
+
+    /// Consume a connection already subscribed (`subscribe_to` or
+    /// `subscribe`) as its events.
+    pub fn into_subscribed_events(self) -> impl Iterator<Item = Result<Event, ClientError>> {
+        self.events()
+    }
+
+    /// Announce this program on the roster ([`Request::Announce`]), and
+    /// read the announcement's reply while keeping any directed events
+    /// that arrived first ([`Event::QuitRequested`]). The subscription is
+    /// set up before the announcement, and events that arrive while the
+    /// reply is read are returned here rather than dropped, so a `QuitApp`
+    /// sent the moment the program is listed is never lost. The
+    /// connection stays open for [`Client::into_subscribed_events`] (or a
+    /// server from before the roster may be waited on for its end).
+    pub fn announce(&mut self, app_id: &str) -> Result<Vec<Event>, ClientError> {
+        match self.subscribe_to(&[]) {
+            Ok(()) => {}
+            Err(ClientError::Server(_)) => self.subscribe()?,
+            Err(e) => return Err(e),
+        }
+        self.send(&Request::Announce { app_id: app_id.to_owned() })?;
+        let mut pending = Vec::new();
+        loop {
+            match self.read()? {
+                Reply::Event { event } => pending.push(event),
+                Reply::Error { message } => return Err(ClientError::Server(message)),
+                Reply::Ok => return Ok(pending),
+                other => return Err(ClientError::Server(format!("unexpected reply {other:?}"))),
+            }
+        }
     }
 
     fn events(mut self) -> impl Iterator<Item = Result<Event, ClientError>> {
@@ -4084,6 +4864,42 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_old_keyboard_list_cannot_offer_the_display_key() {
+        let reply: Reply = serde_json::from_str(r#"{"type":"keyboards","names":["ASUSTeK Computer Inc. N-KEY Device"]}"#).unwrap();
+        assert!(matches!(reply, Reply::Keyboards { asus_display_key: false, .. }));
+    }
+
+    #[test]
+    fn the_op_link_follows_the_manager_without_losing_the_users_choice() {
+        let mut passwords = PasswordsSecurity { op_cli: true, ..Default::default() };
+        assert!(passwords.provides_op());
+        passwords.manager = PasswordManager::OnePassword;
+        assert!(!passwords.provides_op());
+        passwords.manager = PasswordManager::Olo;
+        assert!(passwords.provides_op());
+        passwords.op_cli = false;
+        assert!(!passwords.provides_op());
+    }
+
+    #[test]
+    fn preferences_can_tell_an_older_server_from_explicit_password_defaults() {
+        for settings in [r#"{}"#, r#"{"security":{}}"#, r#"{"security":{"passwords":{"ssh_agent":false}}}"#] {
+            let old: Settings = serde_json::from_str(settings).unwrap();
+            let p = &old.security.passwords;
+            assert!(p.manager_omitted.0 && p.unlock_with_screen_omitted.0);
+            assert_eq!(p.manager, PasswordManager::Olo);
+            assert!(p.unlock_with_screen);
+            let wire = serde_json::to_value(&old).unwrap();
+            let passwords = &wire["security"]["passwords"];
+            assert!(passwords.get("manager_omitted").is_none() && passwords.get("unlock_with_screen_omitted").is_none());
+            let back: Settings = serde_json::from_value(wire).unwrap();
+            assert_eq!(old, back);
+            let p = back.security.passwords;
+            assert!(!p.manager_omitted.0 && !p.unlock_with_screen_omitted.0);
+        }
+    }
 
     /// Tracker's columns: a settings file from before the width was
     /// saved has the width Tracker comes with; one that says anything
@@ -4213,6 +5029,8 @@ mod tests {
             rotation: 0,
             main: false,
             mirror_of: mirror.map(Into::into),
+            off: false,
+            dark: false,
             brightness: None,
             number: None,
             panel: None,
@@ -4223,6 +5041,8 @@ mod tests {
             sdr_nits: color::SDR_NITS,
             hdr_needs_boot: false,
             touch: None,
+            auto_rotate: None,
+            auto_brightness: None,
         };
         let one = [out("eDP-1", 0, None), out("HDMI-A-1", 0, Some("eDP-1"))];
         assert_eq!(display_number(&one, "eDP-1"), None);
@@ -4401,6 +5221,22 @@ mod tests {
         assert_eq!(s.workspace_count, 8);
         assert!(s.touchpad.tap_to_click);
         assert_eq!(s.display.scale_for("eDP-1", "eDP-1"), 2.0);
+    }
+
+    #[test]
+    fn the_clock_follows_the_saver_and_its_own_settings_stay_put() {
+        let old = r#"{"module":"SuperString","options":{"SuperString":{"fade":"true"}}}"#;
+        let mut saver: ScreenSaverSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(saver.module, "SuperString");
+        assert_eq!(saver.module_options()["clock"], "false");
+        saver.show_time = true;
+        saver.module = "Blackness".into();
+        let mut back: ScreenSaverSettings = serde_json::from_str(&serde_json::to_string(&saver).unwrap()).unwrap();
+        assert_eq!(back.module_options(), [("clock".into(), "true".into())].into());
+        back.module = "SuperString".into();
+        assert_eq!(back.module_options()["fade"], "true");
+        assert_eq!(back.module_options()["clock"], "true");
+        assert_eq!(back.options["SuperString"].len(), 1);
     }
 
     #[test]

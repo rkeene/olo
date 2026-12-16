@@ -140,19 +140,22 @@ impl LineLayout {
         None
     }
 
+    #[cfg(test)]
     pub(crate) fn compute_wrap_boundaries(&self, text: &str, wrap_width: Pixels, max_lines: Option<usize>) -> WrapBoundaries {
-        self.wrap_boundaries_from(text, wrap_width, max_lines, None)
+        self.wrap_boundaries_from(text, wrap_width, max_lines, None).0
     }
 
     /// Olo: the lines from the one that begins at glyph `start` on, as
-    /// [`Self::compute_wrap_boundaries`] would set them were a line to
+    /// wrapping would set them were a line to
     /// begin there (a paragraph's rest set again after a word moved down
     /// a line, `WrappedLine::keep_lone_letters_down`).
     pub(crate) fn wrap_boundaries_after(&self, text: &str, wrap_width: Pixels, start: WrapBoundary) -> WrapBoundaries {
-        self.wrap_boundaries_from(text, wrap_width, None, Some(start))
+        self.wrap_boundaries_from(text, wrap_width, None, Some(start)).0
     }
 
-    fn wrap_boundaries_from(&self, text: &str, wrap_width: Pixels, max_lines: Option<usize>, start: Option<WrapBoundary>) -> WrapBoundaries {
+    /// The starts of the rows that fit, and the start of the first row
+    /// beyond the limit, if there is one.
+    fn wrap_boundaries_from(&self, text: &str, wrap_width: Pixels, max_lines: Option<usize>, start: Option<WrapBoundary>) -> (WrapBoundaries, Option<WrapBoundary>) {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
         let mut last_candidate_ix = None;
@@ -218,23 +221,13 @@ impl LineLayout {
             let hangs = ch == ' ' && first_non_whitespace_ix.is_some();
 
             if width > wrap_width && boundary > last_boundary && !hangs {
-                // When used line_clamp, we should limit the number of lines.
-                if let Some(max_lines) = max_lines
-                    && boundaries.len() >= max_lines - 1
-                {
-                    break;
+                let next = last_candidate_ix.take().map(|at| (at, last_candidate_x))
+                    .or_else(|| glue.filter(|(at, _)| *at > last_boundary))
+                    .unwrap_or((boundary, x));
+                if max_lines.is_some_and(|limit| boundaries.len() + 1 >= limit) {
+                    return (boundaries, Some(next.0));
                 }
-
-                if let Some(last_candidate_ix) = last_candidate_ix.take() {
-                    last_boundary = last_candidate_ix;
-                    last_boundary_x = last_candidate_x;
-                } else if let Some((at, at_x)) = glue.filter(|(at, _)| *at > last_boundary) {
-                    last_boundary = at;
-                    last_boundary_x = at_x;
-                } else {
-                    last_boundary = boundary;
-                    last_boundary_x = x;
-                }
+                (last_boundary, last_boundary_x) = next;
                 boundaries.push(last_boundary);
             }
             prev_ch = ch;
@@ -243,7 +236,11 @@ impl LineLayout {
             }
         }
 
-        boundaries
+        (boundaries, None)
+    }
+
+    pub(crate) fn glyph(&self, boundary: WrapBoundary) -> &ShapedGlyph {
+        &self.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
     }
 
     /// Each glyph's place among the runs, its character, and where it is.
@@ -308,6 +305,10 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// Where the displayed text ends before its synthetic ellipsis.
+    /// The underlying layout holds only the glyphs that will be painted.
+    pub(crate) clipped_end_x: Option<Pixels>,
 }
 
 /// Text lent for a look in the cache (`layout_line`): made a
@@ -349,9 +350,24 @@ impl WrappedLineLayout {
         self.unwrapped_layout.len
     }
 
+    /// Whether the last row or the paragraphs after it were cut.
+    pub fn is_clipped(&self) -> bool {
+        self.clipped_end_x.is_some()
+    }
+
     /// The width of this line, in pixels, whether or not it was wrapped.
     pub fn width(&self) -> Pixels {
-        self.wrap_width.unwrap_or(Pixels::MAX).min(self.unwrapped_layout.width)
+        let line = &self.unwrapped_layout;
+        if !self.is_clipped() {
+            return self.wrap_width.unwrap_or(Pixels::MAX).min(line.width);
+        }
+        let mut left = px(0.0);
+        self.wrap_boundaries.iter().map(|&at| line.glyph(at).position.x)
+            .chain([line.width]).fold(px(0.0), |width, right| {
+                let row = right - left;
+                left = right;
+                width.max(row)
+            }).min(self.wrap_width.unwrap_or(Pixels::MAX))
     }
 
     /// The size of the whole wrapped text, for the given line_height.
@@ -430,7 +446,7 @@ impl WrappedLineLayout {
             wrapped_line_end_x = glyph.position.x;
         } else {
             wrapped_line_end_index = self.unwrapped_layout.len;
-            wrapped_line_end_x = self.unwrapped_layout.width;
+            wrapped_line_end_x = self.clipped_end_x.unwrap_or(self.unwrapped_layout.width);
         };
 
         let mut position_in_unwrapped_line = position;
@@ -473,6 +489,14 @@ impl WrappedLineLayout {
 
         None
     }
+}
+
+/// A limit on visible rows. A hard line after this paragraph needs an
+/// ellipsis if this paragraph fills all the remaining rows.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct WrapLimit {
+    rows: usize,
+    following: bool,
 }
 
 pub(crate) struct LineLayoutCache {
@@ -571,12 +595,16 @@ impl LineLayoutCache {
         curr_frame.used_wrapped_lines.clear();
     }
 
-    pub fn layout_wrapped_line<Text>(&self, text: Text, font_size: Pixels, runs: &[FontRun], wrap_width: Option<Pixels>, max_lines: Option<usize>) -> Arc<WrappedLineLayout>
+    pub fn layout_wrapped_line<Text>(&self, text: Text, font_size: Pixels, runs: &[FontRun], wrap_width: Option<Pixels>, max_lines: Option<usize>, following: bool) -> Arc<WrappedLineLayout>
     where
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
-        let key = &CacheKeyRef { text: text.as_ref(), font_size, runs, wrap_width, force_width: None } as &dyn AsCacheKeyRef;
+        // (Its rows at most are in the key: a layout cut to two rows had been
+        // handed to whoever asked for the same text uncut, and the other way
+        // round.)
+        let limit = max_lines.map(|rows| WrapLimit { rows, following });
+        let key = &CacheKeyRef { text: text.as_ref(), font_size, runs, wrap_width, force_width: None, limit } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
         if let Some(layout) = current_frame.wrapped_lines.get(key) {
@@ -593,9 +621,15 @@ impl LineLayoutCache {
             drop(current_frame);
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
-            let wrap_boundaries = if let Some(wrap_width) = wrap_width { unwrapped_layout.compute_wrap_boundaries(text.as_ref(), wrap_width, max_lines) } else { SmallVec::new() };
-            let layout = Arc::new(WrappedLineLayout { unwrapped_layout, wrap_boundaries, wrap_width });
-            let key = Arc::new(CacheKey { text, font_size, runs: SmallVec::from(runs), wrap_width, force_width: None });
+            let (wrap_boundaries, omitted) = wrap_width
+                .map(|width| unwrapped_layout.wrap_boundaries_from(&text, width, max_lines, None))
+                .unwrap_or_default();
+            let mut layout = WrappedLineLayout { unwrapped_layout, wrap_boundaries, wrap_width, clipped_end_x: None };
+            if omitted.is_some() || limit.is_some_and(|limit| limit.following && layout.wrap_boundaries.len() + 1 == limit.rows) {
+                self.clip_with_ellipsis(&mut layout, &text, omitted, runs);
+            }
+            let layout = Arc::new(layout);
+            let key = Arc::new(CacheKey { text, font_size, runs: SmallVec::from(runs), wrap_width, force_width: None, limit });
 
             let mut current_frame = self.current_frame.write();
             current_frame.wrapped_lines.insert(key.clone(), layout.clone());
@@ -605,12 +639,88 @@ impl LineLayoutCache {
         }
     }
 
+    /// Keep the glyphs through the last allowed row. Add a synthetic
+    /// ellipsis after them, with an index outside the source text.
+    fn clip_with_ellipsis(&self, wrapped: &mut WrappedLineLayout, text: &str, omitted: Option<WrapBoundary>, fonts: &[FontRun]) {
+        let line = &wrapped.unwrapped_layout;
+        let start = wrapped.wrap_boundaries.last().copied().unwrap_or(WrapBoundary { run_ix: 0, glyph_ix: 0 });
+        let start_x = if wrapped.wrap_boundaries.is_empty() { px(0.0) } else { line.glyph(start).position.x };
+        let end = omitted.unwrap_or(WrapBoundary { run_ix: line.runs.len(), glyph_ix: 0 });
+        let end_x = omitted.map_or(line.width, |at| line.glyph(at).position.x);
+        let font = line.runs.get(start.run_ix).map(|run| FontRun { len: 3, font_id: run.font_id, size: Some(run.font_size) })
+            .or_else(|| fonts.first().map(|font| FontRun { len: 3, ..*font }));
+        let room = wrapped.wrap_width.unwrap_or(Pixels::MAX);
+        let ellipsis = font.map(|font| self.layout_line(Lent("…"), line.font_size, &[font], None))
+            .filter(|mark| mark.width <= room && !mark.runs.is_empty());
+        let available = start_x + (room - ellipsis.as_ref().map_or(px(0.0), |mark| mark.width));
+        // Stop between glyph clusters so a mark or a ligature is kept whole.
+        let (mut keep, mut x) = if end_x <= available {
+            (end, end_x)
+        } else {
+            line.runs.iter().enumerate().skip(start.run_ix).flat_map(|(run_ix, run)| {
+                run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| (WrapBoundary { run_ix, glyph_ix }, glyph))
+            }).skip_while(|(at, _)| *at < start).take_while(|(at, _)| *at < end)
+                .scan(None, |previous, (at, glyph)| {
+                    let fresh_cluster = *previous != Some(glyph.index);
+                    *previous = Some(glyph.index);
+                    Some((at, glyph.position.x, fresh_cluster))
+                })
+                .filter(|&(_, _, fresh)| fresh).take_while(|&(_, x, _)| x <= available)
+                .map(|(at, x, _)| (at, x)).last().unwrap_or((start, start_x))
+        };
+
+        // Spaces can hang at a wrap. The ellipsis follows the last
+        // visible character, without carrying those spaces with it.
+        while keep > start {
+            let previous = if keep.glyph_ix > 0 {
+                WrapBoundary { run_ix: keep.run_ix, glyph_ix: keep.glyph_ix - 1 }
+            } else {
+                let Some((run_ix, run)) = line.runs[..keep.run_ix].iter().enumerate().rfind(|(_, run)| !run.glyphs.is_empty()) else { break };
+                WrapBoundary { run_ix, glyph_ix: run.glyphs.len() - 1 }
+            };
+            let glyph = line.glyph(previous);
+            if !text[glyph.index..].chars().next().is_some_and(char::is_whitespace) {
+                break;
+            }
+            keep = previous;
+            x = glyph.position.x;
+        }
+
+        let mut kept = line.runs[..keep.run_ix].to_vec();
+        if keep.glyph_ix > 0 {
+            let run = &line.runs[keep.run_ix];
+            kept.push(ShapedRun { font_id: run.font_id, font_size: run.font_size, glyphs: run.glyphs[..keep.glyph_ix].to_vec() });
+        }
+        // If this row contains only the ellipsis, its first glyph has
+        // moved to a different run.
+        if keep == start && !wrapped.wrap_boundaries.is_empty() {
+            wrapped.wrap_boundaries.pop();
+            if ellipsis.is_some() {
+                wrapped.wrap_boundaries.push(WrapBoundary { run_ix: kept.len(), glyph_ix: 0 });
+            }
+        }
+        let width = ellipsis.as_ref().map_or(x, |mark| x + mark.width);
+        if let Some(mark) = ellipsis {
+            kept.extend(mark.runs.iter().cloned().map(|mut run| {
+                for glyph in &mut run.glyphs {
+                    glyph.position.x += x;
+                    glyph.index = line.len;
+                }
+                run
+            }));
+        }
+        wrapped.clipped_end_x = Some(x);
+        wrapped.unwrapped_layout = Arc::new(LineLayout {
+            font_size: line.font_size, width, ascent: line.ascent, descent: line.descent, runs: kept, len: line.len, painted: Default::default(),
+        });
+    }
+
     pub fn layout_line<Text>(&self, text: Text, font_size: Pixels, runs: &[FontRun], force_width: Option<Pixels>) -> Arc<LineLayout>
     where
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
-        let key = &CacheKeyRef { text: text.as_ref(), font_size, runs, wrap_width: None, force_width } as &dyn AsCacheKeyRef;
+        let key = &CacheKeyRef { text: text.as_ref(), font_size, runs, wrap_width: None, force_width, limit: None } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
         if let Some(layout) = current_frame.lines.get(key) {
@@ -643,7 +753,7 @@ impl LineLayoutCache {
                 }
             }
 
-            let key = Arc::new(CacheKey { text, font_size, runs: SmallVec::from(runs), wrap_width: None, force_width });
+            let key = Arc::new(CacheKey { text, font_size, runs: SmallVec::from(runs), wrap_width: None, force_width, limit: None });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
             current_frame.used_lines.push(key);
@@ -672,6 +782,7 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    limit: Option<WrapLimit>,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -681,6 +792,7 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    limit: Option<WrapLimit>,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -699,7 +811,7 @@ impl Hash for dyn AsCacheKeyRef + '_ {
 
 impl AsCacheKeyRef for CacheKey {
     fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
-        CacheKeyRef { text: &self.text, font_size: self.font_size, runs: self.runs.as_slice(), wrap_width: self.wrap_width, force_width: self.force_width }
+        CacheKeyRef { text: &self.text, font_size: self.font_size, runs: self.runs.as_slice(), wrap_width: self.wrap_width, force_width: self.force_width, limit: self.limit }
     }
 }
 

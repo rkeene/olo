@@ -121,6 +121,16 @@ pub struct Progress {
     pub total: u64,
 }
 
+impl Progress {
+    pub(crate) fn upload_label(&self) -> String {
+        if self.count > 1 {
+            olo_kit::tr!("Uploading {} of {}: {}…", self.index, self.count, self.name)
+        } else {
+            olo_kit::tr!("Uploading {}…", self.name)
+        }
+    }
+}
+
 /// How an upload ended: the paths on the host of those that arrived, and why the rest
 /// didn't (said once), or that the person stopped it; and the names of any of it left in
 /// the agent's folder that were to be taken away and couldn't be.
@@ -365,57 +375,23 @@ fn put_each(conn: &ArmadaConn, target: &Target, sources: Vec<Source>, stop: &Ato
                 return out;
             }
         }
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut sent = 0u64;
-        while sent < size {
-            if stop.load(Ordering::Relaxed) {
-                // (Let go: the host takes away what came of it.)
-                out.stopped = true;
-                return out;
-            }
-            let want = usize::try_from((size - sent).min(buf.len() as u64)).unwrap_or(buf.len());
-            let n = match bytes.read(&mut buf[..want]) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    out.failed = failed(e.to_string());
-                    return out;
-                }
-            };
-            let (mut at, mut took) = (0, Instant::now());
-            while at < n {
-                if stop.load(Ordering::Relaxed) {
-                    out.stopped = true;
-                    return out;
-                }
-                match to_host.write(&buf[at..n]) {
-                    Ok(0) => {
-                        out.failed = failed(olo_kit::tr!("the connection ended").to_owned());
-                        return out;
-                    }
-                    Ok(k) => (at, took) = (at + k, Instant::now()),
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
-                        if took.elapsed() >= HOST_SILENT {
-                            out.failed = failed(olo_kit::tr!("the host took nothing for {} seconds", HOST_SILENT.as_secs()));
-                            return out;
-                        }
-                    }
-                    Err(e) => {
-                        out.failed = failed(olo_kit::tr!("the connection ended ({})", e));
-                        return out;
-                    }
-                }
-            }
-            sent += n as u64;
-            if told.elapsed() >= Duration::from_millis(100) {
+        let mut reported = 0;
+        match send_bytes(&mut bytes, &mut to_host, size, stop, |_, sent| {
+            if sent > reported && told.elapsed() >= Duration::from_millis(100) {
+                reported = sent;
                 told = Instant::now();
                 tell(done + sent);
             }
-        }
-        if sent < size {
-            out.failed = failed(olo_kit::tr!("it changed as it was read ({} of {})", size_said(sent), size_said(size)));
-            return out;
+        }) {
+            Ok(true) => {}
+            Ok(false) => {
+                out.stopped = true;
+                return out;
+            }
+            Err(why) => {
+                out.failed = failed(why);
+                return out;
+            }
         }
         done += size;
         match answer(&mut answers, stop) {
@@ -468,14 +444,78 @@ fn put_each(conn: &ArmadaConn, target: &Target, sources: Vec<Source>, stop: &Ato
 /// The host's next answer on a file's stream; none where `stop` was set as it waited. Read
 /// a quarter second at a time (the stream's read timeout, [`STOP_HEARD`]), `stop` looked at
 /// between: [`HOST_SILENT`] of nothing is a failure.
-fn answer(from: &mut BufReader<std::os::unix::net::UnixStream>, stop: &AtomicBool) -> Result<Option<FileAnswer>, String> {
+pub(crate) fn answer(from: &mut BufReader<std::os::unix::net::UnixStream>, stop: &AtomicBool) -> Result<Option<FileAnswer>, String> {
+    read_frame(from, stop, f::MAX_FILES_HEADER)
+}
+
+/// The FILES byte pump, shared by terminal pastes and File Manager uploads.
+pub(crate) fn send_bytes(file: &mut impl std::io::Read, to: &mut std::os::unix::net::UnixStream, size: u64, stop: &AtomicBool, mut sent_bytes: impl FnMut(&[u8], u64)) -> Result<bool, String> {
+    let mut buf = vec![0u8; size.min(64 * 1024) as usize];
+    let mut sent = 0u64;
+    while sent < size {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let want = (size - sent).min(buf.len() as u64) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if !write_pieces(to, &buf[..n], stop, |written| {
+            sent += written.len() as u64;
+            sent_bytes(written, sent);
+        })? {
+            return Ok(false);
+        }
+    }
+    if sent < size {
+        return Err(olo_kit::tr!("it changed as it was read ({} of {})", size_said(sent), size_said(size)));
+    }
+    Ok(true)
+}
+
+pub(crate) fn write_bytes(to: &mut std::os::unix::net::UnixStream, bytes: &[u8], stop: &AtomicBool) -> Result<bool, String> {
+    write_pieces(to, bytes, stop, |_| {})
+}
+
+fn write_pieces(to: &mut std::os::unix::net::UnixStream, mut bytes: &[u8], stop: &AtomicBool, mut progress: impl FnMut(&[u8])) -> Result<bool, String> {
+    let mut took = Instant::now();
+    while !bytes.is_empty() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        match to.write(bytes) {
+            Ok(0) => return Err(olo_kit::tr!("the connection ended").to_owned()),
+            Ok(n) => {
+                progress(&bytes[..n]);
+                bytes = &bytes[n..];
+                took = Instant::now();
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
+                // A short burst may fill the socket before the progress
+                // reporter's next update. Let it publish the bytes that
+                // did go even while this write is stalled.
+                progress(&[]);
+                if took.elapsed() >= HOST_SILENT {
+                    return Err(olo_kit::tr!("the host took nothing for {} seconds", HOST_SILENT.as_secs()));
+                }
+            }
+            Err(e) => return Err(olo_kit::tr!("the connection ended ({})", e)),
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn read_frame<T: serde::de::DeserializeOwned>(from: &mut BufReader<std::os::unix::net::UnixStream>, stop: &AtomicBool, limit: usize) -> Result<Option<T>, String> {
     let mut line = Vec::new();
     let mut heard = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let (before, room) = (line.len(), (f::MAX_FILES_HEADER as u64).saturating_sub(line.len() as u64));
+        let (before, room) = (line.len(), (limit as u64).saturating_sub(line.len() as u64));
         // (What a read that timed out part way through the line took is in `line` already:
         // the next goes on from there.)
         match from.by_ref().take(room).read_until(b'\n', &mut line) {
@@ -716,11 +756,7 @@ impl ArmadaApp {
             return None;
         }
         let p = &upload.progress;
-        let label = match (upload.stopping, p.count) {
-            (true, _) => olo_kit::tr!("Stopping…").to_owned(),
-            (false, 2..) => olo_kit::tr!("Uploading {} of {}: {}…", p.index, p.count, p.name),
-            (false, _) => olo_kit::tr!("Uploading {}…", p.name),
-        };
+        let label = if upload.stopping { olo_kit::tr!("Stopping…").to_owned() } else { p.upload_label() };
         let trailing = if p.total > 0 && !upload.stopping { olo_kit::tr!("{} of {}", size_said(p.done), size_said(p.total)) } else { String::new() };
         let fraction = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
         let bar_h = if compact { 6.0 } else { 8.0 };
@@ -827,7 +863,7 @@ mod tests {
 
     fn conn(sock: PathBuf) -> Arc<ArmadaConn> {
         let user = olo_armada_proto::UserIdentity { handle: "zoe".into(), email: String::new(), display_name: String::new(), auth_level: olo_armada_proto::AuthLevel::LocalPeer { uid: 0 } };
-        Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: std::sync::atomic::AtomicU64::new(1), wait: crate::transport::ANSWER_WAIT })
+        Arc::new(ArmadaConn::LocalUnix { sock_path: sock, user, next_id: Arc::new(std::sync::atomic::AtomicU64::new(1)), wait: crate::transport::ANSWER_WAIT })
     }
 
     /// A paste stopped on its second file while the host, having kept the first, says

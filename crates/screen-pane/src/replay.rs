@@ -22,19 +22,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+use olo_kit::tr;
 use olo_kit::{
-    Child, Cx, Element, FontWeight, IntoElement as _, Messenger, ParentElement as _, PathBuilder, SharedString, Styled as _, TextRun, View, WindowCx, agent, canvas, div, metrics as m, point, px,
+    Child, Cx, Element, FontWeight, IntoElement as _, Messenger, ParentElement as _, PathBuilder, ScrollHandle, SharedString, Styled as _, TextRun, View, WindowCx, agent, canvas, div, metrics as m, point, px,
     search::{self, Facet, FilterBar, Query, SearchEvent, SearchField, search_field},
     size,
     style::{self, c},
     theme,
-    widgets::{Button, Column, ColumnListView, ControlState, EmptyState, ListModel, MenuField, Slider, StatusBar, button_face, control},
+    widgets::{Button, Column, ColumnListView, ControlState, ListModel, MenuField, Slider, StatusBar, button_face, control},
 };
 use olo_screen_codec::FrameIndex;
 use olo_sync::Mutex;
 
 use crate::{
     history::{self, Action},
+    pane::tab_placeholder,
     picture::{PictureWell, Shot},
     source::{ExportCancel, HistoryEvent, HistoryHandle, ScreenId, ScreenSource},
 };
@@ -353,6 +355,8 @@ pub(crate) struct Replay {
     started: Option<u64>,
     /// The width it's shown in (the pane lays it out).
     pub(crate) width: f32,
+    pub(crate) compact_empty: bool,
+    empty_scroll: ScrollHandle,
     /// The screen is running (its history grows; Latest is Live).
     pub(crate) running: bool,
     /// A time filter moving on with the clock: picked again each second.
@@ -547,16 +551,16 @@ pub(crate) fn outcome(a: &Action) -> Option<String> {
     if let Some(m) = a.matched() {
         parts.push(m);
     } else if let Some((x, y)) = r.get("clicked").and_then(|c| Some((c.get(0)?.as_f64()?, c.get(1)?.as_f64()?))) {
-        parts.push(format!("at {x:.0},{y:.0}"));
+        parts.push(tr!("at {},{}", format!("{x:.0}"), format!("{y:.0}")));
     }
     if let Some(pid) = r.get("pid").and_then(|p| p.as_u64()) {
-        parts.push(format!("started, pid {pid}"));
+        parts.push(tr!("started, pid {}", pid));
     }
     if let (Some(w), Some(h)) = (r.get("width").and_then(|v| v.as_f64()), r.get("height").and_then(|v| v.as_f64())) {
         parts.push(format!("{w:.0} × {h:.0}"));
     }
     if let Some(title) = r.pointer("/after/window/title").and_then(|t| t.as_str()) {
-        parts.push(format!("then “{title}” in front"));
+        parts.push(tr!("then “{}” in front", title));
     }
     // (Its answer read while the screen was still changing.)
     if r.pointer("/after/settled").and_then(|v| v.as_bool()) == Some(false) {
@@ -635,6 +639,8 @@ impl Replay {
             stats: None,
             started: None,
             width: 600.0,
+            compact_empty: false,
+            empty_scroll: ScrollHandle::new(),
             running: info.is_running(),
             ticking: None,
             picking_on: None,
@@ -1115,7 +1121,7 @@ impl Replay {
             self.list.reveal(cx, r);
         }
         let columns = vec![Column::new("Time", 72.0), Column::new("Action", 80.0)];
-        let empty = if self.actions.is_empty() { "No actions yet." } else { "No actions match." };
+        let empty = if self.actions.is_empty() { tr!("Nothing in the history yet.") } else { tr!("No actions match.") };
         let list_focused = self.list.is_focused(cx);
         ColumnListView::new(cx, format!("replay-list-{}", self.id_key), &self.list, columns, self.shown.len(), move |r: &Replay, cell, g| {
             let p = theme::palette();
@@ -1243,7 +1249,7 @@ impl Replay {
         .tip("Previous Action")
         .on_click(on(|r, cx| r.step(-1, cx)));
 
-        let play_name = if playing { "Pause" } else { "Play" };
+        let play_name = if playing { tr!("Pause") } else { tr!("Play") };
         let play_btn = control("replay-play", PLAY_W, m::CONTROL_HEIGHT, move |g, r, s| {
             button_face(g, r, s);
             let p = theme::palette();
@@ -1313,7 +1319,7 @@ impl Replay {
             ))));
         }
         // Opus #5, #6 & #8: "Follow Live", regular-weight label, disabled on 0 matches.
-        let follow_label: SharedString = SharedString::from(if running { "Follow Live" } else { "Latest" });
+        let follow_label: SharedString = SharedString::from(if running { tr!("Follow Live") } else { tr!("Latest") });
         let follow_enabled = !disabled && (!following || running);
         let follow_w = (f32::from(style::text_width(follow_label.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))) + 2.0 * m::CONTROL_PAD).max(LATEST_W).ceil();
         let follow_label_paint = follow_label.clone();
@@ -1339,7 +1345,7 @@ impl Replay {
                     .items_center()
                     .gap(px(m::SPACING))
                     .h(px(m::CONTROL_HEIGHT))
-                    .child(div().flex_1().child(StatusBar::new(*done).label(format!("Exporting… {:.0}%", done * 100.0)).bar_height(6.0)))
+                    .child(div().flex_1().child(StatusBar::new(*done).label(tr!("Exporting… {}%", format!("{:.0}", done * 100.0))).bar_height(6.0)))
                     .child(Button::new("Cancel").id("replay-cancel-export").min_width(72.0).on_click(move |_, _| cancel.cancel()))
             } else {
                 let span = end.saturating_sub(start);
@@ -1389,7 +1395,7 @@ impl Replay {
             let mask = olo_kit::Bounds::from_corners(point(r.left(), r.top() - px(1.0)), point(r.right(), r.bottom() + px(1.0)));
             g.with_content_mask(Some(olo_kit::ContentMask { bounds: mask }), |g| {
                 let Some(a) = &action else {
-                    let msg = if no_matches { "No action selected." } else { "Before the first action." };
+                    let msg = if no_matches { tr!("No action selected.") } else { tr!("Before the first action.") };
                     let t = style::label_fit(g, r.left(), y1, style::Align::Left, msg, style::PLAIN_SIZE, plain.clone(), style::disabled_text(&p), r.size.width);
                     agent::record(g, agent::Node::label(msg, t));
                     return;
@@ -1398,7 +1404,7 @@ impl Replay {
                     let cmd = command(a);
                     let t = style::label_fit(g, r.left(), y1, style::Align::Left, cmd.clone(), cmd_size, mono.clone(), style::disabled_text(&p), r.size.width);
                     agent::record(g, agent::Node::label(cmd, t));
-                    let body = "This action exceeded the host’s size limit and can’t be shown here.";
+                    let body = tr!("This action exceeded the host’s size limit and can’t be shown here.");
                     let t = style::label_fit(g, r.left(), y2, style::Align::Left, body, style::PLAIN_SIZE, plain.clone(), style::disabled_text(&p), r.size.width);
                     agent::record(g, agent::Node::label(body, t));
                     return;
@@ -1407,7 +1413,7 @@ impl Replay {
                 let when = if f32::from(r.size.width) < 380.0 {
                     format!("{}  ·  {} ms", history::clock(a.at).get(11..19).unwrap_or(""), a.ms)
                 } else {
-                    format!("{}  ·  took {} ms", history::clock(a.at).get(11..).unwrap_or(""), a.ms)
+                    format!("{}  ·  {}", history::clock(a.at).get(11..).unwrap_or(""), tr!("took {} ms", a.ms))
                 };
                 let w = style::label(g, r.right(), y1, style::Align::Right, when.clone(), style::PLAIN_SIZE, plain.clone(), style::disabled_text(&p));
                 let cmd = command(a);
@@ -1415,9 +1421,9 @@ impl Replay {
                 let t = style::label_fit(g, r.left(), y1, style::Align::Left, cmd.clone(), cmd_size, mono, c(p.panel_text), (w.left() - px(m::SPACING) - r.left()).max(px(0.0)));
                 agent::record(g, agent::Node { value: Some(when.into()), ..agent::Node::label(cmd, t) });
                 let (text, color) = match (&a.error, outcome(a)) {
-                    (Some(e), _) => (format!("✗ Failed: {e}"), c(p.failure)),
+                    (Some(e), _) => (format!("✗ {}", tr!("Failed: {}", e)), c(p.failure)),
                     (None, Some(o)) => (format!("→ {o}"), c(p.panel_text)),
-                    (None, None) => ("Done.".to_owned(), style::disabled_text(&p)),
+                    (None, None) => (tr!("Done.").to_owned(), style::disabled_text(&p)),
                 };
                 let t = style::label_fit(g, r.left(), y2, style::Align::Left, text.clone(), style::PLAIN_SIZE, plain.clone(), color, r.size.width);
                 agent::record(g, agent::Node::label(text, t));
@@ -1569,12 +1575,11 @@ impl View for Replay {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
-        let empty = |text: &'static str| div().size_full().child(EmptyState::new(text).icon("agent-screens")).into_any_element();
         if !self.loaded {
-            return empty("Reading the history…");
+            return tab_placeholder("Reading the history…", None, "agent-screens", self.compact_empty, &self.empty_scroll);
         }
         if let Some(reason) = &self.unavailable {
-            return div().size_full().child(EmptyState::new(reason.clone()).icon("agent-screens")).into_any_element();
+            return tab_placeholder(reason.clone(), None, "agent-screens", self.compact_empty, &self.empty_scroll);
         }
         // (On a timer, not the next frame: a stretch that picks nothing
         // new draws nothing, and a window that draws nothing is shown no
@@ -1587,7 +1592,7 @@ impl View for Replay {
         }
         let (_, end) = self.range();
         if end == 0 && self.actions.is_empty() {
-            return empty("Nothing has been done on this screen yet. Its actions show here as an agent takes them.");
+            return tab_placeholder("Nothing has been done on this screen yet. Its actions show here as an agent takes them.", None, "agent-screens", self.compact_empty, &self.empty_scroll);
         }
         // A time filter moves on with the clock.
         let timed = self.parsed.terms.iter().any(|t| t.key.as_deref() == Some("since"));
@@ -1627,9 +1632,9 @@ impl View for Replay {
         let facets = self.facets(cx);
         let width = self.width;
         let count = if self.shown.len() == self.actions.len() {
-            format!("{} action{}", style::thousands(self.actions.len()), if self.actions.len() == 1 { "" } else { "s" })
+            olo_kit::words::count(self.actions.len() as u64, "1 action", "{n} actions")
         } else {
-            format!("{} of {}", style::thousands(self.shown.len()), style::thousands(self.actions.len()))
+            tr!("{} of {}", style::thousands(self.shown.len()), style::thousands(self.actions.len()))
         };
         // The screen as it was, the action under it, and the transport.
         let list_w = (width * 0.42).clamp(260.0, 440.0).min(width - 240.0).max(200.0);
@@ -1703,17 +1708,17 @@ impl View for Replay {
             let _ = self.frames_tx.send((self.frame_track.index_gen, want_at, self.playhead));
         }
         let text: Option<SharedString> = if want.is_none() {
-            Some("No picture from then".into())
+            Some(tr!("No picture from then").into())
         } else if want == self.frame_track.missed {
             if let Some(reason) = &self.frame_track.missed_reason {
                 Some(SharedString::from(reason.clone()))
             } else if !self.well.read(cx).has_shot() {
-                Some("No picture from then".into())
+                Some(tr!("No picture from then").into())
             } else {
                 None
             }
         } else if !self.well.read(cx).has_shot() {
-            Some(if disconnected { "Host is disconnected".into() } else { "Reading…".into() })
+            Some(if disconnected { tr!("Host is disconnected").into() } else { tr!("Reading…").into() })
         } else {
             None
         };
@@ -1739,8 +1744,8 @@ impl View for Replay {
         let transport = self.transport(right_w, no_matches, cx);
         let discontiguous_note = self.export_discontiguous_blocked().then(|| {
             let note = SharedString::from(match self.source.remedy() {
-                crate::source::Remedy::UpdateOlo => "Update Olo on this host to export non-adjacent actions.",
-                crate::source::Remedy::SetUpAgentScreens => "Set Up Agent Screens on this host again to export non-adjacent actions.",
+                crate::source::Remedy::UpdateOlo => tr!("Update Olo on this host to export non-adjacent actions."),
+                crate::source::Remedy::SetUpAgentScreens => tr!("Set Up Agent Screens on this host again to export non-adjacent actions."),
             });
             canvas(move |g, b| {
                 let p = theme::palette();
@@ -1781,7 +1786,7 @@ mod tests {
     use super::*;
 
     fn act(at: u64, ms: u64, kind: &str, args: &[&str], result: Option<serde_json::Value>, error: Option<&str>) -> Action {
-        Action { at, ms, kind: kind.into(), args: args.iter().map(|s| (*s).to_owned()).collect(), result, error: error.map(str::to_owned) }
+        Action { at, ms, kind: kind.into(), args: args.iter().map(|s| (*s).to_owned()).collect(), result, error: error.map(str::to_owned), ..Default::default() }
     }
 
     fn filter(actions: &[Action], query_str: &str, now: u64) -> Vec<usize> {
@@ -1891,7 +1896,7 @@ mod tests {
 
     #[test]
     fn oversized_action_placeholder_preserves_index_and_monotonic_times() {
-        let oversized = Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None };
+        let oversized = Action { at: 0, ms: 0, kind: "oversized".into(), args: vec![], result: None, error: None, ..Default::default() };
         assert!(oversized.is_oversized());
         assert_eq!(command(&oversized), "Action too large to show");
         assert!(search_text(&oversized).contains("Action too large to show"));

@@ -61,13 +61,16 @@ impl ArmadaEngine {
             e => dbe(e),
         })?;
         let _ = self.db.record_audit(caller.user.as_ref(), "project_create", &tree_id, serde_json::json!({ "name": name, "folder": folder, "folder_made": made }));
-        self.person_acted_on_project(&tree_id, &by, &format!("made the project “{name}”, in {folder}"), serde_json::json!({ "did": "made", "name": name, "folder": folder, "folder_made": made }));
+        let shown_folder = self.said_path(std::path::Path::new(&folder));
+        self.person_acted_on_project(&tree_id, &by, &format!("made the project “{name}”, in {shown_folder}"), serde_json::json!({ "did": "made", "name": name, "folder": folder, "shown_folder": shown_folder, "folder_made": made }));
         Ok(ResponseData::Project { tree_id, trees: self.projects_changed() })
     }
 
     /// [`Request::ProjectEdit`].
     pub(crate) fn project_edit(&self, caller: &CallerContext, tree_id: &str, name: Option<&str>, root_cwd: Option<&str>, make_folder: bool) -> Result<ResponseData, Refusal> {
-        self.only_a_person(caller)?;
+        if let Some(me) = self.resolve_caller_agent(caller)? {
+            self.require_project_owner(&me, tree_id)?;
+        }
         let by = self.acting(caller)?;
         if matches!(self.db.get_tree(tree_id), Err(DbError::NotFound(_))) {
             return Err(no_project(tree_id));
@@ -111,8 +114,9 @@ impl ArmadaEngine {
             self.person_acted_on_project(tree_id, &by, &format!("renamed the project “{old_name}” to “{}”", now.name), serde_json::json!({ "did": "renamed", "from": old_name, "to": now.name }));
         }
         if now.root_cwd != old_folder {
-            let line = format!("changed the folder of the project “{}” to {}", now.name, now.root_cwd);
-            self.person_acted_on_project(tree_id, &by, &line, serde_json::json!({ "did": "folder", "from": old_folder, "to": now.root_cwd, "folder_made": folder_made }));
+            let shown_folder = self.said_path(std::path::Path::new(&now.root_cwd));
+            let line = format!("changed the folder of the project “{}” to {shown_folder}", now.name);
+            self.person_acted_on_project(tree_id, &by, &line, serde_json::json!({ "did": "folder", "name": now.name, "shown_folder": shown_folder, "from": old_folder, "to": now.root_cwd, "folder_made": folder_made }));
         }
         Ok(ResponseData::Project { tree_id: tree_id.to_owned(), trees: self.projects_changed() })
     }
@@ -129,7 +133,7 @@ impl ArmadaEngine {
     /// folder may be made).
     fn only_a_person(&self, caller: &CallerContext) -> Result<(), Refusal> {
         match self.resolve_caller_agent(caller)? {
-            Some(agent) => Err(("forbidden".into(), format!("`{}` is an agent, and making or changing a project is a person’s to do", agent.manifest.handle))),
+            Some(agent) => Err(("forbidden".into(), format!("`{}` is an agent, and only a person can create a project. Ask a person", agent.manifest.handle))),
             None => Ok(()),
         }
     }
@@ -138,7 +142,7 @@ impl ArmadaEngine {
     /// whole, its links followed. Made with the folders above it where `make` and it isn't
     /// there; else one that isn't there is refused (`folder_missing`), saying where, so the
     /// app can ask the person whether to make it. Whether it was made.
-    fn project_folder(&self, asked: &str, make: bool) -> Result<(String, bool), Refusal> {
+    pub(crate) fn project_folder(&self, asked: &str, make: bool) -> Result<(String, bool), Refusal> {
         let asked = asked.trim();
         let path = match asked {
             "" => return Err(("invalid_folder".into(), "A project needs a folder on the host.".into())),
@@ -165,7 +169,7 @@ impl ArmadaEngine {
     }
 
     /// `path` as a person reads it: `~/…` within the account's home.
-    fn said_path(&self, path: &std::path::Path) -> String {
+    pub(crate) fn said_path(&self, path: &std::path::Path) -> String {
         match path.strip_prefix(&self.home_dir) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
             Ok(rest) => format!("~/{}", rest.display()),
@@ -235,7 +239,14 @@ impl ArmadaEngine {
     /// where it holds terminals. As the daemon starts (`at_start`), and as its last terminal
     /// closes.
     pub(crate) fn settle_old_terminals(&self, at_start: bool) {
-        match self.db.settle_old_terminals() {
+        use crate::vault_backend::Backend;
+        use crate::vault_wire::{Call, Reply};
+        let backend = self.vault.backend.read().unwrap();
+        let has_service_vault = match &*backend {
+            Backend::Legacy(_) => false,
+            _ => !matches!(backend.call(Call::List { tree: OLD_TERMINALS.into(), agent: false }), Ok(Reply::List(items)) if items.is_empty()),
+        };
+        match self.db.settle_old_terminals(has_service_vault) {
             Ok(OldTerminals::None) => {}
             Ok(OldTerminals::Named) => {
                 tracing::info!("the tree of terminals opened with no project holds terminals: it is the project “Terminals” now");

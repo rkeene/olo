@@ -31,7 +31,22 @@ type Probe = Rc<dyn Fn(&mut Settings)>;
 thread_local! {
     /// What a box's Reset goes back to, and its `rounded` JSON.
     static DEFAULTS: (Rc<Settings>, Rc<Vec<u8>>) = {
-        let d = Settings::default();
+        let mut d = Settings::default();
+        // A reset must send Off. An omitted field leaves the server's
+        // setting in place for clients built before this option.
+        d.keyboard.drag_windows = Some(olo_protocol::DragKey::Off);
+        // And the ASUS display key's.
+        d.keyboard.asus_display_key = Some(false);
+        // The same for mice's natural scrolling: Reset turns it off.
+        d.touchpad.mouse_natural_scroll = Some(false);
+        // And the swipes' fingers and way: Reset sends four and natural,
+        // and a Swiping box showing those is at its defaults.
+        d.touchpad.workspace_swipe = Some(4);
+        d.touchpad.natural_swipe = Some(true);
+        // And Camera's two: a box showing them off is at its defaults,
+        // and its Reset sends them off.
+        d.camera.confirm_on_screen = Some(false);
+        d.camera.save_as_previewed = Some(false);
         let json = rounded(&d);
         (Rc::new(d), Rc::new(json))
     };
@@ -106,9 +121,8 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         }
     }
 
-    /// The page is beside a sidebar `width` points across (a pane's
-    /// sections, `panel::SIDEBAR`): its own width is the window's less
-    /// that ([`Ui::width`]).
+    /// Reserve the width of the pane's translated section list.
+    /// [`Ui::width`] gives the page the remaining space.
     pub fn beside(&mut self, width: f32) {
         self.beside = width;
     }
@@ -257,17 +271,22 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
     /// An etched box with its title in its top line, and Reset at its
     /// end while its settings aren't their defaults.
     pub fn bbox(&mut self, title: &str, build: impl FnOnce(&mut Self)) {
-        self.bbox_of(title, false, build);
+        self.bbox_with_reset(title, true, build);
+    }
+
+    /// A paused group keeps its values. Hide Reset while leaving links usable.
+    pub fn bbox_with_reset(&mut self, title: &str, reset: bool, build: impl FnOnce(&mut Self)) {
+        self.bbox_of(title, false, reset, build);
     }
 
     /// [`Ui::bbox`] holding a list that takes the window's spare height
     /// and scrolls the rest (`BBox::grow`): the list a
     /// `flex_1().min_h_0()` scroll view in it.
     pub fn growing_bbox(&mut self, title: &str, build: impl FnOnce(&mut Self)) {
-        self.bbox_of(title, true, build);
+        self.bbox_of(title, true, true, build);
     }
 
-    fn bbox_of(&mut self, title: &str, grow: bool, build: impl FnOnce(&mut Self)) {
+    fn bbox_of(&mut self, title: &str, grow: bool, can_reset: bool, build: impl FnOnce(&mut Self)) {
         self.boxes.push(Vec::new());
         self.titles.push(title.to_owned());
         let items = self.collect(build);
@@ -278,7 +297,7 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         if grow {
             b = b.grow();
         }
-        if self.enabled && (changed(&probes) || every_reset() && !probes.is_empty()) {
+        if can_reset && self.enabled && (changed(&probes) || every_reset() && !probes.is_empty()) {
             let name = if title.is_empty() { "Reset".to_owned() } else { olo_kit::tr!("Reset of “{}”", title) };
             b = b.action("Reset", move |_: &ClickEvent, _: &mut WindowCx| prefs().edit_as("", &name, |s| reset(s, &probes)));
         }
@@ -411,12 +430,23 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
     }
 
     pub fn check(&mut self, label: impl Into<SharedString>, on: bool, set: impl Fn(&mut Settings, bool) + 'static) {
+        self.check_box(label, on, false, set);
+    }
+
+    pub fn check_wrapped(&mut self, label: impl Into<SharedString>, on: bool, set: impl Fn(&mut Settings, bool) + 'static) {
+        self.check_box(label, on, true, set);
+    }
+
+    fn check_box(&mut self, label: impl Into<SharedString>, on: bool, wrap: bool, set: impl Fn(&mut Settings, bool) + 'static) {
         let set = Rc::new(set);
         let probe = set.clone();
         self.probe(move |s| probe(s, on));
         let label: SharedString = label.into();
         let (run, name) = self.step(Some(&label), false);
         let mut c = CheckBox::new(label, on).enabled(self.enabled).on_toggle(self.edit_as(run, name, move |s, v| set(s, v)));
+        if wrap {
+            c = c.wrap();
+        }
         // (In a row, as tall as the menu or field beside it, so their
         // middles are one: 20 points against 24, the label sat a pixel off
         // the menu's at 1.25× and 1.75×.)
@@ -442,7 +472,22 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
     pub fn slider(&mut self, id: &str, value: f32, range: std::ops::RangeInclusive<f32>, with: impl FnOnce(Slider) -> Slider, set: impl Fn(&mut Settings, f32) + 'static) {
         let set = Rc::new(set);
         let probe = set.clone();
-        self.probe(move |s| probe(s, value));
+        self.slider_with_probe(id, value, range, with, move |s| probe(s, value), move |s, v| set(s, v));
+    }
+
+    /// The saved value may differ from the slider's position (a stepped
+    /// slider shows a lock time below the saver's start as the start).
+    /// Reset probes the saved value.
+    pub fn slider_with_probe(
+        &mut self,
+        id: &str,
+        value: f32,
+        range: std::ops::RangeInclusive<f32>,
+        with: impl FnOnce(Slider) -> Slider,
+        probe: impl Fn(&mut Settings) + 'static,
+        set: impl Fn(&mut Settings, f32) + 'static,
+    ) {
+        self.probe(probe);
         let slider = with(Slider::new(SharedString::from(id.to_owned()), value, range));
         // (Dragged: a run is one step.)
         let title = slider.title().map(|t| t.to_string());
@@ -779,6 +824,20 @@ mod tests {
         assert_eq!((s.mouse_speed, s.focus_follows_mouse), (d.mouse_speed, d.focus_follows_mouse));
         assert_eq!(s.tiling.gap, d.tiling.gap + 4);
         assert!(!changed(&[probe(move |x| x.mouse_speed = d.mouse_speed)]));
+    }
+
+    #[test]
+    fn dragging_group_reset_sends_explicit_off() {
+        use olo_protocol::DragKey;
+
+        let mut settings = Settings::default();
+        settings.keyboard.drag_windows = Some(DragKey::Alt);
+        let probes = [probe(|s| s.keyboard.drag_windows = Some(DragKey::Alt))];
+        assert!(changed(&probes));
+        reset(&mut settings, &probes);
+        let wire = serde_json::to_value(&settings).unwrap();
+        assert_eq!(wire["keyboard"]["drag_windows"], "off");
+        assert!(!changed(&[probe(|s| s.keyboard.drag_windows = Some(DragKey::Off))]));
     }
 
     #[test]

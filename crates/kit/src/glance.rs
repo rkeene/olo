@@ -1329,10 +1329,18 @@ fn paint_slots(g: &mut Painter, left: f32, right: f32, top: f32, slots: &[Slot],
     let colour = hue_of(p, hue);
     let ground = style::c(olo_theme::mix(p.panel_background, p.panel_text, 0.07));
     let s = g.scale_factor();
+    // Keep every column and its accessible label. On a narrow strip
+    // leave space between complete times instead of drawing “10:…”.
+    let mut next_label = left;
     for (i, slot) in slots.iter().enumerate() {
         let cx = left + w * (i as f32 + 0.5);
         let cell = Bounds::from_corners(point(px(left + w * i as f32), px(top)), point(px(left + w * (i + 1) as f32), px(top + slots_height(slots))));
-        style::label_fit(g, px(cx), px(top + 6.0), Align::Center, slot.label.clone(), style::SMALL_SIZE, plain.clone(), dim, px(w));
+        let width = style::text_width_app(&slot.label, style::SMALL_SIZE, &plain);
+        let x = (cx - width / 2.0).max(left);
+        if x >= next_label && x + width <= right {
+            style::label(g, px(x), px(top + 6.0), Align::Left, slot.label.clone(), style::SMALL_SIZE, plain.clone(), dim);
+            next_label = x + width + 3.0;
+        }
         if let Some(icon) = &slot.icon {
             let b = style::snap_centred(g, point(px(cx), px(top + 13.0 + 10.0)), icon_size, icon_size);
             icons::paint(g, b, icon);
@@ -1521,6 +1529,8 @@ pub fn serve_following(
     follow: impl FnMut() -> Vec<std::path::PathBuf>,
     make: impl FnMut(&[olo_protocol::glance::Request]) -> (Vec<(u32, olo_protocol::glance::Timeline)>, Option<std::time::Duration>),
 ) -> std::process::ExitCode {
+    #[cfg(target_os = "linux")]
+    olo_protocol::glance::follow_deskbar();
     // (A glance's words are the person's, in Olo's language: chosen as it
     // starts and again when the settings change, since a glance's process
     // isn't an app that follows them.)
@@ -1619,6 +1629,56 @@ mod tests {
     use olo_protocol::glance::{Body, Glance, Slot, Span};
 
     use super::*;
+
+    #[test]
+    fn a_provider_changes_clocks_with_deskbar() {
+        use std::{io::{BufRead, BufReader, Write}, os::unix::net::UnixListener, time::Duration};
+        use olo_protocol::glance as g;
+
+        const CHILD: &str = "OLO_TEST_GLANCE_CLOCK";
+        if std::env::var_os(CHILD).is_none() {
+            let root = crate::test_dir::new("clk");
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "glance::tests::a_provider_changes_clocks_with_deskbar", "--nocapture"])
+                .env(CHILD, root.path())
+                .env("OLO_SOCKET", root.path().join("s"))
+                .env_remove("OLO_LANGUAGE")
+                .env("TZ", "UTC")
+                .output()
+                .unwrap();
+            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"), "{result:?}");
+            return;
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let server = UnixListener::bind(root.join("s")).unwrap();
+        std::thread::spawn(move || {
+            for h24 in [true, false] {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let mut settings = olo_protocol::Settings { language: "ja".into(), ..Default::default() };
+                settings.clock.twenty_four_hour = h24;
+                writeln!(stream, "{}", serde_json::to_string(&olo_protocol::Reply::Settings { settings }).unwrap()).unwrap();
+            }
+        });
+        let file = root.join("settings");
+        let requests = g::requests_path(&root, "test");
+        let widget = g::Request { widget: 1, kind: "clock".into(), options: Default::default(), size: Default::default() };
+        g::write_json(&requests, &g::Requests { widgets: vec![widget] }).unwrap();
+        let mut rows = Vec::new();
+        let status = serve_in(&root, &file, "test", Vec::new, |_| {
+            rows.push(crate::when::time(1_797_175_269, crate::when::twenty_four_hour()));
+            match rows.len() {
+                1 => std::fs::write(&file, "changed").unwrap(),
+                2 => g::write_json(&requests, &g::Requests::default()).unwrap(),
+                _ => panic!("the provider did not stop"),
+            }
+            (vec![], Some(Duration::ZERO))
+        });
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        assert_eq!(rows, ["15:21", "午後3:21"]);
+    }
 
     /// A card's picture (a screenshot's) stands on the card clear of its
     /// buttons at every size, with text or without, whatever the
@@ -1920,19 +1980,16 @@ mod tests {
     fn a_provider_wakes_for_its_own_business_only() {
         use std::{
             os::unix::fs::MetadataExt as _,
-            sync::{
-                Arc,
-                atomic::{AtomicUsize, Ordering},
-            },
+            sync::mpsc,
             time::{Duration, Instant},
         };
 
         use olo_protocol::glance::{self as g, Entry, Request, Requests, Timeline};
-        let root = std::path::PathBuf::from(format!("/var/tmp/olo-glance-serve-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let dir = root.join("glance");
+        const PROVIDER_HANG_GUARD: Duration = Duration::from_secs(75);
+        let root = crate::test_dir::new("glance-serve-");
+        let dir = root.path().join("glance");
         std::fs::create_dir_all(&dir).unwrap();
-        let (own, settings) = (root.join("own.json"), root.join("app_server.json"));
+        let (own, settings) = (root.path().join("own.json"), root.path().join("app_server.json"));
         std::fs::write(&own, "1").unwrap();
         std::fs::write(&settings, "{}").unwrap();
         let ask = |widgets: Vec<u32>| {
@@ -1940,67 +1997,99 @@ mod tests {
             g::write_json(&g::requests_path(&dir, "test"), &Requests { widgets }).unwrap();
         };
         ask(vec![7]);
-        let made = Arc::new(AtomicUsize::new(0));
+        let file = g::content_path(&dir, 7);
+        let other = g::content_path(&dir, 9);
+        // The provider can make a timeline without writing it. Listen for both
+        // changes before the provider starts so we also see the first write.
+        let (made_one, callbacks) = mpsc::channel();
+        let (wrote, changes) = mpsc::channel();
+        let _watch = olo_kit_base::watch::watch([file.clone(), other.clone()], move |_| {
+            let _ = wrote.send(());
+        })
+        .expect("watch the two widget files");
+        let (finished, exit) = mpsc::channel();
         let served = {
-            let (dir, settings, own, made) = (dir.clone(), settings.clone(), own.clone(), made.clone());
+            let (dir, settings, own) = (dir.clone(), settings.clone(), own.clone());
             std::thread::spawn(move || {
-                serve_in(
+                let mut inputs = Vec::new();
+                let status = serve_in(
                     &dir,
                     &settings,
                     "test",
-                    move || vec![own.clone()],
-                    move |asked| {
-                        // (When it was made is another time at each making;
-                        // what it shows is the same.)
-                        let n = made.fetch_add(1, Ordering::SeqCst) as i64;
+                    || vec![own.clone()],
+                    |asked| {
+                        // Only the time changes. Each widget still shows 44°.
+                        let n = inputs.len() as i64;
+                        let widgets = asked.iter().map(|r| r.widget).collect::<Vec<_>>();
+                        inputs.push((std::fs::read_to_string(&own).unwrap(), std::fs::read_to_string(&settings).unwrap(), widgets));
+                        let _ = made_one.send(());
                         let entries = vec![Entry { from: 0, glance: Glance { value: "44°".into(), ..Glance::default() } }];
                         (asked.iter().map(|r| (r.widget, Timeline { made: n, entries: entries.clone() })).collect(), None)
                     },
-                )
+                );
+                let _ = finished.send(status);
+                inputs
             })
         };
-        let until = |what: &dyn Fn() -> bool| {
-            let t = Instant::now();
-            while !what() && t.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(10));
+        let next = || callbacks.recv_timeout(PROVIDER_HANG_GUARD).expect("provider to make the requested widgets");
+        let written = |path: &std::path::Path| {
+            let deadline = Instant::now() + PROVIDER_HANG_GUARD;
+            while !path.exists() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() || changes.recv_timeout(left).is_err() {
+                    assert!(path.exists(), "provider hang guard expired waiting for {}", path.display());
+                    break;
+                }
             }
-            what()
         };
-        let made_now = || made.load(Ordering::SeqCst);
-        let file = g::content_path(&dir, 7);
-        let written = || std::fs::metadata(&file).map(|m| m.ino()).ok();
-        assert!(until(&|| made_now() == 1 && written().is_some()), "asked: made and written");
-        let first = written();
-        // Written in the folder, and beside a file it follows: none of
-        // its business.
+        next();
+        written(&file);
+        let first = std::fs::File::open(&file).unwrap();
+        // Spread unrelated writes over a burst while the provider watches.
         for n in 0..20 {
             g::write_json(&g::content_path(&dir, 8), &Timeline { made: n, ..Default::default() }).unwrap();
             g::write_json(&g::requests_path(&dir, "other"), &Requests::default()).unwrap();
-            std::fs::write(root.join("someone-elses.json"), n.to_string()).unwrap();
+            std::fs::write(root.path().join("someone-elses.json"), n.to_string()).unwrap();
             std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(Duration::from_millis(400));
-        assert_eq!(made_now(), 1, "woken for what isn't its business");
-        // A path of its own changes: made again, once; what it shows is
-        // the same, so its file is the one it was.
-        std::fs::write(&own, "2").unwrap();
-        assert!(until(&|| made_now() == 2));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!((made_now(), written()), (2, first), "made once more, and nothing written: it shows the same");
-        // The desktop's settings change (its language may have).
-        std::fs::write(&settings, "{ }").unwrap();
-        assert!(until(&|| made_now() == 3));
+        // Replace each input in one step so a callback sees the whole file.
+        let replace = |path: &std::path::Path, value: &str| {
+            let tmp = path.with_extension("new");
+            std::fs::write(&tmp, value).unwrap();
+            std::fs::rename(tmp, path).unwrap();
+        };
+        replace(&own, "2");
+        next();
+        replace(&settings, "{ }");
+        next();
+        // By the third callback the provider has finished any writes from
+        // the second. Keep the first file open so its inode cannot be reused.
+        assert_eq!(std::fs::metadata(&file).unwrap().ino(), first.metadata().unwrap().ino(), "rewrote an unchanged widget");
+        drop(first);
         // Its file gone (a Deskbar that cleared the folder): there again
         // at the next making.
         std::fs::remove_file(&file).unwrap();
-        std::fs::write(&own, "3").unwrap();
-        assert!(until(&|| made_now() == 4 && written().is_some()));
+        replace(&own, "3");
+        next();
+        written(&file);
         // Asked for another widget: made for it.
         ask(vec![7, 9]);
-        assert!(until(&|| g::content_path(&dir, 9).exists()));
+        next();
+        written(&other);
         // Asked for nothing: it ends.
         ask(vec![]);
-        assert!(until(&|| served.is_finished()), "asked for nothing, and still there");
-        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(exit.recv_timeout(PROVIDER_HANG_GUARD).expect("provider to exit after the last request was removed"), std::process::ExitCode::SUCCESS);
+        let inputs = served.join().unwrap();
+        assert_eq!(
+            inputs,
+            [
+                // Provider file, desktop settings and requested widgets, in call order.
+                ("1".into(), "{}".into(), vec![7]),
+                ("2".into(), "{}".into(), vec![7]),
+                ("2".into(), "{ }".into(), vec![7]),
+                ("3".into(), "{ }".into(), vec![7]),
+                ("3".into(), "{ }".into(), vec![7, 9]),
+            ]
+        );
     }
 }

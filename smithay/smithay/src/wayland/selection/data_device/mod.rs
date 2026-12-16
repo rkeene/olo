@@ -214,6 +214,28 @@ struct WlOfferState {
     accepted: bool,
     finished: bool,
     chosen_action: WlDndAction,
+    available_actions: WlDndAction,
+    preferred_action: WlDndAction,
+}
+
+impl WlOfferState {
+    fn choose_action(
+        &mut self,
+        handler: &mut impl DataDeviceHandler,
+        source: &impl Source,
+        tell: impl FnOnce(WlDndAction),
+    ) {
+        let action = handler.action_choice(self.available_actions, self.preferred_action);
+        debug_assert!(
+            [WlDndAction::None, WlDndAction::Move, WlDndAction::Copy, WlDndAction::Ask].contains(&action),
+            "Only one precise action should be chosen"
+        );
+        if action != self.chosen_action {
+            self.chosen_action = action;
+            tell(action);
+            source.choose_action(DndAction::unwrap_single(&DndAction::vec_from_wl(action)).expect("A single DnD action"));
+        }
+    }
 }
 
 struct WlDndDataOffer<S: Source> {
@@ -353,29 +375,13 @@ fn handle_dnd<D, S>(
                     .metadata()
                     .map(|meta| DndAction::convert_slice(&meta.dnd_actions))
                     .unwrap_or_else(WlDndAction::empty);
-                let possible_actions = source_actions & dnd_actions;
-                let chosen_action = handler.action_choice(possible_actions, preferred_action);
-                // check that the user provided callback respects that one precise action should be chosen
-                debug_assert!(
-                    [
-                        WlDndAction::None,
-                        WlDndAction::Move,
-                        WlDndAction::Copy,
-                        WlDndAction::Ask
-                    ]
-                    .contains(&chosen_action),
-                    "Only one precise action should be chosen"
-                );
-                if chosen_action != data.chosen_action {
-                    data.chosen_action = chosen_action;
+                data.available_actions = source_actions & dnd_actions;
+                data.preferred_action = preferred_action;
+                data.choose_action(handler, source.as_ref(), |action| {
                     if offer.version() >= wl_data_offer::EVT_ACTION_SINCE {
-                        offer.action(chosen_action);
+                        offer.action(action);
                     }
-                    source.choose_action(
-                        DndAction::unwrap_single(&DndAction::vec_from_wl(chosen_action))
-                            .expect("We have selected a single value at this point."),
-                    );
-                }
+                });
             } else if data.finished {
                 offer.post_error(
                     wl_data_offer::Error::InvalidFinish,
@@ -449,6 +455,8 @@ impl<D: SeatHandler + DataDeviceHandler + 'static> DndFocus<D> for WlSurface {
             accepted: true,
             finished: false,
             chosen_action: WlDndAction::empty(),
+            available_actions: WlDndAction::empty(),
+            preferred_action: WlDndAction::empty(),
         }));
 
         if source.is_client_local(self) {
@@ -555,7 +563,20 @@ impl<D: SeatHandler + DataDeviceHandler + 'static> DndFocus<D> for WlSurface {
         }
     }
 
-    fn drop<S: Source>(&self, _data: &mut D, offer: Option<&mut WlOfferData<S>>, seat: &Seat<D>) {
+    fn drop<S: Source>(&self, data: &mut D, offer: Option<&mut WlOfferData<S>>, seat: &Seat<D>) {
+        // The seat's modifiers may have changed since the target sent SetActions.
+        if let Some(offer) = offer.as_ref() {
+            let mut state = offer.state.lock().unwrap();
+            if !state.chosen_action.is_empty() {
+                state.choose_action(data, offer.source.as_ref(), |action| {
+                    for resource in &offer.wl_offers {
+                        if resource.version() >= wl_data_offer::EVT_ACTION_SINCE {
+                            resource.action(action);
+                        }
+                    }
+                });
+            }
+        }
         let seat_data = seat
             .user_data()
             .get::<RefCell<SeatData<D::SelectionUserData>>>()

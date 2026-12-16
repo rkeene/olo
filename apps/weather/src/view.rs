@@ -15,8 +15,9 @@ use olo_kit::{
     widgets::{
         ArrowButton, Button, EmptyState, LinkButton, MenuField, Panes, ScrollView, StringView, TabView, TextControl,
         dashboard::Card,
+        month::Day as CalendarDay,
         sidebar::{Row, Sidebar},
-        timeline::{Kind as PanelKind, Panel, Scale, Span, Timeline, Track},
+        timeline::{Kind as PanelKind, Panel, Scale, Span, Timeline, Track, day_label},
     },
 };
 use serde_json::{Value, json};
@@ -47,7 +48,6 @@ const CARD_LEAST: f32 = 160.0;
 /// pop-up, not tabs) and the chart.
 const CHART_LEAST: f32 = 260.0;
 /// A card's height, and the next hour's line: what's above the chart.
-const CARD_H: f32 = 56.0;
 const NEXT_H: f32 = 44.0;
 /// The window's least: a third of the smallest screen, either way, as
 /// tiling has it beside Deskbar (349 points of content across).
@@ -83,9 +83,9 @@ fn local_of(place: &Place, f: &Forecast) -> impl Fn(f64) -> i64 + Clone + 'stati
 }
 
 /// "14:05" in the place's clock.
-fn hhmm(local: i64) -> String {
+pub(crate) fn hhmm(local: i64) -> String {
     let (h, mi, _, _) = olo_kit::widgets::timeline::parts(local);
-    format!("{h:02}:{mi:02}")
+    olo_kit::when::civil_time(h, mi, None, olo_kit::when::twenty_four_hour())
 }
 
 pub fn body(w: &mut Weather, cx: &mut Cx<Weather>) -> Element {
@@ -272,7 +272,7 @@ fn main_area(w: &mut Weather, width: f32, height: f32, cx: &mut Cx<Weather>) -> 
     let Some(f) = forecast else {
         let (title, detail) = match entry.and_then(|e| e.error.as_ref()) {
             Some(err) => ("The forecast can’t be fetched", err.to_string()),
-            None => ("Fetching the forecast…", entry.and_then(|e| e.fetching.as_ref()).map(|(_, _, s)| s.to_string()).unwrap_or_default()),
+            None => ("Fetching the forecast…", entry.and_then(|e| e.fetching.as_ref()).map(|(_, _, s)| olo_kit::words::tr(s).to_owned()).unwrap_or_default()),
         };
         let mut state = EmptyState::new(title).icon("weather").detail(detail);
         if entry.is_some_and(|e| e.error.is_some()) {
@@ -290,22 +290,19 @@ fn main_area(w: &mut Weather, width: f32, height: f32, cx: &mut Cx<Weather>) -> 
     };
     let units = w.settings.units;
     let now = provider::now();
-    let header = header(&place, &f, &units, now, status);
-    // (As many across as fit: three, two, or one in a third of a screen.)
-    let across = olo_kit::widgets::dashboard::across(width - 2.0 * m::WINDOW_INSET, CARD_LEAST, 3);
-    let cards = cards(&f, &units, now, across);
-    let rows = 6usize.div_ceil(across) as f32;
+    let header = header(&place, &f, &units, now, status, w.demo);
+    let (cards, cards_height) = cards(&f, &units, now, width - 2.0 * m::WINDOW_INSET);
     // (The next hour and a spacing, the cards and a gap: rain first, as
     // below.)
-    let above = HEADER + rows * CARD_H + (rows - 1.0) * olo_kit::widgets::dashboard::GAP + m::TIGHT + NEXT_H.min(next_hour_height(&next_hour_sentence(&[], None), width)) + m::SPACING;
+    let above = HEADER + cards_height + m::TIGHT + NEXT_H.min(next_hour_height(&next_hour_sentence(&[], None), width)) + m::SPACING;
     let next = next_hour(&f, &units, now, width);
-    let tabs: Rc<[olo_kit::SharedString]> = Rc::from(vec![olo_kit::words::tr("Rest of Today").into(), "Next 3 Days".into(), "Next 7 Days".into()]);
+    let tabs: Rc<[olo_kit::SharedString]> = Rc::from(vec!["Rest of Today".into(), "Next 3 Days".into(), "Next 7 Days".into()]);
     let tab = w.settings.tab.min(2);
-    let (mut sections, chart, axis) = tab_content(w, &place, &f, tab, now);
-    // A short window (a quarter of a screen, a third of its height): all
-    // of it scrolls as one, the range a pop-up over the chart (its axis
-    // still kept in sight once the chart reaches the top).
-    if height - above < CHART_LEAST {
+    let tab_view = TabView::new("weather-range", tabs.clone(), tab);
+    let (mut sections, chart, axis) = tab_content(w, &place, &f, tab, now, width);
+    // In a short window or one too narrow for the range names, use the
+    // range pop-up and scroll the forecast together with its summary.
+    if height - above < CHART_LEAST || width - 2.0 * m::WINDOW_INSET < tab_view.whole_width() {
         let range = div()
             .w_full()
             .flex()
@@ -340,7 +337,7 @@ fn main_area(w: &mut Weather, width: f32, height: f32, cx: &mut Cx<Weather>) -> 
         olo_kit::widgets::timeline::AXIS_HEIGHT,
         div().w_full().pr(px(m::TIGHT)).child(axis),
     );
-    let tab_view = TabView::new("weather-range", tabs, tab).on_select(cx.listener(|v: &mut Weather, i: &usize, cx| v.set_tab(*i, cx))).child(div().size_full().child(scroller));
+    let tab_view = tab_view.on_select(cx.listener(|v: &mut Weather, i: &usize, cx| v.set_tab(*i, cx))).child(div().size_full().child(scroller));
     div()
         .size_full()
         .flex()
@@ -364,9 +361,9 @@ fn main_area(w: &mut Weather, width: f32, height: f32, cx: &mut Cx<Weather>) -> 
 /// what went wrong.
 fn status_line(w: &Weather) -> (String, bool) {
     let Some(entry) = w.entry() else { return (String::new(), false) };
-    let provider = w.provider().name();
+    let provider = if w.demo { olo_kit::words::tr("Demo (made up)") } else { w.provider().name() };
     if let Some((_, _, stage)) = &entry.fetching {
-        return (format!("{stage} ({provider})"), false);
+        return (format!("{} ({provider})", olo_kit::words::tr(stage)), false);
     }
     if let Some(err) = &entry.error {
         let kept = entry.forecast.as_ref().map(|f| format!(" {}", olo_kit::tr!("Showing the forecast from {}.", ago(provider::now() - f.fetched)))).unwrap_or_default();
@@ -392,19 +389,20 @@ fn ago(seconds: i64) -> String {
 }
 
 /// The sky now, the temperature, what it's doing; the place, its clock.
-fn header(place: &Place, f: &Forecast, units: &Units, now: i64, (status, wrong): (String, bool)) -> Element {
+fn header(place: &Place, f: &Forecast, units: &Units, now: i64, (status, wrong): (String, bool), demo: bool) -> Element {
     let step = f.now(now).cloned();
     let hour = f.hour(now).cloned();
     let night = f.is_night(now);
     let today = today(f, place, now).cloned();
     let local = local_of(place, f)(now as f64);
-    let (h, mi, wd, d) = olo_kit::widgets::timeline::parts(local);
-    let clock = olo_kit::tr!("{} {}, {} there", olo_kit::widgets::timeline::WEEKDAYS[wd], d, format!("{h:02}:{mi:02}"));
+    let day = CalendarDay::from_number(local.div_euclid(86_400));
+    let clock = olo_kit::tr!("{}, {} there", day_label(day), hhmm(local));
     let name = place.title().to_owned();
     let mut about = vec![];
     // (Its own name in the title: what it was found as beside, then.)
     match place.found_as() {
         Some(found) => about.push(found),
+        None if demo => about.push(olo_kit::words::tr("A made-up place").to_owned()),
         None if !place.region.is_empty() => about.push(place.region.clone()),
         None => {}
     }
@@ -498,7 +496,7 @@ fn today<'a>(f: &'a Forecast, _place: &Place, now: i64) -> Option<&'a Day> {
 
 /// The cards of what matters now: clouds, visibility, wind,
 /// precipitation, the air, the sun.
-fn cards(f: &Forecast, units: &Units, now: i64, across: usize) -> Element {
+fn cards(f: &Forecast, units: &Units, now: i64, width: f32) -> (Element, f32) {
     let s = f.now(now).cloned().unwrap_or_else(|| Step::new(now));
     let h = f.hour(now).cloned().unwrap_or_else(|| s.clone());
     let get = |l: Layer| s.get(l).or_else(|| h.get(l));
@@ -535,10 +533,10 @@ fn cards(f: &Forecast, units: &Units, now: i64, across: usize) -> Element {
     // What's falling, how hard, and the chances.
     let rate = s.precipitation().or_else(|| h.precipitation()).unwrap_or(0.0);
     let kind = if rate > 0.0 { s.kind() } else { Kind::None };
-    let figure = if rate >= 0.05 { units.say(Quantity::Rate, rate) } else { "None".into() };
+    let figure = if rate >= 0.05 { units.say(Quantity::Rate, rate) } else { olo_kit::words::tr("None").to_owned() };
     let caption = [
         h.get(Layer::PrecipitationProbability).map(|c| olo_kit::tr!("{}% chance this hour", c.round())),
-        h.get(Layer::ThunderstormProbability).filter(|c| *c >= 1.0).map(|c| format!("storms {}%", c.round())),
+        h.get(Layer::ThunderstormProbability).filter(|c| *c >= 1.0).map(|c| olo_kit::tr!("storms {}%", c.round())),
     ]
     .into_iter()
     .flatten()
@@ -558,12 +556,14 @@ fn cards(f: &Forecast, units: &Units, now: i64, across: usize) -> Element {
     let highest = day.and_then(|d| d.get(Layer::UvIndex, Stat::Max));
     let caption = [uv.map(|u| olo_kit::words::tr(model::uv_level(u)).to_owned()), highest.map(|h| olo_kit::tr!("up to {} today", h.round()))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     out.push(("sun", "UV index", uv.map(|u| format!("{}", u.round())).unwrap_or_else(|| "–".into()), caption));
-    // As many a row as fit (their captions cut short when narrow).
-    let mut row = div().grid().grid_cols(across as u16).gap(px(olo_kit::widgets::dashboard::GAP));
-    for (id, title, figure, caption) in out {
-        row = row.child(div().min_w_0().child(Card::new(format!("now-{id}"), title).figure(figure).caption(caption)));
-    }
-    row.into_element()
+    // Leave room for the scroll bar and for glyphs rounded to device pixels.
+    let cards = out.into_iter().map(|(id, title, figure, caption)| Card::new(format!("now-{id}"), title).figure(figure).caption(caption).whole_title()).collect::<Vec<_>>();
+    let least = cards.iter().map(Card::title_width).fold(CARD_LEAST, f32::max) + m::TIGHT;
+    let across = olo_kit::widgets::dashboard::across(width - olo_kit::widgets::SCROLL_BAR, least, 3);
+    let gap = olo_kit::widgets::dashboard::GAP;
+    let rows = cards.len().div_ceil(across) as f32;
+    let row = div().grid().grid_cols(across as u16).gap(px(gap)).children(cards.into_iter().map(|card| div().min_w_0().child(card)));
+    (row.into_element(), rows * Card::height(0.0, true) + (rows - 1.0) * gap)
 }
 
 /// The next hour, minute by minute: what's falling, and when it starts or
@@ -720,8 +720,8 @@ pub fn span_when(local: impl Fn(f64) -> i64, now: i64, start: i64, end: i64) -> 
         let d = local(t as f64).div_euclid(86_400);
         match d - today {
             0 => String::new(),
-            1 => "tomorrow ".into(),
-            _ => format!("{} ", olo_kit::widgets::timeline::WEEKDAYS[olo_kit::widgets::timeline::parts(local(t as f64)).2]),
+            1 => format!("{} ", olo_kit::words::tr("tomorrow")),
+            _ => format!("{} ", CalendarDay::from_number(d).weekday_name(true)),
         }
     };
     let (a, z) = (local(start as f64), local(end as f64));
@@ -733,7 +733,7 @@ pub fn span_when(local: impl Fn(f64) -> i64, now: i64, start: i64, end: i64) -> 
 /// The range chosen: its chart (and for 7 days, a row a day over it).
 /// A tab's sections, in order (each a child of the scroll view), which of
 /// them is the chart, and the chart's axis to keep in sight.
-fn tab_content(w: &Weather, place: &Place, f: &Forecast, tab: usize, now: i64) -> (Vec<Element>, usize, Element) {
+fn tab_content(w: &Weather, place: &Place, f: &Forecast, tab: usize, now: i64, width: f32) -> (Vec<Element>, usize, Element) {
     let units = w.settings.units;
     let local = local_of(place, f);
     let (hour0, end) = tab_range(place, f, tab, now);
@@ -747,9 +747,9 @@ fn tab_content(w: &Weather, place: &Place, f: &Forecast, tab: usize, now: i64) -
     // starts at its top, so the copy takes its place without a jump.)
     let mut sections = vec![div().w_full().h(px(m::TIGHT)).into_element()];
     if tab == 2 {
-        sections.push(div().w_full().pr(px(m::TIGHT)).child(daily(f, &units, now, local.clone())).into_element());
+        sections.push(div().w_full().pr(px(m::TIGHT)).child(daily(f, &units, now, local.clone(), width)).into_element());
         let note = if f.daily.len() > 5 { "By the hour for the next 5 days (the provider’s reach):" } else { "By the hour:" };
-        sections.push(div().w_full().px(px(m::WINDOW_INSET)).pt(px(m::SPACING)).pb(px(m::TIGHT)).child(StringView::new(note).dim(true)).into_element());
+        sections.push(div().w_full().px(px(m::WINDOW_INSET)).pt(px(m::SPACING)).pb(px(m::TIGHT)).child(StringView::new(note).dim(true).wrap(true)).into_element());
     }
     let at = sections.len();
     sections.push(div().w_full().pr(px(m::TIGHT)).pb(px(m::SPACING)).child(chart).into_element());
@@ -867,170 +867,131 @@ fn panels(f: &Forecast, u: &Units) -> Vec<Panel> {
 
 /// The next 7 days, a row each: the sky by day and night, what it does,
 /// the temperatures' span among the week's, then every other layer.
-fn daily(f: &Forecast, units: &Units, now: i64, local: impl Fn(f64) -> i64 + Clone + 'static) -> Element {
-    let days: Vec<Day> = f.daily.iter().filter(|d| d.time + 86_400 > now).take(7).cloned().collect();
-    let (week_lo, week_hi) =
-        days.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d.get(Layer::Temperature, Stat::Min).unwrap_or(lo)), hi.max(d.get(Layer::Temperature, Stat::Max).unwrap_or(hi))));
-    let units = *units;
-    const ROW: f32 = 68.0;
-    let height = ROW * days.len() as f32;
-    let key = style::key((f.fetched, format!("{units:?}"), now / 3600));
-    let today_start = days.first().map(|d| d.time);
-    canvas(move |g, b| {
-        let p = theme::palette();
-        let text = style::c(p.document_text);
-        let dim = style::disabled_text(&p);
-        let rule = style::c(olo_theme::mix(p.document_text, p.document_background, 0.88));
-        let font = style::ui_font(FontWeight::NORMAL);
-        let bold = style::ui_font(FontWeight::BOLD);
-        let x0 = b.left() + px(m::WINDOW_INSET);
-        let right = b.right() - px(m::WINDOW_INSET);
-        // Each day's name, and their column as wide as the widest (64
-        // points was wider than "Sat 21", and the sky's words were cut).
-        let names: Vec<String> = days
-            .iter()
-            .map(|d| {
-                let (_, _, wd, dd) = olo_kit::widgets::timeline::parts(local(d.time as f64 + 6.0 * 3600.0));
-                if Some(d.time) == today_start && d.time <= now { olo_kit::words::tr("Today").to_owned() } else { format!("{} {dd}", olo_kit::widgets::timeline::WEEKDAYS[wd]) }
-            })
-            .collect();
-        let names_w = names.iter().map(|n| f32::from(style::text_width(n.clone(), style::PLAIN_SIZE, bold.clone()))).fold(0.0, f32::max);
-        let icons_at = (names_w + m::SPACING).ceil().min(64.0);
-        // (The lows' column as wide as the widest of them, not 34 points.)
-        let lows_w =
-            days.iter().filter_map(|d| d.get(Layer::Temperature, Stat::Min)).map(|v| f32::from(style::text_width(units.degrees(v), style::PLAIN_SIZE, font.clone()))).fold(0.0, f32::max).ceil() + 6.0;
-        for (i, d) in days.iter().enumerate() {
-            let top = b.top() + px(i as f32 * ROW);
-            let mid = top + px(17.0);
-            let name = names[i].clone();
-            let n = style::label(g, x0, mid, style::Align::Left, name.clone(), style::PLAIN_SIZE, bold.clone(), text);
-            // The sky by day, and by night smaller.
-            let day_code = match d.code(Layer::WeatherCodeDay) {
-                0 => d.code(Layer::WeatherCode),
-                c => c,
-            };
-            let night_code = d.code(Layer::WeatherCodeNight);
-            let icon_x = x0 + px(icons_at);
-            // (Centred on the capitals of the row's text as they're drawn,
-            // their baseline on a device pixel.)
+fn daily(f: &Forecast, units: &Units, now: i64, local: impl Fn(f64) -> i64, width: f32) -> Element {
+    let days: Vec<_> = f.daily.iter().filter(|day| day.time + 86_400 > now).take(7).collect();
+    let (week_lo, week_hi) = days.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), day| {
+        (lo.min(day.get(Layer::Temperature, Stat::Min).unwrap_or(lo)), hi.max(day.get(Layer::Temperature, Stat::Max).unwrap_or(hi)))
+    });
+    let bold = style::ui_font(FontWeight::BOLD);
+    let plain = style::ui_font(FontWeight::NORMAL);
+    let names = days.iter().enumerate().map(|(i, day)| {
+        if i == 0 && day.time <= now {
+            olo_kit::words::tr("Today").to_owned()
+        } else {
+            day_label(CalendarDay::from_number(local(day.time as f64 + 6.0 * 3600.0).div_euclid(86_400)))
+        }
+    }).collect::<Vec<_>>();
+    let sky = days.iter().map(|day| model::describe_said(sky_code(day))).collect::<Vec<_>>();
+    let name_width = names.iter().map(|name| f32::from(style::text_width(name.clone(), style::PLAIN_SIZE, bold.clone()))).fold(0.0, f32::max).ceil();
+    let condition_width = sky.iter().map(|name| f32::from(style::text_width(*name, style::PLAIN_SIZE, plain.clone()))).fold(0.0, f32::max).ceil();
+    let low_width = days.iter().filter_map(|day| day.get(Layer::Temperature, Stat::Min)).map(|v| f32::from(style::text_width(units.degrees(v), style::PLAIN_SIZE, plain.clone()))).fold(0.0, f32::max).ceil();
+    let icons_at = name_width + m::SPACING;
+    let details_at = icons_at + 50.0;
+    let temperatures = m::TIGHT + 30.0 + low_width + m::TIGHT;
+    // Reserve room for a full range bar and the scrollbar. When the sky
+    // will not fit beside them, give it the width of the row below.
+    let inline = width - 2.0 * m::WINDOW_INSET - m::TIGHT - olo_kit::widgets::SCROLL_BAR >= details_at + temperatures + 130.0 + condition_width;
+    let rule = style::c(olo_theme::mix(theme::palette().document_text, theme::palette().document_background, 0.88));
+    let last = days.len().saturating_sub(1);
+    div().w_full().flex().flex_col().children(days.into_iter().zip(names).zip(sky).enumerate().map(|(i, ((day, name), what))| {
+        let code = sky_code(day);
+        let night = day.code(Layer::WeatherCodeNight);
+        let lo = day.get(Layer::Temperature, Stat::Min);
+        let hi = day.get(Layer::Temperature, Stat::Max);
+        let low = lo.map(|n| units.degrees(n)).unwrap_or_default();
+        let high = hi.map(|n| units.degrees(n)).unwrap_or_default();
+        let (weather, later) = day_details(day, units, &local);
+        let title = olo_kit::tr!("{}: {}, {} to {}", name, what, low, high);
+        let details = format!("{weather}; {later}");
+        let key = style::key((&title, &details, code, night, inline, icons_at.to_bits(), week_lo.to_bits(), week_hi.to_bits()));
+        let head = canvas(move |g, b| {
+            let p = theme::palette();
+            let text = style::c(p.document_text);
+            let dim = style::disabled_text(&p);
+            let font = style::ui_font(FontWeight::NORMAL);
+            let bold = style::ui_font(FontWeight::BOLD);
+            let mid = b.center().y;
+            style::label(g, b.left(), mid, style::Align::Left, name.clone(), style::PLAIN_SIZE, bold.clone(), text);
+            let icon_x = b.left() + px(icons_at);
             let caps = style::baseline_at(g, mid, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
-            icons::paint(g, style::snap_centred(g, point(icon_x + px(12.0), caps), 24.0, 24.0), model::icon(day_code, false));
-            if night_code != 0 {
-                icons::paint(g, style::snap_centred(g, point(icon_x + px(36.0), caps), 16.0, 16.0), model::icon(night_code, true));
+            icons::paint(g, style::snap_centred(g, point(icon_x + px(12.0), caps), 24.0, 24.0), model::icon(code, false));
+            if night != 0 {
+                icons::paint(g, style::snap_centred(g, point(icon_x + px(36.0), caps), 16.0, 16.0), model::icon(night, true));
             }
-            let what = model::describe_said(day_code);
-            let tx = icon_x + px(50.0);
-            // The temperatures' span, among the week's.
-            // The week's bar narrows before the sky's words are cut, down
-            // to 40 points; the words go where they'd have less than 40
-            // (a third of a screen: they ran under the temperatures).
-            let temps = m::TIGHT + 30.0 + lows_w;
-            let free = f32::from(right - tx) - temps;
-            let bar_w = px((free - 90.0).clamp(40.0, 130.0));
-            let bar_r = right;
-            let bar_l = bar_r - bar_w;
-            let lo = d.get(Layer::Temperature, Stat::Min);
-            let hi = d.get(Layer::Temperature, Stat::Max);
-            let lo_s = lo.map(|v| units.degrees(v)).unwrap_or_default();
-            let hi_s = hi.map(|v| units.degrees(v)).unwrap_or_default();
-            style::label(g, bar_l - px(m::TIGHT + 30.0), mid, style::Align::Right, lo_s.clone(), style::PLAIN_SIZE, font.clone(), dim);
-            style::label(g, bar_l - px(m::TIGHT), mid, style::Align::Right, hi_s.clone(), style::PLAIN_SIZE, bold.clone(), text);
-            let track = style::snap(g, Bounds { origin: point(bar_l, mid - px(2.0)), size: size(bar_w, px(4.0)) });
+            if inline {
+                style::label(g, b.left() + px(details_at), mid, style::Align::Left, what, style::PLAIN_SIZE, font.clone(), text);
+            }
+            let free = f32::from(b.size.width) - details_at - temperatures;
+            let bar_width = px(if inline { (free - condition_width).clamp(40.0, 130.0) } else { (free - m::SPACING).clamp(40.0, 72.0) });
+            let bar_left = b.right() - bar_width;
+            style::label(g, bar_left - px(m::TIGHT + 30.0), mid, style::Align::Right, low.clone(), style::PLAIN_SIZE, font, dim);
+            style::label(g, bar_left - px(m::TIGHT), mid, style::Align::Right, high.clone(), style::PLAIN_SIZE, bold, text);
+            let track = style::snap(g, Bounds { origin: point(bar_left, mid - px(2.0)), size: size(bar_width, px(4.0)) });
             g.paint_quad(olo_kit::fill(track, style::c(olo_theme::mix(p.document_text, p.document_background, 0.88))).corner_radii(px(2.0)));
-            if let (Some(lo), Some(hi)) = (lo, hi)
-                && week_hi > week_lo
-            {
-                let at = |v: f64| bar_l + bar_w * (((v - week_lo) / (week_hi - week_lo)) as f32);
+            if let (Some(lo), Some(hi)) = (lo, hi) && week_hi > week_lo {
+                let at = |v: f64| bar_left + bar_width * (((v - week_lo) / (week_hi - week_lo)) as f32);
                 let fill = style::snap(g, Bounds::from_corners(point(at(lo), mid - px(2.0)), point(at(hi).max(at(lo) + px(4.0)), mid + px(2.0))));
                 g.paint_quad(olo_kit::fill(fill, style::c(p.hues.orange)).corner_radii(px(2.0)));
             }
-            let what_room = bar_l - px(m::TIGHT + 30.0) - px(lows_w) - tx;
-            let w_r = (what_room >= px(40.0)).then(|| style::label_fit(g, tx, mid, style::Align::Left, what, style::PLAIN_SIZE, font.clone(), text, what_room));
-            // The rest, a line under: every layer that tells the day.
-            let mut more: Vec<String> = Vec::new();
-            let chance = d.get(Layer::PrecipitationProbability, Stat::Max);
-            let amounts =
-                [(Kind::Rain, Layer::RainAccumulation), (Kind::Snow, Layer::SnowAccumulationLwe), (Kind::Sleet, Layer::SleetAccumulationLwe), (Kind::FreezingRain, Layer::IceAccumulationLwe)]
-                    .map(|(k, l)| (k, d.get(l, Stat::Sum).unwrap_or(0.0)));
-            let amount: f64 = amounts.iter().map(|(_, a)| a).sum();
-            // Named by what falls most (rain, unless the day says else).
-            let falls = amounts.iter().filter(|(_, a)| *a > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map_or_else(|| day_kind(d), |(k, _)| *k);
-            match chance {
-                Some(c) if c < 5.0 && amount < 0.1 => more.push("Dry".into()),
-                Some(c) if amount >= 0.1 => more.push(format!("{} {}%, {}", falls.name(), c.round(), units.say(Quantity::Amount, amount))),
-                Some(c) => more.push(format!("{} {}%", falls.name(), c.round())),
-                None => {}
-            }
-            if let Some(t) = d.get(Layer::ThunderstormProbability, Stat::Max).filter(|t| *t >= 5.0) {
-                more.push(format!("storms {}%", t.round()));
-            }
-            let base = d.get(Layer::CloudBase, Stat::Min);
-            let cover = d.get(Layer::CloudCover, Stat::Avg);
-            match (cover, base) {
-                (Some(c), Some(b)) => more.push(format!("cloud {}% from {}", c.round(), units.say(Quantity::Height, b))),
-                (Some(c), None) => more.push(format!("cloud {}%", c.round())),
-                _ => {}
-            }
-            // (Only when it's poor: 10 km and more is a clear day's.)
-            if let Some(v) = d.get(Layer::Visibility, Stat::Min).filter(|v| *v < 10.0) {
-                more.push(olo_kit::tr!("visibility down to {}", units.say(Quantity::Distance, v)));
-            }
-            // (The sky's on one line, the wind, sun and moon on the next.)
-            let mut next: Vec<String> = Vec::new();
-            if let (Some(wv), Some(gu)) = (d.get(Layer::WindSpeed, Stat::Avg), d.get(Layer::WindGust, Stat::Max)) {
-                let dir = d.get(Layer::WindDirection, Stat::Avg).map(|x| format!(" {}", olo_kit::words::tr(model::compass(x)))).unwrap_or_default();
-                // (Two details: where the line hasn't room for both, the
-                // gusts go whole, not "gusts 19 m…".)
-                next.push(olo_kit::tr!("Wind {}{}", units.say(Quantity::Speed, wv), dir));
-                next.push(olo_kit::tr!("gusts {}", units.say(Quantity::Speed, gu)));
-            }
-            // (UV once it's worth minding: moderate and up.)
-            if let Some(uv) = d.get(Layer::UvIndex, Stat::Max).filter(|uv| *uv >= 3.0) {
-                next.push(format!("UV {}", uv.round()));
-            }
-            if let (Some(r), Some(s)) = (d.sunrise, d.sunset) {
-                next.push(format!("sun {}–{}", hhmm(local(r as f64)), hhmm(local(s as f64))));
-            }
-            let moon = d.code(Layer::MoonPhase);
-            if d.get(Layer::MoonPhase, Stat::Avg).is_some() {
-                next.push(model::moon(moon).to_lowercase());
-            }
-            // (Each line as many whole details as fit, from its start: one
-            // cut through, "gusts 19 m…", split a measurement.)
-            let fits = |items: &[String]| {
-                let mut n = items.len();
-                while n > 1 && style::text_width(items[..n].join(" · "), style::SMALL_SIZE, font.clone()) > right - tx {
-                    n -= 1;
-                }
-                items[..n].join(" · ")
-            };
-            let (whole_first, whole_second) = (more.join(" · "), next.join(" · "));
-            let (first, second) = (fits(&more), fits(&next));
-            let l_r = style::label_fit(g, tx, top + px(36.0), style::Align::Left, first, style::SMALL_SIZE, font.clone(), dim, right - tx);
-            style::label_fit(g, tx, top + px(52.0), style::Align::Left, second, style::SMALL_SIZE, font.clone(), dim, right - tx);
-            let line = format!("{whole_first}; {whole_second}");
-            olo_kit::agent::record(
-                g,
-                olo_kit::agent::Node {
-                    role: "Row",
-                    name: Some(format!("{name}: {what}, {lo_s} to {hi_s}").into()),
-                    value: Some(line.clone().into()),
-                    bounds: Bounds::from_corners(point(b.left(), top), point(b.right(), top + px(ROW))),
-                    enabled: true,
-                    ..Default::default()
-                },
-            );
-            let _ = (n, w_r, l_r);
-            if i + 1 < days.len() {
-                style::hline_above(g, x0, right, top + px(ROW), rule);
-            }
-        }
-    })
-    .paint_key(key)
-    .w_full()
-    .h(px(height))
-    .flex_shrink_0()
-    .into_element()
+            olo_kit::agent::record(g, olo_kit::agent::Node { role: "Row", name: Some(title.clone().into()), value: Some(details.clone().into()), bounds: b, enabled: true, ..Default::default() });
+        }).paint_key(key).w_full().h(px(32.0)).flex_shrink_0();
+        div().flex().flex_col().min_w_0().px(px(m::WINDOW_INSET)).child(head)
+            .child(div().flex().flex_col().min_w_0().pl(px(if inline { details_at } else { 0.0 })).pb(px(m::TIGHT)).gap(px(m::TIGHT))
+                .children((!inline).then(|| StringView::new(olo_kit::SharedString::new(what)).wrap(true)))
+                .children([weather, later].into_iter().filter(|line| !line.is_empty()).map(|line| StringView::new(line).small(true).dim(true).wrap(true))))
+            .children((i < last).then(|| div().h(px(1.0)).bg(rule)))
+    })).into_element()
+}
+
+/// Two lines of details under a day's condition.
+fn day_details(day: &Day, units: &Units, local: &impl Fn(f64) -> i64) -> (String, String) {
+    let mut weather = Vec::new();
+    let chance = day.get(Layer::PrecipitationProbability, Stat::Max);
+    let amounts = [(Kind::Rain, Layer::RainAccumulation), (Kind::Snow, Layer::SnowAccumulationLwe), (Kind::Sleet, Layer::SleetAccumulationLwe), (Kind::FreezingRain, Layer::IceAccumulationLwe)]
+        .map(|(kind, layer)| (kind, day.get(layer, Stat::Sum).unwrap_or(0.0)));
+    let amount: f64 = amounts.iter().map(|(_, a)| a).sum();
+    let falls = amounts.iter().filter(|(_, a)| *a > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map_or_else(|| day_kind(day), |(kind, _)| *kind);
+    match chance {
+        Some(c) if c < 5.0 && amount < 0.1 => weather.push(olo_kit::words::tr("Dry").to_owned()),
+        Some(c) if amount >= 0.1 => weather.push(olo_kit::tr!("{} {}%, {}", falls.said(), c.round(), units.say(Quantity::Amount, amount))),
+        Some(c) => weather.push(olo_kit::tr!("{} {}%", falls.said(), c.round())),
+        None => {}
+    }
+    if let Some(t) = day.get(Layer::ThunderstormProbability, Stat::Max).filter(|t| *t >= 5.0) {
+        weather.push(olo_kit::tr!("storms {}%", t.round()));
+    }
+    match (day.get(Layer::CloudCover, Stat::Avg), day.get(Layer::CloudBase, Stat::Min)) {
+        (Some(c), Some(b)) => weather.push(olo_kit::tr!("cloud {}% from {}", c.round(), units.say(Quantity::Height, b))),
+        (Some(c), None) => weather.push(olo_kit::tr!("cloud {}%", c.round())),
+        _ => {}
+    }
+    if let Some(v) = day.get(Layer::Visibility, Stat::Min).filter(|v| *v < 10.0) {
+        weather.push(olo_kit::tr!("visibility down to {}", units.say(Quantity::Distance, v)));
+    }
+    let mut later = Vec::new();
+    if let (Some(w), Some(gust)) = (day.get(Layer::WindSpeed, Stat::Avg), day.get(Layer::WindGust, Stat::Max)) {
+        let dir = day.get(Layer::WindDirection, Stat::Avg).map(|d| format!(" {}", olo_kit::words::tr(model::compass(d)))).unwrap_or_default();
+        later.push(olo_kit::tr!("Wind {}{}", units.say(Quantity::Speed, w), dir));
+        later.push(olo_kit::tr!("gusts {}", units.say(Quantity::Speed, gust)));
+    }
+    if let Some(uv) = day.get(Layer::UvIndex, Stat::Max).filter(|uv| *uv >= 3.0) {
+        later.push(format!("UV {}", uv.round()));
+    }
+    if let (Some(sunrise), Some(sunset)) = (day.sunrise, day.sunset) {
+        later.push(olo_kit::tr!("sun {}–{}", hhmm(local(sunrise as f64)), hhmm(local(sunset as f64))));
+    }
+    if day.get(Layer::MoonPhase, Stat::Avg).is_some() {
+        let phase = olo_kit::words::tr(model::moon(day.code(Layer::MoonPhase)));
+        later.push(olo_kit::words::mid_sentence(phase));
+    }
+    (weather.join(" · "), later.join(" · "))
+}
+
+fn sky_code(day: &Day) -> u32 {
+    match day.code(Layer::WeatherCodeDay) {
+        0 => day.code(Layer::WeatherCode),
+        code => code,
+    }
 }
 
 /// What a day's precipitation is, by its weather code's first digit, when
@@ -1158,11 +1119,11 @@ pub fn summary(w: &Weather) -> String {
         out.push(format!("Now ({}): {}. {}.", hhmm(local(now as f64)), model::describe(s.code()), parts.join(", ")));
     }
     for d in f.daily.iter().filter(|d| d.time + 86_400 > now) {
-        let (_, _, wd, dd) = olo_kit::widgets::timeline::parts(local(d.time as f64 + 6.0 * 3600.0));
+        let day = CalendarDay::from_number(local(d.time as f64 + 6.0 * 3600.0).div_euclid(86_400));
         let hi = d.get(Layer::Temperature, Stat::Max).map(|v| u.degrees(v)).unwrap_or_default();
         let lo = d.get(Layer::Temperature, Stat::Min).map(|v| u.degrees(v)).unwrap_or_default();
         let chance = d.get(Layer::PrecipitationProbability, Stat::Max).map(|c| format!(", precipitation {}%", c.round())).unwrap_or_default();
-        out.push(format!("{} {dd}: {}, {lo} to {hi}{chance}", olo_kit::widgets::timeline::WEEKDAYS[wd], model::describe(d.code(Layer::WeatherCodeDay).max(d.code(Layer::WeatherCode)))));
+        out.push(format!("{}: {}, {lo} to {hi}{chance}", day_label(day), model::describe(d.code(Layer::WeatherCodeDay).max(d.code(Layer::WeatherCode)))));
     }
     out.join("\n")
 }
@@ -1217,6 +1178,76 @@ pub fn as_json(place: &Place, f: &Forecast, u: &Units) -> Value {
 mod tests {
     use super::*;
 
+    #[ignore = "live: rendering, headless windows"]
+    #[test]
+    fn ui_lint_narrow_forecast_shows_whole_titles_and_localized_days() {
+        use olo_kit::{View, WindowOptions, lint::Lint};
+
+        struct Narrow {
+            forecast: Forecast,
+            now: i64,
+            days: bool,
+        }
+        impl View for Narrow {
+            type Message = ();
+            fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+                let units = Units::default();
+                let width = f32::from(cx.viewport_size().width);
+                if self.days {
+                    daily(&self.forecast, &units, self.now, |t| t as i64, width)
+                } else {
+                    div().px(px(m::WINDOW_INSET)).child(cards(&self.forecast, &units, self.now, width - 2.0 * m::WINDOW_INSET).0).into_element()
+                }
+            }
+        }
+
+        let mut lint = Lint::new();
+        let place = Place::demo();
+        let now = 1_797_005_600;
+        let mut forecast = provider::Provider::parse(&crate::demo::Demo, &crate::demo::raw(&place, now), now).unwrap();
+        forecast.daily.truncate(4);
+        let wet = &mut forecast.daily[0];
+        wet.set(Layer::PrecipitationProbability, Stat::Max, 60.0);
+        wet.set(Layer::RainAccumulation, Stat::Sum, 8.8);
+        wet.set(Layer::ThunderstormProbability, Stat::Max, 60.0);
+        wet.set(Layer::CloudCover, Stat::Avg, 67.0);
+        wet.set(Layer::CloudBase, Stat::Min, 0.3);
+        for stat in Stat::ALL {
+            wet.set(Layer::MoonPhase, stat, 4.0);
+        }
+        let dry = &mut forecast.daily[1];
+        dry.set(Layer::PrecipitationProbability, Stat::Max, 0.0);
+        for layer in [Layer::RainAccumulation, Layer::SnowAccumulationLwe, Layer::SleetAccumulationLwe, Layer::IceAccumulationLwe] {
+            dry.set(layer, Stat::Sum, 0.0);
+        }
+        let options = WindowOptions::new("Weather", 416.0, 300.0).fits_content();
+        let fixture = forecast.clone();
+        let cards = lint.window(&options, move |_| Narrow { forecast: fixture.clone(), now, days: false });
+        assert!(!cards.iter().any(|f| f.kind == "text-cut" || f.kind == "text-outside"), "{cards:#?}");
+        let trees = lint.trees(&options, move |_| Narrow { forecast: forecast.clone(), now, days: true });
+        let rows = trees.iter().flat_map(|(_, nodes)| nodes).filter(|node| node.role == "Row").collect::<Vec<_>>();
+        assert!(rows.len() >= 3, "the fixture should show several forecast days");
+        let language = olo_kit::words::current().code;
+        let saturday = match language {
+            "de" => Some("Sa. 12."),
+            "ja" => Some("12日(土)"),
+            "ko" => Some("12일(토)"),
+            "zh-Hans" => Some("12日 周六"),
+            "zh-Hant" => Some("12日 週六"),
+            _ => None,
+        };
+        if let Some(saturday) = saturday {
+            assert!(rows.iter().any(|row| row.name.as_ref().is_some_and(|day| day.starts_with(saturday))), "{rows:#?}");
+        }
+        if language == "de" {
+            assert!(rows.iter().any(|row| row.value.as_ref().is_some_and(|text| text.contains("Regen 60 %") && text.contains("Gewitter 60 %") && text.contains("Wolken 67 %"))), "{rows:#?}");
+            assert!(rows.iter().any(|row| row.value.as_ref().is_some_and(|text| text.contains("Trocken"))), "{rows:#?}");
+        }
+        if let Some(phase) = match language { "en" => Some(" · full moon"), "de" => Some(" · Vollmond"), _ => None } {
+            assert!(rows.iter().any(|row| row.value.as_ref().is_some_and(|text| text.ends_with(phase))), "{rows:#?}");
+        }
+    }
+
     #[test]
     fn the_next_hour_is_said() {
         let rain = |r: f64| (r, Kind::Rain);
@@ -1235,16 +1266,22 @@ mod tests {
 
     #[test]
     fn spans_say_their_day() {
-        // (The place's clock is UTC here; day0 is a Sunday.)
-        let local = |t: f64| t as i64;
-        let day0 = 1_794_700_800;
-        let now = day0 + 10 * 3600;
-        let h = |n: i64| day0 + n * 3600;
-        assert_eq!(span_when(local, now, h(12), h(13)), "12:00–13:00");
-        assert_eq!(span_when(local, now, h(20), h(24)), "20:00–00:00");
-        assert_eq!(span_when(local, now, h(24 + 9), h(24 + 12)), "tomorrow 09:00–12:00");
-        assert_eq!(span_when(local, now, h(22), h(24 + 3)), "22:00 – tomorrow 03:00");
-        assert_eq!(span_when(local, now, h(48 + 14), h(48 + 16)), "Tue 14:00–16:00");
+        crate::test_language::in_language("en", || {
+            olo_kit::clock::set_twenty_four_hour(true);
+            // (The place's clock is UTC here; day0 is a Sunday.)
+            let local = |t: f64| t as i64;
+            let day0 = 1_794_700_800;
+            let now = day0 + 10 * 3600;
+            let h = |n: i64| day0 + n * 3600;
+            assert_eq!(span_when(local, now, h(12), h(13)), "12:00–13:00");
+            assert_eq!(span_when(local, now, h(20), h(24)), "20:00–00:00");
+            assert_eq!(span_when(local, now, h(24 + 9), h(24 + 12)), "tomorrow 09:00–12:00");
+            assert_eq!(span_when(local, now, h(22), h(24 + 3)), "22:00 – tomorrow 03:00");
+            assert_eq!(span_when(local, now, h(48 + 14), h(48 + 16)), "Tue 14:00–16:00");
+            olo_kit::words::set("ja");
+            olo_kit::clock::set_twenty_four_hour(false);
+            assert_eq!(span_when(local, now, h(22), h(27)), "午後10:00 – 明日 午前3:00");
+        });
     }
 
     #[test]

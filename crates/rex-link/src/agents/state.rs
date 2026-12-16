@@ -244,7 +244,7 @@ pub fn doing_line(screen_text: &str) -> Option<String> {
     // Codex known to be at work with a long message in its field was
     // said to be doing "← for agents · ? for shortcuts", its footer. A
     // code review, 2026-11-27.)
-    let above = match above.iter().rposition(|l| l.starts_with('›')) {
+    let above = match above.iter().rposition(|l| l.starts_with(['›', '»'])) {
         Some(field) if field > 0 => &above[..field],
         _ => above,
     };
@@ -585,14 +585,14 @@ pub fn classify_screen_rich(cli: AgentCli, activity: Activity, screen_text: &str
             in_turn: false,
         };
     };
-    let usage = olo_agent_screen::parse_usage(screen_text);
+    let usage = olo_agent_screen::parse_usage_for(agent, screen_text);
 
     // (No question is offered from under a drafted feedback report's
     // box: the box takes the keys, and a yes would be written into it.)
     let draft_in_front = olo_agent_screen::feedback_draft_in_front(agent, screen_text);
 
     // 1. Folder-trust prompt (never misclassified as tool approval).
-    if let Some(trust) = olo_agent_screen::parse_folder_trust(screen_text).filter(|_| !draft_in_front) {
+    if let Some(trust) = olo_agent_screen::parse_folder_trust_for(agent, screen_text).filter(|_| !draft_in_front) {
         let sum = match &trust.folder {
             Some(f) => format!("Trust folder {f}?"),
             None => "Trust this folder?".into(),
@@ -660,7 +660,7 @@ pub fn classify_screen_rich(cli: AgentCli, activity: Activity, screen_text: &str
             state: SubagentLiveState::WaitingQuestion,
             // (What it asks, where that can be read: a box that stays
             // unread is told so, with its question, not as a redraw.)
-            summary: Some(match olo_agent_screen::unread_box_question(screen_text) {
+            summary: Some(match olo_agent_screen::unread_box_question_for(agent, screen_text) {
                 Some(question) => format!("{UNREAD_BOX}: {question}"),
                 None => UNREAD_BOX.to_owned(),
             }),

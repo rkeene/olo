@@ -39,11 +39,11 @@ impl Repeat {
     /// week"; the menu's is "Every Week").
     pub fn said(&self) -> String {
         match self {
-            Repeat::Never => "Never".into(),
+            Repeat::Never => olo_kit::words::tr("Never").into(),
             Repeat::Daily => olo_kit::words::tr("Every day").into(),
             Repeat::Weekdays => olo_kit::words::tr("Every weekday").into(),
             Repeat::Weekly => olo_kit::words::tr("Every week").into(),
-            Repeat::Fortnightly => "Every 2 weeks".into(),
+            Repeat::Fortnightly => olo_kit::words::tr("Every 2 weeks").into(),
             Repeat::Monthly => olo_kit::words::tr("Every month").into(),
             Repeat::Yearly => olo_kit::words::tr("Every year").into(),
             Repeat::Other(said) => said.clone(),
@@ -52,11 +52,11 @@ impl Repeat {
 
     pub fn name(&self) -> String {
         match self {
-            Repeat::Never => "Never".into(),
+            Repeat::Never => olo_kit::words::tr("Never").into(),
             Repeat::Daily => olo_kit::words::tr("Every Day").into(),
             Repeat::Weekdays => olo_kit::words::tr("Every Weekday").into(),
             Repeat::Weekly => olo_kit::words::tr("Every Week").into(),
-            Repeat::Fortnightly => "Every 2 Weeks".into(),
+            Repeat::Fortnightly => olo_kit::words::tr("Every 2 Weeks").into(),
             Repeat::Monthly => olo_kit::words::tr("Every Month").into(),
             Repeat::Yearly => olo_kit::words::tr("Every Year").into(),
             Repeat::Other(said) => said.clone(),
@@ -414,35 +414,56 @@ pub fn change_one(cal: &mut Component, id: &When, draft: &Draft, zone: &TimeZone
     Ok(())
 }
 
-/// Only the occurrence `id` removed: taken out of the event's dates
-/// (`EXDATE`), and its own text, if it was changed by itself, with it.
-pub fn remove_one(cal: &mut Component, id: &When, zone: &TimeZone) -> Result<(), &'static str> {
+/// Exclude one recurrence ID and remove its override. An attendee may
+/// exclude a date on their copy without rewriting the organizer's event.
+pub fn remove_one(cal: &mut Component, id: &When, zone: &TimeZone, guest: bool) -> Result<(), &'static str> {
     if let Some(at) = override_of(cal, id, zone) {
         cal.children.remove(at);
     }
     let at = main_event(cal).ok_or("the event isn't there")?;
-    let mut event = Event::read(&cal.children[at]).ok_or("the event can't be read")?;
-    if !event.exdates.iter().any(|x| event::same(x, id, zone)) {
-        event.exdates.push(id.clone());
+    let master = &mut cal.children[at];
+    let mut event = Event::read(master).ok_or("the event can't be read")?;
+    if guest {
+        if !event.exdates.iter().any(|x| event::same(x, id, zone)) {
+            master.lines.push(id.line("EXDATE"));
+        }
+    } else {
+        if !event.exdates.iter().any(|x| event::same(x, id, zone)) {
+            event.exdates.push(id.clone());
+        }
+        event.write_into(master);
+        event::stamp(master, jiff::Timestamp::now());
     }
-    event.write_into(&mut cal.children[at]);
-    event::stamp(&mut cal.children[at], jiff::Timestamp::now());
     Ok(())
 }
 
 /// "Fri, Nov 20, 2026": a day as the editor's fields show it.
 pub fn date_text(d: Date) -> String {
-    format!("{}, {} {}, {}", &words::weekday_name(d)[..3], &words::month_name(d)[..3], d.day(), d.year())
+    words::named_day(d, true, true)
 }
 
 fn month_named(word: &str) -> Option<i8> {
-    let w = word.trim_end_matches(['.', ',']).to_ascii_lowercase();
-    (w.len() >= 3).then(|| words::MONTHS.iter().position(|m| m.to_ascii_lowercase().starts_with(&w)).map(|i| i as i8 + 1)).flatten()
+    let w = word.trim_end_matches(['.', ',']).to_lowercase();
+    if w.is_empty() {
+        return None;
+    }
+    words::MONTHS.iter().enumerate().position(|(i, english)| {
+        let day = words::Day::new(2000, i as u8 + 1, 1);
+        (w.len() >= 3 && english.to_ascii_lowercase().starts_with(&w))
+            || [day.month_name(true), day.month_name(false)].iter().any(|name| name.trim_end_matches('.').to_lowercase() == w)
+    }).map(|i| i as i8 + 1)
 }
 
 fn weekday_named(word: &str) -> Option<i8> {
-    let w = word.trim_end_matches(['.', ',']).to_ascii_lowercase();
-    (w.len() >= 3).then(|| words::WEEKDAYS.iter().position(|d| d.to_ascii_lowercase().starts_with(&w)).map(|i| i as i8)).flatten()
+    let w = word.trim_end_matches(['.', ',']).to_lowercase();
+    if w.is_empty() {
+        return None;
+    }
+    words::WEEKDAYS.iter().enumerate().position(|(i, english)| {
+        let day = words::Day::new(2000, 1, i as u8 + 3);
+        (w.len() >= 3 && english.to_ascii_lowercase().starts_with(&w))
+            || [day.weekday_name(true), day.weekday_name(false)].iter().any(|name| name.trim_end_matches('.').to_lowercase() == w)
+    }).map(|i| i as i8)
 }
 
 /// A day as typed: "2026-11-20", "Nov 20", "20 November 2026", "Fri, Nov
@@ -451,6 +472,12 @@ fn weekday_named(word: &str) -> Option<i8> {
 /// the one that puts it nearest `today`, looking forward.
 pub fn date(text: &str, today: Date, month_first: bool) -> Option<Date> {
     let text = text.trim();
+    // The editor labels the date with a weekday before the comma. Strip
+    // it before looking for a month, since their short names can match.
+    let text = match text.split_once(',') {
+        Some((label, date)) if weekday_named(label.trim()).is_some() => date.trim(),
+        _ => text,
+    };
     let lower = text.to_ascii_lowercase();
     let after = |days: i32| crate::layout::day_of(crate::layout::day_number(today) + days);
     match lower.as_str() {
@@ -459,8 +486,13 @@ pub fn date(text: &str, today: Date, month_first: bool) -> Option<Date> {
         "yesterday" => return Some(after(-1)),
         _ => {}
     }
-    if let Ok(d) = text.parse::<Date>() {
-        return Some(d);
+    if let Ok(date) = text.parse::<Date>() {
+        return Some(date);
+    }
+    if let Some(day) = words::Day::parse_date(text)
+        && let Ok(date) = Date::new(day.year.try_into().ok()?, day.month as i8, day.day as i8)
+    {
+        return Some(date);
     }
     let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
     // A weekday alone: the next one (today's own name: a week on).
@@ -479,7 +511,7 @@ pub fn date(text: &str, today: Date, month_first: bool) -> Option<Date> {
     // With a month's name: its day and maybe a year, in any order (a
     // weekday's name beside them says nothing more).
     if let Some(month) = words.iter().find_map(|w| month_named(w)) {
-        let numbers: Vec<i32> = words.iter().filter_map(|w| w.trim_end_matches(['.', ',']).trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()).collect();
+        let numbers: Vec<i32> = words.iter().filter_map(|w| w.trim_end_matches(['.', ',', '年', '日', '년', '일']).trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()).collect();
         return match numbers.as_slice() {
             [day] if (1..=31).contains(day) => this_year(month, *day as i8),
             [a, b] if (1..=31).contains(a) && *b > 31 => jiff::civil::Date::new(year_of(*b), month, *a as i8).ok(),
@@ -513,6 +545,7 @@ pub fn date(text: &str, today: Date, month_first: bool) -> Option<Date> {
 /// A time as typed: "14:00", "1400", "14", "2pm", "2:30 PM", "2.30pm",
 /// "noon", "midnight".
 pub fn time(text: &str) -> Option<Time> {
+    let (text, period) = olo_kit::clock::split_period(text);
     let lower = text.trim().to_ascii_lowercase();
     match lower.as_str() {
         "noon" | "midday" => return Some(Time::constant(12, 0, 0, 0)),
@@ -521,7 +554,9 @@ pub fn time(text: &str) -> Option<Time> {
     }
     // "2 PM", "2pm", "2p", "2 p.m.": which half of the day, if said.
     let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect::<String>().replace("a.m.", "am").replace("p.m.", "pm");
-    let (digits, half) = if let Some(d) = compact.strip_suffix("am").or_else(|| compact.strip_suffix('a')) {
+    let (digits, half) = if period.is_some() {
+        (compact.as_str(), period)
+    } else if let Some(d) = compact.strip_suffix("am").or_else(|| compact.strip_suffix('a')) {
         (d, Some(false))
     } else if let Some(d) = compact.strip_suffix("pm").or_else(|| compact.strip_suffix('p')) {
         (d, Some(true))
@@ -591,6 +626,7 @@ mod tests {
         for (text, want) in [
             ("2026-11-20", Some(day(2026, 11, 20))),
             ("Fri, Nov 20, 2026", Some(day(2026, 11, 20))),
+            ("Friday, 20.11.2026", Some(day(2026, 11, 20))),
             ("Nov 20", Some(day(2026, 11, 20))),
             ("20 November", Some(day(2026, 11, 20))),
             ("20th november 2027", Some(day(2027, 11, 20))),
@@ -737,6 +773,32 @@ END:VCALENDAR
         assert_eq!(Draft { end: day(2026, 12, 23).at(0, 0, 0, 0), ..d.clone() }.wrong(), Some("It ends before it starts."));
     }
 
+    #[test]
+    fn deleting_one_guest_occurrence_only_excludes_its_recurrence_id() {
+        let mut calendar = ical::parse(STANDUP).remove(0);
+        let at = day(2026, 11, 23).at(9, 0, 0, 0);
+        let id = When::Zoned(at.to_zoned(zone()).unwrap());
+        let event = read(&calendar).0;
+        let draft = Draft::of(&event, at.date().at(10, 0, 0, 0), at.date().at(11, 0, 0, 0));
+        change_one(&mut calendar, &id, &draft, &zone()).unwrap();
+        let main = main_event(&calendar).unwrap();
+        let mut original = calendar.children[main].clone();
+        original.set(ical::Line::new("SEQUENCE", "7"));
+        original.set(ical::Line::new("ORGANIZER", "mailto:sam@example.org"));
+        original.lines.push(ical::Line::new("ATTENDEE", "mailto:ana@example.org"));
+        original.lines.push(ical::Line::new("ATTENDEE", "mailto:dana@example.org"));
+        let mut alarm = ical::Component::new("VALARM");
+        alarm.lines = vec![ical::Line::new("TRIGGER", "-PT15M"), ical::Line::new("ACTION", "EMAIL")];
+        original.children.push(alarm);
+        calendar.children[main] = original.clone();
+
+        remove_one(&mut calendar, &id, &zone(), true).unwrap();
+        remove_one(&mut calendar, &id, &zone(), true).unwrap();
+        assert_eq!(starts(&calendar, 15, 31), ["16 09:00 Standup", "30 09:00 Standup"]);
+        original.lines.push(id.line("EXDATE"));
+        assert_eq!(calendar.children_named("VEVENT").collect::<Vec<_>>(), [&original]);
+    }
+
     /// One Monday's standup moved to ten: for every Monday, the event
     /// itself moves; for that one only, it gets an occurrence of its own
     /// and the others stay; removed alone, it's taken out and the rest go
@@ -769,8 +831,8 @@ END:VCALENDAR
         assert_eq!(one.children_named("VEVENT").count(), 2);
         assert_eq!(starts(&one, 15, 31), ["16 09:00 Standup", "24 08:00 Standup, later still", "30 09:00 Standup"]);
         // Removed alone: gone, with its own text; the rest go on. Twice is once.
-        remove_one(&mut one, &id, &zone()).unwrap();
-        remove_one(&mut one, &id, &zone()).unwrap();
+        remove_one(&mut one, &id, &zone(), false).unwrap();
+        remove_one(&mut one, &id, &zone(), false).unwrap();
         assert_eq!(starts(&one, 15, 31), ["16 09:00 Standup", "30 09:00 Standup"]);
         assert_eq!((one.children_named("VEVENT").count(), one.write().matches("EXDATE").count()), (1, 1));
         // The whole thing reads back as iCalendar.
@@ -785,7 +847,7 @@ END:VCALENDAR
         let mut own = Draft::of(&event, from, day(2026, 11, 23).at(9, 30, 0, 0));
         own.title = "Standup (short)".into();
         change_one(&mut both, &id, &own, &zone()).unwrap();
-        remove_one(&mut both, &When::Zoned(day(2026, 11, 30).at(9, 0, 0, 0).to_zoned(zone()).unwrap()), &zone()).unwrap();
+        remove_one(&mut both, &When::Zoned(day(2026, 11, 30).at(9, 0, 0, 0).to_zoned(zone()).unwrap()), &zone(), false).unwrap();
         assert_eq!(starts(&both, 15, 38), ["16 09:00 Standup", "23 09:00 Standup (short)", "07 09:00 Standup"]);
         let mut all = Draft { title: "Daily".into(), ..own.clone() };
         all.start = day(2026, 11, 23).at(10, 0, 0, 0);

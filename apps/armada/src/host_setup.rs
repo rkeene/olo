@@ -26,7 +26,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
-use olo_armada_proto::DEFAULT_HOST_USER;
+use olo_armada_proto::{DEFAULT_HOST_USER, INSTALL_BIN_PATH, SERVICE_NAME};
+
+const PASSWORDLESS_SUDO: &str = "sudo -n true";
 use olo_host_setup::BRUSH;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -35,7 +37,6 @@ use crate::config::{AgentsSudo, HostEntry, LocalUserConfig, SshAuth};
 use crate::transport::{ArmadaConn, ExecOutput, LinePath, SYSTEM_PATH, SshClientHandler, connect_and_auth_ssh, default_host_label, parse_ssh_address, sh_escape, ssh_exec};
 
 const RELEASE_DOWNLOAD_BASE: &str = "https://github.com/benmyles/olo/releases/latest/download";
-const INSTALL_BIN_PATH: &str = "/usr/local/bin/olo-armadad";
 const INSTALL_CLI_PATH: &str = "/usr/local/bin/oa";
 const SYSTEM_RECEIPT_PATH: &str = "/etc/olo-agent-armada/provision-receipt.json";
 
@@ -315,12 +316,13 @@ pub enum AgentScreensDesktop {
     /// Not installed (`~/.local/share/olo/desktop/bin/olo-screen` absent).
     #[default]
     Absent,
-    /// Installed (`isolates`: honours `OLO_SCREENS_STATE`; `tag` from `release.json`; `version`
-    /// from `share/olo/version`).
+    /// Installed (`isolates`: honours `OLO_SCREENS_STATE`; `tag` and `repo`, the repository
+    /// that published it, from `release.json`; `version` from `share/olo/version`).
     Installed {
         isolates: bool,
         tag: Option<String>,
         version: Option<String>,
+        repo: Option<String>,
     },
 }
 
@@ -337,30 +339,30 @@ impl AgentScreensDesktop {
         }
     }
 
-    /// Whether Agent Screens need updating to match `(target_tag, target_ver)`:
+    /// Whether Agent Screens need updating to match `(target_tag, target_ver)`, published by
+    /// `target_repo`:
     /// - never when absent;
     /// - never when the host's installed Agent Screens release is newer than `X` (never downgrade);
     /// - when installed without per-agent screen isolation (`!isolates`);
-    /// - when a release target `X` is given and the installed bundle is older than `X`.
-    pub fn needs_update(&self, target_tag: Option<&str>, target_ver: Option<&str>) -> bool {
+    /// - when a release target `X` is given and the installed bundle is older than `X`;
+    /// - when `X` is the installed release's tag but another repository than `target_repo`
+    ///   published the installed one, or another build of it (its version) is installed.
+    pub fn needs_update(&self, target_tag: Option<&str>, target_ver: Option<&str>, target_repo: Option<&str>) -> bool {
         match self {
             Self::Absent => false,
-            Self::Installed { isolates, tag, version } => {
+            Self::Installed { isolates, tag, version, repo } => {
+                let same = || olo_armada_proto::release::release_matches_from(tag.as_deref(), version.as_deref(), repo.as_deref(), target_tag, target_ver, target_repo);
                 if let Some(ord) = olo_armada_proto::release::release_ordering(tag.as_deref(), version.as_deref(), target_tag, target_ver) {
                     return match ord {
                         std::cmp::Ordering::Greater => false,
                         std::cmp::Ordering::Less => true,
-                        std::cmp::Ordering::Equal => !*isolates,
+                        std::cmp::Ordering::Equal => !*isolates || (target_repo.is_some() && !same()),
                     };
                 }
                 if !*isolates {
                     return true;
                 }
-                if target_tag.is_some() || target_ver.is_some() {
-                    !olo_armada_proto::release::release_matches(tag.as_deref(), version.as_deref(), target_tag, target_ver)
-                } else {
-                    false
-                }
+                if target_tag.is_some() || target_ver.is_some() { !same() } else { false }
             }
         }
     }
@@ -374,7 +376,7 @@ impl AgentScreensDesktop {
             "current" => {
                 let first = clean(parts.next());
                 let second = clean(parts.next());
-                Self::Installed { isolates: true, tag: first, version: second }
+                Self::Installed { isolates: true, tag: first, version: second, repo: clean(parts.next()) }
             }
             "stale" => {
                 let first = clean(parts.next());
@@ -387,7 +389,7 @@ impl AgentScreensDesktop {
                 } else {
                     (None, first)
                 };
-                Self::Installed { isolates: false, tag, version }
+                Self::Installed { isolates: false, tag, version, repo: clean(parts.next()) }
             }
             _ => Self::Absent,
         }
@@ -986,12 +988,14 @@ pub enum StepAction {
         user: String,
     },
     InstallBinaryFromLocal {
+        target_user: String,
         local_path: PathBuf,
         sha256_hex: String,
         /// Its length as it was looked at: root reads no more than one byte past it.
         len: u64,
     },
     InstallBinaryFromRelease {
+        target_user: String,
         arch: String,
         fetcher: Fetcher,
     },
@@ -1094,13 +1098,15 @@ pub enum StepAction {
     },
     /// Update an already-installed Agent Screens bundle (`~/.local/share/olo/desktop`) to
     /// match release `target_tag` (or current isolation on dev builds) via `olo-rex-link
-    /// screen install [--tag X] --no-chrome`, run as `target_user`. Running screens are never
-    /// replaced; any failure leaves the old bundle intact.
+    /// screen install [--tag X [--repo R]] --no-chrome`, run as `target_user`. `target_repo`
+    /// publishes `target_tag`'s release (a fork's tags exist only in the fork). Running
+    /// screens are never replaced; any failure leaves the old bundle intact.
     UpdateAgentScreens {
         target_user: String,
         as_dedicated: bool,
         arch: String,
         target_tag: Option<String>,
+        target_repo: Option<String>,
     },
 }
 
@@ -1156,16 +1162,19 @@ pub struct SetupFailure {
 /// exact minimal idempotent list of steps needed to bring the host online.
 pub fn plan_setup(probe: &HostProbe, req: &SetupRequest) -> Result<Vec<SetupStep>, CantReason> {
     let pool_carried = olo_pool_ui::host_builds::for_machine(&probe.arch).is_some();
-    plan_setup_for_release(probe, req, olo_armada_proto::release::build_release_tag(), olo_armada_proto::release::build_release_version(), pool_carried)
+    use olo_armada_proto::release::{build_release_repo, build_release_tag, build_release_version};
+    plan_setup_for_release(probe, req, build_release_tag(), build_release_version(), build_release_repo(), pool_carried)
 }
 
-/// [`plan_setup`] with explicit target release `(target_tag, target_ver)` and `pool_carried`
-/// so release-build vs dev-build boundaries are tested directly without recompiling.
+/// [`plan_setup`] with explicit target release `(target_tag, target_ver)`, the repository
+/// that publishes it (`target_repo`) and `pool_carried` so release-build vs dev-build
+/// boundaries are tested directly without recompiling.
 pub(crate) fn plan_setup_for_release(
     probe: &HostProbe,
     req: &SetupRequest,
     target_tag: Option<&str>,
     target_ver: Option<&str>,
+    target_repo: Option<&str>,
     pool_carried: bool,
 ) -> Result<Vec<SetupStep>, CantReason> {
     if probe.os != "Linux" {
@@ -1248,7 +1257,7 @@ pub(crate) fn plan_setup_for_release(
         if let Some(local_path) = &probe.local_binary_path {
             let sha = local_sha.clone().unwrap_or_default();
             let len = std::fs::metadata(local_path).map_or(0, |m| m.len());
-            let action = StepAction::InstallBinaryFromLocal { local_path: local_path.clone(), sha256_hex: sha, len };
+            let action = StepAction::InstallBinaryFromLocal { target_user: target_user.clone(), local_path: local_path.clone(), sha256_hex: sha, len };
             steps.push(SetupStep {
                 id: "install-binary",
                 title: if another_build { olo_kit::words::tr("Update olo-armadad and the \u{201c}oa\u{201d} command").into() } else { olo_kit::words::tr("Install olo-armadad and the \u{201c}oa\u{201d} command").into() },
@@ -1268,7 +1277,7 @@ pub(crate) fn plan_setup_for_release(
                     detail: olo_kit::words::tr("Neither curl nor wget was found on the target host, and no matching-architecture local olo-armadad binary is available to upload.").into(),
                 });
             };
-            let action = StepAction::InstallBinaryFromRelease { arch: release_arch.to_owned(), fetcher };
+            let action = StepAction::InstallBinaryFromRelease { target_user: target_user.clone(), arch: release_arch.to_owned(), fetcher };
             steps.push(SetupStep {
                 id: "install-binary",
                 title: olo_kit::words::tr("Download and install olo-armadad and the \u{201c}oa\u{201d} command").into(),
@@ -1439,14 +1448,16 @@ pub(crate) fn plan_setup_for_release(
 
     // 5b. Keep Olo's host helper (`~/.local/share/olo/rex-link`) in step with this build when
     //     Agent Screens or an older helper is installed on the host. Never replace a newer
-    //     release helper with an older one.
+    //     release helper with an older one. Update Agent Screens (5d) runs the helper this
+    //     build carries, so where that step is planned the helper is put too, whatever else
+    //     is there: each helper is a file of its own name, and a newer one stays as it is.
     let target_label = olo_armada_proto::release::format_release_name(target_tag, target_ver);
     let helper_is_newer = match (probe.helper_release.as_deref(), target_label.as_deref()) {
         (Some(h), Some(t)) => olo_armada_proto::release::compare_release_tags(h, t) == std::cmp::Ordering::Greater,
         _ => false,
     };
-    let need_screens = probe.agent_screens_desktop.needs_update(target_tag, target_ver);
-    let need_helper = !helper_is_newer && !probe.carried_helper_present && (probe.any_helper_present || probe.agent_screens_desktop.is_installed() || need_screens);
+    let need_screens = probe.agent_screens_desktop.needs_update(target_tag, target_ver, target_repo);
+    let need_helper = !probe.carried_helper_present && (need_screens || (!helper_is_newer && (probe.any_helper_present || probe.agent_screens_desktop.is_installed())));
     if need_helper {
         let action = StepAction::UpdateHelper {
             target_user: target_user.clone(),
@@ -1516,13 +1527,23 @@ pub(crate) fn plan_setup_for_release(
     //     never `--under-screens`). Never installs Agent Screens on a host without them.
     if need_screens {
         let target_spec = olo_armada_proto::release::release_spec(target_tag, target_ver).map(str::to_owned);
-        let target_label = olo_armada_proto::release::format_release_name(target_tag, target_ver);
-        let installed_label = probe.agent_screens_desktop.display_release();
+        let mut target_label = olo_armada_proto::release::format_release_name(target_tag, target_ver);
+        let mut installed_label = probe.agent_screens_desktop.display_release();
+
+        if let AgentScreensDesktop::Installed { repo, .. } = &probe.agent_screens_desktop
+            && let Some(to) = target_repo
+            && !olo_armada_proto::release::same_publisher(repo.as_deref(), Some(to))
+        {
+            let from = repo.as_deref().unwrap_or(olo_armada_proto::release::OFFICIAL_RELEASE_REPO);
+            installed_label = installed_label.map(|tag| olo_kit::tr!("{} from {}", tag, from));
+            target_label = target_label.map(|tag| olo_kit::tr!("{} from {}", tag, to));
+        }
         let stale_isolation = matches!(probe.agent_screens_desktop, AgentScreensDesktop::Installed { isolates: false, .. });
         let action = StepAction::UpdateAgentScreens {
             target_user: target_user.clone(),
             as_dedicated,
             arch: probe.arch.clone(),
+            target_repo: target_spec.as_ref().and(target_repo.map(str::to_owned)),
             target_tag: target_spec,
         };
         let detail = match (stale_isolation, &installed_label, &target_label) {
@@ -1546,7 +1567,7 @@ pub(crate) fn plan_setup_for_release(
                 "Olo on this host keeps every agent\u{2019}s screens in the account\u{2019}s folder. Downloads Olo (checked against its checksum, without wallpapers or Chrome) into ~/.local/share/olo/desktop as {}. Nothing is replaced while a screen is running.",
                 target_user
             ),
-            (false, Some(from), Some(to)) => olo_kit::tr!(
+            (false, Some(from), Some(to)) if from != to => olo_kit::tr!(
                 "Updates Agent Screens ({} \u{2192} {}) into ~/.local/share/olo/desktop as {} (checked against its checksum, without wallpapers or Chrome). Nothing is replaced while a screen is running.",
                 from,
                 to,
@@ -2571,7 +2592,14 @@ echo "USER=$(id -un 2>/dev/null || true)"
 echo "HOME=$HOME"
 echo "UID=$(id -u 2>/dev/null || echo 1000)"
 echo "HAS_SUDO=$(command -v sudo >/dev/null 2>&1 && echo 1 || echo 0)"
-echo "NOPASS_SUDO=$(sudo -n true >/dev/null 2>&1 && echo 1 || echo 0)"
+echo "NOPASS_SUDO=$({PASSWORDLESS_SUDO} >/dev/null 2>&1 && echo 1 || echo 0)"
+if [ -x /usr/local/libexec/olo-armada/elevationd ]; then
+  if [ "$(id -u)" = 0 ]; then
+    /usr/local/libexec/olo-armada/elevationd sweep >/dev/null 2>&1 || true
+  else
+    sudo -n /usr/local/libexec/olo-armada/elevationd sweep >/dev/null 2>&1 || true
+  fi
+fi
 echo "SSH_SERVER_IP=$(printf '%s' "${{SSH_CONNECTION:-}}" | awk '{{print $3}}')"
 if command -v curl >/dev/null 2>&1; then
   echo "FETCHER=curl"
@@ -2704,10 +2732,11 @@ if [ -x .local/bin/olo-armadad ] && small .local/bin/olo-armadad {WRAPPER_READ_M
 if [ ! -L .local ] && [ ! -L .local/share ] && [ ! -L .local/share/olo ] && [ ! -L .local/share/olo/desktop ] && [ ! -L .local/share/olo/desktop/bin ] && [ -f .local/share/olo/desktop/bin/olo-screen ] && [ ! -L .local/share/olo/desktop/bin/olo-screen ]; then
   sv=$(small .local/share/olo/desktop/share/olo/version 128 2>/dev/null | tr -d '\r\n\t' | tr -cd 'A-Za-z0-9._-')
   st=$(small .local/share/olo/desktop/share/olo/release.json 4096 2>/dev/null | sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -cd 'A-Za-z0-9._-')
+  sr=$(small .local/share/olo/desktop/share/olo/release.json 4096 2>/dev/null | sed -n 's/.*"repo"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -cd 'A-Za-z0-9._/-')
   if grep -a -q -F OLO_SCREENS_STATE .local/share/olo/desktop/bin/olo-screen 2>/dev/null; then
-    printf 'AGENT_SCREENS_DESKTOP=current\t%s\t%s\n' "$st" "$sv"
+    printf 'AGENT_SCREENS_DESKTOP=current\t%s\t%s\t%s\n' "$st" "$sv" "$sr"
   else
-    printf 'AGENT_SCREENS_DESKTOP=stale\t%s\t%s\n' "$st" "$sv"
+    printf 'AGENT_SCREENS_DESKTOP=stale\t%s\t%s\t%s\n' "$st" "$sv" "$sr"
   fi
 else
   echo "AGENT_SCREENS_DESKTOP=absent"
@@ -3629,6 +3658,7 @@ fn keys_unread_said() -> String {
 fn said_of_the_account(line: &str) -> Option<String> {
     let mut parts = line.trim_end().split('\t');
     match (parts.next()?, parts.next(), parts.next()) {
+        (olo_token_pool::replacement::INCOMPATIBLE, None, None) => Some(olo_kit::words::tr(olo_token_pool::replacement::INCOMPATIBLE).to_owned()),
         (LINK_IN_THE_WAY, Some(path), Some(to)) => Some(olo_kit::tr!(
             "{} is a link to {}: Set Up makes nothing through a link in olo-agent-armada\u{2019}s home. Take the link away as olo-agent-armada, then click Try Again.",
             path,
@@ -3640,8 +3670,10 @@ fn said_of_the_account(line: &str) -> Option<String> {
     }
 }
 
-/// How long a step waits for the daemon to answer after starting it (or finding it started).
-const DAEMON_ANSWER_SECS: u32 = 10;
+/// The hang guard for an active service whose socket never answers.
+const DAEMON_READY_HANG_GUARD_SECS: u64 = 75;
+/// Allow the service command and failure diagnostics time outside the readiness wait.
+const DAEMON_STEP_HANG_GUARD: Duration = Duration::from_secs(DAEMON_READY_HANG_GUARD_SECS + 105);
 
 /// The command that asks the daemon how it is, as the account it runs as. A step for the
 /// dedicated account runs as root, and root becomes that account with `runuser` (util-linux,
@@ -3651,47 +3683,49 @@ fn daemon_status_cmd(target_user: &str, as_dedicated: bool) -> String {
     if as_dedicated { format!("runuser -u '{}' -- '{INSTALL_CLI_PATH}' status --json", sh_escape(target_user)) } else { format!("'{INSTALL_CLI_PATH}' status --json") }
 }
 
-/// The end of every step that needs the daemon up: wait for it to answer `oa status`, and when
-/// it doesn't, say why in the few lines the wizard shows — what it last answered, what its
-/// service is doing, and the daemon's own last words from the journal (each said once: a daemon
-/// that can't start says the same thing every two seconds), each of theirs set in by two spaces:
-/// the journal of the daemon's unit holds what its agents write too, and no line of theirs
-/// starts as one of the account's ([`said_of_the_account`]). `systemctl is-active` just after a
-/// start can't be the test: a `Type=simple` unit is active the moment its process exists, and
-/// one that exits at once is active again at every restart.
+/// Wait for the daemon to answer as its own account. The unit may be active before the socket
+/// listens. Follow the unit through startup and automatic restarts. On failure include its
+/// journal, indented so a line from an agent cannot be mistaken for an account diagnostic.
 fn await_daemon_script(target_user: &str, as_dedicated: bool) -> String {
     let status = daemon_status_cmd(target_user, as_dedicated);
-    let tries = DAEMON_ANSWER_SECS * 4;
     let (path, systemctl, journal) = if as_dedicated {
         ("PATH=\"$PATH:/usr/sbin:/sbin\"\n", "systemctl", "_SYSTEMD_UNIT=olo-armadad.service")
     } else {
         ("export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n", "systemctl --user", "_SYSTEMD_USER_UNIT=olo-armadad.service \"_UID=$(id -u)\"")
     };
     format!(
-        r#"{path}ready=0
-tries=0
-while [ "$tries" -lt {tries} ]; do
-  if said=$({status} 2>&1); then
-    ready=1
-    break
+        r#"{path}read_uptime() {{ IFS=' .' read -r uptime _ < /proc/uptime; }}
+unit() {{ {systemctl} show olo-armadad.service -p "$1" --value 2>/dev/null || true; }}
+read_uptime || exit 1
+deadline=$((uptime + {DAEMON_READY_HANG_GUARD_SECS}))
+said=
+waited=' in {DAEMON_READY_HANG_GUARD_SECS} seconds'
+while :; do
+  read_uptime || exit 1
+  left=$((deadline - uptime))
+  [ "$left" -gt 0 ] || break
+  if said=$(timeout "$left" {status} 2>&1); then
+    printf '%s\n' "$said"
+    exit 0
   fi
-  tries=$((tries + 1))
+  read_uptime || exit 1
+  left=$((deadline - uptime))
+  [ "$left" -gt 0 ] || break
+  state=$(timeout "$left" {systemctl} show olo-armadad.service -p ActiveState --value 2>/dev/null || true)
+  case "$state" in
+    failed|inactive) waited=; break ;;
+  esac
   sleep 0.25
 done
-if [ "$ready" = 1 ]; then
-  printf '%s\n' "$said"
-else
-  echo "olo-armadad did not answer in {DAEMON_ANSWER_SECS} seconds: $(printf '%s' "$said" | sed '2,$s/^/  /')"
-  unit() {{ {systemctl} show olo-armadad.service -p "$1" --value 2>/dev/null || true; }}
-  echo "olo-armadad.service is $(unit ActiveState) ($(unit SubState)); restarts so far: $(unit NRestarts)."
-  esc=$(printf '\033')
-  log=$(journalctl {journal} -n 20 -o cat --no-pager 2>/dev/null | sed "s/$esc\[[0-9;]*m//g" | awk '!seen[$0]++' | tail -n 5 || true)
-  if [ -n "$log" ]; then
-    echo "Its last log lines:"
-    printf '%s\n' "$log" | sed 's/^/  /'
-  fi
-  exit 1
-fi"#
+echo "olo-armadad did not answer$waited: $(printf '%s' "$said" | sed '2,$s/^/  /')"
+echo "olo-armadad.service is $(unit ActiveState) ($(unit SubState)); restarts so far: $(unit NRestarts)."
+esc=$(printf '\033')
+log=$(journalctl {journal} -n 20 -o cat --no-pager 2>/dev/null | sed "s/$esc\[[0-9;]*m//g" | awk '!seen[$0]++' | tail -n 5 || true)
+if [ -n "$log" ]; then
+  echo "Its last log lines:"
+  printf '%s\n' "$log" | sed 's/^/  /'
+fi
+exit 1"#
     )
 }
 
@@ -3776,7 +3810,7 @@ pub fn render_step_script(action: &StepAction, is_local: bool, preview: bool) ->
             cmds.join("\n")
         }
         StepAction::TakeBackSudo { user } => take_back_sudo_script(user, SUDOERS_DIR, preview),
-        StepAction::InstallBinaryFromLocal { local_path, sha256_hex, len } => {
+        StepAction::InstallBinaryFromLocal { target_user, local_path, sha256_hex, len } => {
             // (Root copies it once into a folder of its own, made new, and checks and installs
             // that copy: what it was given to read, another account (an agent, where it is the
             // person's) can't change between the check and the copy. The file is read by who
@@ -3803,7 +3837,9 @@ pub fn render_step_script(action: &StepAction, is_local: bool, preview: bool) ->
                 "if [ -n \"${{SUDO_USER:-}}\" ]; then\n  timeout 120 runuser -u \"$SUDO_USER\" -- cat -- \"$src\" \\\n    | head -c {cap} > \"$r/olo-armadad\"\nelse\n  timeout 120 head -c {cap} -- \"$src\" > \"$r/olo-armadad\"\nfi"
             ));
             cmds.push(format!("printf '%s  %s\\n' \\\n  '{sha}' \\\n  \"$r/olo-armadad\" | sha256sum -c -"));
-            cmds.push(format!("install -m 0755 \"$r/olo-armadad\" \\\n  '{INSTALL_BIN_PATH}.tmp' \\\n  && mv -f '{INSTALL_BIN_PATH}.tmp' \\\n  '{INSTALL_BIN_PATH}'"));
+            cmds.push(format!("install -m 0755 \"$r/olo-armadad\" \\\n  '{INSTALL_BIN_PATH}.tmp'"));
+            cmds.push(as_the_account(target_user, &olo_pool_ui::remote::check_account_program(&format!("'{INSTALL_BIN_PATH}.tmp'"), olo_armada_proto::handover::ACCOUNT_DAEMON)));
+            cmds.push(format!("mv -f '{INSTALL_BIN_PATH}.tmp' \\\n  '{INSTALL_BIN_PATH}'"));
             cmds.push(format!("ln -sf '{INSTALL_BIN_PATH}' '{INSTALL_CLI_PATH}'"));
             cmds.push(format!("'{INSTALL_BIN_PATH}' --version"));
             if !is_local && preview {
@@ -3812,7 +3848,7 @@ pub fn render_step_script(action: &StepAction, is_local: bool, preview: bool) ->
             }
             cmds.join("\n")
         }
-        StepAction::InstallBinaryFromRelease { arch, fetcher } => {
+        StepAction::InstallBinaryFromRelease { target_user, arch, fetcher } => {
             let asset = format!("olo-armadad-linux-{arch}");
             let mut cmds = Vec::new();
             if !preview {
@@ -3834,7 +3870,9 @@ pub fn render_step_script(action: &StepAction, is_local: bool, preview: bool) ->
                 }
             }
             cmds.push(format!("(cd \"$tmp\" && sha256sum -c '{asset}.sha256')"));
-            cmds.push(format!("install -m 0755 \"$tmp/{asset}\" \\\n  '{INSTALL_BIN_PATH}.tmp' \\\n  && mv -f '{INSTALL_BIN_PATH}.tmp' \\\n  '{INSTALL_BIN_PATH}'"));
+            cmds.push(format!("install -m 0755 \"$tmp/{asset}\" \\\n  '{INSTALL_BIN_PATH}.tmp'"));
+            cmds.push(as_the_account(target_user, &olo_pool_ui::remote::check_account_program(&format!("'{INSTALL_BIN_PATH}.tmp'"), olo_armada_proto::handover::ACCOUNT_DAEMON)));
+            cmds.push(format!("mv -f '{INSTALL_BIN_PATH}.tmp' \\\n  '{INSTALL_BIN_PATH}'"));
             cmds.push(format!("ln -sf '{INSTALL_BIN_PATH}' '{INSTALL_CLI_PATH}'"));
             cmds.push(format!("'{INSTALL_BIN_PATH}' --version"));
             cmds.join("\n")
@@ -4008,10 +4046,10 @@ exit 1"#,
                 cmds.push("trap 'rm -f \"$tmp\"' EXIT".into());
                 cmds.push(format!("printf '%s' '{b64}' | base64 -d > \"$tmp\""));
             }
-            cmds.push("install -m 0644 \"$tmp\" \\\n  /etc/systemd/system/olo-armadad.service \\\n  && rm -f \"$tmp\"".into());
+            cmds.push(format!("install -m 0644 \"$tmp\" \\\n  /etc/systemd/system/{SERVICE_NAME} \\\n  && rm -f \"$tmp\""));
             // (A unit that hit its start limit refuses a start until the two minutes are
             // over: its count is cleared, so a host being mended starts at once.)
-            cmds.push("systemctl daemon-reload \\\n  && { systemctl reset-failed olo-armadad.service 2>/dev/null || true; } \\\n  && systemctl enable --now olo-armadad.service".into());
+            cmds.push(format!("systemctl daemon-reload \\\n  && {{ systemctl reset-failed {SERVICE_NAME} 2>/dev/null || true; }} \\\n  && systemctl enable --now {SERVICE_NAME}"));
             cmds.push(if preview { daemon_status_cmd(user, true) } else { await_daemon_script(user, true) });
             cmds.join("\n")
         }
@@ -4144,6 +4182,7 @@ if [ -d \"/run/user/$uid\" ]; then export XDG_RUNTIME_DIR=\"/run/user/$uid\"; fi
             } else {
                 ""
             };
+            let check = olo_pool_ui::remote::check_account_program(r#""$t""#, olo_token_pool::replacement::ACCOUNT_HOST);
             let handover = olo_pool_ui::remote::service_script(&prog);
             let account_body = format!(
                 "{check_links}\n\
@@ -4155,6 +4194,7 @@ trap 'rm -f \"$t\"' EXIT\n\
 cp -- \"$1\" \"$t\"\n\
 chmod 0755 \"$t\"\n\
 if ! \"$t\" --version >/dev/null 2>&1; then echo 'The Token Pool binary does not run on this host' >&2; exit 4; fi\n\
+{check}\n\
 mv -f \"$t\" \".local/share/olo/pool/{prog_q}\"\n\
 {handover}\n\
 find .local/share/olo/pool -type f -name 'olo-pool-host-*' ! -name '{prog_q}' -mmin +10 -exec rm -f {{}} + 2>/dev/null || true"
@@ -4197,7 +4237,7 @@ find .local/share/olo/pool -type f -name 'olo-pool-host-*' ! -name '{prog_q}' -m
                 cmds.join("\n")
             }
         }
-        StepAction::UpdateAgentScreens { target_user, as_dedicated, arch, target_tag } => {
+        StepAction::UpdateAgentScreens { target_user, as_dedicated, arch, target_tag, target_repo } => {
             let helper_name = format!("olo-rex-link-{}-{}", sh_escape(olo_rex_link_carried::ID), sh_escape(arch));
             let helper_rel = format!(".local/share/olo/rex-link/{helper_name}");
             let check_links = refuse_links_sh(&[
@@ -4217,7 +4257,10 @@ if [ -d \"/run/user/$uid\" ]; then export XDG_RUNTIME_DIR=\"/run/user/$uid\"; fi
                 "unset OLO_SCREENS_STATE OLO_SCREENS_STATE_FOR\n"
             };
             let tag_args = match target_tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(tag) => format!(" --tag '{}'", sh_escape(tag)),
+                Some(tag) => match target_repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(repo) => format!(" --tag '{}' --repo '{}'", sh_escape(tag), sh_escape(repo)),
+                    None => format!(" --tag '{}'", sh_escape(tag)),
+                },
                 None => String::new(),
             };
             let account_body = format!(
@@ -4330,6 +4373,7 @@ fn run_step(runner: &Runner, probe: &HostProbe, action: &StepAction, sudo_pw: Op
         // (Token Pool handover waits up to 30 s for any in-flight reset claim plus startup.)
         StepAction::UpdateTokenPool { .. } => Duration::from_secs(120),
         StepAction::UpdateHelper { .. } => Duration::from_secs(60),
+        StepAction::InstallDedicatedService { .. } | StepAction::InstallLoginUserService { .. } | StepAction::VerifyDaemon { .. } => DAEMON_STEP_HANG_GUARD,
         // (The daemon cleans for up to a minute before it answers.)
         StepAction::CleanTempByAge { .. } => Duration::from_secs(90),
         _ => Duration::from_secs(30),
@@ -4452,6 +4496,7 @@ pub struct DeprovisionProbe {
     pub has_user_quic_wrapper: bool,
     pub has_user_oa_link: bool,
     pub has_user_state_dir: bool,
+    pub has_vault_service: bool,
     pub dedicated_user_exists: bool,
     pub has_dedicated_sudoers: bool,
     /// Its text is no Set Up's ([`AgentsSudo::ByHand`]): left where the agents' account
@@ -4507,7 +4552,26 @@ impl LimitsOurs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultWarning {
+    DeleteAccount,
+    KeepService,
+    DeleteState,
+}
+
 impl DeprovisionProbe {
+    pub fn vault_warning(&self, steps: &[DeprovisionStep]) -> Option<VaultWarning> {
+        if steps.iter().any(|step| step.id == "rm-dedicated-user") {
+            Some(VaultWarning::DeleteAccount)
+        } else if self.has_vault_service {
+            Some(VaultWarning::KeepService)
+        } else if steps.iter().any(|step| step.id == "rm-user-state") {
+            Some(VaultWarning::DeleteState)
+        } else {
+            None
+        }
+    }
+
     pub fn summary_line(&self, target_host: Option<&str>) -> String {
         let mut parts = Vec::new();
         if let Some(h) = target_host
@@ -4899,8 +4963,8 @@ pub fn plan_deprovision(probe: &DeprovisionProbe, req: &DeprovisionRequest) -> R
         let action = DeprovisionAction::RemoveDedicatedUser { user: DEFAULT_HOST_USER.into(), delete_home: true };
         steps.push(DeprovisionStep {
             id: "rm-dedicated-user",
-            title: olo_kit::words::tr("Remove dedicated olo-agent-armada user and home directory").into(),
-            detail: olo_kit::words::tr("Terminates any remaining processes of olo-agent-armada and deletes the dedicated account and /home/olo-agent-armada.").into(),
+            title: olo_kit::words::tr("Remove the olo-agent-armada account, its home and the Vault").into(),
+            detail: olo_kit::words::tr("Armada stops any remaining olo-agent-armada processes and deletes the account and /home/olo-agent-armada. It also removes the Vault service, its account and its data.").into(),
             needs_root: true,
             preview_cmd: render_deprovision_script(&action, true),
             action,
@@ -5000,7 +5064,7 @@ echo "USER=$(id -un 2>/dev/null || true)"
 echo "HOME=$HOME"
 echo "UID=$(id -u 2>/dev/null || echo 1000)"
 echo "HAS_SUDO=$(command -v sudo >/dev/null 2>&1 && echo 1 || echo 0)"
-echo "NOPASS_SUDO=$(sudo -n true >/dev/null 2>&1 && echo 1 || echo 0)"
+echo "NOPASS_SUDO=$({PASSWORDLESS_SUDO} >/dev/null 2>&1 && echo 1 || echo 0)"
 echo "SYS_UNIT=$([ -e /etc/systemd/system/olo-armadad.service ] && echo 1 || echo 0)"
 echo "TPL_UNIT=$([ -e /etc/systemd/system/olo-armadad@.service ] && echo 1 || echo 0)"
 echo "SYS_ACTIVE=$(systemctl is-active olo-armadad.service >/dev/null 2>&1 && echo 1 || echo 0)"
@@ -5012,6 +5076,12 @@ echo "USR_LOCAL_OF=$([ -e "{INSTALL_CLI_PATH}" ] || [ -L "{INSTALL_CLI_PATH}" ] 
 echo "USR_WRAP=$([ -e "$HOME/.local/bin/olo-armadad" ] && echo 1 || echo 0)"
 echo "USR_OA_LINK=$([ -L "$HOME/.local/bin/oa" ] && echo 1 || echo 0)"
 echo "USR_STATE=$([ -d "$HOME/.local/state/olo-armada" ] && echo 1 || echo 0)"
+for record in /etc/olo-armada/vault.json /etc/olo-armada/vault-active.json; do
+  if [ -f "$record" ] && [ ! -L "$record" ] && [ "$(stat -c %u "$record" 2>/dev/null)" = 0 ]; then
+    echo VAULT_SERVICE=1
+    break
+  fi
+done
 echo "DED_USER=$(id -u {DEFAULT_HOST_USER} >/dev/null 2>&1 && echo 1 || echo 0)"
 {sudoers}
 echo "SYS_RECEIPT_DIR=$([ -d /etc/olo-agent-armada ] && echo 1 || echo 0)"
@@ -5088,6 +5158,7 @@ pub fn parse_deprovision_probe(stdout: &str, is_local: bool) -> DeprovisionProbe
         has_user_quic_wrapper: flag("USR_WRAP"),
         has_user_oa_link: flag("USR_OA_LINK"),
         has_user_state_dir: flag("USR_STATE"),
+        has_vault_service: flag("VAULT_SERVICE"),
         dedicated_user_exists: flag("DED_USER"),
         has_dedicated_sudoers: matches!(sudoers, AgentsSudo::SetUps | AgentsSudo::ByHand),
         dedicated_sudoers_by_hand: sudoers == AgentsSudo::ByHand,
@@ -5360,6 +5431,10 @@ fi"##
             if !preview {
                 cmds.push("set -eu".into());
             }
+            if *delete_home {
+                cmds.push(format!("daemon_user='{u}'"));
+                cmds.push(include_str!("vault_remove.sh").into());
+            }
             // (Its lingering first: its own services, its Token Pool among them, end with it.)
             cmds.push(format!("loginctl disable-linger '{u}' 2>/dev/null || true"));
             cmds.push(format!("pkill -TERM -u '{u}' 2>/dev/null || true"));
@@ -5411,6 +5486,150 @@ fn run_deprovision_step(runner: &Runner, probe: &HostProbe, action: &Deprovision
         .map_err(|e| (olo_kit::words::tr("Command execution failed.").into(), olo_kit::words::of_said(&e)))?;
     check_ok(out)
 }
+
+/// Use Set Up's SSH runner against the same host as the people's connection.
+/// The caller supplies a key source only. This road has no password fallback.
+pub(crate) fn elevation_admin(host: &HostEntry, admin: &str, auth: &SshAuth, payload: crate::elevation::Payload) -> Result<ElevationAdmin, crate::elevation::Failure> {
+    use crate::elevation::Failure;
+    const GROUP: &str = "/usr/local/libexec/olo-armada/elevation-group.so";
+    let (user, name, port) = parse_ssh_address(admin);
+    let (_, own_name, own_port) = parse_ssh_address(&host.address);
+    let same_host = if host.is_local() { matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1") } else { name == own_name && port == own_port };
+    if user.is_empty() || user == DEFAULT_HOST_USER || !same_host {
+        return Err(Failure::Admin(olo_kit::words::tr("Use a separate admin account on this host’s SSH address.").into()));
+    }
+    let keys = match auth {
+        SshAuth::Agent { key_fingerprint: None } => crate::transport::elevation_agent_keys()
+            .map_err(Failure::Admin)?
+            .into_iter()
+            .map(|fingerprint| (fingerprint.clone(), SshAuth::Agent { key_fingerprint: Some(fingerprint) }))
+            .collect::<Vec<_>>(),
+        SshAuth::Agent { key_fingerprint: Some(fingerprint) } => vec![(fingerprint.clone(), auth.clone())],
+        SshAuth::OpRef { .. } => vec![(olo_kit::words::tr("Olo Passwords").into(), auth.clone())],
+        _ => return Err(Failure::Admin(olo_kit::words::tr("Choose the SSH agent or Olo Passwords.").into())),
+    };
+    if keys.is_empty() {
+        return Err(Failure::Admin(olo_kit::tr!("The SSH agent has no keys to try for {}.", user).to_string()));
+    }
+    let mut failures = Vec::new();
+    for (key, auth) in keys {
+        let target = SetupTarget::Remote { address: admin.to_owned(), auth };
+        let (runner, _) = match connect_runner(&target, None) {
+            Ok(connected) => connected,
+            Err(failure) => {
+                failures.push(olo_kit::tr!("{} ({}) could not sign in. {}", user, key, failure.output).to_string());
+                continue;
+            }
+        };
+        let sudo = runner.exec(PASSWORDLESS_SUDO, None, Duration::from_secs(60), |_| {}).map_err(Failure::Host)?;
+        if sudo.exit_code != 0 {
+            failures.push(olo_kit::tr!("{} ({}) signed in. The account could not run sudo without a password.", user, key).to_string());
+            break;
+        }
+        let files = format!("sudo -n /bin/sh -c 'test -x {ELEVATION_ENTRY} && test -f {GROUP} && sha256sum {ELEVATION_ENTRY} {GROUP}'");
+        let installed = runner.exec(&files, None, Duration::from_secs(60), |_| {}).map_err(Failure::Host)?;
+        let mut sums = installed.stdout.lines().filter_map(|line| line.split_ascii_whitespace().next());
+        let same_files = installed.exit_code == 0 && sums.next() == Some(payload.helper_sha256) && sums.next() == Some(payload.plugin_sha256);
+        if !same_files {
+            let install = sh_escape(include_str!("../../../tools/armada-elevation/install.sh"));
+            for (operation, digest, bytes) in
+                [("helper", payload.helper_sha256, Some(payload.helper)), ("plugin", payload.plugin_sha256, Some(payload.plugin)), ("activate", payload.helper_sha256, None)]
+            {
+                let second = if operation == "activate" { payload.plugin_sha256 } else { "" };
+                let line = format!("sudo -n /bin/sh -c '{install}' -- {operation} {digest} {second}");
+                elevation_step(&runner, &line, bytes)?;
+            }
+        }
+        return Ok(ElevationAdmin(runner));
+    }
+    Err(Failure::Admin(failures.join("\n")))
+}
+
+const ELEVATION_ENTRY: &str = "/usr/local/libexec/olo-armada/elevationd";
+
+pub(crate) struct ElevationAdmin(Runner);
+
+impl ElevationAdmin {
+    pub(crate) fn grant(&self, run: &olo_armada_proto::ElevationRun) -> Result<(), crate::elevation::Failure> {
+        let olo_armada_proto::ElevationRun { pid, start, run, generation, minutes } = run;
+        elevation_step(&self.0, &format!("sudo -n {ELEVATION_ENTRY} grant {pid} {start} {run} {minutes} {generation}"), None)
+    }
+}
+
+fn elevation_step(runner: &Runner, fixed: &str, bytes: Option<&[u8]>) -> Result<(), crate::elevation::Failure> {
+    let output = runner.exec(fixed, bytes, Duration::from_secs(60), |_| {}).map_err(crate::elevation::Failure::Host)?;
+    if output.exit_code == 0 {
+        Ok(())
+    } else {
+        let detail = output.stderr.trim();
+        Err(crate::elevation::Failure::Host(if detail.is_empty() { output.stdout.trim().to_owned() } else { detail.to_owned() }))
+    }
+}
+
+/// Stage the binary Armada carries, then run one root step on the selected host.
+pub(crate) fn set_up_vault(host: Option<&HostEntry>, admin: Option<&crate::elevation::Credentials>, status: &olo_armada_proto::DaemonStatus) -> Result<bool, String> {
+    let local = host.is_none_or(HostEntry::is_local);
+    let arch = status.arch.as_deref().unwrap_or(std::env::consts::ARCH);
+    let binary = find_local_armadad_binary(arch).ok_or_else(|| olo_kit::tr!("This app carries no Armada host program for {}.", arch).to_string())?;
+    let digest = file_sha256_hex(&binary)?;
+    let cap = std::fs::metadata(&binary).map_err(|e| e.to_string())?.len() + 1;
+    let daemon = sh_escape(&status.user);
+    let script = format!(
+        r#"set -eu
+export PATH={SYSTEM_PATH}
+umask 077
+r=$(mktemp -d /var/tmp/olo-armada-vault-install.XXXXXX)
+trap 'rm -rf "$r"' EXIT
+if [ "$reader" = 0 ]; then
+  timeout 120 head -c {cap} -- "$src" > "$r/olo-armadad"
+else
+  account=$(id -nu "$reader")
+  timeout 120 runuser -u "$account" -- cat -- "$src" | head -c {cap} > "$r/olo-armadad"
+fi
+printf '%s  %s\n' '{digest}' "$r/olo-armadad" | sha256sum -c -
+chmod 0700 "$r/olo-armadad"
+"$r/olo-armadad" vault-provision '{daemon}'"#
+    );
+    if local {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let script = format!("reader={uid}\nsrc='{}'\n{script}", sh_escape(&binary.to_string_lossy()));
+        let output = Command::new("/usr/bin/pkexec").args(["--disable-internal-agent", "/bin/sh", "-c", &script]).output().map_err(|e| e.to_string())?;
+        if output.status.code() == Some(126) {
+            return Ok(false);
+        }
+        if !output.status.success() {
+            let why = String::from_utf8_lossy(&output.stderr);
+            return Err(why.trim().to_owned());
+        }
+        return Ok(true);
+    }
+    let host = host.unwrap();
+    let admin = admin.ok_or_else(|| olo_kit::words::tr("Choose an admin SSH account to set up the Vault.").to_owned())?;
+    let (user, name, port) = parse_ssh_address(&admin.admin);
+    let (_, expected, expected_port) = parse_ssh_address(&host.address);
+    if user.is_empty() || name != expected || port != expected_port {
+        return Err(olo_kit::words::tr("Use an admin account on this host’s SSH address.").into());
+    }
+    let target = SetupTarget::Remote { address: admin.admin.clone(), auth: admin.auth.clone() };
+    let (runner, _) = connect_runner(&target, None).map_err(|failure| format!("{}\n{}", failure.title, failure.output))?;
+    let bytes = std::fs::read(binary).map_err(|e| e.to_string())?;
+    let output = runner.exec(&remote_upload_script(), Some(&bytes), Duration::from_secs(120), |_| {})?;
+    let printed = output.stdout.clone();
+    check_ok(output).map_err(|(said, why)| format!("{said}\n{why}"))?;
+    let root = format!("reader=${{SUDO_UID:-0}}\nsrc=\"$d/olo-armadad\"\n{script}");
+    let root = install_from_upload_script(&printed, &root).ok_or_else(|| olo_kit::words::tr("The upload said no folder of its own.").to_owned())?;
+    let result = runner.exec(&format!("sudo -n /bin/sh -c '{}'", sh_escape(&root)), None, Duration::from_secs(180), |_| {});
+    if let Some(dir) = printed.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        let _ = runner.exec(&format!("rm -f -- '{}/olo-armadad' && rmdir -- '{}'", sh_escape(dir), sh_escape(dir)), None, Duration::from_secs(10), |_| {});
+    }
+    check_ok(result?).map_err(|(said, why)| format!("{said}\n{why}"))?;
+    Ok(true)
+}
+
+#[cfg(test)]
+#[path = "test_container.rs"]
+mod test_container;
 
 #[cfg(test)]
 mod tests {
@@ -5921,6 +6140,102 @@ mod tests {
         assert!(!reason.chars().any(char::is_control), "{reason:?}");
     }
 
+    #[test]
+    fn both_installers_leave_the_daemon_in_place_when_the_candidate_cannot_keep_a_hold() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::test_dir::TestDir::new("install");
+        let tools = dir.join("tools");
+        let config = dir.join(".config/olo");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir(&tools).unwrap();
+        for tool in ["sh", "cat", "timeout", "head", "mktemp", "install", "mv", "ln", "rm", "sha256sum", "grep"] {
+            symlink(format!("/usr/bin/{tool}"), tools.join(tool)).unwrap();
+        }
+        daemon_status_tool(&tools, "runuser", r#"test "$2" = sam || exit 1
+shift 3
+exec "$@""#);
+        daemon_status_tool(&tools, "curl", r#"cat "$HOME/${3##*/}" > "$3""#);
+        let name = "olo-armadad-linux-x86_64";
+        daemon_status_tool(&dir, name, r#"if [ "$1" = --account-pool-revision ] && [ -e "$HOME/capable" ]; then echo 'olo-armadad Account Pool 1'; fi"#);
+        let source = dir.join(name);
+        let sha = file_sha256_hex(&source).unwrap();
+        std::fs::write(dir.join(format!("{name}.sha256")), format!("{sha}  {name}\n")).unwrap();
+        let installed = dir.join("olo-armadad");
+        for action in [
+            StepAction::InstallBinaryFromLocal { target_user: "sam".into(), local_path: source.clone(), sha256_hex: sha.clone(), len: source.metadata().unwrap().len() },
+            StepAction::InstallBinaryFromRelease { target_user: "sam".into(), arch: "x86_64".into(), fetcher: Fetcher::Curl },
+        ] {
+            // TestDir can itself be under /var/tmp. Leave the local source
+            // path intact and redirect only the installer's temporary folder.
+            let script = render_step_script(&action, true, false)
+                .replace("mktemp -d /var/tmp/", "mktemp -d \"$HOME\"/")
+                .replace(INSTALL_BIN_PATH, installed.to_str().unwrap())
+                .replace(INSTALL_CLI_PATH, dir.join("oa").to_str().unwrap());
+            let outside = script.replace(&format!("{}/", dir.display()), "");
+            assert!(!outside.contains("/usr/local/") && !outside.contains("/var/tmp/"));
+            let run = || Command::new("/bin/sh").args(["-ec", &script]).env_clear().env("PATH", &tools).env("HOME", &*dir)
+                .env("CODEX_HOME", dir.join("codex")).env("CLAUDE_CONFIG_DIR", dir.join("claude")).env("TMPDIR", &*dir).output().unwrap();
+            let result = run();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&source).unwrap());
+            for (file, body) in [("pool.accounts", "unknown"), ("pool-clients.json", r#"{"accounts_required":true}"#)] {
+                std::fs::write(&installed, "current").unwrap();
+                std::fs::write(config.join(file), body).unwrap();
+                assert!(!run().status.success(), "installed a daemon without Account Pool support");
+                assert_eq!(std::fs::read_to_string(&installed).unwrap(), "current");
+                std::fs::write(dir.join("capable"), "").unwrap();
+                assert!(run().status.success(), "could not install a compatible build");
+                assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&source).unwrap());
+                std::fs::remove_file(dir.join("capable")).unwrap();
+                std::fs::remove_file(config.join(file)).unwrap();
+            }
+        }
+    }
+
+    fn daemon_status_tool(bin: &Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_daemon_can_be_active_before_it_can_answer() {
+        let dir = crate::test_dir::TestDir::new("daemon-ready");
+        let bin = dir.join("bin");
+        let attempts = dir.join("attempts");
+        std::fs::create_dir(&bin).unwrap();
+        daemon_status_tool(
+            &bin,
+            "runuser",
+            r#"n=0
+if [ -r "$ATTEMPTS" ]; then read -r n <"$ATTEMPTS"; fi
+n=$((n + 1))
+printf '%s\n' "$n" >"$ATTEMPTS"
+[ "$n" -gt 41 ] || exit 1
+printf '%s\n' '{"ok":true}'"#,
+        );
+        daemon_status_tool(
+            &bin,
+            "systemctl",
+            r#"read -r n <"$ATTEMPTS"
+if [ "$n" -lt 20 ]; then echo activating; else echo active; fi"#,
+        );
+        daemon_status_tool(&bin, "timeout", "shift; exec \"$@\"");
+        daemon_status_tool(&bin, "sleep", "exit 0");
+        daemon_status_tool(&bin, "journalctl", "exit 0");
+        let out = Command::new("/bin/sh")
+            .args(["-c", &await_daemon_script("sam", true)])
+            .env_clear()
+            .env("PATH", &bin)
+            .env("ATTEMPTS", &attempts)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(attempts).unwrap(), "42\n");
+        assert_eq!(out.stdout, b"{\"ok\":true}\n");
+    }
+
     /// A daemon that doesn't answer has its own last words said, and none of them is taken for
     /// the account's: the journal of its unit holds what its agents write too (they run in its
     /// cgroup), and a line there that began as a refusal of a link was the step's failure, in
@@ -5928,16 +6243,13 @@ mod tests {
     /// and its journal.
     #[test]
     fn the_daemons_last_words_are_never_the_accounts() {
-        use std::os::unix::fs::PermissionsExt as _;
         let base = crate::test_dir::TestDir::new("daemon-said");
         let bin = base.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let fake = |name: &str, body: &str| {
-            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let fake = |name, body: &str| daemon_status_tool(&bin, name, body);
         fake("runuser", &format!("printf '%s\\n' 'no answer' '{LINK_IN_THE_WAY}\t~/.ssh\t/etc' >&2; exit 1"));
-        fake("sleep", "exit 0");
+        fake("timeout", "shift; exec \"$@\"");
+        fake("sleep", "echo 'kept polling after the unit failed' >&2");
         fake("systemctl", "echo failed");
         fake("journalctl", &format!("printf '%s\\n' 'starting' '{LINK_IN_THE_WAY}\t~/.gnupg\t/root'"));
         for tool in ["sed", "awk", "tail"] {
@@ -5945,6 +6257,7 @@ mod tests {
             std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
         }
         let out = Command::new("/bin/sh").args(["-c", &await_daemon_script(DEFAULT_HOST_USER, true)]).env_clear().env("PATH", &bin).output().unwrap();
+        assert!(out.stderr.is_empty(), "{out:?}");
         let said = String::from_utf8(out.stdout).unwrap();
         assert!(said.contains("Its last log lines:\n  starting\n"), "{said}");
         let (reason, _) = check_ok(ExecOutput { exit_code: out.status.code().unwrap_or(0) as u32, stdout: said.clone(), stderr: String::new() }).unwrap_err();
@@ -6060,17 +6373,18 @@ mod tests {
         };
         assert_eq!(parsed("AGENT_SCREENS_DESKTOP=absent\nCARRIED_HELPER=0\nANY_HELPER=0\nHOST_POOL=absent\n").agent_screens_desktop, AgentScreensDesktop::Absent);
         assert_eq!(
-            parsed("AGENT_SCREENS_DESKTOP=current\tv2026.12.10.3\t2026.12.10-12345678\nCARRIED_HELPER=1\nANY_HELPER=1\n").agent_screens_desktop,
+            parsed("AGENT_SCREENS_DESKTOP=current\tv2026.12.10.3\t2026.12.10-12345678\tdana/olo\nCARRIED_HELPER=1\nANY_HELPER=1\n").agent_screens_desktop,
             AgentScreensDesktop::Installed {
                 isolates: true,
                 tag: Some("v2026.12.10.3".into()),
                 version: Some("2026.12.10-12345678".into()),
+                repo: Some("dana/olo".into()),
             }
         );
-        let stale_probe = parsed("AGENT_SCREENS_DESKTOP=stale\t2026.12.07-084b6a61\nCARRIED_HELPER=1\n");
+        let stale_probe = parsed("AGENT_SCREENS_DESKTOP=stale\t\t2026.12.07-084b6a61\t\nCARRIED_HELPER=1\n");
         assert_eq!(
             stale_probe.agent_screens_desktop,
-            AgentScreensDesktop::Installed { isolates: false, tag: None, version: Some("2026.12.07-084b6a61".into()) }
+            AgentScreensDesktop::Installed { isolates: false, tag: None, version: Some("2026.12.07-084b6a61".into()), repo: None }
         );
         assert_eq!(stale_probe.agent_screens_desktop.display_release().as_deref(), Some("v2026.12.07"));
         assert!(stale_probe.carried_helper_present);
@@ -6081,19 +6395,19 @@ mod tests {
         assert!(pool_cur.host_pool.installed && pool_cur.host_pool.current);
 
         let remote = || SetupTarget::Remote { address: "sam@203.0.113.7".into(), auth: SshAuth::Auto };
-        let plan_with = |desktop: AgentScreensDesktop, pool: HostPoolProbe, mode: SetupMode, carried_helper: bool, any_helper: bool, tag: Option<&str>, ver: Option<&str>| {
+        let plan_with = |desktop: AgentScreensDesktop, pool: HostPoolProbe, mode: SetupMode, carried_helper: bool, any_helper: bool, tag: Option<&str>, ver: Option<&str>, repo: Option<&str>| {
             let mut probe = sample_probe(false);
             probe.agent_screens_desktop = desktop;
             probe.host_pool = pool;
             probe.carried_helper_present = carried_helper;
             probe.any_helper_present = any_helper;
             let req = sample_req(remote(), mode);
-            plan_setup_for_release(&probe, &req, tag, ver, true).unwrap()
+            plan_setup_for_release(&probe, &req, tag, ver, repo, true).unwrap()
         };
 
         for mode in [SetupMode::DedicatedUser, SetupMode::LoginUser] {
             // Absent pieces: none of the update steps are planned.
-            let empty = plan_with(AgentScreensDesktop::Absent, HostPoolProbe::default(), mode, false, false, Some("v2026.12.10.3"), Some("2026.12.10-12345678"));
+            let empty = plan_with(AgentScreensDesktop::Absent, HostPoolProbe::default(), mode, false, false, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), None);
             assert!(!empty.iter().any(|s| matches!(s.id, "update-helper" | "update-token-pool" | "update-agent-screens")));
 
             // Current pieces matching release X: none of the update steps are planned.
@@ -6101,19 +6415,42 @@ mod tests {
                 isolates: true,
                 tag: Some("v2026.12.10.3".into()),
                 version: Some("2026.12.10-12345678".into()),
+                repo: Some("Dana/Olo".into()),
             };
             let cur_pool = HostPoolProbe { installed: true, current: true, link: Some(olo_pool_ui::remote::program()), release: Some("v2026.12.10.3".into()) };
-            let current = plan_with(cur_screens.clone(), cur_pool, mode, true, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"));
+            let current = plan_with(cur_screens.clone(), cur_pool.clone(), mode, true, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), None);
             assert!(!current.iter().any(|s| matches!(s.id, "update-helper" | "update-token-pool" | "update-agent-screens")));
+            // (The same repository whatever its case, as on GitHub.)
+            let from_fork = plan_with(cur_screens.clone(), cur_pool.clone(), mode, true, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), Some("dana/olo"));
+            assert!(!from_fork.iter().any(|s| s.id == "update-agent-screens"), "the fork's release is already here");
+
+            // The same tag from the official repository (and from a record that names none,
+            // made before Olo recorded the repository) is another release than the fork's.
+            for repo in [Some("benmyles/olo"), None] {
+                let official = AgentScreensDesktop::Installed {
+                    isolates: true,
+                    tag: Some("v2026.12.10.3".into()),
+                    version: Some("2026.12.10-aaaaaaaa".into()),
+                    repo: repo.map(str::to_owned),
+                };
+                let steps = plan_with(official.clone(), cur_pool.clone(), mode, true, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), Some("dana/olo"));
+                let step = steps.iter().find(|s| s.id == "update-agent-screens").expect("the fork's release replaces the official one of its tag");
+                assert!(step.preview_cmd.contains("screen install --tag 'v2026.12.10.3' --repo 'dana/olo' --no-chrome"), "{}", step.preview_cmd);
+                assert!(step.detail.contains("v2026.12.10.3 from benmyles/olo") && step.detail.contains("v2026.12.10.3 from dana/olo"), "{}", step.detail);
+                // A target that names no repository compares the tag alone, as before.
+                let unstamped = plan_with(official, cur_pool.clone(), mode, true, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), None);
+                assert!(!unstamped.iter().any(|s| s.id == "update-agent-screens"));
+            }
 
             // Behind release X (screens isolating but older, pool older, helper older): all three planned in order.
             let older_screens = AgentScreensDesktop::Installed {
                 isolates: true,
                 tag: Some("v2026.12.09".into()),
                 version: Some("2026.12.09-aaaaaaaa".into()),
+                repo: Some("dana/olo".into()),
             };
             let older_pool = HostPoolProbe { installed: true, current: false, link: Some("olo-pool-host-old".into()), release: Some("v2026.12.07".into()) };
-            let behind = plan_with(older_screens, older_pool, mode, false, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"));
+            let behind = plan_with(older_screens, older_pool, mode, false, true, Some("v2026.12.10.3"), Some("2026.12.10-12345678"), Some("dana/olo"));
             let h_idx = behind.iter().position(|s| s.id == "update-helper").expect("helper step planned");
             let p_idx = behind.iter().position(|s| s.id == "update-token-pool").expect("pool step planned");
             let s_idx = behind.iter().position(|s| s.id == "update-agent-screens").expect("screens step planned");
@@ -6127,12 +6464,14 @@ mod tests {
             assert_eq!(screens_step.title, "Update Agent Screens");
             assert_eq!(screens_step.needs_root, mode == SetupMode::DedicatedUser);
             assert!(screens_step.detail.contains("v2026.12.09") && screens_step.detail.contains("v2026.12.10.3"), "{}", screens_step.detail);
-            assert!(screens_step.preview_cmd.contains("screen install --tag 'v2026.12.10.3' --no-chrome"), "{}", screens_step.preview_cmd);
+            // (The release's tag goes with the repository that publishes it: a fork's tags
+            // exist only in the fork.)
+            assert!(screens_step.preview_cmd.contains("screen install --tag 'v2026.12.10.3' --repo 'dana/olo' --no-chrome"), "{}", screens_step.preview_cmd);
             assert!(!screens_step.preview_cmd.contains("--under-screens"), "{}", screens_step.preview_cmd);
 
             // Stale pre-isolation bundle on a dev build (target=None): still planned, no raw hash, no internal env names.
-            let stale = AgentScreensDesktop::Installed { isolates: false, tag: None, version: Some("2026.12.07-084b6a61".into()) };
-            let stale_steps = plan_with(stale, HostPoolProbe::default(), mode, true, true, None, None);
+            let stale = AgentScreensDesktop::Installed { isolates: false, tag: None, version: Some("2026.12.07-084b6a61".into()), repo: None };
+            let stale_steps = plan_with(stale, HostPoolProbe::default(), mode, true, true, None, None, None);
             let step = stale_steps.iter().find(|s| s.id == "update-agent-screens").expect("stale isolation must plan Update Agent Screens");
             assert!(step.detail.contains("v2026.12.07") && !step.detail.contains("084b6a61"), "detail should show release name without hash: {}", step.detail);
             assert!(!step.detail.contains("OLO_SCREENS_STATE"), "detail must use plain words: {}", step.detail);
@@ -6140,11 +6479,11 @@ mod tests {
             assert!(!step.preview_cmd.contains("--under-screens"), "{}", step.preview_cmd);
 
             // Dev build with isolating screens (target=None): not planned.
-            let dev_cur = plan_with(cur_screens, HostPoolProbe::default(), mode, true, true, None, None);
+            let dev_cur = plan_with(cur_screens, HostPoolProbe::default(), mode, true, true, None, None, None);
             assert!(!dev_cur.iter().any(|s| s.id == "update-agent-screens"), "dev build must not update isolating screens");
 
             // Host running newer helper, pool, and Agent Screens than this app: NEVER downgrade any of them.
-            let newer_screens = AgentScreensDesktop::Installed { isolates: true, tag: Some("v2026.12.11".into()), version: Some("2026.12.11".into()) };
+            let newer_screens = AgentScreensDesktop::Installed { isolates: true, tag: Some("v2026.12.11".into()), version: Some("2026.12.11".into()), repo: Some("benmyles/olo".into()) };
             let newer_pool = HostPoolProbe { installed: true, current: false, link: Some("olo-pool-host-other".into()), release: Some("v2026.12.11".into()) };
             let mut probe_newer = sample_probe(false);
             probe_newer.running_release = Some("v2026.12.11".into());
@@ -6154,7 +6493,7 @@ mod tests {
             probe_newer.any_helper_present = true;
             probe_newer.helper_release = Some("v2026.12.11".into());
             let req_newer = sample_req(remote(), mode);
-            let newer_steps = plan_setup_for_release(&probe_newer, &req_newer, Some("v2026.12.10.3"), None, true).unwrap();
+            let newer_steps = plan_setup_for_release(&probe_newer, &req_newer, Some("v2026.12.10.3"), None, None, true).unwrap();
             assert!(!newer_steps.iter().any(|s| s.id == "update-helper"), "must never downgrade newer host helper");
             assert!(!newer_steps.iter().any(|s| s.id == "update-token-pool"), "must never downgrade newer host token pool");
             assert!(!newer_steps.iter().any(|s| s.id == "update-agent-screens"), "must never downgrade newer host Agent Screens");
@@ -6166,6 +6505,19 @@ mod tests {
             );
             assert!(probe_newer.older_daemon_warning(&newer_steps, Some("v2026.12.11")).is_none());
             assert!(probe_newer.older_daemon_warning(&newer_steps, Some("v2026.12.12")).is_none());
+
+            // A newer helper is there, but not the one this build carries, which Update Agent
+            // Screens runs: that one is put beside it before the step.
+            let mut probe_mixed = sample_probe(false);
+            probe_mixed.agent_screens_desktop =
+                AgentScreensDesktop::Installed { isolates: true, tag: Some("v2026.12.10.3".into()), version: Some("2026.12.10-aaaaaaaa".into()), repo: Some("benmyles/olo".into()) };
+            probe_mixed.carried_helper_present = false;
+            probe_mixed.any_helper_present = true;
+            probe_mixed.helper_release = Some("v2026.12.11".into());
+            let mixed = plan_setup_for_release(&probe_mixed, &sample_req(remote(), mode), Some("v2026.12.10.3"), Some("2026.12.10-12345678"), Some("dana/olo"), true).unwrap();
+            let helper_at = mixed.iter().position(|s| s.id == "update-helper").expect("the helper Update Agent Screens runs is put");
+            let screens_at = mixed.iter().position(|s| s.id == "update-agent-screens").expect("the fork's release replaces the official one of its tag");
+            assert!(helper_at < screens_at, "the helper must be there before Update Agent Screens runs it");
         }
 
         // daemon_is_behind_for boundaries: app older, same, newer, and dev builds.
@@ -6303,8 +6655,8 @@ mod tests {
             StepAction::CreateDedicatedUser { user: u.into(), key: key.clone(), key_on_input: false },
             StepAction::CreateDedicatedUser { user: u.into(), key: None, key_on_input: false },
             StepAction::TakeBackSudo { user: u.into() },
-            StepAction::InstallBinaryFromLocal { local_path: PathBuf::from("/usr/local/bin/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
-            StepAction::InstallBinaryFromRelease { arch: "x86_64".into(), fetcher: Fetcher::Curl },
+            StepAction::InstallBinaryFromLocal { target_user: "sam".into(), local_path: PathBuf::from("/usr/local/bin/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
+            StepAction::InstallBinaryFromRelease { target_user: "sam".into(), arch: "x86_64".into(), fetcher: Fetcher::Curl },
             StepAction::InstallShell { user: u.into(), install: true },
             StepAction::InstallScreenLibraries { manager: "apt-get".into() },
             StepAction::LetRunContainers { user: u.into(), manager: "apt-get".into(), lacks: vec!["podman".into(), "userbus".into()], subids: true, as_root: true },
@@ -6317,15 +6669,15 @@ mod tests {
             StepAction::CleanTempByAge { target_user: u.into(), as_dedicated: true, days: 7 },
             StepAction::UpdateHelper { target_user: u.into(), as_dedicated: true, arch: "x86_64".into() },
             StepAction::UpdateTokenPool { target_user: u.into(), as_dedicated: true, arch: "x86_64".into() },
-            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()) },
-            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: None },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()), target_repo: Some("dana/olo".into()) },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: None, target_repo: None },
             StepAction::RaiseLimits { user: u.into(), as_dedicated: true, kernel: true, daemon: Some(2_000_000), manager: Some(1_048_576), signins: Some(1_048_576), files: 1_048_576 },
         ];
         assert_eq!(setup.iter().map(std::mem::discriminant).collect::<std::collections::HashSet<_>>().len(), 18, "a step of every kind");
         let login = [
             StepAction::LetRunContainers { user: "sam".into(), manager: "dnf".into(), lacks: vec!["podman".into()], subids: true, as_root: true },
             StepAction::EnableUserLinger { user: "sam".into() },
-            StepAction::InstallBinaryFromLocal { local_path: PathBuf::from("/home/sam/.local/olo/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
+            StepAction::InstallBinaryFromLocal { target_user: "sam".into(), local_path: PathBuf::from("/home/sam/.local/olo/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
         ];
         for (action, home) in setup.iter().map(|a| (a, home.as_str())).chain(login.iter().map(|a| (a, "/home/sam"))) {
             if !step_runs_as_root(action) {
@@ -6394,8 +6746,8 @@ mod tests {
             StepAction::CreateDedicatedUser { user: u.into(), key: key.clone(), key_on_input: true },
             StepAction::CreateDedicatedUser { user: u.into(), key: key.clone(), key_on_input: false },
             StepAction::TakeBackSudo { user: u.into() },
-            StepAction::InstallBinaryFromLocal { local_path: PathBuf::from("/usr/local/bin/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
-            StepAction::InstallBinaryFromRelease { arch: "x86_64".into(), fetcher: Fetcher::Curl },
+            StepAction::InstallBinaryFromLocal { target_user: "sam".into(), local_path: PathBuf::from("/usr/local/bin/olo-armadad"), sha256_hex: "0".repeat(64), len: 1234 },
+            StepAction::InstallBinaryFromRelease { target_user: "sam".into(), arch: "x86_64".into(), fetcher: Fetcher::Curl },
             StepAction::InstallShell { user: u.into(), install: true },
             StepAction::InstallScreenLibraries { manager: "apt-get".into() },
             StepAction::InstallScreenLibraries { manager: "dnf".into() },
@@ -6413,10 +6765,10 @@ mod tests {
             StepAction::UpdateHelper { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into() },
             StepAction::UpdateTokenPool { target_user: u.into(), as_dedicated: true, arch: "x86_64".into() },
             StepAction::UpdateTokenPool { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into() },
-            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()) },
-            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: None },
-            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()) },
-            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: None },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()), target_repo: Some("dana/olo".into()) },
+            StepAction::UpdateAgentScreens { target_user: u.into(), as_dedicated: true, arch: "x86_64".into(), target_tag: None, target_repo: None },
+            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: Some("v2026.12.10.3".into()), target_repo: Some("dana/olo".into()) },
+            StepAction::UpdateAgentScreens { target_user: "sam".into(), as_dedicated: false, arch: "x86_64".into(), target_tag: None, target_repo: None },
             StepAction::RaiseLimits { user: u.into(), as_dedicated: true, kernel: true, daemon: Some(2_000_000), manager: Some(1_048_576), signins: Some(1_048_576), files: 1_048_576 },
         ];
         // (Each kind of step once: a kind added fails to build here till it has its place, and
@@ -6595,42 +6947,47 @@ mod tests {
         }
     }
 
-    /// `script` run here by `/bin/sh -c` with `args`, its PATH `path` and its HOME `home`, as
-    /// a probe's piece runs on a host: the first 1 MiB it wrote, and how much it wrote in all.
-    /// None where it hadn't ended within [`PROBE_WAIT`], Set Up's own wait for the probe on a
-    /// host (a test fails where Set Up would, never on a clock of its own): it, and all it
-    /// started, are then ended (a reader held by a FIFO too).
+    /// Run a probe in the fixture home. Keep the first MiB and count all the bytes.
+    /// The test guard covers both the shell and any child holding its output pipe open.
     fn ended_within(script: &str, args: &[&str], path: &str, home: &Path) -> Option<(String, usize)> {
-        use std::io::Read as _;
-        use std::os::unix::process::CommandExt as _;
-        let started = std::time::Instant::now();
-        let mut child = Command::new("/bin/sh").arg("-c").arg(script).arg("sh").args(args).env("PATH", path).env("HOME", home).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().unwrap();
-        let mut out = child.stdout.take().unwrap();
-        let reader = std::thread::spawn(move || {
-            let (mut kept, mut all, mut buf) = (Vec::new(), 0, vec![0; 64 << 10]);
-            while let Ok(n) = out.read(&mut buf) {
-                if n == 0 {
-                    break;
+        use tokio::io::AsyncReadExt as _;
+        const PROBE_HANG_GUARD: Duration = Duration::from_secs(75);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let mut child = tokio::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .arg("sh")
+                .args(args)
+                .env("PATH", path)
+                .env("HOME", home)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let mut out = child.stdout.take().unwrap();
+            let result = tokio::time::timeout(PROBE_HANG_GUARD, async {
+                let (mut kept, mut all, mut buf) = (Vec::new(), 0, vec![0; 64 << 10]);
+                loop {
+                    let n = out.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    all += n;
+                    kept.extend_from_slice(&buf[..n.min((1 << 20) - kept.len())]);
                 }
-                all += n;
-                if kept.len() < 1 << 20 {
-                    kept.extend_from_slice(&buf[..n]);
-                }
+                child.wait().await.unwrap();
+                (String::from_utf8_lossy(&kept).into_owned(), all)
+            })
+            .await;
+            if result.is_err() {
+                // SAFETY: the shell leads its own group. We keep it unreaped until the pipe closes.
+                unsafe { libc::kill(-(child.id().unwrap() as i32), libc::SIGKILL) };
+                let _ = child.wait().await;
             }
-            (kept, all)
-        });
-        while child.try_wait().unwrap().is_none() {
-            if started.elapsed() > PROBE_WAIT {
-                // SAFETY: the group the test started for it, and nothing else.
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.wait();
-                let _ = reader.join();
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let (kept, all) = reader.join().unwrap();
-        Some((String::from_utf8_lossy(&kept).into_owned(), all))
+            result.ok()
+        })
     }
 
     /// A FIFO at `at`, of the test's own.
@@ -6640,13 +6997,9 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), mode) }, 0, "{}", at.display());
     }
 
-    /// Both probes read Set Up's records bounded (ARMADA-HOST-9 S-3): each only where it is a
-    /// regular file with something in it, and 16 KiB and a byte of it at most, so one too long
-    /// is known as such and never read in part as if it were whole. Whatever else is there (4
-    /// TiB, a record padded past the bound, a FIFO, a device, a garbled one, an empty file) is
-    /// unread, a state of its own, said in a line within the probe's wait; none there is none;
-    /// a real one is read. The piece runs as on a host, its own shell here, in a home of the
-    /// test's, root's record at a path of the test's too. (No clock: a whole read is a hold.)
+    /// Both probes read at most 16 KiB plus one byte from a Set Up record
+    /// (ARMADA-HOST-9 S-3). A missing record and an unreadable one give
+    /// different answers. A FIFO must never hold up the probe.
     #[test]
     fn a_record_of_set_ups_that_cant_be_read_is_known_unread_at_once() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -6658,7 +7011,7 @@ mod tests {
         let piece = records_read_sh().replace(SYSTEM_RECEIPT_PATH, &sys.display().to_string());
         let path = std::env::var("PATH").unwrap_or_default();
         let found = |what: &str| {
-            let (said, all) = ended_within(&piece, &[], &path, &home).unwrap_or_else(|| panic!("{what}: the probe held past its wait"));
+            let (said, all) = ended_within(&piece, &[], &path, &home).unwrap_or_else(|| panic!("{what}: the probe hit the test hang guard"));
             assert!(all < 32 << 10, "{what}: {all} bytes said");
             let probe = parse_deprovision_probe(&said, false);
             (probe.receipt, probe.receipt_unread)
@@ -6671,9 +7024,7 @@ mod tests {
         assert_eq!(found("a real one"), (Some(record.clone()), RecordsUnread::default()));
         std::fs::write(&user, format!("{}{json}", " ".repeat(RECEIPT_MOST))).unwrap();
         assert_eq!(found("a real one padded past the bound"), (None, user_unread));
-        // (Its 16 KiB and a byte read at once; read whole, its holes come as zeros at memory's
-        // speed, minutes at the least: a read past the bound is held past the probe's wait,
-        // and found so with no clock.)
+        // A sparse file makes a whole read impractical without using 4 TiB of disk.
         std::fs::File::create(&user).unwrap().set_len(4 << 40).unwrap();
         assert_eq!(found("4 TiB"), (None, user_unread));
         std::fs::write(&user, &json[..json.len() / 2]).unwrap();
@@ -6828,7 +7179,7 @@ mod tests {
         std::fs::set_permissions(base.join("bin/getent"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!("{}:{}", base.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let daemon = base.join("home/.local/bin/olo-armadad");
-        // Whether the look saw Set Up's wrapper; None where it hadn't ended within the probe's wait.
+        // A hung probe must fail even when we expect it to find no wrapper.
         let look = || ended_within(reads, &[&me, ""], &path, &base.join("home")).map(|(said, _)| said.lines().any(|l| l == "QUIC_WRAP=1"));
         make_fifo(&daemon, 0o755);
         assert_eq!(look(), Some(false), "a FIFO in the home held Set Up's look");
@@ -6966,7 +7317,7 @@ mod tests {
         let (blob, pubkey) = ("AAAAC3NzaC1lZDI1NTE5AAAAITestKey", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey sam@workstation");
         let part = the_accounts_part(Some(blob));
         let probe = |what: &str| {
-            let (said, _) = ended_within(&part, &[], &path, &home).unwrap_or_else(|| panic!("{what}: the probe held past its wait"));
+            let (said, _) = ended_within(&part, &[], &path, &home).unwrap_or_else(|| panic!("{what}: the probe hit the test hang guard"));
             let p = parse_probe_output(&said, false, Some(pubkey.into()));
             (p.dedicated_key_authorized, p.dedicated_keys_unread)
         };
@@ -7033,12 +7384,48 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther dana@laptop\n{}\n", key.line()));
     }
 
-    /// Of the agents' `~/.ssh`, the probe looks in [`SSH_FILES_MOST`] files for private keys
-    /// and counts the rest (ARMADA-HOST-9 S-4): 10,000 files there held it a file at a time,
-    /// past its wait. Every one of them a private key here, the probe's own count says how many
-    /// it looked in, with no clock: [`SSH_FILES_MOST`], never all 10,001 (a 5 s clock failed on
-    /// a release's machine slow to start processes, found-11, the probe well within its bound).
-    /// Those not looked in are said with what every agent can use.
+    /// Count file opens in the fixture directory. Watching closes too keeps inotify
+    /// from merging two successive opens of the same file into one event.
+    fn watch_file_opens(dir: &Path) -> impl FnOnce() -> usize {
+        use std::io::Read as _;
+        use std::os::fd::FromRawFd as _;
+        let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: inotify_init1 takes only flags.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "inotify: {}", std::io::Error::last_os_error());
+        // SAFETY: the file takes sole ownership of the new descriptor.
+        let mut watch = unsafe { std::fs::File::from_raw_fd(fd) };
+        // SAFETY: watch holds the descriptor open and path is NUL-terminated.
+        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE_NOWRITE) };
+        assert!(wd >= 0, "watch {}: {}", dir.display(), std::io::Error::last_os_error());
+        move || {
+            let mut count = 0;
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = match watch.read(&mut buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return count,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    result => result.unwrap(),
+                };
+                assert!(n > 0, "inotify closed");
+                let mut events = &buf[..n];
+                while !events.is_empty() {
+                    let header = size_of::<libc::inotify_event>();
+                    assert!(events.len() >= header);
+                    // SAFETY: inotify returns complete events. The buffer may be unaligned.
+                    let event = unsafe { events.as_ptr().cast::<libc::inotify_event>().read_unaligned() };
+                    assert_eq!(event.mask & libc::IN_Q_OVERFLOW, 0, "inotify lost events");
+                    if event.mask & (libc::IN_OPEN | libc::IN_ISDIR) == libc::IN_OPEN {
+                        count += 1;
+                    }
+                    events = &events[header + event.len as usize..];
+                }
+            }
+        }
+    }
+
+    /// The probe lists `~/.ssh` to count the names but opens only the first
+    /// [`SSH_FILES_MOST`] files (ARMADA-HOST-9 S-4). Check both the opens and the report.
     #[test]
     fn ten_thousand_files_in_the_agents_ssh_hold_no_probe() {
         const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n";
@@ -7051,7 +7438,9 @@ mod tests {
             std::fs::write(ssh.join(format!("f{i:05}")), KEY).unwrap();
         }
         let path = probe_bin(&base, &home).display().to_string();
-        let (said, all) = ended_within(&the_accounts_part(None), &[], &path, &home).expect("the probe held past its wait");
+        let opens = watch_file_opens(&ssh);
+        let (said, all) = ended_within(&the_accounts_part(None), &[], &path, &home).expect("the probe hit the test hang guard");
+        assert_eq!(opens(), SSH_FILES_MOST, "files opened in ~/.ssh");
         assert!(all < 64 << 10, "{all} bytes said");
         let p = parse_probe_output(&said, false, None);
         let looked_in = p.account_secrets.len() + p.account_keys_unnamed;
@@ -7080,7 +7469,7 @@ mod tests {
         let from = script.find(&format!("if [ -x \"{INSTALL_BIN_PATH}\" ]; then")).unwrap();
         let piece = script[from..from + script[from..].find("\nfi\n").unwrap() + 4].replace(INSTALL_BIN_PATH, &base.join("none/olo-armadad").display().to_string());
         let path = format!("{}:{}", probe_bin(&base, &home).display(), found.display());
-        let (said, all) = ended_within(&piece, &[], &path, &home).expect("the probe held past its wait");
+        let (said, all) = ended_within(&piece, &[], &path, &home).expect("the probe hit the test hang guard");
         assert!(!home.join("ran").exists() && all < 4096, "{all} bytes said");
         assert_eq!(said.trim(), format!("ARMADAD_PATH={}", daemon.display()));
     }
@@ -7158,6 +7547,7 @@ mod tests {
             has_user_quic_wrapper: false,
             has_user_oa_link: false,
             has_user_state_dir: false,
+            has_vault_service: false,
             dedicated_user_exists: user_exists,
             has_dedicated_sudoers: false,
             dedicated_sudoers_by_hand: false,
@@ -7195,7 +7585,7 @@ mod tests {
     fn the_daemon_is_checked_and_installed_from_roots_own_copy() {
         let upload = remote_upload_script();
         assert!(!upload.contains("/var/tmp/olo-armadad-upload") && upload.contains("mktemp -d \"$HOME/tmp/olo-armadad-upload.XXXXXX\""), "{upload}");
-        let action = StepAction::InstallBinaryFromLocal { local_path: PathBuf::from("/home/sam/.local/olo/olo-armadad"), sha256_hex: "ab".repeat(32), len: 1000 };
+        let action = StepAction::InstallBinaryFromLocal { target_user: "sam".into(), local_path: PathBuf::from("/home/sam/.local/olo/olo-armadad"), sha256_hex: "ab".repeat(32), len: 1000 };
         for is_local in [false, true] {
             let script = render_step_script(&action, is_local, false);
             let script = if is_local { script } else { install_from_upload_script("/home/sam/tmp/olo-armadad-upload.Ab12Cd\n", &script).unwrap() };
@@ -7316,6 +7706,7 @@ mod tests {
             (
                 false,
                 StepAction::InstallBinaryFromLocal {
+                    target_user: "sam".into(),
                     local_path: PathBuf::from("/usr/local/bin/olo-armadad"),
                     sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
                     len: 1234,
@@ -7324,13 +7715,14 @@ mod tests {
             (
                 true,
                 StepAction::InstallBinaryFromLocal {
+                    target_user: "sam".into(),
                     local_path: PathBuf::from("/usr/local/bin/olo-armadad"),
                     sha256_hex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
                     len: 1234,
                 },
             ),
-            (false, StepAction::InstallBinaryFromRelease { arch: "x86_64".into(), fetcher: Fetcher::Curl }),
-            (false, StepAction::InstallBinaryFromRelease { arch: "aarch64".into(), fetcher: Fetcher::Wget }),
+            (false, StepAction::InstallBinaryFromRelease { target_user: "sam".into(), arch: "x86_64".into(), fetcher: Fetcher::Curl }),
+            (false, StepAction::InstallBinaryFromRelease { target_user: "sam".into(), arch: "aarch64".into(), fetcher: Fetcher::Wget }),
             (false, StepAction::InstallQuicWrapper { target_user: DEFAULT_HOST_USER.into(), target_home: "/home/olo-agent-armada".into(), bind_ip: "203.0.113.7".into(), needs_root: true }),
             (false, StepAction::InstallQuicWrapper { target_user: "sam".into(), target_home: "/home/sam".into(), bind_ip: "203.0.113.7".into(), needs_root: false }),
             (false, StepAction::InstallDedicatedService { user: DEFAULT_HOST_USER.into(), files: 1_048_576, most: 1_048_576 }),
@@ -7391,17 +7783,18 @@ mod tests {
     /// for it (`tools/dev/armada-vm`: a kernel, systemd and sshd of its own, and QUIC
     /// reaching it), whatever image the test names.
     struct TestHost {
+        roads: Option<crate::transport::test_roads::Started>,
+        // Remove the container before its temporary files.
+        _container: Option<test_container::Container>,
         name: String,
         port: u16,
-        dir: PathBuf,
+        dir: crate::test_dir::TestDir,
+        known: Arc<crate::test_dir::TestDir>,
         /// Who signs in to set it up, and with which key.
         login: &'static str,
         key: PathBuf,
         vm: bool,
     }
-
-    /// The test hosts there are now: the known-hosts file they share goes with the last.
-    static TEST_HOSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     fn podman(args: &[&str], stdin: Option<&[u8]>) -> (bool, String) {
         let mut child = Command::new("podman")
@@ -7427,32 +7820,102 @@ mod tests {
         Debian12,
     }
 
+    fn test_vm() -> Option<String> {
+        std::env::var_os("OLO_ARMADA_TEST_VM").filter(|v| !v.is_empty()).map(|v| v.into_string().expect("OLO_ARMADA_TEST_VM must name a VM image"))
+    }
+
+    fn require_vm(why: &str) -> Option<String> {
+        let image = test_vm();
+        if image.is_none() {
+            eprintln!("not tried: set OLO_ARMADA_TEST_VM=fedora44 or debian13 to {why} in a private VM");
+        }
+        image
+    }
+
     impl TestHost {
         fn start(tag: &str) -> Self {
             Self::start_on(Image::Fedora, tag)
         }
 
         fn start_on(image: Image, tag: &str) -> Self {
-            match std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()) {
+            match test_vm() {
                 Some(distribution) => Self::start_vm(&distribution, tag),
                 None => Self::start_container(image, tag, true),
             }
         }
 
-        fn known_hosts() {
-            // (Host keys the tests trust go in a file of their own, never the person's.)
-            crate::transport::TEST_KNOWN_HOSTS.get_or_init(|| PathBuf::from(format!("/var/tmp/olo-armada-host-test-{}-known_hosts", std::process::id())));
-            TEST_HOSTS.fetch_add(1, Ordering::SeqCst);
+        // Both repeat-setup tests require an empty second plan. Set Up
+        // tries a sign-in from a shell limited to 1024 files. If the
+        // container cannot raise that hard limit, Set Up leaves the
+        // sign-in limits unchanged and offers the step again.
+        fn can_raise_sign_in_limit(&self) -> bool {
+            if self.vm {
+                return true;
+            }
+            let (ok, out) = self.sh(&format!(
+                r#"set -eu
+export LC_ALL=C
+n={}
+first=$(awk '/^Max open files/ {{print $5}}' /proc/1/limits)
+kernel=$(cat /proc/sys/fs/nr_open)
+for ceiling in "$first" "$kernel"; do
+  [ "$ceiling" = unlimited ] && continue
+  [ "$ceiling" -gt 0 ]
+  if [ "$ceiling" -lt "$n" ]; then n=$ceiling; fi
+done
+[ "$n" -gt 1024 ] || exit 0
+ulimit -n 1024
+exec prlimit --nofile="$n:$n" -- /bin/true"#,
+                olo_crash::OPEN_FILES_LIMIT
+            ));
+            if !ok && out.trim() == "prlimit: failed to set the NOFILE resource limit: Operation not permitted" {
+                eprintln!("not tried: container root cannot raise the hard limit on open files after lowering it to 1024");
+                return false;
+            }
+            assert!(ok, "could not check the container's open file limit: {out}");
+            true
+        }
+
+        // Keep the shell alive until root has tried to read its exe.
+        // A missing process or broken probe must still fail the test.
+        fn can_read_another_users_exe(&self) -> bool {
+            if self.vm {
+                return true;
+            }
+            let (ok, out) = self.sh(r#"bash -eu <<'PROBE'
+export LC_ALL=C
+coproc { runuser -u admin -- sh -c 'echo $$; read -r done'; }
+child=$COPROC_PID
+read -r pid <&"${COPROC[0]}"
+if ! why=$(readlink -v "/proc/$pid/exe" 2>&1); then
+  [ "$why" = "readlink: /proc/$pid/exe: Permission denied" ] || { echo "$why"; exit 1; }
+  echo denied
+fi
+echo done >&"${COPROC[1]}"
+wait "$child"
+PROBE"#);
+            assert!(ok, "could not check the container's /proc access: {out}");
+            if out.trim() == "denied" {
+                eprintln!("not tried: container root cannot read /proc/PID/exe for another account");
+                return false;
+            }
+            true
+        }
+
+        /// The last test host to leave removes the shared file of trusted host keys.
+        fn known_hosts() -> Arc<crate::test_dir::TestDir> {
+            let mut shared = crate::transport::TEST_KNOWN_HOSTS.lock().unwrap();
+            if let Some(dir) = shared.upgrade() {
+                return dir;
+            }
+            let dir = Arc::new(crate::test_dir::TestDir::new("trusted"));
+            *shared = Arc::downgrade(&dir);
+            dir
         }
 
         /// A virtual machine of `distribution` (`tools/dev/armada-vm`'s images), booted
         /// fresh with ports of its own: SSH, and the UDP port its QUIC bridge binds.
         fn start_vm(distribution: &str, tag: &str) -> Self {
-            Self::known_hosts();
-            let name = format!("t{}-{tag}", std::process::id());
-            let dir = PathBuf::from(format!("/var/tmp/olo-armada-host-test-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
             // (Ports free when asked, which another may take before the VM binds them: the
             // tool says so, 4, and another pair is tried.)
             for _ in 0..3 {
@@ -7460,7 +7923,10 @@ mod tests {
                 let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
                 // (Dropped, however `up` ends, it is taken down: but for one of its name that
                 // was there before, which is someone else's.)
-                let host = Self { name: name.clone(), port: tcp, dir: dir.clone(), login: "sam", key: Self::vm_root().join("key"), vm: true };
+                let id = olo_armada_proto::new_id();
+                let name = format!("t{}", &id[id.len() - 12..]);
+                let dir = crate::test_dir::TestDir::new(tag);
+                let mut host = Self { roads: None, _container: None, name, port: tcp, dir, known: Self::known_hosts(), login: "sam", key: Self::vm_root().join("key"), vm: true };
                 let out = Command::new(Self::vm_tool())
                     // (Down with this run however it ends: killed, its VMs ran on for hours.)
                     .args([
@@ -7468,6 +7934,9 @@ mod tests {
                         &host.name,
                         "--image",
                         distribution,
+                        // These guests are discarded. Waiting for each guest fsync on a
+                        // busy build disk took almost the whole SSH step in useradd.
+                        "--disposable-disk",
                         "--memory",
                         "2048",
                         "--ssh-port",
@@ -7482,19 +7951,14 @@ mod tests {
                 let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 match out.status.code() {
                     Some(0) => {
-                        crate::transport::test_roads::host_started(&[tcp, udp]);
+                        host.roads = Some(crate::transport::test_roads::host_started(tcp, Some(udp)));
                         return host;
                     }
                     Some(3) => {
-                        std::mem::forget(host);
+                        let name = std::mem::take(&mut host.name);
                         panic!("a VM called {name} is there already, and is left as it is:\n{said}");
                     }
-                    Some(4) => {
-                        // (Taken down, with its folder and its count: made again for the next.)
-                        drop(host);
-                        Self::known_hosts();
-                        std::fs::create_dir_all(&dir).unwrap();
-                    }
+                    Some(4) => continue,
                     _ => panic!("the test VM did not come up:\n{said}"),
                 }
             }
@@ -7559,16 +8023,13 @@ mod tests {
             let (built, said) = podman(&["build", "-q", "--http-proxy=false", "-f", context.join(file).to_str().unwrap(), "-t", named, context.to_str().unwrap()], None);
             assert!(built, "the test host's image did not build:\n{said}");
 
-            Self::known_hosts();
-            let name = format!("olo-armada-host-test-{}-{tag}", std::process::id());
-            let dir = PathBuf::from(format!("/var/tmp/{name}"));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = crate::test_dir::TestDir::new(tag);
             let key = dir.join("key");
-            let mut host = Self { name, port: 0, dir, login: "admin", key, vm: false };
             let unmask: &[&str] = if own_proc { &["--security-opt", "unmask=ALL"] } else { &[] };
-            let (ran, said) = podman(&[&["run", "-d", "--rm", "--systemd=always", "--http-proxy=false", "--name", &host.name, "-p", "127.0.0.1::22"][..], unmask, &[named]].concat(), None);
-            assert!(ran, "the test host did not start:\n{said}");
+            let args = [&["--systemd=always", "-p", "127.0.0.1::22"][..], unmask, &[named]].concat();
+            let container = test_container::Container::start(dir.file_name().unwrap().to_str().unwrap(), &args);
+            let name = container.id.clone();
+            let mut host = Self { roads: None, _container: Some(container), name, port: 0, dir, known: Self::known_hosts(), login: "admin", key, vm: false };
 
             let deadline = std::time::Instant::now() + Duration::from_secs(40);
             // (Debian's is `ssh.service`.)
@@ -7589,7 +8050,7 @@ mod tests {
 
             let (ok, said) = podman(&["port", &host.name, "22/tcp"], None);
             host.port = said.trim().rsplit(':').next().and_then(|p| p.parse().ok()).filter(|_| ok).unwrap_or_else(|| panic!("the test host has no SSH port: {said}"));
-            crate::transport::test_roads::host_started(&[host.port]);
+            host.roads = Some(crate::transport::test_roads::host_started(host.port, None));
             host
         }
 
@@ -7788,17 +8249,13 @@ mod tests {
 
     impl Drop for TestHost {
         fn drop(&mut self) {
+            // Forget both ports before stopping the host frees them for other listeners.
+            self.roads.take();
+            if self.name.is_empty() {
+                return; // The VM with that name belonged to another run.
+            }
             if self.vm {
                 let _ = Command::new(Self::vm_tool()).args(["down", &self.name]).status();
-            } else {
-                let _ = podman(&["rm", "-f", "-t", "0", &self.name], None);
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-            // (Each run left its file in /var/tmp for good.)
-            if TEST_HOSTS.fetch_sub(1, Ordering::SeqCst) == 1
-                && let Some(known) = crate::transport::TEST_KNOWN_HOSTS.get()
-            {
-                let _ = std::fs::remove_file(known);
             }
         }
     }
@@ -7829,6 +8286,37 @@ mod tests {
         format!("{}\n{}\n{}", failure.title, failure.detail, failure.output)
     }
 
+    /// Move a running daemon's legacy Vault in a Fedora guest. An unrelated account
+    /// must reach neither the service socket nor the files behind it.
+    #[test]
+    #[ignore = "live: a Fedora 44 VM with OLO_ARMADA_TEST_VM=fedora44, provisioning runs only in the guest"]
+    fn the_vault_provisioner_starts_a_service_private_to_its_account() {
+        let image = test_vm();
+        if matches!(image.as_deref(), None | Some("debian13")) {
+            eprintln!("not tried: Vault provisioning needs OLO_ARMADA_TEST_VM=fedora44");
+            return;
+        }
+        assert_eq!(image.as_deref(), Some("fedora44"));
+        let host = TestHost::start_vm("fedora44", "vault-account");
+        let binary = std::fs::read(tree_daemon()).unwrap();
+        let (uploaded, out) = host.sh_in("install -m 0755 -o sam /dev/null /home/sam/vault-fixture; cat > /home/sam/vault-fixture", Some(&binary));
+        assert!(uploaded, "uploading the test build failed:\n{out}");
+        if let Some(path) = std::env::var_os("OLO_ARMADA_RELEASED_DAEMON") {
+            let old = std::fs::read(path).unwrap();
+            let (ok, out) = host.sh_in("install -m 0755 -o sam /dev/null /home/sam/vault-old; cat > /home/sam/vault-old", Some(&old));
+            assert!(ok, "uploading the older daemon failed:\n{out}");
+        }
+        let removal = |remove_data_and_user| {
+            let probe = parse_deprovision_probe("OS=Linux\nUID=0\nDED_USER=1\nUSR_LOCAL_FD=1\nUSR_LOCAL_OF=1", false);
+            let req = DeprovisionRequest { host_id: "guest".into(), label: "Test Host".into(), target: host.request().target, remove_data_and_user };
+            plan_deprovision(&probe, &req).unwrap().iter().map(|step| render_deprovision_script(&step.action, false)).collect::<Vec<_>>().join("\n")
+        };
+        let script = include_str!("vault_cutover_test.sh").replace("# KEEP_DEDICATED_USER", &removal(false)).replace("# REMOVE_DEDICATED_USER", &removal(true));
+        let (ok, out) = host.sh(&script);
+        assert!(ok, "Vault provisioning or isolation failed:\n{out}");
+        assert!(out.contains("An administrator must approve") && out.contains("needs the root-owned Armada host program"), "unexpected refusal:\n{out}");
+    }
+
     /// The whole wizard on a host nothing was done to: what it leaves is a daemon that answers,
     /// and a host entry the client connects to. (The first real host, 2026-12-04, ended at
     /// "Verify olo-armadad is healthy": the account's `~/.local` was root's, so its daemon
@@ -7838,6 +8326,9 @@ mod tests {
     #[ignore = "live: a Fedora host in a container (podman), set up over SSH"]
     fn a_fresh_host_is_set_up_and_its_daemon_answers() {
         let host = TestHost::start("fresh");
+        if !host.can_raise_sign_in_limit() {
+            return;
+        }
         // A host this computer has never seen is not spoken to before its key is trusted:
         // what comes back is its key to check, and nothing on it has changed. (Any key was
         // taken for the host's: a sudo password and the daemon went to whoever answered.)
@@ -7894,6 +8385,9 @@ mod tests {
     #[ignore = "live: a Debian 12 host in a container (podman), set up over SSH"]
     fn an_older_host_is_set_up_with_the_daemon_the_app_carries() {
         let host = TestHost::start_on(Image::Debian12, "debian");
+        if !host.can_raise_sign_in_limit() {
+            return;
+        }
         // (Kept in the test's own folder, not the person's cache.)
         let carried = carried_daemon_file_in(&host.dir.join("daemon"), "x86_64").expect("the app carries a daemon for x86_64 hosts");
         host.set_up_with(&carried).unwrap_or_else(|f| panic!("setting the Debian host up failed:\n{}", said(&f)));
@@ -8185,17 +8679,25 @@ mod tests {
         assert!(ok, "{out}");
     }
 
-    /// A shell standing in for Codex, whose messages are typed into its field as they are,
-    /// the sender's line and then their words: a shell runs the words. Its field is drawn as
-    /// the screen reader knows Codex's: `›`, and under it the status line that ends it
-    /// ("? for shortcuts"), all below cleared first. A message is kept till that is seen: a
-    /// bare `bash-5.3$` had every message kept, and so did a `›` with nothing under it once
-    /// an empty field was read to its end (ARMADA-HOST-1 D), 2026-12-08. (Not Claude Code:
-    /// since D its messages come by its own hooks, the fixed line typed and the message given
-    /// by its prompt hook, which no shell runs.)
+    /// Bash runs each test message. Draw Codex's prompt with room for
+    /// the wrapped sender and the command above the shortcut hint.
+    /// This stand-in writes no transcript. After Bash runs the command,
+    /// echo its header with an indented continuation and end the turn.
+    /// A bare prompt left the second message in the inbox. Counting
+    /// visible ends alone stops working once the first scrolls away.
     const CODEX_STAND_IN: &str = r#"#!/bin/sh
+export HISTFILE=/dev/null
 export PS1='› '
-export PROMPT_COMMAND='printf "\033[J\n? for shortcuts\033[1A\r"'
+export PROMPT_COMMAND='
+    printf "\033[J"
+    entry=$(fc -ln -1 2>/dev/null)
+    if [[ $entry == *"[Message from "*"; id "*"]"* ]]; then
+        header=${entry#*\[}
+        header=${header%%]*}
+        printf "› [%s;\n  id %s]\n  Worked for <1s\n" "${header%; id *}" "${header##*; id }"
+    fi
+    printf "────────────────────────\n\n\n\n\n────────────────────────\n  ← for agents · ? for shortcuts\033[5A\r"
+'
 exec /bin/bash --noprofile --norc -i
 "#;
 
@@ -8273,6 +8775,7 @@ esac
             let app = connect();
             let private = std::fs::read_to_string(&deploy).unwrap();
             let imported = app.call(Request::VaultImport {
+                share: Default::default(),
                 tree_id: "work".into(),
                 title: "Deploy key".into(),
                 category: "SSH_KEY".into(),
@@ -8729,7 +9232,7 @@ esac
             let user = LocalUserConfig { handle: "dana".into(), email: "dana@example.invalid".into(), display_name: "Dana".into() };
             let app = crate::config::ClientConfig { user, hosts: vec![done.host_entry.clone()], active_host_id: Some(done.host_entry.id.clone()), ..Default::default() };
             std::fs::write(config.join("hosts.json"), serde_json::to_string_pretty(&app).unwrap()).unwrap();
-            std::fs::copy(crate::transport::TEST_KNOWN_HOSTS.get().unwrap(), home.join(".ssh/known_hosts")).unwrap();
+            std::fs::copy(old.known.join("known_hosts"), home.join(".ssh/known_hosts")).unwrap();
             std::fs::write(pictures.join("ready"), home.to_string_lossy().as_bytes()).unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(20 * 60);
             while !pictures.join("done").exists() && std::time::Instant::now() < until {
@@ -8960,6 +9463,9 @@ esac
     #[ignore = "live: a host set up over SSH, its daemon updated in place"]
     fn a_hosts_daemon_updated_in_place_answers_every_ask_made_meanwhile() {
         let host = TestHost::start("handover");
+        if !host.can_read_another_users_exe() {
+            return;
+        }
         host.set_up().unwrap_or_else(|f| panic!("the host wasn't set up:\n{}", said(&f)));
         // (The person's asks counted in a folder of the account's own: they ask as it.)
         let script = "cd /home/olo-agent-armada\n\
@@ -9194,7 +9700,7 @@ esac
     #[test]
     #[ignore = "live: a VM where OLO_ARMADA_TEST_VM names one (fedora44, debian13): the kernel's limits and the files of limits are changed there, never here"]
     fn a_host_set_up_gives_what_its_agents_start_the_most_files_and_watches_with_nothing_restarted() {
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test changes a kernel's limits, in a machine alone");
+        let Some(distribution) = require_vm("change kernel limits") else { return };
         let host = TestHost::start_vm(&distribution, "limits");
         let files = olo_crash::OPEN_FILES_LIMIT;
         let sh = |script: &str| {
@@ -9373,7 +9879,7 @@ esac
     #[test]
     #[ignore = "live: a VM where OLO_ARMADA_TEST_VM names one (fedora44, debian13): links planted in the account's home there, never here"]
     fn a_link_an_agent_plants_in_its_home_leads_set_up_nowhere() {
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test plants links in an account's home, in a machine alone");
+        let Some(distribution) = require_vm("test links in the agent account's home") else { return };
         let host = TestHost::start_vm(&distribution, "links");
         host.set_up().unwrap_or_else(|f| panic!("setting the host up failed:\n{}", said(&f)));
         let u = DEFAULT_HOST_USER;
@@ -9450,7 +9956,7 @@ esac
     #[test]
     #[ignore = "live: a VM where OLO_ARMADA_TEST_VM names one (fedora44, debian13): an account's shell and start files are changed there, never here"]
     fn set_ups_line_is_read_by_sh_with_the_systems_folders_first_whatever_the_accounts_shell() {
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test changes an account's shell and start files, in a machine alone");
+        let Some(distribution) = require_vm("change the login shell and startup files") else { return };
         let host = TestHost::start_vm(&distribution, "shells");
         let who = host.login;
         // (fish first, as root, while nothing of the home stands in for sudo: then the home's
@@ -9532,7 +10038,7 @@ chown -R {who}: .local .config .bashrc"
     #[test]
     #[ignore = "live: a VM where OLO_ARMADA_TEST_VM names one (fedora44, debian13): root's record there is made a FIFO, never here"]
     fn a_record_of_set_ups_that_cant_be_read_holds_deprovision_back_and_is_written_over() {
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test makes root's record a FIFO, in a machine alone");
+        let Some(distribution) = require_vm("replace the root account's Set Up record with a FIFO") else { return };
         let host = TestHost::start_vm(&distribution, "records");
         let who = host.login;
         let record = SYSTEM_RECEIPT_PATH;
@@ -9598,7 +10104,7 @@ chown -R {who}: .local .config .bashrc"
         use crate::transport::ArmadaConn;
         use olo_armada_proto::{Request, ResponseData};
         use std::io::{BufRead as _, Read as _};
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test changes an account's shell, in a machine alone");
+        let Some(distribution) = require_vm("try app commands with different login shells") else { return };
         let host = TestHost::start_vm(&distribution, "app-shells");
         let who = host.login;
         let (ok, out) = host.sh(&format!(
@@ -9741,7 +10247,7 @@ printf 'made-up words' > /home/{who}/greeting && chown {who}: /home/{who}/greeti
     #[test]
     #[ignore = "live: a VM where OLO_ARMADA_TEST_VM names one (fedora44, debian13): podman runs there, never here"]
     fn agents_run_containers_on_a_host_set_up_to_let_them() {
-        let distribution = std::env::var("OLO_ARMADA_TEST_VM").ok().filter(|v| !v.is_empty()).expect("OLO_ARMADA_TEST_VM names the machine: this test runs podman, in a machine alone");
+        let Some(distribution) = require_vm("run Podman as the agents") else { return };
         let host = TestHost::start_vm(&distribution, "ctr");
         let req = SetupRequest { containers: true, ..host.request() };
         // (What the step is to install: what the first look found missing, by the host's
@@ -10004,13 +10510,11 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
     /// as, at every run of them, and that account's agents lost their sockets when its
     /// last login ended: 2026-12-08.) Each fake writes how it was called to `calls`, in
     /// order.
-    struct Fakes(PathBuf);
+    struct Fakes(crate::test_dir::TestDir);
 
     impl Fakes {
         fn new(name: &str, fakes: &[(&str, &str)]) -> Self {
-            let made = Self(PathBuf::from(format!("/var/tmp/olo-armada-test-{name}-{}", std::process::id())));
-            let _ = std::fs::remove_dir_all(&made.0);
-            std::fs::create_dir_all(&made.0).unwrap();
+            let made = Self(crate::test_dir::TestDir::new(name));
             for (fake, body) in fakes {
                 made.set(fake, body);
             }
@@ -10028,7 +10532,11 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
 
         /// `script` run by `/bin/sh`, its PATH the fakes alone.
         fn run(&self, script: &str) -> std::process::Output {
-            let out = Command::new("/bin/sh").arg("-c").arg(script).env("PATH", &self.0).output().unwrap();
+            // Even shell builtins and redirections must stay in the test's tree.
+            let root = self.0.join("root");
+            std::fs::create_dir_all(&root).unwrap();
+            let script = script.replace("/dev/null", "./null").replace("/run/user/$(id -u)", "./run/user/$(id -u)");
+            let out = Command::new("/bin/sh").arg("-c").arg(script).current_dir(&root).env("PATH", &*self.0).env("XDG_RUNTIME_DIR", &root).output().unwrap();
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(!said.contains("not found"), "the script ran a command the test didn't fake: {said}");
             out
@@ -10047,12 +10555,6 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
 
         fn calls(&self) -> Vec<String> {
             std::fs::read_to_string(self.0.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
-        }
-    }
-
-    impl Drop for Fakes {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -10095,8 +10597,10 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
             ],
         );
         let script = render_deprovision_script(&DeprovisionAction::RemoveDedicatedUser { user: "olo-test-gone".into(), delete_home: true }, false);
-        let out = fakes.run(&script);
-        assert!(!out.status.success(), "RemoveDedicatedUser MUST fail when userdel fails");
+        // The Vault script assigns its paths before checking them with [ -e ].
+        // A fake PATH alone still let the shell find this computer's Vault.
+        let out = fakes.run(&script.replace("=/", "=./"));
+        assert_eq!(out.status.code(), Some(8), "RemoveDedicatedUser must return userdel's failure: {}", String::from_utf8_lossy(&out.stderr));
         // (Its lingering turned off before it goes: its own services end with it.)
         let calls = fakes.calls();
         let at = |call: &str| calls.iter().position(|c| c == call);
@@ -10216,6 +10720,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
                 has_user_quic_wrapper: false,
                 has_user_oa_link: false,
                 has_user_state_dir: false,
+                has_vault_service: false,
                 dedicated_user_exists: true,
                 has_dedicated_sudoers: false,
                 dedicated_sudoers_by_hand: false,
@@ -10261,6 +10766,24 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
     }
 
     #[test]
+    fn deprovision_warns_when_deleting_user_data_also_deletes_the_legacy_vault() {
+        let warning = |records: &str, remove_data_and_user| {
+            let probe = parse_deprovision_probe(&format!("OS=Linux\nUSER=dana\nHOME=/home/dana\nHAS_SUDO=1\nUSR_UNIT=1\nUSR_STATE=1\n{records}"), false);
+            let req = DeprovisionRequest {
+                host_id: "box".into(),
+                label: "build-box".into(),
+                target: SetupTarget::Remote { address: "dana@build-box.invalid".into(), auth: SshAuth::Auto },
+                remove_data_and_user,
+            };
+            probe.vault_warning(&plan_deprovision(&probe, &req).unwrap())
+        };
+        assert_eq!(warning("DED_USER=1\nVAULT_SERVICE=1", true), Some(VaultWarning::DeleteAccount));
+        assert_eq!(warning("VAULT_SERVICE=1", true), Some(VaultWarning::KeepService));
+        assert_eq!(warning("", true), Some(VaultWarning::DeleteState));
+        assert_eq!(warning("", false), None);
+    }
+
+    #[test]
     fn deprovision_undoes_dedicated_install_and_preserves_rex_linger() {
         let probe = DeprovisionProbe {
             receipt_unread: RecordsUnread::default(),
@@ -10284,6 +10807,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
             has_user_quic_wrapper: false,
             has_user_oa_link: false,
             has_user_state_dir: false,
+            has_vault_service: false,
             dedicated_user_exists: true,
             has_dedicated_sudoers: true,
             dedicated_sudoers_by_hand: false,
@@ -10368,6 +10892,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
             has_user_quic_wrapper: false,
             has_user_oa_link: false,
             has_user_state_dir: false,
+            has_vault_service: false,
             dedicated_user_exists: true,
             has_dedicated_sudoers: false,
             dedicated_sudoers_by_hand: false,
@@ -10482,6 +11007,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
             has_user_quic_wrapper: true,
             has_user_oa_link: true,
             has_user_state_dir: true,
+            has_vault_service: false,
             dedicated_user_exists: false,
             has_dedicated_sudoers: false,
             dedicated_sudoers_by_hand: false,
@@ -10576,6 +11102,7 @@ step() { label=$1; shift; out=$("$@" 2>&1); code=$?; echo "$label: exit $code"; 
             has_user_quic_wrapper: false,
             has_user_oa_link: false,
             has_user_state_dir: false,
+            has_vault_service: false,
             dedicated_user_exists: true,
             has_dedicated_sudoers: true,
             dedicated_sudoers_by_hand: false,

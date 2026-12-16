@@ -180,6 +180,16 @@ Never `type` a password or code: `type` and `set` keep what they typed
 in the screen's history (and its videos). Fill it, or paste it, one of
 these ways:
 
+**From an Armada project Vault**: find the window ID with `olo-screen
+windows SCREEN` and focus the field. Run `oa screen fill SCREEN ITEM_ID
+--window ID --name "Password"`, using the field's label, `--role`, or
+`--match ROLE:TEXT`. A refusal exits `3` and gives the confirmed count.
+The compositor checks the window before each character. A dialog drawn
+inside the same window can take focus after the field check. History
+keeps the fill's time, actor, kind and outcome. Screen recordings can
+still show what the screen drew. Use `olo-screen type --stdin` for plain
+text.
+
 **In Olo's Chrome** (the usual way, for a sign-in page): right-click the
 username or password field (`olo-screen click agent --name Email
 --right`, or by position) and choose, in Chrome's menu, **Olo ▸

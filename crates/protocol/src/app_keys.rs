@@ -80,6 +80,7 @@ const CALENDAR: Option<&str> = Some("olo.calendar");
 const WEATHER: Option<&str> = Some("olo.weather");
 const DISKBACKUP: Option<&str> = Some("olo.diskbackup");
 const UPDATES: Option<&str> = Some("olo.updates");
+const CAMERA: Option<&str> = Some("olo.camera");
 /// Chrome's keys (its own, not Olo's: what Chrome takes on Linux is
 /// [`CHROME_NATIVE`]), kept in a profile under its app id, and used for
 /// every Chromium browser ([`CHROMIUM_APPS`]).
@@ -108,6 +109,7 @@ pub const APPS: &[(&str, &str)] = &[
     ("olo.todo", "To-Do"),
     ("olo.phone", "Phone"),
     ("olo.calendar", "Calendar"),
+    ("olo.camera", "Camera"),
     ("olo.weather", "Weather"),
     ("olo.diskbackup", "DiskBackup"),
     ("olo.updates", "OS Updates"),
@@ -442,6 +444,10 @@ pub const APP_KEYS: &[AppKey] = &[
     k("diskbackup.restore", DISKBACKUP, "restore", "Restore", &["Cmd+R"], &["Ctrl+R"], &["Alt+R"]),
     k("updates.check", UPDATES, "check", "Check for Updates", &["Cmd+R"], &["F5"], &["Alt+R"]),
     k("updates.choose-all", UPDATES, "choose-all", "Choose every update", &["Cmd+A"], &["Ctrl+A"], &["Alt+A"]),
+    // (As Photo Booth takes a photo with ⌘T.)
+    k("camera.take-photo", CAMERA, "take-photo", "Take Photo", &["Cmd+T"], &["Ctrl+T"], &["Alt+T"]),
+    k("camera.record", CAMERA, "record", "Start or Stop Recording", &["Shift+Cmd+R"], &["Ctrl+Shift+R"], &["Alt+Shift+R"]),
+    k("camera.next-camera", CAMERA, "next-camera", "Next Camera", &["Shift+Cmd+BracketRight"], &["Ctrl+Shift+BracketRight"], &["Alt+BracketRight"]),
     k("styled-edit.code", STYLED_EDIT, "md:code", "Code", &["Cmd+E"], &["Ctrl+E"], &["Alt+E"]),
     k("styled-edit.link", STYLED_EDIT, "md:link", "Link", &["Cmd+K"], &["Ctrl+K"], &["Alt+K"]),
     k("styled-edit.source", STYLED_EDIT, "source", "Show or hide the source", &["Cmd+Slash"], &["Ctrl+Slash"], &["Alt+Slash"]),
@@ -493,6 +499,7 @@ pub const APP_KEYS: &[AppKey] = &[
     k("armada.default-size", Some("olo.armada"), "term.default-size", "Text at its own size", &["Cmd+0"], &["Ctrl+Shift+0"], &["Alt+0"]),
     k("screen.control", Some("olo.screen"), "control", "Take or give back control", &["Cmd+K"], &["Ctrl+K"], &["Alt+K"]),
     k("screen.export", Some("olo.screen"), "export", "Export Video", &["Cmd+E"], &["Ctrl+E"], &["Alt+E"]),
+    k("screen.screenshot", Some("olo.screen"), "screenshot", "Take Screenshot", &["Cmd+Shift+E"], &["Ctrl+Shift+E"], &["Alt+Shift+E"]),
     k("screen.tab-live", Some("olo.screen"), "tab-live", "Live", &["Cmd+1"], &["Ctrl+1"], &["Alt+1"]),
     k("screen.tab-history", Some("olo.screen"), "tab-history", "History", &["Cmd+2"], &["Ctrl+2"], &["Alt+2"]),
     k("screen.tab-stats", Some("olo.screen"), "tab-stats", "Stats", &["Cmd+3"], &["Ctrl+3"], &["Alt+3"]),

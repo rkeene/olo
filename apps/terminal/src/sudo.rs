@@ -17,8 +17,8 @@ use std::{
 };
 
 use olo_kit::{
-    ClickEvent, Element, FontWeight, InteractiveElement as _, KeyDownEvent, ParentElement as _, Styled as _, div, metrics as m, px, style,
-    widgets::{self, Button, Conversation, ConversationField},
+    Child, ClickEvent, Element, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, ParentElement as _, Styled as _, WindowCx, div, metrics as m, px, style,
+    widgets::{self, Button, Conversation, ConversationField, TextField},
 };
 use olo_kit_base::Proxy;
 
@@ -28,11 +28,11 @@ use crate::{
     Terminal, Win,
     agent::Agent,
     sudo_wire::{self, Ask, Reply},
-    ui::{Cx, Shell, ShellCx, WindowId, on, terminal},
+    ui::{Cx, FieldSpec, Shell, ShellCx, WindowId, WindowOptions, on, terminal},
     wire,
 };
 
-pub const WIDTH: u32 = 420;
+const WIDTH: u32 = 420;
 const ICON: &str = "authentication";
 /// The password field's label column, as in the polkit agent's.
 const DIVIDER: f32 = 72.0;
@@ -40,9 +40,11 @@ const DIVIDER: f32 = 72.0;
 const COMMAND_ROWS: usize = 3;
 /// Room around the command in its box.
 const PAD: f32 = 4.0;
-/// Text column: the alert's width less its stripe, icon and margins.
-const COLUMN: f32 = WIDTH as f32 - widgets::ALERT_TEXT_X - m::WINDOW_INSET;
-const LINE: f32 = style::PLAIN_SIZE * style::LINE_HEIGHT;
+
+pub(crate) fn window_options() -> WindowOptions {
+    let field = FieldSpec { password: true, entered: Some(|t, cx, id| t.sudo_choice(cx, id, Choice::Authenticate)), ..Default::default() };
+    WindowOptions::dialog("sudo", WIDTH, 120).field(field)
+}
 
 /// Where olo-sudo finds us (one per display).
 pub fn socket_path() -> PathBuf {
@@ -214,21 +216,7 @@ fn touch_first() -> bool {
     if std::env::var_os("OLO_NO_FINGERPRINT").is_some() || cfg!(debug_assertions) && std::env::var_os("OLO_SUDO_REAL").is_some() {
         return false;
     }
-    pam_fprintd("sudo", 0) && olo_system::auth::current_user().is_some_and(|u| olo_system::fingerprint::enrolled(&u).unwrap_or(false))
-}
-
-/// Whether PAM `service`'s auth has pam_fprintd, following includes.
-fn pam_fprintd(service: &str, depth: u8) -> bool {
-    let Ok(text) = std::fs::read_to_string(Path::new("/etc/pam.d").join(service)) else { return false };
-    text.lines().map(|l| l.split('#').next().unwrap_or_default()).any(|l| {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        match w.as_slice() {
-            [kind, ..] if kind.trim_start_matches('-') == "auth" && l.contains("pam_fprintd") => true,
-            [kind, "include" | "substack", s, ..] if kind.trim_start_matches('-') == "auth" && depth < 4 => pam_fprintd(s, depth + 1),
-            ["@include", s] if depth < 4 => pam_fprintd(s, depth + 1),
-            _ => false,
-        }
-    })
+    olo_system::fingerprint::pam_uses_reader("sudo") && olo_system::auth::current_user().is_some_and(|u| olo_system::fingerprint::enrolled(&u).unwrap_or(false))
 }
 
 /// `pid`'s parents, nearest first.
@@ -355,15 +343,6 @@ impl Request {
             Some(a) => olo_kit::tr!("{} wants to run this with sudo{}:", a.name(), tab),
             None => olo_kit::tr!("sudo needs your password to run this{}:", tab),
         }
-    }
-
-    /// The window's height for its message and command.
-    pub fn height(&self) -> u32 {
-        let message = widgets::alert::paragraph_height(&self.message(), COLUMN);
-        // Monospaced, so its rows go by the count of characters.
-        let command = (self.command.chars().count() as f32 * 7.3 / (COLUMN - 2.0 * PAD)).ceil().clamp(1.0, COMMAND_ROWS as f32);
-        let fixed = 2.0 * m::WINDOW_INSET + m::LABEL_ROW + 2.0 * m::TIGHT + 2.0 * PAD + 3.0 * m::SPACING + 2.0 * m::CONTROL_HEIGHT + m::LABEL_ROW;
-        (fixed + message + command * LINE).ceil() as u32
     }
 
     /// Forgets what was typed in its window `id` (the field is its
@@ -520,6 +499,31 @@ fn zeroized(mut s: String) -> String {
     s
 }
 
+fn alert_body(request: &Request, field: &Child<TextField>, buttons: Element, cx: &WindowCx) -> Element {
+    let p = olo_kit::theme::palette();
+    let command = div()
+        .w_full()
+        .p(px(PAD))
+        .bg(style::c(p.document_background))
+        .border_1()
+        .border_color(style::shade(&p, p.panel_background, 1.3))
+        .font(style::mono_font(FontWeight::NORMAL))
+        .text_color(style::c(p.document_text))
+        .line_clamp(COMMAND_ROWS)
+        .child(request.command.clone());
+    widgets::AlertFrame::new(ICON)
+        .child(widgets::alert::alert_title("Authentication Required"))
+        .child(div().h(px(m::TIGHT)))
+        .child(widgets::paragraph(request.message()))
+        .child(div().h(px(m::TIGHT)))
+        .child(command)
+        .child(div().h(px(m::SPACING)))
+        .child(ConversationField::new(cx, &request.conv, field, DIVIDER))
+        .child(div().h(px(m::SPACING)).flex_shrink_0())
+        .child(buttons)
+        .into_element()
+}
+
 impl Terminal {
     /// sudo's password window: who asks, the command, sudo's conversation.
     pub(crate) fn render_sudo(&mut self, sh: &mut Shell, cx: &mut ShellCx) -> Element {
@@ -528,17 +532,6 @@ impl Terminal {
         let Some(field) = &sh.field else { return div() };
         let ready = r.conv.ready();
         field.update(cx, |f, cx| f.set_enabled(ready, cx));
-        let p = olo_kit::theme::palette();
-        let command = div()
-            .w_full()
-            .p(px(PAD))
-            .bg(style::c(p.document_background))
-            .border_1()
-            .border_color(style::shade(&p, p.panel_background, 1.3))
-            .font(style::mono_font(FontWeight::NORMAL))
-            .text_color(style::c(p.document_text))
-            .line_clamp(COMMAND_ROWS)
-            .child(r.command.clone());
         // (What's typed is the field's until it's sent: its view says it
         // as Authenticate is pressed, and Terminal takes it.)
         let go = cx.listener(move |sh: &mut Shell, _: &ClickEvent, cx| {
@@ -549,7 +542,7 @@ impl Terminal {
             .child(Button::new("Cancel").on_click(on(move |t, _: &ClickEvent, _| t.sudo_choice(&mut Cx, id, Choice::Cancel))))
             .child(Button::new("Authenticate").default(true).enabled(ready).on_click(go));
         div()
-            .size_full()
+            .w_full()
             .track_focus(&sh.focus)
             .on_key_down(on(move |t, e: &KeyDownEvent, w| {
                 if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
@@ -557,24 +550,52 @@ impl Terminal {
                     t.sudo_choice(&mut Cx, id, Choice::Cancel);
                 }
             }))
-            .child(
-                widgets::AlertFrame::new(ICON)
-                    .child(widgets::alert::alert_title("Authentication Required"))
-                    .child(div().h(px(m::TIGHT)))
-                    .child(widgets::paragraph(r.message()))
-                    .child(div().h(px(m::TIGHT)))
-                    .child(command)
-                    .child(div().h(px(m::SPACING)))
-                    .child(ConversationField::new(cx, &r.conv, field, DIVIDER))
-                    .child(div().flex_1())
-                    .child(row),
-            )
+            .child(alert_body(r, field, row, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use olo_kit::{
+        Cx, View,
+        lint::{Lint, assert_clean},
+        widgets::text_field,
+    };
+
+    struct SudoAlert {
+        request: Request,
+        field: Child<TextField>,
+    }
+
+    impl View for SudoAlert {
+        type Message = ();
+
+        fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+            let buttons = widgets::button_row().child(Button::new("Cancel")).child(Button::new("Authenticate").default(true).enabled(self.request.conv.ready()));
+            alert_body(&self.request, &self.field, buttons, cx)
+        }
+    }
+
+    #[test]
+    fn ui_lint_long_pam_messages() {
+        let mut lint = Lint::new();
+        for (kind, event) in [
+            ("error", Ask::Error("The authentication module could not reach the account directory. Connect to the office network and try the command again.".into())),
+            ("note", Ask::Info("Use the password issued for this account. If the password has expired, update it before running the command again.".into())),
+            ("prompt", Ask::Prompt("Enter your directory password to run the package update for the system software on this computer:".into())),
+        ] {
+            let findings = lint.window(&window_options().kit_options(), move |cx| {
+                let (stream, _) = UnixStream::pair().unwrap();
+                let mut request = Request::new(1, stream, &["dnf".into(), "upgrade".into()], None, Some("Updates".into()));
+                request.said(Ask::Prompt("Password:".into()));
+                request.said(event.clone());
+                let field = text_field(cx, |f| f.name("Password").password(true));
+                SudoAlert { request, field }
+            });
+            assert_clean(kind, &findings);
+        }
+    }
 
     /// What the window says as olo-sudo's two checks go: the finger
     /// alongside the password, its own error gone when it stops.

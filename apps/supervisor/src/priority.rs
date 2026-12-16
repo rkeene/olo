@@ -134,8 +134,7 @@ mod tests {
         if idle() {
             return;
         }
-        // A process of our own to lower: `sleep`, found by its pid.
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let child = crate::fixtures::WaitingChild::start("/usr/bin/cat");
         let pid = child.id() as i32;
         let before = lower(pid, 12).expect("not lowered");
         assert_eq!(before, nice_of(pid).map(|_| before).unwrap());
@@ -145,8 +144,6 @@ mod tests {
         restore(pid);
         // SAFETY: as above.
         assert_eq!(unsafe { libc::sched_getscheduler(pid) }, libc::SCHED_OTHER);
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     /// A marked thread (a window's looper: SCHED_RESET_ON_FORK on its

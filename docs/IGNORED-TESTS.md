@@ -54,6 +54,22 @@ Ways in that keep the person's session out of it:
 | `udev::tests::left_asleep_here` | as is (sysfs) | pass: card1 left asleep |
 | `wallpaper::tests::wallpaper_cost` | as is | pass: SDR 70 ms, HDR 90 ms (HACKING: 73, 94) |
 
+## Smithay
+
+In a test guest, load the `vkms` module and identify its card under
+`/dev/dri`. Run with access to that card and use the dev profile,
+which enables Olo's lock tracing.
+
+```sh
+OLO_TEST_DRM_CARD=/dev/dri/card1 jato test -p smithay --features backend_drm \
+    --test drm_atomic -- --ignored --exact atomic_modeset_can_flip_and_clear
+```
+
+If you build with `--no-run` on the host, copy the test executable to the
+guest and pass it the same environment variable and test arguments there.
+For the Fedora 44 cloud image, install `mesa-libgbm`, `libseat`, `libinput`
+and `pixman` in the guest to run an executable from Olo's workspace build.
+
 ## The kits, crash, DiskBackup, Doctor
 
 | Test | How | 2026-11-08 |

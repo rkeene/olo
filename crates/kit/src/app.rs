@@ -506,8 +506,8 @@ pub const SMALLEST_SCREEN_WIDTH: f32 = 1280.0;
 /// stop beside Deskbar, and at the room round the window alone a fixed
 /// panel ran under it, its scroll bar out of reach, on a screen of 720
 /// points: reviews, 2026-11-28), never under 320. On the smallest screen
-/// Olo is made for, 1,094: every window made to fit it fits (the widest,
-/// Preferences' Display, is 940).
+/// Olo is made for, the room is 1,094 points wide. The widest fitted
+/// window is Display at 1,000 points.
 pub fn screen_room_across() -> f32 {
     #[cfg(feature = "lint")]
     if let Some(room) = crate::lint::room_across_for_tests() {
@@ -871,7 +871,7 @@ impl Frame {
                     // (Only where the app can be quit from its menus:
                     // `menu::app_quits`.)
                     Some(crate::keys::Leave::Quit) if crate::menu::app_quits() => {
-                        olo_interface::quit();
+                        crate::menu::quit_from_shortcut();
                         cx.stop_propagation();
                     }
                     _ => {}
@@ -899,6 +899,11 @@ impl Frame {
         // as designed at least), measured as it's laid out, and scrolled
         // past the screen's room.
         if let Some(fit) = &self.fit {
+            let (down, across) = fit.scrolls;
+            let viewport = (down || across).then(|| cx.viewport_size());
+            let across_width = px(fit.narrowest.min(fit.design.0));
+            let content_width = viewport.map(|v| if across { across_width } else { (v.width - px(crate::widgets::SCROLL_BAR)).max(px(0.0)) });
+            cx.set_content_width(content_width);
             // (A flex item based at the designed height, its minimum what
             // its content needs: so as tall as the larger. One the person
             // or the app sizes: as the window, or what its content needs
@@ -926,22 +931,18 @@ impl Frame {
             // room it had rather than none. Quick Look sized past the
             // screen's room showed an empty body over a scroll bar.
             // Across, at its own width.)
-            let content = match fit.scrolls {
-                (false, false) => laid,
-                (down, across) => {
-                    // (Less the bar along its foot, scrolled across: the
-                    // window's whole height left that much past the
-                    // view, scrolled to as nothing, or cut off. And less
-                    // the menu bar pinned over it.)
-                    let pinned = if self.bar_pinned { crate::menu::BAR_HEIGHT } else { 0.0 };
-                    let tall = (cx.viewport_size().height - px(pinned + if across { crate::widgets::SCROLL_BAR } else { 0.0 })).max(px(0.0));
-                    let inside = div().min_h(tall).flex().flex_col().child(laid);
-                    // (Scrolled across: laid out as narrow as it can be.)
-                    let inside = if across { inside.w(px(fit.narrowest.min(fit.design.0))).flex_shrink_0() } else { inside.w_full() };
-                    #[cfg(feature = "lint")]
-                    crate::lint::note_frame_scroll(cx.window_id(), &self.scroll);
-                    crate::widgets::ScrollView::new(&self.scroll).border(false).vertical(down).horizontal(across).child(inside).into_element()
-                }
+            let content = if let Some(viewport) = viewport {
+                // Leave room below the pinned menu bar and above the
+                // horizontal bar if there is one.
+                let tall = (viewport.height - px(pinned + if across { crate::widgets::SCROLL_BAR } else { 0.0 })).max(px(0.0));
+                let inside = div().min_h(tall).flex().flex_col().child(laid);
+                // A horizontal scroll keeps the content at its least width.
+                let inside = if across { inside.w(across_width).flex_shrink_0() } else { inside.w_full() };
+                #[cfg(feature = "lint")]
+                crate::lint::note_frame_scroll(cx.window_id(), &self.scroll);
+                crate::widgets::ScrollView::new(&self.scroll).border(false).vertical(down).horizontal(across).child(inside).into_element()
+            } else {
+                laid
             };
             // (The window's bar over what scrolls, pinned: `BarPinned`.)
             let bar = if self.bar_pinned { crate::menu::pinned_bar(cx) } else { None };
@@ -995,6 +996,32 @@ pub fn raise<V: View>(window: Option<&WindowHandle<V>>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Bring this copy of the app forward on a launch with no document.
+/// Deskbar does the same, keeping bundled tabs together. On other
+/// desktops, raise the app's chosen window. Use [`raise`] instead
+/// when the caller picked a particular document.
+pub fn raise_app<V: View>(fallback: &WindowHandle<V>) {
+    let fallback = fallback.clone();
+    let app = app_id();
+    std::thread::spawn(move || {
+        use olo_protocol::{Client, Reply, Request};
+
+        if !app.is_empty()
+            && let Ok(client) = Client::connect()
+        {
+            let mut client = client.answers_within(Duration::from_secs(2));
+            if let Ok(Reply::Windows { windows }) = client.request(&Request::ListWindows) {
+                let pid = std::process::id() as i32;
+                let ids: Vec<_> = windows.into_iter().filter(|w| w.pid == Some(pid) && w.app_id == app).map(|w| w.id).collect();
+                if !ids.is_empty() && matches!(client.request(&Request::ActivateAll { ids }), Ok(Reply::Ok)) {
+                    return;
+                }
+            }
+        }
+        raise(Some(&fallback));
+    });
 }
 
 /// A window the app keeps one of (its main window, History, a review):
@@ -1119,10 +1146,25 @@ pub fn message_handler(app: &mut AppCx, handler: impl FnMut(Box<dyn Any + Send>,
     }
 }
 
-/// Keeps the app running with no windows open (an agent that opens them
-/// when asked: the polkit agent, Notifications).
+/// Keeps the app running after its last window closes. Deskbar’s optional
+/// Background Applications widget lists it while it has no windows.
+/// Choosing the app opens a window. Quit on its row asks the app to quit
+/// ([`on_quit_requested`](crate::roster::on_quit_requested)).
+/// An app whose windows can ask before they close (a "save changes?"
+/// first) registers that handler and runs its own Quit: without one, a
+/// window that asks counts as one that said no, and the app runs on once
+/// it closes. A service that opens windows only when asked calls
+/// [`background_app`] instead.
 pub fn stay_resident() {
-    olo_interface::stay_resident()
+    olo_interface::stay_resident();
+    crate::roster::listed();
+}
+
+/// Keeps a service running without listing it in Background Applications.
+/// Windows the service opens still appear in Deskbar.
+pub fn background_app() {
+    crate::roster::set_background();
+    olo_interface::stay_resident();
 }
 
 /// Called (on the app's looper) when a display came or went, as the
@@ -1177,6 +1219,24 @@ pub fn log_to_stderr() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(ansi).with_writer(std::io::stderr).try_init();
 }
 
+/// A predicate an app can give: forwarded launches are taken only while
+/// it says yes. No means the launch is not acknowledged (`Launch::take`
+/// stays uncalled, so the launcher opens a copy of its own). Set once,
+/// before the app listens for launches. (Mail no longer uses this: it
+/// accepts launches while a Quit is pending and defers them on its app
+/// looper.)
+static LAUNCH_WHILE: std::sync::OnceLock<std::sync::Arc<dyn Fn() -> bool + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Sets the predicate that says whether forwarded launches are taken now
+/// (see [`LAUNCH_WHILE`]); a second call is ignored.
+pub fn take_launches_while(f: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = LAUNCH_WHILE.set(std::sync::Arc::new(f));
+}
+
+fn takes_launches() -> bool {
+    LAUNCH_WHILE.get().is_none_or(|f| f())
+}
+
 /// Runs the program as `app_id` ("olo.deskcalc"): its theme, its socket
 /// for agents, and `build`, which opens its windows. It returns when the
 /// program quits: when its last window closes, unless it's
@@ -1214,18 +1274,26 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
         crate::kept::write();
         olo_kit_base::store::flush();
     });
+    // (A listed app goes from Deskbar when its looper ends, before it
+    // may linger for the clipboard.)
+    olo_interface::on_looper_exit(|| crate::roster::withdraw());
     olo_interface::run(app_id, |app| {
         crate::agent::init();
         crate::upgrade::init();
         // What other threads send the app, taken on its looper.
         let messenger = olo_interface::app_kit::Messenger::new(app.looper().handle(), |looper, message: Box<dyn Any + Send>| {
+            // Deskbar's Quit, for the app's own quit path.
+            if message.is::<crate::roster::QuitAsked>() {
+                crate::roster::quit_asked(&mut AppCx::on(looper));
+                return;
+            }
             // A launch forwarded from another process is told the app
             // took it, or dropped unanswered (so that process opens a
             // copy of its own) if the app is ending or has nothing to
             // take it with, or the process gave up.
             let has_handler = looper.state::<Messages>().is_some_and(|m| m.handler.is_some());
             if let Some(launch) = message.downcast_ref::<olo_kit_base::instance::Launch>()
-                && (olo_interface::is_quitting() || !has_handler || !launch.take())
+                && (olo_interface::is_quitting() || !has_handler || !takes_launches() || !launch.take())
             {
                 return;
             }
@@ -1301,6 +1369,73 @@ mod tests {
         assert_eq!(fitted((940.0, 520.0), 480.0, true, now(940.0, 520.0), 551.0, (1094.0, 736.0)), ((940.0, 551.0), (false, false)));
         // Held at a width it can be laid out at: down only.
         assert_eq!(scrolls_at((940.0, 520.0), 480.0, true, now(534.0, 386.0), 900.0), (true, false));
+    }
+
+    /// A fitted view chooses its layout using the room inside the Frame.
+    /// Its bar used to make the view choose columns it had no room for,
+    /// and the two layouts kept asking the window for different sizes.
+    #[cfg(feature = "lint")]
+    #[test]
+    fn ui_lint_a_fitted_view_keeps_its_width_beside_its_scroll_bar() {
+        use std::sync::mpsc::{Sender, channel};
+
+        const FIT_HANG_GUARD: Duration = Duration::from_secs(60);
+        struct Files {
+            tall: bool,
+            sized: Sender<(Size<Pixels>, Pixels)>,
+        }
+
+        impl View for Files {
+            type Message = ();
+
+            fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+                self.tall = command == "show-files";
+                cx.invalidate();
+                true
+            }
+
+            fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+                let width = cx.viewport_size().width;
+                let outer = olo_interface::WindowCx::viewport_size(cx);
+                let _ = self.sized.send((outer, width));
+                let height = if self.tall && width < px(730.0) { 760.0 } else { 617.0 };
+                div().h(px(height)).flex_shrink_0().into_element()
+            }
+        }
+
+        let _lint = crate::lint::Lint::new();
+        let (sized, sizes) = channel();
+        let options = WindowOptions { fixed: true, ..WindowOptions::new("DiskBackup", 720.0, 300.0).fits_content() };
+        let window = open_window(options, move |_| Files { tall: false, sized });
+        let saw = |outer, width| {
+            let end = Instant::now() + FIT_HANG_GUARD;
+            loop {
+                let (seen, inside) = sizes.recv_timeout(end.saturating_duration_since(Instant::now())).expect("fitted window hang guard expired waiting for its size");
+                if seen == outer {
+                    assert!(inside < px(730.0), "the view laid out on the scrollbar's width at {seen:?}");
+                    if inside == width {
+                        break;
+                    }
+                }
+            }
+        };
+
+        let plain = now(720.0, 617.0);
+        saw(plain, px(720.0));
+        window.with(|cx| {
+            cx.command("show-files");
+        });
+        saw(now(720.0 + SCROLL_BAR, 736.0), px(720.0));
+        let scroll = crate::lint::on(&window, |cx| {
+            assert!(cx.flush_now());
+            crate::lint::frame_scroll(cx.window_id()).unwrap().1.height
+        });
+        assert!(scroll.is_some_and(|range| range > px(0.0)), "the bottom of the Files page is reachable");
+        window.with(|cx| {
+            cx.command("show-schedule");
+        });
+        saw(plain, px(720.0));
+        window.close();
     }
 
     /// The room across is beside Deskbar: on 1440 × 900 at 2× (720

@@ -29,6 +29,12 @@ pub enum JobKind {
     Delete,
 }
 
+/// Files offered to a pane whose holder copies them to another host.
+pub enum IncomingFiles {
+    Paths(Vec<PathBuf>),
+    Named { name: String, data: Vec<u8> },
+}
+
 /// What a folder view (or what it shares with the app) asks of the app.
 pub enum FolderAsk {
     /// A window said what it shows now ([`crate::publish`]).
@@ -58,6 +64,9 @@ pub enum FolderAsk {
     Rename { win: Option<u64>, path: PathBuf, name: String },
     /// A file operation, run in the background.
     Job { kind: JobKind, sources: Vec<PathBuf>, dest: Option<PathBuf>, origin: Option<u64> },
+    /// A copy from this desktop, with the displayed location and exact drop
+    /// destination captured at the time of the paste or drop.
+    Incoming { win: u64, from: PathBuf, dest: PathBuf, files: IncomingFiles },
     /// A clipboard paste or content drop into a remote `rex://` folder, run as
     /// a tracked background job with live progress and Stop support (zero UI copy).
     RemoteSave { dir: PathBuf, save: PendingRemoteSave, origin: Option<u64> },
@@ -69,6 +78,8 @@ pub enum FolderAsk {
     /// Show Hidden Files, on or off (every window).
     Hidden,
     ReloadAll,
+    /// Refresh these paths on the worker even if their files did not change.
+    Reread(Vec<PathBuf>),
     /// Something every window shows changed (the places): shown again.
     Refresh,
     /// Space / ⌘Y in a window: its selection in Quick Look, or Quick
@@ -87,6 +98,11 @@ pub enum FolderAsk {
 pub trait Holder: Send + Sync + 'static {
     /// Takes what a view asks, on the app's looper.
     fn ask(&self, ask: FolderAsk);
+    /// Opening a second folder can finish after the user has switched projects or windows.
+    /// A holder that groups views can put the new one beside its source.
+    fn open_from(&self, _win: u64, path: PathBuf, from: Option<PathBuf>) {
+        self.ask(FolderAsk::Open { path, from });
+    }
     /// A folder window's state for an upgrade, as the app keeps its windows'
     /// (`View::save_state`).
     fn saved(&self, folder: SavedFolder) -> Option<String>;

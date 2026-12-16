@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+tempfile = "3"
 olo-sync.workspace = true
 olo-net.workspace = true
 # The demo's animated sticker (`olo_images::lottie`).

@@ -150,6 +150,20 @@ pub fn in_handing_order(paths: &mut [std::path::PathBuf]) {
     }
 }
 
+/// Make one comparator for a list in the chosen language. A stable sort
+/// preserves the order of equal names, including “2” and “02”.
+#[cfg(feature = "collation")]
+pub fn name_comparison(language: &str) -> impl Fn(&str, &str) -> std::cmp::Ordering {
+    use icu_collator::{Collator, CollatorPreferences, preferences::CollationNumericOrdering};
+    let mut prefs = language.parse::<icu_locale_core::Locale>().map(CollatorPreferences::from).unwrap_or_default();
+    prefs.numeric_ordering = Some(CollationNumericOrdering::True);
+    let collator = Collator::try_new(prefs, Default::default()).ok();
+    move |a, b| match &collator {
+        Some(c) => c.compare(a, b),
+        None => natural_cmp(a, b),
+    }
+}
+
 /// Names in the order people expect: ignoring case, and runs of digits
 /// by their value ("file-2" before "file-10", "cpuhp/9" before
 /// "cpuhp/10"), as Finder and modern file managers sort. Equal names
@@ -255,61 +269,67 @@ pub fn format_size(n: u64) -> String {
     if v >= 100.0 { format!("{v:.0} {}", UNITS[u]) } else { format!("{v:.1} {}", UNITS[u]) }
 }
 
+/// Include this in a cached row that shows a file date. The clock
+/// preference changes the text, the passage of time does not.
+pub fn time_format() -> (&'static str, bool) {
+    (crate::words::current().code, crate::clock::twenty_four_hour())
+}
+
 pub fn format_time(t: Option<SystemTime>) -> String {
     let Some(t) = t else { return String::new() };
-    let secs = t.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    // SAFETY: localtime_r fills the zeroed tm we own.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let t = secs as libc::time_t;
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let h = tm.tm_hour % 12;
-    format!("{} {}, {}, {}:{:02} {}", MONTHS[tm.tm_mon as usize % 12], tm.tm_mday, tm.tm_year + 1900, if h == 0 { 12 } else { h }, tm.tm_min, if tm.tm_hour < 12 { "AM" } else { "PM" })
+    let secs = t.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    crate::clock::full(secs, crate::clock::twenty_four_hour())
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "collation")]
+    #[test]
+    fn name_comparison_follows_the_language_and_keeps_numeric_ties_in_place() {
+        let sorted = |language, mut names: [&'static str; 4]| {
+            let compare = super::name_comparison(language);
+            names.sort_by(|a, b| compare(a, b));
+            names
+        };
+        let letters = ["Ö", "Z", "Ä", "Å"];
+        assert_eq!([sorted("de", letters), sorted("sv", letters), sorted("ja", ["い", "ア", "う", "え"])], [["Å", "Ä", "Ö", "Z"], ["Z", "Å", "Ä", "Ö"], ["ア", "い", "う", "え"]]);
+        assert_eq!(sorted("de", ["A10", "A2", "A02", "A1"]), ["A1", "A2", "A02", "A10"]);
+    }
+
     #[test]
     fn progress_and_expected_sizes() {
         assert_eq!(super::format_progress(3 * 1024 * 1024 + 100_000, 10 * 1024 * 1024), "3.1 of 10 MB");
         assert_eq!(super::format_progress(512 * 1024 * 1024, 4 * 1024 * 1024 * 1024 + 300 * 1024 * 1024), "0.5 of 4.3 GB");
         assert_eq!(super::format_progress(10, 500), "10 of 500 bytes");
-        let dir = std::env::temp_dir().join(format!("olo-kit-expected-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("a.zip.crdownload");
+        let dir = crate::test_dir::new("kit-expected-");
+        let p = dir.path().join("a.zip.crdownload");
         std::fs::write(&p, b"..").unwrap();
         assert_eq!(super::expected_size(&p), None);
         // (Where the file system takes user attributes.)
         if super::set_expected_size(&p, 123_456) {
             assert_eq!(super::expected_size(&p), Some(123_456));
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn several_files_are_handed_over_in_order() {
-        let dir = std::path::PathBuf::from(format!("/var/tmp/olo-kit-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let dir = crate::test_dir::new("kit-order-");
+        std::fs::create_dir_all(dir.path().join("b")).unwrap();
         // (Made in this order: the two "same.png" by when they were made.)
         let made = ["b/same.png", "Shot 10.png", "shot 2.png", "Shot 1.png", "same.png", "Zebra.txt", "apple.txt"];
         for name in made {
-            std::fs::write(dir.join(name), name).unwrap();
+            std::fs::write(dir.path().join(name), name).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
         // Clicked in no order at all.
-        let mut chosen: Vec<std::path::PathBuf> = ["Zebra.txt", "same.png", "Shot 10.png", "b/same.png", "apple.txt", "Shot 1.png", "shot 2.png"].iter().map(|n| dir.join(n)).collect();
+        let mut chosen: Vec<std::path::PathBuf> = ["Zebra.txt", "same.png", "Shot 10.png", "b/same.png", "apple.txt", "Shot 1.png", "shot 2.png"].iter().map(|n| dir.path().join(n)).collect();
         super::in_handing_order(&mut chosen);
         let names: Vec<String> = chosen.iter().map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["apple.txt", "b/same.png", "same.png", "Shot 1.png", "shot 2.png", "Shot 10.png", "Zebra.txt"]);
         // (One that's gone keeps its place by its name.)
-        std::fs::remove_file(dir.join("Shot 1.png")).unwrap();
+        std::fs::remove_file(dir.path().join("Shot 1.png")).unwrap();
         super::in_handing_order(&mut chosen);
-        assert_eq!(chosen[3], dir.join("Shot 1.png"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(chosen[3], dir.path().join("Shot 1.png"));
     }
 
     #[test]
@@ -482,17 +502,8 @@ mod rex_and_kind_tests {
 
     #[test]
     fn sniff_text_and_kind_for_never_block_on_extensionless_fifo() {
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let dir = loop {
-            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let candidate = std::path::PathBuf::from(format!("/var/tmp/olo-kit-fifo-test-{}-{n}", std::process::id()));
-            match std::fs::create_dir(&candidate) {
-                Ok(()) => break candidate,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("failed to create scratch dir {}: {e}", candidate.display()),
-            }
-        };
-        let fifo = dir.join("pipe");
+        let dir = crate::test_dir::new("fifo-");
+        let fifo = dir.path().join("pipe");
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: valid NUL-terminated path for mkfifo.
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
@@ -510,7 +521,6 @@ mod rex_and_kind_tests {
             // Unblock any hung reader before removing the scratch dir.
             let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
         }
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(res.expect("kind_for hung on an extensionless FIFO"), (Kind::Document, Kind::Document));
     }
 }

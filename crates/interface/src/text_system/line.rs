@@ -200,7 +200,7 @@ impl WrappedLine {
     pub fn keep_lone_letters_down(&mut self, reflow: bool) {
         let layout = &self.layout;
         let Some(room) = layout.wrap_width else { return };
-        if layout.wrap_boundaries.is_empty() {
+        if layout.is_clipped() || layout.wrap_boundaries.is_empty() {
             return;
         }
         // (Nothing more where no line ends on one letter, as nearly none
@@ -233,7 +233,7 @@ impl WrappedLine {
             return;
         }
         let Some(wrap_boundaries) = ruled[1..].iter().map(|&at| find(at).map(|g| g.0)).collect::<Option<super::line_layout::WrapBoundaries>>() else { return };
-        self.layout = Arc::new(WrappedLineLayout { unwrapped_layout: layout.unwrapped_layout.clone(), wrap_boundaries, wrap_width: layout.wrap_width });
+        self.layout = Arc::new(WrappedLineLayout { unwrapped_layout: layout.unwrapped_layout.clone(), wrap_boundaries, wrap_width: layout.wrap_width, clipped_end_x: None });
     }
 
     /// Olo: a paragraph's last line is never one word alone where the
@@ -249,6 +249,9 @@ impl WrappedLine {
     /// for text cut to so many lines: the kit's `Para` asks for it.
     pub fn keep_last_words_together(&mut self) {
         let layout = &self.layout;
+        if layout.is_clipped() {
+            return;
+        }
         let (Some(room), Some(&last)) = (layout.wrap_width, layout.wrap_boundaries.last()) else { return };
         let glyph = |b: WrapBoundary| &layout.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix];
         let text: &str = self.text.as_ref();
@@ -261,7 +264,7 @@ impl WrappedLine {
         let Some((word, _)) = glyphs().find(|(_, g)| g.index == word_at) else { return };
         let mut wrap_boundaries = layout.wrap_boundaries.clone();
         *wrap_boundaries.last_mut().expect("a boundary") = word;
-        self.layout = Arc::new(WrappedLineLayout { unwrapped_layout: layout.unwrapped_layout.clone(), wrap_boundaries, wrap_width: layout.wrap_width });
+        self.layout = Arc::new(WrappedLineLayout { unwrapped_layout: layout.unwrapped_layout.clone(), wrap_boundaries, wrap_width: layout.wrap_width, clipped_end_x: None });
     }
 
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
@@ -286,6 +289,9 @@ impl WrappedLine {
     /// they're on (the line's top-left at `origin`), placed as `paint`
     /// places its rows: a link's, for the pointer and agents.
     pub fn range_rects(&self, origin: Point<Pixels>, line_height: Pixels, align: TextAlign, align_width: Option<Pixels>, range: std::ops::Range<usize>) -> SmallVec<[Bounds<Pixels>; 2]> {
+        if self.is_clipped() {
+            return self.clipped_range_rects(origin, line_height, align, align_width, range);
+        }
         let layout = &self.layout.unwrapped_layout;
         let glyph_at = |b: &WrapBoundary| &layout.runs[b.run_ix].glyphs[b.glyph_ix];
         let mut rects = SmallVec::new();
@@ -307,6 +313,48 @@ impl WrappedLine {
             }
             if let Some(b) = next {
                 (row_start, row_x) = (glyph_at(b).index, glyph_at(b).position.x);
+            }
+        }
+        rects
+    }
+
+    /// Read the visible glyphs in visual order. The synthetic glyphs
+    /// are outside the byte range of the source text. Resolved glyph
+    /// order need not follow source-byte order in right-to-left text.
+    fn clipped_range_rects(&self, origin: Point<Pixels>, line_height: Pixels, align: TextAlign, align_width: Option<Pixels>, range: std::ops::Range<usize>) -> SmallVec<[Bounds<Pixels>; 2]> {
+        let line = &self.unwrapped_layout;
+        let mut glyphs = line.runs.iter().enumerate().flat_map(|(run_ix, run)| {
+            run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| (WrapBoundary { run_ix, glyph_ix }, glyph))
+        }).peekable();
+        let mut wraps = self.wrap_boundaries.iter().peekable();
+        let width = align_width.or(self.wrap_width).unwrap_or(line.width);
+        let mut y = origin.y;
+        let mut row_x = px(0.0);
+        let mut left = aligned_origin_x(origin, width, row_x, &align, line, wraps.peek(), &self.text);
+        let mut rects = SmallVec::<[Bounds<Pixels>; 2]>::new();
+        while let Some((at, glyph)) = glyphs.next() {
+            if wraps.peek() == Some(&&at) {
+                wraps.next();
+                row_x = glyph.position.x;
+                left = aligned_origin_x(origin, width, row_x, &align, line, wraps.peek(), &self.text);
+                y += line_height;
+            }
+            if glyph.index >= line.len || !range.contains(&glyph.index) {
+                continue;
+            }
+            let end = glyphs.peek().map_or(line.width, |(_, next)| next.position.x);
+            let x = left + glyph.position.x - row_x;
+            let span = end - glyph.position.x;
+            if span <= px(0.0) {
+                continue;
+            }
+            if let Some(last) = rects.last_mut()
+                && last.origin.y == y
+                && last.right() == x
+            {
+                last.size.width += span;
+            } else {
+                rects.push(Bounds::new(point(x, y), size(span, line_height)));
             }
         }
         rects

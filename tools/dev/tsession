@@ -5,10 +5,8 @@
                                                start a headless app_server (--session:
                                                under olo-session, so `reload` works;
                                                --shell also starts Deskbar and the desktop;
-                                               --home: HOME for the session and its apps,
-                                               so tests that save files stay out of yours
-                                               (without it, what apps keep between runs
-                                               and their caches are in the session's dir);
+                                               --home: use this scratch HOME instead of
+                                               the private home in the desktop's folder
                                                --scale: the screens' scale, 2 by default;
                                                --owner: the session ends with process PID,
                                                its folder removed, however PID ends: a
@@ -19,7 +17,7 @@
                                                for one a tool means to leave up)
   tsession reload NAME                         restart app_server in place (session only)
   tsession run NAME [VAR=VAL...] CMD [ARGS...] start a client in it (log: DIR/<cmd>.log);
-                                               VAR=VAL set after sudo (e.g. HOME=/tmp/fixture)
+                                               VAR=VAL set after sudo (e.g. HOME=/path/to/fixture)
   tsession shot NAME OUT.png [X Y W H] [--output HEADLESS-2] [--pointer]
                                                screenshot (optional crop, logical px)
   tsession zoom NAME OUT.png X Y W H [N]       crop (logical px) and magnify N× (default 4)
@@ -53,20 +51,20 @@
                                                holds); `stop` does it for its own
 
 Sessions live in /var/tmp/olo-dev/NAME. Set TSESSION_DIR to a private
-absolute path for separate desktop files and sockets; use it for every
-command, including stop. Output is 2× scale by default.
+absolute path for your own desks/NAME and run/ directories. Use the same
+setting for every command, including stop. Output is 2× scale by default.
 Screenshots are in device pixels; coordinates, crops included, are
 logical (device pixels / the screen's scale, so / 2 at 2×).
 Shells in a session keep their history in its bash_history, not yours.
-`stop` ends everything of the session (its olo-termd and the shells in
-it, programs `run` started, anything carrying its environment), waits
-until it has, killing what hasn't after 3 s, and clears what the
-session left in the runtime dir.
+`stop` ends the recorded process trees and detached clients that carry
+the desktop ID. It sends SIGKILL to survivors after 3 s, waits for
+them to exit and clears the session's files in the runtime directory.
 Runs as the repo owner when invoked as root. Programs come from
 target/debug; TSESSION_PROFILE=release runs target/release's (measuring
 speed: tools/dev/bench).
 """
-import fcntl, glob, json, os, pwd, re, runpy, select, shutil, signal, socket, subprocess, sys, time
+import fcntl, glob, json, math, os, pwd, re, runpy, select, shlex, shutil, signal, socket, subprocess, sys, time
+from contextlib import ExitStack
 
 # Nothing a test session starts is the person's own session: a shell in
 # theirs carries OLO_REAL_SESSION, which would let a test Activity
@@ -79,15 +77,18 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # On disk: /tmp is memory (tmpfs), and a session's logs, shots and home
 # filled it (364 MB of the person's memory, one stale session's log 160).
 PATHS = runpy.run_path(os.path.join(ROOT, "tools/dev/tsession-paths"))
+OWNER = pwd.getpwuid(os.stat(ROOT).st_uid)
+BASE, RUNTIME = PATHS["paths"](OWNER.pw_uid)
 # Where sessions lived before (in /tmp; before the rename, Tabula's): ones
 # still running there are found too.
 OLD_BASES = [] if PATHS["PRIVATE"] else ["/tmp/olo-dev", "/tmp/tabula-dev"]
-OWNER = pwd.getpwuid(os.stat(ROOT).st_uid)
-BASE, RUNTIME = PATHS["paths"](OWNER.pw_uid)
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 # Which build sessions and `run` use: debug, or release to measure speed
 # (tools/dev/bench).
 PROFILE = os.environ.get("TSESSION_PROFILE", "debug")
+DESKTOP_ID = "OLO_TEST_DESKTOP_ID"
+START_HANG_GUARD = 75
+KILL_HANG_GUARD = 75
 # A D-Bus daemon for each session's own session bus (busd, `cargo install
 # busd`): without one, programs fall back to $XDG_RUNTIME_DIR/bus, the
 # user's real session bus (their notifications, keyring, portals).
@@ -96,45 +97,39 @@ BUSD = os.environ.get("TSESSION_BUSD") or next(
                  os.path.join(OWNER.pw_dir, ".cargo/bin/busd")] if os.path.exists(b)),
     None)
 
-def private_bus(d):
+def private_bus(d, env):
     """Start the session's own session bus; its address."""
     global BUSD
     # Olo's own (crates/bus: busd's broker on async-io, which answers a
     # call to a name nobody has at once; busd let GTK programs wait 25 s
     # for each), when built; else busd.
     olo_bus = next((p for p in (os.path.join(TARGET, PROFILE, "olo-bus"), os.path.join(TARGET, "release", "olo-bus")) if os.path.exists(p)), None)
-    if olo_bus and not os.environ.get("TSESSION_BUSD"):
-        path = os.path.join(d, "bus")
-        if os.path.exists(path):
-            os.remove(path)
-        log = open(os.path.join(d, "busd.log"), "w")
-        p = subprocess.Popen(as_owner([olo_bus, f"unix:path={path}"]), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        open(os.path.join(d, f"busd.{p.pid}.pid"), "w").write(str(p.pid))
-        for _ in range(50):
-            if os.path.exists(path):
-                return f"unix:path={path}"
-            time.sleep(0.1)
-        sys.exit(f"tsession: olo-bus didn't start; see {d}/busd.log")
-    if not BUSD:
+    use_olo = olo_bus and not os.environ.get("TSESSION_BUSD")
+    if not use_olo and not BUSD:
         # A new machine: build it (tools/dev/busd-lenient, as the repo's
         # owner, into ~/.cache/olo-dev), once.
         print("tsession: building busd for the sessions' own D-Bus (once)…", file=sys.stderr)
         made = subprocess.run(as_owner([os.path.join(os.path.dirname(os.path.abspath(__file__)), "busd-lenient")]), capture_output=True, text=True)
         out = made.stdout.strip().splitlines()
         BUSD = out[-1] if made.returncode == 0 and out and os.path.exists(out[-1]) else None
-    if not BUSD:
+    if not use_olo and not BUSD:
         sys.exit("tsession: no busd for the session's own D-Bus, and tools/dev/busd-lenient couldn't build it (set TSESSION_BUSD); not starting on the real session bus")
     path = os.path.join(d, "bus")
     if os.path.exists(path):
         os.remove(path)
     log = open(os.path.join(d, "busd.log"), "w")
-    p = subprocess.Popen(as_owner([BUSD, "--address", f"unix:path={path}"]), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    cmd = [olo_bus] if use_olo else [BUSD, "--address"]
+    p = subprocess.Popen(as_owner([*cmd, f"unix:path={path}"], child_env=env), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     open(os.path.join(d, f"busd.{p.pid}.pid"), "w").write(str(p.pid))
-    for _ in range(50):
+    guard = time.monotonic() + START_HANG_GUARD
+    while p.poll() is None:
         if os.path.exists(path):
             return f"unix:path={path}"
+        if time.monotonic() >= guard:
+            end({p.pid: log.name}, env[DESKTOP_ID])
+            break
         time.sleep(0.1)
-    sys.exit(f"tsession: busd didn't start; see {d}/busd.log")
+    sys.exit(f"tsession: {os.path.basename(cmd[0])} didn't start; see {d}/busd.log")
 
 GRAPHICS_ENV = ("OLO_HEADLESS_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVER", "LP_NUM_THREADS",
                 "VK_LOADER_DRIVERS_SELECT", "VK_DRIVER_FILES", "__EGL_VENDOR_LIBRARY_FILENAMES",
@@ -143,8 +138,8 @@ GRAPHICS_ENV = ("OLO_HEADLESS_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "GALLIUM_DRIVE
 def as_owner(cmd, *, child_env=None):
     if os.getuid() == 0 and OWNER.pw_uid != 0:
         if child_env is not None:
-            cmd = ["/usr/bin/env", *(f"{k}={child_env[k]}" for k in GRAPHICS_ENV if k in child_env), *cmd]
-        cmd = ["sudo", "-u", OWNER.pw_name, "--preserve-env=WAYLAND_DISPLAY,OLO_SOCKET,XDG_RUNTIME_DIR,XDG_CONFIG_HOME,XDG_STATE_HOME,XDG_CACHE_HOME,RUST_LOG,OLO_THEME,OLO_DATA,OLO_SESSION,OLO_SESSION_PID,HOME,PATH,PULSE_SERVER,OLO_PAM_CONFDIR,OLO_PAM_SERVICE,OLO_PASSWORDS_KEYFILE,OLO_WLPROXY_DEBUG,OLO_UDISKS_BUS,DBUS_SESSION_BUS_ADDRESS,OLO_REX_MANAGE_SOCK"] + cmd
+            cmd = ["/usr/bin/env", *(f"{k}={child_env[k]}" for k in GRAPHICS_ENV + HOME_ENV if k in child_env), *cmd]
+        cmd = ["sudo", "-u", OWNER.pw_name, "--preserve-env=OLO_TEST_DESKTOP,OLO_TEST_DESKTOP_ID,WAYLAND_DISPLAY,OLO_SOCKET,XDG_RUNTIME_DIR,XDG_CONFIG_HOME,XDG_STATE_HOME,XDG_CACHE_HOME,RUST_LOG,OLO_THEME,OLO_DATA,OLO_SESSION,OLO_SESSION_PID,HOME,PATH,PULSE_SERVER,OLO_PAM_CONFDIR,OLO_PAM_SERVICE,OLO_PASSWORDS_KEYFILE,OLO_WLPROXY_DEBUG,OLO_UDISKS_BUS,DBUS_SESSION_BUS_ADDRESS,OLO_REX_MANAGE_SOCK"] + cmd
     return cmd
 
 def sdir(name):
@@ -203,17 +198,21 @@ def ipc(name, req):
 def synth(name, events):
     return ipc(name, {"type": "synthetic", "events": events})
 
-def mesa_egl_vendor():
-    """glvnd's vendor file for Mesa's EGL (the one whose library is Mesa's), or None."""
-    for folder in ("/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d", "/run/opengl-driver/share/glvnd/egl_vendor.d"):
+def mesa_egl_vendor(root="/"):
+    """glvnd's vendor file for Mesa's EGL (the one whose library is Mesa's), or None.
+
+    NixOS keeps the graphics drivers' files in /run/opengl-driver, not /usr."""
+    for base in ("etc", "usr/share", "run/opengl-driver/share"):
+        folder = os.path.join(root, base, "glvnd/egl_vendor.d")
         try:
             names = sorted(os.listdir(folder))
         except OSError:
             continue
         for n in names:
             try:
-                lib = json.load(open(os.path.join(folder, n)))["ICD"]["library_path"]
-            except (OSError, ValueError, KeyError):
+                with open(os.path.join(folder, n)) as file:
+                    lib = json.load(file)["ICD"]["library_path"]
+            except (OSError, ValueError, KeyError, TypeError):
                 continue
             if isinstance(lib, str) and re.fullmatch(r"libEGL_mesa\.so(?:\.\d+)*", os.path.basename(lib)):
                 return os.path.join(folder, n)
@@ -270,6 +269,18 @@ def refuse_anothers(name, done="started"):
                  f"the account's number in it ({name}-{mine}). Nothing was {done}, and that folder is left as it is.")
 
 
+HOME_ENV = ("HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "OLO_ARMADA_STATE_DIR",
+            "OLO_ARMADA_SOCK", "OLO_ARMADA_POOL_SOCK", "OLO_POOL_PORT", "OLO_POOL_PROXY_PORT")
+
+
+def scratch_home(path):
+    # Check before chown too. An alias for the login home is still that home.
+    account = OWNER if os.getuid() == 0 else pwd.getpwuid(os.getuid())
+    if not path or os.path.realpath(path) == os.path.realpath(account.pw_dir):
+        sys.exit("tsession: give the desktop a scratch home of its own")
+    return os.path.abspath(path)
+
+
 def start(name, args):
     refuse_anothers(name)
     # What it and everything started for it is known by, its bus too (Olo
@@ -301,6 +312,24 @@ def start(name, args):
     json.dump(cfg, open(os.path.join(d, "config", "olo", "app_server.json"), "w"))
     subprocess.run(["chown", "-R", f"{OWNER.pw_uid}:{OWNER.pw_gid}", d]) if os.getuid() == 0 else None
     env = dict(os.environ, XDG_RUNTIME_DIR=RUNTIME, XDG_CONFIG_HOME=os.path.join(d, "config"), RUST_LOG=os.environ.get("RUST_LOG", "info"))
+    # Armada's local shell looks up olo-pool-host under HOME. Its ctl
+    # command finds the pool socket under XDG_STATE_HOME. Keep both private
+    # for the compositor, its children, run and shells using tsession env.
+    given = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--home"), None)
+    home = scratch_home(given if given is not None else os.path.join(d, "home"))
+    state = os.path.join(d, "armada")
+    own = {"HOME": home,
+           "XDG_STATE_HOME": os.path.join(home, ".local/state") if given else os.path.join(d, "state"),
+           "XDG_CACHE_HOME": os.path.join(home, ".cache") if given else os.path.join(d, "cache"),
+           "XDG_DATA_HOME": os.path.join(home, ".local/share"),
+           "OLO_ARMADA_STATE_DIR": state, "OLO_ARMADA_SOCK": os.path.join(state, "armadad.sock"),
+           "OLO_ARMADA_POOL_SOCK": "", "OLO_POOL_PORT": "0", "OLO_POOL_PROXY_PORT": "0"}
+    folders = [home] if given else [home, own["XDG_STATE_HOME"], own["XDG_CACHE_HOME"]]
+    for folder in folders:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        if os.getuid() == 0:
+            os.chown(folder, OWNER.pw_uid, OWNER.pw_gid)
+    env.update(own)
     # A test session and what runs in it draw in software, on the
     # processors (Mesa's llvmpipe for app_server and GL programs,
     # lavapipe for the kit's Vulkan, two of its threads each): nothing a
@@ -348,7 +377,9 @@ def start(name, args):
     # never asks the person's own Olo Rex Client to disconnect a host,
     # and a test's Rex never takes that one's socket.
     env["OLO_REX_MANAGE_SOCK"] = os.path.join(d, "rex-manage.sock")
-    env["DBUS_SESSION_BUS_ADDRESS"] = private_bus(d)
+    # A desktop started inside another one must replace the inherited ID.
+    env[DESKTOP_ID] = os.urandom(16).hex()
+    env["DBUS_SESSION_BUS_ADDRESS"] = private_bus(d, env)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("OLO_SOCKET", None)
     # (Nor an agent's own screens' folder, which an agent's runs are given:
@@ -361,20 +392,6 @@ def start(name, args):
     tidy(quiet=True)
     log = open(os.path.join(d, "app_server.log"), "w")
     session = "--session" in args
-    # sudo resets HOME, so a sandbox home goes in through env(1).
-    home = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--home"), None)
-    # What the session's apps keep between runs (Terminal's windows and
-    # shells, app_server's layouts, histories) and their caches, in the
-    # session's own directory unless it has a home of its own: never the
-    # person's (a test Terminal wrote over their windows.json, so their
-    # next login would have brought back the test's windows).
-    own = {} if home else {"XDG_STATE_HOME": os.path.join(d, "state"), "XDG_CACHE_HOME": os.path.join(d, "cache")}
-    for v in own.values():
-        os.makedirs(v, exist_ok=True)
-    env.update(own)
-    if home:
-        os.makedirs(home, exist_ok=True)
-        subprocess.run(["chown", f"{OWNER.pw_uid}:{OWNER.pw_gid}", home]) if os.getuid() == 0 else None
     if session:
         # TSESSION_SESSION_EXE: an installed olo-session instead (upgrade tests).
         exe = [os.environ.get("TSESSION_SESSION_EXE", os.path.join(TARGET, PROFILE, "olo-session")), "--headless", size] + ([] if "--shell" in args else ["--no-shell"])
@@ -384,13 +401,11 @@ def start(name, args):
     # that never came.)
     if not os.path.isfile(exe[0]):
         sys.exit(f"tsession: no {os.path.basename(exe[0])} in {os.path.dirname(exe[0])} (built? jato build -p {'olo-session' if session else 'app_server'}{' --release' if PROFILE == 'release' else ''})")
-    if home:
-        exe = ["env", f"HOME={os.path.abspath(home)}"] + exe
     if os.environ.get("OLO_UPGRADE_FROM"):
         exe = ["env", "OLO_UPGRADE_FROM=" + os.environ["OLO_UPGRADE_FROM"]] + exe
     p = subprocess.Popen(as_owner(exe, child_env=env), env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    # (Many sessions starting at once take a while: up to 30 s.)
-    for _ in range(300):
+    guard = time.monotonic() + START_HANG_GUARD
+    while True:
         time.sleep(0.1)
         text = re.sub(r"\x1b\[[0-9;]*m", "", open(os.path.join(d, "app_server.log")).read())
         if session:
@@ -405,7 +420,7 @@ def start(name, args):
         if m and i and ready:
             e = {"WAYLAND_DISPLAY": m.group(1), "OLO_SOCKET": i.group(1), "XDG_RUNTIME_DIR": RUNTIME,
                  "XDG_CONFIG_HOME": os.path.join(d, "config"), "DBUS_SESSION_BUS_ADDRESS": env["DBUS_SESSION_BUS_ADDRESS"],
-                 "OLO_PHONE_DIR": env["OLO_PHONE_DIR"], "OLO_TEST_DESKTOP": name, "pid": p.pid,
+                 "OLO_PHONE_DIR": env["OLO_PHONE_DIR"], "OLO_TEST_DESKTOP": name, DESKTOP_ID: env[DESKTOP_ID], "pid": p.pid,
                  # Rex in a test session reaches neither the person's Rex
                  # server nor the agents service of this account: a
                  # server's socket that nothing listens on (give
@@ -420,19 +435,7 @@ def start(name, args):
                  "REX_SERVER_SOCKET": "unix://" + os.path.join(d, "no-rex-server.sock"),
                  "OLO_REX_AGENTS_DIR": os.path.join(d, "rex-agents"),
                  "OLO_REX_MANAGE_SOCK": env["OLO_REX_MANAGE_SOCK"],
-                 # Nor Token Pool's gateway and proxy, the computer's one
-                 # pool (127.0.0.1:17891 and 17892; on a Rex host, its
-                 # agents' requests go through them): port 0 is no port
-                 # to whoever asks the pool (the palette's /ask, Weather's
-                 # and Calendar's assistants, Rex), and any free port to
-                 # an olo-pool started here, so neither a test's question
-                 # is answered from the person's accounts nor a test's
-                 # pool taken for the computer's. (`run NAME
-                 # OLO_POOL_PORT=N …` for a pool of the test's own.)
-                 "OLO_POOL_PORT": "0", "OLO_POOL_PROXY_PORT": "0"}
-            if home:
-                e["HOME"] = os.path.abspath(home)
-            e.update(own)
+                 **own}
             # (What the session's programs are started with, `run`.)
             e.update(graphics)
             if session:
@@ -446,15 +449,15 @@ def start(name, args):
             owner = owner_of(args)
             if owner:
                 subprocess.Popen([sys.executable, os.path.abspath(__file__), "_watch", name, owner], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                 env={k: v for k, v in os.environ.items() if k != DESKTOP_ID})
             print(f"{name}: {e['WAYLAND_DISPLAY']} ({size}, {theme}, {scale:g}×)")
             return
-        if p.poll() is not None:
+        if p.poll() is not None or time.monotonic() >= guard:
             break
     # (Nothing of it left running: its bus, a session still starting.)
-    groups = {p.pid} | pid_files(d)
-    end(lambda: alive(groups, None))
-    for f in glob.glob(os.path.join(d, "*.pid")):
+    end({**pid_files(d), p.pid: log.name}, env[DESKTOP_ID])
+    for f in glob.glob(os.path.join(glob.escape(d), "*.pid")):
         os.remove(f)
     sys.exit(f"app_server failed to start; see {d}/app_server.log")
 
@@ -474,103 +477,187 @@ def display_pids(display, exe=None):
     return pids
 
 def pid_files(d):
-    """The process groups of a session's pid files (its bus, programs
-    `run` started)."""
-    groups = set()
-    for f in glob.glob(os.path.join(d, "*.pid")):
+    """Each recorded leader and the log it inherited at launch."""
+    roots = {}
+    for f in glob.glob(os.path.join(glob.escape(d), "*.pid")):
         try:
-            groups.add(int(open(f).read()))
+            pid = int(open(f).read())
+            roots[pid] = f.removesuffix(f".{pid}.pid") + ".log"
         except (OSError, ValueError):
             pass
-    return groups
+    return roots
 
-def alive(groups, e):
-    """What still runs of a session: processes in `groups`, and any
-    carrying session `e`'s environment (its display, and its own config
-    dir or its name: a program started and forgotten, olo-termd and its
-    shells, which left the groups; the person's session never matches).
-    By its name too (`OLO_TEST_DESKTOP`, which every `run` gives): a
-    program run with a config folder of its own (`run NAME
-    XDG_CONFIG_HOME=… olo-terminal`) had neither the groups nor the
-    session's folder, and its olo-termd lived on with its shells past
-    three `stop`s, at the next session's display (2026-11-23). Never
-    zombies: they've gone, only their parent's wait is left."""
-    me = (os.getpid(), os.getppid())
-    disp = cfg = named = private_runtime = None
-    if e:
-        disp = f"\0WAYLAND_DISPLAY={e['WAYLAND_DISPLAY']}\0".encode()
-        cfg = f"\0XDG_CONFIG_HOME={e.get('XDG_CONFIG_HOME', '-')}\0".encode()
-        named = f"\0OLO_TEST_DESKTOP={e['OLO_TEST_DESKTOP']}\0".encode() if e.get("OLO_TEST_DESKTOP") else None
-        if PATHS["PRIVATE"]:
-            private_runtime = f"\0XDG_RUNTIME_DIR={RUNTIME}\0".encode()
-    out = []
-    kids = {}
-    for proc in os.listdir("/proc"):
-        if not proc.isdigit() or int(proc) in me:
-            continue
+
+def carries(pid, desktop_id):
+    if not desktop_id:
+        return False
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as env:
+            return f"{DESKTOP_ID}={desktop_id}".encode() in env.read().split(b"\0")
+    except OSError:
+        return False
+
+
+def leader(pid, desktop_id, log):
+    # A reused process group number tells us nothing about its new owner.
+    # Before desktop IDs, each leader got the desktop's log on stdout.
+    try:
+        if os.getpgid(pid) != pid:
+            return False
+        if desktop_id:
+            return carries(pid, desktop_id)
+        return os.path.samefile(f"/proc/{pid}/fd/1", log)
+    except OSError:
+        return False
+
+
+def exited(fd):
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    return bool(poll.poll(0))
+
+
+def parent_of(pid):
+    """The current parent, excluding processes that have already exited."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            state, parent, *_ = stat.read().rsplit(b") ", 1)[1].split()
+        return None if state in (b"Z", b"X") else int(parent)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def alive(roots, desktop_id, held, handles, by_id):
+    """Keep verified pidfds through shutdown, even when a parent exits first."""
+    # by_id maps a detached client and each descendant to the PID that
+    # carried the ID. Only the client itself needs to keep showing it.
+    for pid, fd in list(held.items()):
+        if exited(fd) or (by_id.get(pid) == pid and not carries(pid, desktop_id)):
+            del held[pid]
+
+    def take(pid, parent=None):
         try:
-            stat = open(f"/proc/{proc}/stat", "rb").read()
-            fields = stat[stat.rindex(b")") + 2:].split()
-        except (OSError, ValueError):
-            continue
-        if fields[0] in (b"Z", b"X"):
-            continue
-        kids.setdefault(int(fields[1]), []).append(int(proc))
-        if int(fields[2]) in groups:
-            out.append(int(proc))
-        elif e:
-            try:
-                env = b"\0" + open(f"/proc/{proc}/environ", "rb").read()
-            except OSError:
-                continue
-            if disp in env and (private_runtime is None or private_runtime in env) and (cfg in env or (named and named in env)):
-                out.append(int(proc))
-    # (And what those started, in whatever group, its environment readable or not: a
-    # daemon that makes itself non-dumpable (olo-armadad), started by tools/dev/armada-lint
-    # in a session of its own, matched neither and outlived every `stop`, 2026-12-08.)
-    found, todo = set(out), list(out)
-    while todo:
-        for child in kids.get(todo.pop(), ()):
-            if child not in found:
-                found.add(child)
-                out.append(child)
-                todo.append(child)
-    return out
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return False
+        # Recheck after opening. If /proc now names a replacement, the
+        # pidfd can only signal the old process, which has already exited.
+        if parent is not None:
+            # A child such as olo-armadad can make its environment unreadable.
+            # Check the link while we still know which parent this is.
+            verified = parent_of(pid) == parent and not exited(held[parent])
+        elif pid in roots:
+            verified = leader(pid, desktop_id, roots[pid])
+        else:
+            verified = carries(pid, desktop_id)
+        if not verified or exited(fd):
+            os.close(fd)
+            return False
+        handles.callback(os.close, fd)
+        held[pid] = fd
+        return True
 
-def end(left, within=3.0):
-    """Until `left()` is empty: told to go (SIGTERM), killed past
-    `within` seconds. Then the state any of them left for its next self
-    (a kit app that saw app_server go writes olo-restore-PID.json and
-    re-executes; killed before it claimed it, the file stays)."""
-    term_at = kill_at = None
-    seen = set()
-    while pids := left():
-        seen.update(pids)
-        force = term_at is not None and time.monotonic() - term_at >= within
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
-            except OSError:
-                pass
-        # Scanning /proc at idle priority can take the entire grace period.
-        # Start each grace period after actually sending its signal.
-        now = time.monotonic()
-        if term_at is None:
-            term_at = now
-        if force:
-            if kill_at is None:
-                kill_at = now
-            elif now - kill_at >= 2:
-                if remaining := left():
-                    sys.exit(f"tsession: still running after SIGKILL: {remaining}")
-                break
-        time.sleep(0.05)
+    skip = (os.getpid(), os.getppid())
+    kids, candidates = {}, []
+    for proc in os.listdir("/proc"):
+        if not proc.isdigit() or (pid := int(proc)) in skip:
+            continue
+        if (parent := parent_of(pid)) is None:
+            continue
+        kids.setdefault(parent, []).append(pid)
+        if pid not in held:
+            if pid in roots:
+                take(pid)
+            elif carries(pid, desktop_id):
+                candidates.append(pid)
+
+    def descend(todo):
+        while todo:
+            parent = todo.pop()
+            for child in kids.get(parent, ()):
+                if child not in held and take(child, parent):
+                    if parent in by_id:
+                        by_id[child] = by_id[parent]
+                    todo.append(child)
+
+    descend(list(held))
+    for pid in candidates:
+        if pid not in held and take(pid):
+            by_id[pid] = pid
+            descend([pid])
+    return held
+
+
+def process_details(pid):
+    state = "unknown"
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            state = stat.read().rsplit(b") ", 1)[1].split()[0].decode()
+        with open(f"/proc/{pid}/cmdline", "rb") as cmd:
+            command = cmd.read().rstrip(b"\0").replace(b"\0", b" ").decode(errors="replace")
+    except (OSError, IndexError) as error:
+        command = str(error)
+    return f"{pid} state={state} cmdline={command!r}"
+
+
+def kill_and_wait(held, guard):
+    """Send SIGKILL to the whole batch before waiting for any one exit."""
+    poll = select.poll()
+    waiting = 0
+    for fd in held.values():
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            # A child can change its credentials. Its pidfd still tells us when it exits.
+            pass
+        poll.register(fd, select.POLLIN)
+        waiting += 1
+    if guard is None:
+        guard = time.monotonic() + KILL_HANG_GUARD
+    while waiting:
+        ready = poll.poll(max(0, math.ceil((guard - time.monotonic()) * 1000)))
+        for fd, _ in ready:
+            poll.unregister(fd)
+            waiting -= 1
+        if time.monotonic() >= guard:
+            break
+    return guard
+
+
+def end(roots, desktop_id, within=3.0):
+    """End verified processes and clear any state saved for a re-exec."""
+    term_at = guard = None
+    seen, held = set(), {}
+    by_id = {}
+    with ExitStack() as handles:
+        while alive(roots, desktop_id, held, handles, by_id):
+            seen.update(held)
+            if term_at is not None and time.monotonic() - term_at >= within:
+                guard = kill_and_wait(held, guard)
+                if time.monotonic() >= guard:
+                    if alive(roots, desktop_id, held, handles, by_id):
+                        details = "\n".join(process_details(pid) for pid in held)
+                        sys.exit(f"tsession: still running after SIGKILL (hang guard expired):\n{details}")
+                    break
+                continue
+            for fd in held.values():
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            # Scanning /proc at idle priority can take the entire grace period.
+            if term_at is None:
+                term_at = time.monotonic()
+            time.sleep(0.05)
     for pid in seen:
         if not os.path.exists(f"/proc/{pid}"):
             try:
                 os.remove(os.path.join(RUNTIME, f"olo-restore-{pid}.json"))
             except OSError:
                 pass
+    return len(seen - by_id.keys()), len(by_id)
 
 # Olo's own folders in the runtime dir holding something of each display
 # (a desktop's widgets, `olo-glance/wayland-3/`; what its notifications and
@@ -608,8 +695,8 @@ def forget_display(display, person=None):
             return False
         try:
             spid = int(open(os.path.join(RUNTIME, f"olo-session-{display}.pid")).read())
-            os.kill(spid, 0)
-            return False
+            if os.path.exists(f"/proc/{spid}"):
+                return False
         except (OSError, ValueError):
             pass
         pat = re.compile(r"(?:^|[-.])" + re.escape(display) + r"(?:$|[-.])")
@@ -653,14 +740,15 @@ def stop(name):
         e = json.load(open(os.path.join(d, "env.json")))
     except (OSError, ValueError):
         e = None
-    if e and not same_session(e):
-        print(f"{name}: its sockets are gone or another session's; ending only what carries its own config dir")
-    # Its group, its bus and what `run` started, and whatever has its
-    # environment (a Terminal started and forgotten would start its
-    # olo-termd again, with the shells it kept): until none is left.
-    groups = pid_files(d) | ({e["pid"]} if e and "pid" in e else set())
-    end(lambda: alive(groups, e))
-    for f in glob.glob(os.path.join(d, "*.pid")):
+    roots = pid_files(d)
+    if e and "pid" in e:
+        roots[e["pid"]] = os.path.join(d, "app_server.log")
+    desktop_id = e.get(DESKTOP_ID) if e else None
+    if not desktop_id and (roots or e):
+        print(f"{name}: no desktop ID in the old record. Any detached clients will stay running.")
+    tree, detached = end(roots, desktop_id)
+    print(f"{name}: ended {tree} by recorded tree and {detached} by desktop ID")
+    for f in glob.glob(os.path.join(glob.escape(d), "*.pid")):
         os.remove(f)
     try:
         os.remove(os.path.join(d, "env.json"))
@@ -679,10 +767,13 @@ def running_for(e):
         environ = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
     except (OSError, ValueError, KeyError, TypeError):
         return "ended"
-    # (Records from before sessions were marked: by its display's socket.)
-    marked = any(v.startswith(b"OLO_TEST_DESKTOP=") for v in environ)
-    if not marked and not os.path.exists(os.path.join(RUNTIME, str(e.get("WAYLAND_DISPLAY", "")))):
-        return "ended"
+    if desktop_id := e.get(DESKTOP_ID):
+        if f"{DESKTOP_ID}={desktop_id}".encode() not in environ:
+            return "ended"
+    elif not any(v.startswith(b"OLO_TEST_DESKTOP=") for v in environ):
+        # Old records can only tell us whether the display is still there.
+        if not os.path.exists(os.path.join(RUNTIME, str(e.get("WAYLAND_DISPLAY", "")))):
+            return "ended"
     started = int(stat[stat.rfind(")") + 2:].split()[19]) / os.sysconf("SC_CLK_TCK")
     up = float(open("/proc/uptime").read().split()[0]) - started
     return f"running {int(up // 3600)}h{int(up % 3600 // 60):02d}m" if up >= 3600 else f"running {int(up // 60)}m{int(up % 60):02d}s"
@@ -709,13 +800,21 @@ def watch(name, owner):
     stop(name)
     shutil.rmtree(sdir(name), ignore_errors=True)
 
-def run(name, cmd):
+def client_env(name):
     e = load_env(name)
+    if not all(key in e for key in HOME_ENV):
+        sys.exit(f"{name}: restart this older desktop before using it so its apps have a private home")
+    return e
+
+
+def run(name, cmd):
+    e = client_env(name)
     assigns = []
     while cmd and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", cmd[0]):
         assigns.append(cmd.pop(0))
-    if "HOME" in e and not any(a.startswith("HOME=") for a in assigns):
-        assigns.append(f"HOME={e['HOME']}")
+    for assignment in assigns:
+        if assignment.startswith("HOME="):
+            scratch_home(assignment[5:])
     if not any(a.startswith("OLO_PASSWORDS_KEYFILE=") for a in assigns):
         assigns.append(f"OLO_PASSWORDS_KEYFILE={os.path.join(sdir(name), 'passwords.key')}")
     # (The session's own phone folder: see `start`.)
@@ -727,6 +826,8 @@ def run(name, cmd):
     if not any(a.startswith("HISTFILE=") for a in assigns):
         assigns.append(f"HISTFILE={os.path.join(sdir(name), 'bash_history')}")
     env = dict(os.environ, **{k: v for k, v in e.items() if k not in ("pid", "sockets")}, RUST_LOG=os.environ.get("RUST_LOG", "warn"))
+    if DESKTOP_ID not in e:
+        env.pop(DESKTOP_ID, None)
     env.setdefault("RUST_LIB_BACKTRACE", "1")
     # (The session's own screens' folder, never an agent's: see `start`.)
     env.pop("OLO_SCREENS_STATE", None)
@@ -866,11 +967,11 @@ def move(name, x, y):
     time.sleep(0.04)
 
 def main():
-    PATHS["prepare"]()
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
         print(__doc__)
         return
     cmd = sys.argv[1]
+    PATHS["prepare"]()
     if cmd == "tidy":
         tidy()
         return
@@ -878,7 +979,7 @@ def main():
         watch(sys.argv[2], int(sys.argv[3]))
         return
     if cmd == "list":
-        for d in sorted(glob.glob(os.path.join(BASE, "*", "env.json")) + [e for b in OLD_BASES for e in glob.glob(os.path.join(b, "*", "env.json"))]):
+        for d in sorted(glob.glob(os.path.join(glob.escape(BASE), "*", "env.json")) + [e for b in OLD_BASES for e in glob.glob(os.path.join(b, "*", "env.json"))]):
             try:
                 e = json.load(open(d))
             except (OSError, ValueError):
@@ -891,13 +992,20 @@ def main():
     elif cmd == "stop":
         stop(name)
     elif cmd == "reload":
-        os.kill(int(load_env(name)["OLO_SESSION_PID"]), signal.SIGHUP)
+        e = client_env(name)
+        if not e.get(DESKTOP_ID):
+            sys.exit(f"{name}: an older tsession started this desktop without an ID. Stop it and start it again before reloading.")
+        pid = int(e["OLO_SESSION_PID"])
+        with os.fdopen(os.pidfd_open(pid), "rb") as handle:
+            if not carries(pid, e[DESKTOP_ID]):
+                sys.exit(f"{name}: cannot verify the session to reload")
+            signal.pidfd_send_signal(handle.fileno(), signal.SIGHUP)
     elif cmd == "run":
         run(name, a)
     elif cmd == "env":
-        for k, v in load_env(name).items():
-            if k != "pid":
-                print(f"export {k}={v}")
+        for k, v in client_env(name).items():
+            if isinstance(v, str):
+                print(f"export {k}={shlex.quote(v)}")
     elif cmd == "shot":
         output = a[a.index("--output") + 1] if "--output" in a else None
         pointer = "--pointer" in a

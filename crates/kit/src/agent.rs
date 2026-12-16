@@ -6,10 +6,10 @@
 //! answers from it: each window's looper is asked, and says what it has.
 //! Its frame times too, and the menu commands the app takes.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::{Duration, Instant}};
 
 use olo_interface::{Bounds, Pixels, SharedString, WindowCx, px};
-use olo_kit_base::commands::{self, FrameMark, FrameTimes, Menus, Query, UiNode, WindowReview, WindowTree};
+use olo_kit_base::commands::{self, FieldLabel, FrameMark, FrameTimes, Menus, Query, UiNode, WindowReview, WindowTree};
 
 pub use olo_interface::agent::Node;
 
@@ -147,10 +147,43 @@ fn whole_name(name: Option<String>, at: Bounds<Pixels>, cuts: &mut [(Bounds<Pixe
 /// Every window's tree. (Each looper shows what changed first, so the
 /// tree is the window as it would be drawn now.)
 fn trees() -> Vec<WindowTree> {
-    olo_interface::ask_windows(WAIT, |cx| {
-        cx.flush_now();
-        Some(tree(cx))
+    trees_within(WAIT)
+}
+
+fn trees_within(wait: Duration) -> Vec<WindowTree> {
+    olo_interface::ask_windows_with(wait, |cx, reply| {
+        cx.flush_then(move |cx| {
+            let _ = reply.send(tree(cx));
+        });
     })
+}
+
+fn field_labels(surface: u32) -> Option<Vec<FieldLabel>> {
+    olo_interface::ask_windows_with(WAIT, move |cx, reply| {
+        if cx.surface_id() == Some(surface) {
+            cx.flush_then(move |cx| {
+                if !cx.is_window_active() || cx.surface_id() != Some(surface) {
+                    return;
+                }
+                let viewport = Bounds { origin: olo_interface::point(px(0.), px(0.)), size: cx.viewport_size() };
+                let fields = cx
+                    .agent_nodes()
+                    .into_iter()
+                    .filter_map(|n| {
+                        let shown = n.clip.map_or(n.bounds, |clip| n.bounds.intersect(&clip)).intersect(&viewport);
+                        (n.enabled && matches!(n.role, "TextInput" | "PasswordInput" | "MultilineTextInput") && shown.size.width > px(0.) && shown.size.height > px(0.)).then(|| FieldLabel {
+                            role: n.role.into(),
+                            name: n.name.map(|name| name.trim().to_owned()),
+                            focused: n.focused,
+                        })
+                    })
+                    .collect();
+                let _ = reply.send(fields);
+            });
+        }
+    })
+    .into_iter()
+    .next()
 }
 
 fn frames() -> Vec<FrameTimes> {
@@ -184,18 +217,21 @@ fn frames() -> Vec<FrameTimes> {
 /// at what a tab whose click opens a menu offers (Telegram's More).
 pub(crate) fn reviews(menus: bool) -> Vec<WindowReview> {
     let dark = crate::theme::palette().mode != olo_theme::ThemeMode::Light;
-    olo_interface::ask_windows(Duration::from_millis(3000), move |cx| {
+    olo_interface::ask_windows_with(Duration::from_millis(3000), move |cx, reply| {
         let menu = cx.window_state::<crate::review::NotReviewed>().0;
-        (menus || !menu).then(|| {
-            let mut review = crate::review::review_window(cx, dark).0;
+        if menu && !menus {
+            return;
+        }
+        crate::review::when_drawn(cx, move |cx, parts| {
+            let mut review = crate::review::review_parts(cx, dark, parts).0;
             // (A menu is a list along its window's edges, which sets its own insets (its pad,
             // `menu.rs`), as the window-edge check leaves a list's be: Telegram's More, its
             // first row 10 points under its top, was "inset it" at every scale, 2026-12-09.)
             if menu {
                 review.findings.retain(|f| f.kind != "window-edge");
             }
-            WindowReview { menu, ..review }
-        })
+            let _ = reply.send(WindowReview { menu, ..review });
+        });
     })
 }
 
@@ -205,6 +241,18 @@ fn answer(query: Query) {
     match query {
         Query::Tree(reply) => {
             let _ = reply.send(trees());
+        }
+        Query::TreeAfterInput(reply) => {
+            let guard = commands::INPUT_TREE_HANG_GUARD;
+            let deadline = Instant::now() + guard;
+            let answer = olo_interface::wait_for_display_input(guard).then(|| trees_within(deadline.saturating_duration_since(Instant::now())));
+            let _ = reply.send(answer);
+        }
+        Query::WindowPicture(surface, reply) => {
+            let _ = reply.send(olo_interface::wait_for_surface_picture(surface, WAIT, Duration::from_millis(400)));
+        }
+        Query::FieldLabels(surface, reply) => {
+            let _ = reply.send(field_labels(surface));
         }
         // app_server's keyboard hints: the windows it names by surface,
         // what can be picked in each.
@@ -290,9 +338,9 @@ fn answer(query: Query) {
 /// the window, its agent nodes follow from 2; labels after those take
 /// no keyboard). Whether anything took it.
 fn focus_node(cx: &mut WindowCx, node: u64) -> bool {
-    // (Its nodes as the tree said them: what changed shown first.)
-    cx.flush_now();
-    node >= 2 && cx.focus_agent_node((node - 2) as usize)
+    // A press can change what this index names. Decline a held request
+    // instead of applying it later to a different field.
+    node >= 2 && cx.flush_now() && cx.focus_agent_node((node - 2) as usize)
 }
 
 /// A window's menus, flattened for the command palette: the window

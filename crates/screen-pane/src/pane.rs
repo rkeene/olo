@@ -24,13 +24,14 @@ use std::{
 };
 
 use olo_capture::live::XRGB8888;
+use olo_kit::tr;
 use olo_kit::{
     Bounds, Child, Cx, Element, ExternalBuffer, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement as _, KeyDownEvent, KeyUpEvent, Keystroke, Menu, Messenger, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Painter, ParentElement as _, PathBuilder, Pixels, Point, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     SharedString, Styled as _, TextRun, View, WindowCx, agent, canvas, div, file_panel, icons, keys, metrics as m, point, px, size,
     style::{self, c},
     theme,
-    widgets::{Button, DISABLED_OPACITY, TabView, TextControl, TextField, TextFieldEvent, open_alert},
+    widgets::{Button, DISABLED_OPACITY, EmptyState, ScrollView, TabView, TextControl, TextField, TextFieldEvent, open_alert},
 };
 use olo_protocol::SyntheticEvent;
 use olo_sync::Mutex;
@@ -41,7 +42,7 @@ use crate::{
     picture::{PictureWell, Shot},
     replay::{self, Replay, ReplayUpdated},
     screens,
-    shares::{self, Shares},
+    shares::Shares,
     source::{ExportCancel, LiveEvent, LiveHandle, LiveStatus, PasswordsMode, ScreenId, ScreenInfo, ScreenLocation, ScreenSource, ScreenState},
     stats,
 };
@@ -98,25 +99,97 @@ fn plan_pane_chrome(pane_w: f32, pane_h: f32, is_live_running: bool, live_only_w
     }
     // 3. Moderate height (e.g. `tile-h-half`, ~275 pt): full header + footer,
     //    slightly tighter vertical rhythm so the well stays generous.
-    let outer_py = if pane_h < 320.0 { 10.0 } else { m::WINDOW_INSET };
-    let outer_gap = if pane_h < 320.0 { 8.0 } else { m::SPACING };
+    // In a short History, Stats or Passwords pane, keep room under the tabs for a
+    // line of content by using the compact header.
+    let hide_subtitle = pane_h < 200.0;
+    let outer_py = if hide_subtitle { 6.0 } else if pane_h < 320.0 { 10.0 } else { m::WINDOW_INSET };
+    let outer_gap = if hide_subtitle { 6.0 } else if pane_h < 320.0 { 8.0 } else { m::SPACING };
     let wrap_buttons = pane_w < NARROW_HEADER_WRAP_W;
-    PaneChromeLayout { outer_py, outer_gap, hide_subtitle: false, hide_footer_caption: false, compact_inline_tabs: false, wrap_buttons, live_only: false }
+    PaneChromeLayout { outer_py, outer_gap, hide_subtitle, hide_footer_caption: false, compact_inline_tabs: false, wrap_buttons, live_only: false }
 }
 
-/// A compact status as room allows (`fits`): where it can't all be said, a part of it whole,
-/// whose screen it is (the green dot saying it runs), else that it runs. ("Running · lead’s
-/// scre…" was cut mid-word, under the header and on the tabs' strip of a horizontal third.)
-/// None where no whole part fits: the dot alone says it runs. ("Running" left where it
-/// didn't fit was cut to "Runn…".)
+impl PaneChromeLayout {
+    fn tab_content_height(self, height: f32, hide_header_actions: bool) -> f32 {
+        let header = if hide_header_actions {
+            HEADER_H
+        } else if self.wrap_buttons {
+            HEADER_H + HEADER_BTN_GAP + m::CONTROL_HEIGHT
+        } else if self.hide_subtitle {
+            COMPACT_HEADER_H
+        } else {
+            HEADER_H
+        };
+        height - 2.0 * self.outer_py - header - self.outer_gap - olo_kit::widgets::TAB_HEIGHT - 2.0 * m::WINDOW_INSET
+    }
+}
+
+/// Can History, Stats and Passwords show a title and the first line below it?
+/// A narrow pane puts the header buttons on a row of their own.
+pub fn fits_tab_rows(width: f32, height: f32) -> bool {
+    let layout = plan_pane_chrome(width, height, false, false);
+    let rows = (style::PLAIN_SIZE + style::DETAIL_SIZE) * style::LINE_HEIGHT + 3.0 * m::TIGHT;
+    layout.tab_content_height(height, false) >= rows
+}
+
+/// A compact status as room allows (`fits`). For running screens the green dot
+/// can stand for the state, leaving room for the owner. For stopped or
+/// disconnected screens keep the state word first. If no whole part fits, the
+/// dot alone gives the status.
 fn status_said_whole(label: &str, tone: CompactStatusTone, fits: impl Fn(&str) -> bool) -> Option<String> {
-    if tone != CompactStatusTone::Running || fits(label) {
+    if !matches!(tone, CompactStatusTone::Running | CompactStatusTone::Muted) || fits(label) {
         return Some(label.to_owned());
     }
     match label.split_once(" · ") {
-        Some((_, whose)) if fits(whose) => Some(whose.to_owned()),
+        Some((_, whose)) if tone == CompactStatusTone::Running && fits(whose) => Some(whose.to_owned()),
         Some((state, _)) if fits(state) => Some(state.to_owned()),
         _ => None,
+    }
+}
+
+const CONTROL_LABELS: [&str; 3] = ["Take Control", "Taking Control…", "Stop Controlling"];
+const STOP_HISTORY_UNREADABLE: &str = "Couldn’t verify this screen’s latest activity before stopping it. Try again once its history can be read.";
+
+fn control_label(controlling: bool, pending: bool) -> &'static str {
+    CONTROL_LABELS[if controlling { 2 } else { usize::from(pending) }]
+}
+
+/// Reserve the widest translated label so the button stays put as control changes.
+fn control_width(small: bool) -> f32 {
+    CONTROL_LABELS.iter().map(|label| olo_kit::widgets::button_width(label, small)).fold(0.0, f32::max)
+}
+
+fn screen_host_label(info: &ScreenInfo) -> Option<&str> {
+    match &info.id.location {
+        ScreenLocation::Host { host_label, .. } if !info.capabilities.on_this_computer => Some(host_label),
+        _ => None,
+    }
+}
+
+fn screen_location(info: &ScreenInfo) -> Option<String> {
+    match screen_host_label(info) {
+        Some(host) => Some(tr!("on host {}", host)),
+        None if info.capabilities.show_location => Some(tr!("on this computer").to_owned()),
+        None => None,
+    }
+}
+
+fn screen_state_word(info: &ScreenInfo) -> &'static str {
+    match (info.capabilities.host_disconnected, info.state) {
+        (true, ScreenState::Running) => tr!("Last seen running"),
+        (true, ScreenState::Stopped) => tr!("Last seen stopped"),
+        (true, ScreenState::Archived) => tr!("Last seen archived"),
+        (false, ScreenState::Running) => tr!("Running"),
+        (false, ScreenState::Stopped) => tr!("Stopped"),
+        (false, ScreenState::Archived) => tr!("Archived"),
+    }
+}
+
+fn screen_state_at_location(info: &ScreenInfo) -> String {
+    let state = screen_state_word(info);
+    match screen_host_label(info) {
+        Some(host) => tr!("{0} on host {1}", state, host),
+        None if info.capabilities.show_location => tr!("{0} on this computer", state),
+        None => state.to_owned(),
     }
 }
 
@@ -127,6 +200,63 @@ fn status_said_whole(label: &str, tone: CompactStatusTone, fits: impl Fn(&str) -
 pub fn header_bar(face: Element, buttons: impl IntoIterator<Item = Element>) -> Element {
     let btn_row = div().flex_shrink_0().flex().flex_row().items_center().gap(px(HEADER_BTN_GAP)).children(buttons);
     div().flex().flex_row().items_center().gap(px(m::SPACING)).h(px(HEADER_H)).flex_shrink_0().child(face).child(btn_row).into_any_element()
+}
+
+/// Center a tab’s placeholder when it fits. In a short pane, scroll from
+/// the title when the wrapped text needs more room.
+pub(crate) fn tab_placeholder(
+    title: impl Into<SharedString>, detail: Option<SharedString>, icon: &'static str, compact: bool, scroll: &ScrollHandle,
+) -> Element {
+    let title = title.into();
+    if !compact {
+        let mut empty = EmptyState::new(title).icon(icon);
+        if let Some(detail) = detail {
+            empty = empty.detail(detail);
+        }
+        return div().size_full().child(empty).into_any_element();
+    }
+    let p = theme::palette();
+    // A short, wide tile has room for a longer detail line, leaving more
+    // of the height for the title and any lines that still wrap.
+    let text_width = if detail.is_some() { 440.0 } else { 320.0 };
+    let mut words = div()
+        .w_full()
+        .max_w(px(text_width))
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(m::TIGHT))
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .text_color(c(p.panel_text))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(olo_kit::relative(style::LINE_HEIGHT))
+                .child(olo_kit::words::of(title)),
+        );
+    if let Some(detail) = detail {
+        words = words.child(
+            div()
+                .w_full()
+                .text_center()
+                .text_color(style::secondary_text(&p))
+                .text_size(px(style::DETAIL_SIZE))
+                .line_height(olo_kit::relative(style::LINE_HEIGHT))
+                .child(olo_kit::words::of(detail)),
+        );
+    }
+    let content = div()
+        .min_h_full()
+        .w_full()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .items_center()
+        .px(px(m::SPACING))
+        .py(px(m::TIGHT))
+        .child(words);
+    ScrollView::new(scroll).border(false).auto_hide(true).child(content).into_any_element()
 }
 
 /// Capture `(expected_started, expected_last_used)` by value when opening a
@@ -176,7 +306,7 @@ pub fn capture_stop_expectations_strict(
         Some(ts) => Some(ts),
         None if verified_empty && actions.is_none_or(|n| n == 0) => Some(0),
         None => {
-            return Err("Couldn’t verify this screen’s latest activity before stopping it. Try again once its history can be read.".into());
+            return Err(olo_kit::words::tr(STOP_HISTORY_UNREADABLE).into());
         }
     };
     Ok((started, expected_last_used))
@@ -318,7 +448,7 @@ impl Tab {
             Tab::Live => "Live",
             Tab::History => "History",
             Tab::Stats => "Stats",
-            Tab::Passwords => "Passwords",
+            Tab::Passwords => "Vault Passwords",
         }
     }
 }
@@ -997,26 +1127,13 @@ impl PaneState {
     fn header_subtitle_parts(&self, actions: usize, last_action_ms: Option<u64>, replay_started_ms: Option<u64>, now_ms: u64, show_size: bool) -> Vec<String> {
         let Some(info) = &self.info else { return Vec::new() };
         let mut parts = Vec::new();
-        let location_phrase = match &info.id.location {
-            ScreenLocation::Host { host_label, .. } => Some(format!("on {host_label}")),
-            ScreenLocation::Local if info.capabilities.show_location => Some("on this computer".to_owned()),
-            ScreenLocation::Local => None,
-        };
+        let state_at_location = screen_state_at_location(info);
         if info.capabilities.host_disconnected {
-            let state_word = match info.state {
-                ScreenState::Running => "Last seen running",
-                ScreenState::Archived => "Last seen archived",
-                ScreenState::Stopped => "Last seen stopped",
-            };
-            let base = match &location_phrase {
-                Some(loc) => format!("{state_word} {loc}"),
-                None => state_word.to_owned(),
-            };
             let when = info.disconnected_at_ms.or(last_action_ms).or(info.last_used_ms).map(|t| stats::ago(t, now_ms));
             // Single unbroken sentence ("Last seen running on build-farm 26 min ago") — no dot inside it.
             parts.push(match when {
-                Some(ago) => format!("{base} {ago}"),
-                None => base,
+                Some(ago) => format!("{state_at_location} {ago}"),
+                None => state_at_location,
             });
             if show_size && let Some((w, h)) = info.size {
                 parts.push(format!("{w} × {h}"));
@@ -1028,13 +1145,9 @@ impl PaneState {
         // drop whole when room runs out; embedded hosts with a status bar omit
         // `W × H` here to avoid repeating size (Opus Minor).
         let action_count = actions.max(info.actions.unwrap_or(0));
+        parts.push(state_at_location);
+        parts.extend(info.owner.as_ref().map(|owner| tr!("{}’s screen", owner)));
         if info.is_running() {
-            parts.push(match &location_phrase {
-                Some(loc) => format!("Running {loc}"),
-                None => "Running".to_owned(),
-            });
-            // (Said as whose it is: "· lead ·" left a reader to guess what the word was.)
-            parts.extend(info.owner.as_ref().map(|owner| format!("{owner}’s screen")));
             // (The later of the two: a screen stopped and started again has a start its
             // history, read before then, doesn't hold yet. A host's screen said "up 6
             // min" a minute after it was started again: Agent Armada, 2026-12-04.)
@@ -1045,21 +1158,11 @@ impl PaneState {
             if let Some(t) = started
                 && now_ms >= t
             {
-                parts.push(olo_kit::ago::age(Duration::from_millis(now_ms - t), |a| format!("up {}", stats::span(a.as_millis() as u64))));
+                parts.push(olo_kit::ago::age(Duration::from_millis(now_ms - t), |a| tr!("up {}", stats::span(a.as_millis() as u64))));
             }
-        } else {
-            let state_word = match info.state {
-                ScreenState::Archived => "Archived",
-                ScreenState::Stopped | ScreenState::Running => "Stopped",
-            };
-            parts.push(match &location_phrase {
-                Some(loc) => format!("{state_word} {loc}"),
-                None => state_word.to_owned(),
-            });
-            parts.extend(info.owner.as_ref().map(|owner| format!("{owner}’s screen")));
         }
         if action_count > 0 {
-            parts.push(format!("{} action{}", style::thousands(action_count), if action_count == 1 { "" } else { "s" }));
+            parts.push(olo_kit::words::count(action_count as u64, "1 action", "{n} actions"));
         }
         if show_size
             && info.is_running()
@@ -1087,13 +1190,13 @@ impl PaneState {
     }
 
     fn loading_label(&self) -> String {
-        let Some(info) = &self.info else { return "Opening…".to_owned() };
+        let Some(info) = &self.info else { return tr!("Opening…").to_owned() };
         match &self.live_status {
-            LiveStatus::Reconnecting => match &info.id.location {
-                ScreenLocation::Host { host_label, .. } => format!("Reconnecting to {host_label}…"),
-                ScreenLocation::Local => format!("Opening {}…", info.display_name()),
+            LiveStatus::Reconnecting => match screen_host_label(info) {
+                Some(host) => tr!("Reconnecting to {}…", host),
+                None => tr!("Opening {}…", info.display_name()),
             },
-            _ => format!("Opening {}…", info.display_name()),
+            _ => tr!("Opening {}…", info.display_name()),
         }
     }
 
@@ -1154,8 +1257,8 @@ impl PaneState {
             return err.clone();
         }
         match &self.live_status {
-            LiveStatus::Connecting | LiveStatus::Streaming => "Connecting…".to_owned(),
-            LiveStatus::Reconnecting => "Reconnecting…".to_owned(),
+            LiveStatus::Connecting | LiveStatus::Streaming => tr!("Connecting…").to_owned(),
+            LiveStatus::Reconnecting => tr!("Reconnecting…").to_owned(),
             LiveStatus::Warning(msg) => msg.clone(),
             LiveStatus::Message(msg) => msg.clone(),
             LiveStatus::Disconnected(msg) => msg.clone(),
@@ -1167,13 +1270,13 @@ impl PaneState {
             if let LiveStatus::Warning(msg) = &self.live_status
                 && !msg.is_empty()
             {
-                return (format!("You have control — {msg}"), true);
+                return (tr!("You have control — {}", msg), true);
             }
             // (Short enough for the pane at its usual width: "…go to this scre…".)
-            return ("You have control of this screen’s pointer and keys.".to_owned(), true);
+            return (tr!("You have control of this screen’s pointer and keys.").to_owned(), true);
         }
         if self.control_pending {
-            return ("Taking control…".to_owned(), false);
+            return (tr!("Taking Control…").to_owned(), false);
         }
         if let Some(info) = &self.info
             && !info.capabilities.can_control
@@ -1188,7 +1291,7 @@ impl PaneState {
             return (err.clone(), false);
         }
         match &self.live_status {
-            LiveStatus::Reconnecting => return ("Reconnecting…".to_owned(), false),
+            LiveStatus::Reconnecting => return (tr!("Reconnecting…").to_owned(), false),
             LiveStatus::Warning(msg) if !msg.is_empty() => return (msg.clone(), false),
             LiveStatus::Message(msg) if !msg.is_empty() => return (msg.clone(), false),
             LiveStatus::Disconnected(msg) if !msg.is_empty() => return (msg.clone(), false),
@@ -1198,7 +1301,7 @@ impl PaneState {
             Some(a) => {
                 let what = replay::command(a);
                 let mark = if a.error.is_some() { "  ✗" } else { "" };
-                (format!("Latest: {what}{mark} · {}", stats::ago(a.at.saturating_add(a.ms), now_ms)), false)
+                (format!("{} {what}{mark} · {}", tr!("Latest:"), stats::ago(a.at.saturating_add(a.ms), now_ms)), false)
             }
             None => {
                 // One consistent pattern (Opus 8): "No actions yet" when none exist;
@@ -1207,7 +1310,7 @@ impl PaneState {
                 if self.info.as_ref().is_some_and(|i| !i.id.is_local() && (i.actions.unwrap_or(0) > 0 || i.last_used_ms.is_some())) {
                     (String::new(), false)
                 } else {
-                    ("No actions yet".to_owned(), false)
+                    (tr!("No actions yet").to_owned(), false)
                 }
             }
         }
@@ -1414,6 +1517,7 @@ pub struct ScreenPane {
     /// Whether a running screen on the Live tab is shown alone in a cramped pane: the
     /// host's to ask, where something of its own names the screen ([`LIVE_ONLY_H`]).
     live_only_when_cramped: bool,
+    beside_sheet: bool,
     /// Whether the header subtitle includes `· W × H` (`true` for standalone
     /// Agent Screens; `false` when embedded in Rex which displays size + zoom
     /// in its status bar — Opus Minor).
@@ -1440,6 +1544,7 @@ pub struct ScreenPane {
     stats_scroll: ScrollHandle,
     /// The chosen screen's Passwords tab (made when first shown).
     shares: Option<(String, Child<Shares>)>,
+    passwords_scroll: ScrollHandle,
     /// The chosen screen's name being changed: its field in the header.
     renaming: Option<Child<TextField>>,
     /// Where the header's title was drawn (a click there renames).
@@ -1474,6 +1579,7 @@ impl ScreenPane {
             source_binding_gen: 0,
             hide_header_actions: false,
             live_only_when_cramped: false,
+            beside_sheet: false,
             show_header_size: true,
             watching: None,
             pending_live: Arc::new(Mutex::new(None)),
@@ -1487,6 +1593,7 @@ impl ScreenPane {
             replay: None,
             stats_scroll: ScrollHandle::new(),
             shares: None,
+            passwords_scroll: ScrollHandle::new(),
             renaming: None,
             title_at: Default::default(),
         };
@@ -1535,6 +1642,15 @@ impl ScreenPane {
     pub fn set_live_only_when_cramped(&mut self, live_only: bool, cx: &mut Cx<Self>) {
         if self.live_only_when_cramped != live_only {
             self.live_only_when_cramped = live_only;
+            cx.invalidate();
+        }
+    }
+
+    /// A sheet beside the pane already leaves a gutter. A stopped screen
+    /// can give its tabs the outer margins before shortening any names.
+    pub fn set_beside_sheet(&mut self, beside: bool, cx: &mut Cx<Self>) {
+        if self.beside_sheet != beside {
+            self.beside_sheet = beside;
             cx.invalidate();
         }
     }
@@ -1606,6 +1722,9 @@ impl ScreenPane {
         if changed {
             self.source_binding_gen = self.source_binding_gen.wrapping_add(1);
             self.pending_take_control = false;
+            if prev_id != next_id {
+                self.passwords_scroll = ScrollHandle::new();
+            }
             // (Another screen or source instance chosen: abandon rename and live
             // stream before binding the new source. Preserve cached `Replay`
             // read-only when rebinding the SAME screen across disconnect/reconnect
@@ -2065,7 +2184,7 @@ impl ScreenPane {
             }
             Err(e) => {
                 self.sync_watch(cx);
-                self.alert(&format!("Couldn’t take control: {e}"), cx);
+                self.alert(&tr!("Couldn’t take control: {}", e), cx);
             }
         }
     }
@@ -2105,7 +2224,7 @@ impl ScreenPane {
             None => (None, None, false, false),
         };
         if info.id.is_local() && replay_unreadable {
-            self.alert("Couldn’t verify this screen’s latest activity because its history couldn’t be read.", cx);
+            self.alert(olo_kit::words::tr(STOP_HISTORY_UNREADABLE), cx);
             return;
         }
         let effective_actions = replay_actions.or(info.actions);
@@ -2117,14 +2236,10 @@ impl ScreenPane {
                 return;
             }
         };
-        let where_str = match &info.id.location {
-            ScreenLocation::Host { host_label, .. } => format!(" on {host_label}"),
-            ScreenLocation::Local if info.capabilities.show_location => " on this computer".to_owned(),
-            ScreenLocation::Local => String::new(),
-        };
-        let message = format!(
-            "Stop the screen “{}”{where_str}? The agent’s programs on it are closed, and anything it hasn’t saved is lost. The screen is kept, with its history: Start Screen starts it again.",
-            info.display_name()
+        let where_str = screen_location(&info).map_or_else(String::new, |location| format!(" {location}"));
+        let message = tr!(
+            "Stop “{}”{}? The agent’s programs close and unsaved work is lost. Start Screen opens it again with its history.",
+            info.display_name(), where_str
         );
         let me = cx.view_ref();
         let id = info.id.clone();
@@ -2138,7 +2253,7 @@ impl ScreenPane {
                 // Astra #1: expire confirmation if the source/connection was
                 // replaced while the confirmation dialog was open.
                 if p.source_binding_gen != captured_gen || !p.state.matches_captured_session(&id, &source, expected_started) {
-                    p.alert("This screen or its connection changed since you asked; refusing to stop it.", cx);
+                    p.alert(tr!("The screen or its connection changed. Try again."), cx);
                     return;
                 }
                 // B.2 (#5/#24) & Astra #15 / Neon #4: detach active control once
@@ -2180,12 +2295,8 @@ impl ScreenPane {
         };
         let expected_started = Some(0u64);
         let expected_last_used = Some(observed_lu.unwrap_or(0));
-        let where_str = match &info.id.location {
-            ScreenLocation::Host { host_label, .. } => format!(" on {host_label}"),
-            ScreenLocation::Local if info.capabilities.show_location => " on this computer".to_owned(),
-            ScreenLocation::Local => String::new(),
-        };
-        let message = format!("Clear the history of “{}”{where_str}? Its actions and the frames kept with them are deleted. This can’t be undone.", info.display_name());
+        let where_str = screen_location(&info).map_or_else(String::new, |location| format!(" {location}"));
+        let message = tr!("Clear the history of “{}”{}? This permanently deletes its actions and pictures.", info.display_name(), where_str);
         let me = cx.view_ref();
         let id = info.id.clone();
         let captured_gen = self.source_binding_gen;
@@ -2197,7 +2308,7 @@ impl ScreenPane {
             me.update(cx, move |p, cx| {
                 // Astra #1: expire confirmation if source/connection changed while dialog was open.
                 if p.source_binding_gen != captured_gen || !p.state.matches_captured_session(&id, &source, None) {
-                    p.alert("This screen or its connection changed since you asked; refusing to clear history.", cx);
+                    p.alert(tr!("The screen or its connection changed. Try again."), cx);
                     return;
                 }
                 let messenger = p.me.clone();
@@ -2270,7 +2381,7 @@ impl ScreenPane {
                 .into_iter()
                 .map(|z| {
                     let (vw, vh) = ((w & !1) * z, (h & !1) * z);
-                    let label = if z == 1 { format!("Actual Size ({vw} × {vh})") } else { format!("{z}× ({vw} × {vh})") };
+                    let label = if z == 1 { tr!("Actual Size ({} × {})", vw, vh) } else { format!("{z}× ({vw} × {vh})") };
                     (z.to_string(), label)
                 })
                 .collect(),
@@ -2280,10 +2391,10 @@ impl ScreenPane {
         let value = options.iter().find(|o| o.0 == last).map_or_else(|| "1".to_owned(), |o| o.0.clone());
         let mut panel = file_panel::FilePanel::save(dir, file);
         if options.len() > 1 {
-            panel = panel.choices(vec![file_panel::Choice { id: "zoom".into(), label: "Size:".into(), options, value }]);
+            panel = panel.choices(vec![file_panel::Choice { id: "zoom".into(), label: tr!("Size:").into(), options, value }]);
         }
         let me = self.me.clone();
-        file_panel::show("Export Video", panel, move |a| {
+        file_panel::show(tr!("Export Video"), panel, move |a| {
             if let file_panel::PanelResult::Chosen(path) = a.result {
                 let zoom = a.choices.iter().find(|c| c.id == "zoom").and_then(|c| c.value.parse().ok()).unwrap_or(1);
                 LAST_ZOOM.store(zoom, Ordering::Relaxed);
@@ -2333,7 +2444,7 @@ impl ScreenPane {
         let dir = [home.join("Pictures"), home.clone()].into_iter().find(|d| d.is_dir()).unwrap_or(home);
         let options: Vec<(String, String)> = match size {
             Some((w, h)) if w > 0 && h > 0 => {
-                export::zooms(w, h).into_iter().map(|z| (z.to_string(), if z == 1 { format!("Actual Size ({w} × {h})") } else { format!("{z}× ({} × {})", w * z, h * z) })).collect()
+                export::zooms(w, h).into_iter().map(|z| (z.to_string(), if z == 1 { tr!("Actual Size ({} × {})", w, h) } else { format!("{z}× ({} × {})", w * z, h * z) })).collect()
             }
             _ => Vec::new(),
         };
@@ -2341,11 +2452,11 @@ impl ScreenPane {
         let value = options.iter().find(|o| o.0 == last).map_or_else(|| "1".to_owned(), |o| o.0.clone());
         let mut panel = file_panel::FilePanel::save(dir, file).types(&["png"]);
         if options.len() > 1 {
-            panel = panel.choices(vec![file_panel::Choice { id: "zoom".into(), label: "Size:".into(), options, value }]);
+            panel = panel.choices(vec![file_panel::Choice { id: "zoom".into(), label: tr!("Size:").into(), options, value }]);
         }
         let me = self.me.clone();
         let (shot_id, cancel) = self.state.register_shot();
-        file_panel::show("Take Screenshot", panel, move |a| {
+        file_panel::show(tr!("Take Screenshot"), panel, move |a| {
             let file_panel::PanelResult::Chosen(path) = a.result else {
                 me.send(PaneMsg::Shot(shot_id, Err("cancelled".into())));
                 return;
@@ -2372,7 +2483,7 @@ impl ScreenPane {
                         fetched = source.frame_at_pinned(fb, &cancel);
                     }
                     fetched.and_then(|opt| {
-                        let (_, frame) = opt.ok_or_else(|| "no picture was kept from then".to_owned())?;
+                        let (_, frame) = opt.ok_or_else(|| tr!("No picture from then").to_owned())?;
                         if cancel.is_cancelled() {
                             return Err("cancelled".into());
                         }
@@ -2389,19 +2500,19 @@ impl ScreenPane {
     fn exported(&mut self, result: &Result<PathBuf, String>, cx: &mut Cx<Self>) {
         match result {
             Ok(path) => {
-                let message = format!("The video “{}” is saved.", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                let message = tr!("The video “{}” is saved.", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
                 let path = path.clone();
                 let me = cx.view_ref();
                 open_alert(cx, "Export Video", "video", &message, &[olo_kit::tracker::LABEL, "OK"], move |choice, cx| {
                     if *choice == Some(0)
                         && let Err(e) = olo_kit::tracker::open(&path)
                     {
-                        me.update(cx, move |p, cx| p.alert(&format!("Tracker couldn’t show it: {e}"), cx));
+                        me.update(cx, move |p, cx| p.alert(&tr!("Tracker couldn’t show it: {}", e), cx));
                     }
                 });
             }
             Err(e) if e == "cancelled" => {}
-            Err(e) => self.alert(&format!("The video couldn’t be made: {e}"), cx),
+            Err(e) => self.alert(&tr!("The video couldn’t be made: {}", e), cx),
         }
     }
 
@@ -2477,7 +2588,7 @@ impl ScreenPane {
             if let Some(ref t) = title
                 && t.len() > crate::rex_sock::MAX_LABEL_LEN
             {
-                self.alert(&format!("Screen name is too long (at most {} bytes).", crate::rex_sock::MAX_LABEL_LEN), cx);
+                self.alert(&tr!("Screen name is too long (at most {} bytes).", crate::rex_sock::MAX_LABEL_LEN), cx);
                 cx.invalidate();
                 return;
             }
@@ -2613,8 +2724,8 @@ impl ScreenPane {
         if info.capabilities.host_disconnected {
             return (
                 match &info.id.location {
-                    ScreenLocation::Host { host_label, .. } => format!("Disconnected · {host_label}"),
-                    ScreenLocation::Local => "Disconnected".to_owned(),
+                    ScreenLocation::Host { host_label, .. } => tr!("Disconnected · {}", host_label),
+                    ScreenLocation::Local => tr!("Disconnected").to_owned(),
                 },
                 CompactStatusTone::Muted,
             );
@@ -2631,24 +2742,20 @@ impl ScreenPane {
             return (err.clone(), CompactStatusTone::Error);
         }
         match &self.state.live_status {
-            LiveStatus::Reconnecting => return ("Reconnecting…".to_owned(), CompactStatusTone::Warning),
+            LiveStatus::Reconnecting => return (tr!("Reconnecting…").to_owned(), CompactStatusTone::Warning),
             LiveStatus::Warning(msg) if !msg.is_empty() => return (msg.clone(), CompactStatusTone::Warning),
             LiveStatus::Disconnected(msg) if !msg.is_empty() => return (msg.clone(), CompactStatusTone::Error),
             _ => {}
         }
         if self.state.controlling() {
-            return ("You have control".to_owned(), CompactStatusTone::Control);
+            return (tr!("You have control").to_owned(), CompactStatusTone::Control);
         }
-        let loc = match &info.id.location {
-            ScreenLocation::Host { host_label, .. } => Some(host_label.as_str()),
-            ScreenLocation::Local if info.capabilities.show_location => Some("this computer"),
-            ScreenLocation::Local => None,
-        };
-        let state_word = if info.is_running() { "Running" } else { "Stopped" };
+        let loc = screen_host_label(info).or_else(|| info.capabilities.show_location.then(|| tr!("This Computer")));
+        let state_word = if info.is_running() { tr!("Running") } else { tr!("Stopped") };
         // (Whose it is, where that is said, as the full header says it: the host is its
         // window's heading's to say. "Running · lead" didn't say "lead" was a name.)
         let label = match (&info.owner, loc) {
-            (Some(owner), _) => format!("{state_word} · {owner}’s screen"),
+            (Some(owner), _) => format!("{state_word} · {}", tr!("{}’s screen", owner)),
             (None, Some(h)) => format!("{state_word} · {h}"),
             (None, None) => state_word.to_owned(),
         };
@@ -2663,16 +2770,10 @@ impl ScreenPane {
         let has_shot = self.live.read(cx).has_shot();
         let controlling = self.state.controlling();
         let can_control = !disconnected && info.capabilities.can_control && (info.id.is_local() || has_shot || controlling);
-        let control_label = if controlling {
-            "Stop Controlling"
-        } else if self.state.control_pending {
-            "Taking Control…"
-        } else {
-            "Take Control"
-        };
-        // Opus #4 & #6: compact 20 pt buttons on the 22 pt tab-strip row so their
-        // labels sit on the exact tab baseline and bottoms clear the panel edge.
-        let control_btn = Button::new(control_label).small().id("take-control").min_width(104.0).enabled(can_control).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
+        let control_label = control_label(controlling, self.state.control_pending);
+        // Keep the compact buttons above the page border when the 22 pt tab
+        // strip lands between device pixels.
+        let control_btn = Button::new(control_label).small().id("take-control").min_width(control_width(true).max(104.0)).enabled(can_control).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
             if p.state.controlling() || p.state.control_pending {
                 p.stop_controlling(cx);
             } else {
@@ -2752,7 +2853,7 @@ impl ScreenPane {
             .flex_row()
             .items_center()
             .gap(px(m::SPACING))
-            .h(px(olo_kit::widgets::TAB_HEIGHT))
+            .h(px(olo_kit::widgets::SMALL_BUTTON_HEIGHT))
             .child(face)
             .child(div().flex_shrink_0().flex().flex_row().items_center().gap(px(HEADER_BTN_GAP)).child(control_btn).child(overflow_btn))
             .into_any_element()
@@ -2760,7 +2861,7 @@ impl ScreenPane {
 
     /// The chosen screen's name, how it's doing, and what can be done
     /// with it.
-    fn header(&mut self, layout: PaneChromeLayout, cx: &mut Cx<Self>) -> Element {
+    fn header(&mut self, layout: PaneChromeLayout, width: f32, cx: &mut Cx<Self>) -> Element {
         let Some(info) = self.state.info().cloned() else { return div().into_any_element() };
         let now = history::now_ms();
         let (actions, last, started) = match &self.replay {
@@ -2773,18 +2874,25 @@ impl ScreenPane {
         let running = info.is_running();
         let disconnected = info.capabilities.host_disconnected;
         let line_parts = self.state.header_subtitle_parts(actions, last, started, now, self.show_header_size);
+        let state_word = screen_state_word(&info);
+        let has_location = info.capabilities.show_location || screen_host_label(&info).is_some();
         let compact_status = layout.hide_subtitle.then(|| self.compact_inline_status(&info));
         let title = SharedString::from(info.display_name().to_owned());
         let renaming_now = self.renaming.is_some();
         let hide_sub = layout.hide_subtitle;
         let icon_sz = if hide_sub { 24.0_f32 } else { 32.0_f32 };
+        let icon_gap = if hide_sub { 8.0 } else { m::SPACING };
         let title_at = self.title_at.clone();
         let face = canvas(move |g, r| {
+            title_at.set(Default::default());
+            if r.size.width < px(icon_sz) {
+                return;
+            }
             olo_kit::review::own_grid(g, r);
             let p = theme::palette();
             let icon = style::snap(g, Bounds { origin: point(r.left(), r.center().y - px(icon_sz / 2.0)), size: size(px(icon_sz), px(icon_sz)) });
             icons::paint(g, icon, "agent-screens");
-            let x = icon.right() + px(if hide_sub { 8.0 } else { m::SPACING });
+            let x = icon.right() + px(icon_gap);
             let w = (r.right() - x).max(px(0.0));
             // (No room for even a few letters, in a window made narrow:
             // none, rather than an "…" over the buttons beside it.)
@@ -2826,7 +2934,8 @@ impl ScreenPane {
                         let fits = |t: &str| style::text_width(t.to_owned(), style::SMALL_SIZE, style::ui_font(weight)) <= text_room;
                         match if text_room >= px(24.0) { status_said_whole(label, tone, fits) } else { None } {
                             Some(said) => {
-                                let st_r = style::label_fit(g, text_x, r.center().y, style::Align::Left, said, style::SMALL_SIZE, style::ui_font(weight), ink, text_room);
+                                let baseline = style::baseline_at(g, title_y, title_pt);
+                                let st_r = style::label_on_baseline_fit(g, text_x, baseline, style::Align::Left, said, style::SMALL_SIZE, style::ui_font(weight), ink, text_room);
                                 agent::record(g, agent::Node::label(label.clone(), st_r));
                             }
                             // (Drawn as its dot alone, said whole to an agent.)
@@ -2859,11 +2968,8 @@ impl ScreenPane {
             }
             // If even `"Running on <long-host>"` exceeds room, drop `" on <host>"`
             // whole before ever resorting to mid-word ellipsis.
-            if shown.len() == 1
-                && style::text_width(text.clone(), style::PLAIN_SIZE, plain.clone()) > sub_w
-                && let Some((head, _)) = text.split_once(" on ")
-            {
-                text = head.to_owned();
+            if shown.len() == 1 && has_location && style::text_width(text.clone(), style::PLAIN_SIZE, plain.clone()) > sub_w {
+                text = state_word.to_owned();
             }
             let sub_ink = if disconnected { tertiary_ink(&p, p.panel_background) } else { style::secondary_text(&p) };
             let t = style::label_fit(g, x + px(14.0), line_y, style::Align::Left, text.clone(), style::PLAIN_SIZE, plain, sub_ink, sub_w);
@@ -2889,8 +2995,9 @@ impl ScreenPane {
             Some(field) => face.child(
                 div()
                     .absolute()
-                    .left(px(icon_sz + if hide_sub { 8.0 } else { m::SPACING }))
+                    .left(px(icon_sz + icon_gap))
                     .right_0()
+                    .max_w(px(RENAME_W))
                     .top_0()
                     .bottom_0()
                     .flex()
@@ -2901,14 +3008,16 @@ impl ScreenPane {
                             cx.stop_propagation();
                         }
                     }))
-                    .child(TextControl::new(cx, field).width(RENAME_W)),
+                    .child(TextControl::new(cx, field)),
             ),
             None => face,
         };
         // Opus Minor / Neon-look #6: use `Button::new("Screen").menu()` so its
         // downward chevron matches `All types ▾` and `Kind: All Actions ▾` identically.
+        let overflow = Button::new("Screen").menu().id("screen-overflow").min_width(0.0);
+        let menu_width = overflow.natural_width();
         let make_overflow_btn = |inc_export: bool, inc_shot: bool, inc_life: bool, inc_move: bool, cx: &mut Cx<Self>| {
-            Button::new("Screen").menu().id("screen-overflow").min_width(0.0).on_click(cx.listener(move |p: &mut ScreenPane, _, cx| {
+            overflow.on_click(cx.listener(move |p: &mut ScreenPane, _, cx| {
                 if inc_move {
                     p.learn_spaces();
                 }
@@ -2929,14 +3038,8 @@ impl ScreenPane {
             let has_shot = self.live.read(cx).has_shot();
             let controlling = self.state.controlling();
             let can_control = !disconnected && info.capabilities.can_control && (info.id.is_local() || has_shot || controlling);
-            let control_label = if controlling {
-                "Stop Controlling"
-            } else if self.state.control_pending {
-                "Taking Control…"
-            } else {
-                "Take Control"
-            };
-            let control_btn = Button::new(control_label).id("take-control").min_width(120.0).enabled(can_control).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
+            let control_label = control_label(controlling, self.state.control_pending);
+            let control_btn = Button::new(control_label).id("take-control").min_width(control_width(false).max(120.0)).enabled(can_control).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
                 if p.state.controlling() || p.state.control_pending {
                     p.stop_controlling(cx);
                 } else {
@@ -2955,10 +3058,11 @@ impl ScreenPane {
             return div().w_full().h(px(HEADER_H)).flex_shrink_0().flex().flex_row().items_center().child(face).into_any_element();
         }
 
-        let shot = Button::new("Take Screenshot…").min_width(96.0).enabled(self.can_shoot(cx)).on_click(cx.listener(|p: &mut ScreenPane, _, cx| p.ask_screenshot(cx)));
+        const ACTION_MIN: f32 = 96.0;
+        let shot = Button::new("Take Screenshot…").min_width(ACTION_MIN).enabled(self.can_shoot(cx)).on_click(cx.listener(|p: &mut ScreenPane, _, cx| p.ask_screenshot(cx)));
         let start_btn = (!running).then(|| {
             let busy = self.state.busy();
-            Button::new(if busy { "Starting…" } else { "Start Screen" }).id("start-screen").min_width(96.0).enabled(!busy && !disconnected).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
+            Button::new(if busy { "Starting…" } else { "Start Screen" }).id("start-screen").min_width(ACTION_MIN).enabled(!busy && !disconnected).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
                 if p.host_lifecycle {
                     if let Some(id) = p.state.screen_id().cloned() {
                         cx.emit(ScreenPaneEvent::StartRequested(id));
@@ -2969,32 +3073,28 @@ impl ScreenPane {
             }))
         });
 
-        // 3. Narrow standalone pane (`pane_w < 460 pt`, e.g. standalone Agent Screens):
-        //    full-width title/subtitle on row 1, right-aligned `[Take Screenshot…] [Screen ▾]` on row 2.
+        // On a shared row, reserve one button's width for the name.
+        // Otherwise a name like “Review notes” can shrink to “R…”.
+        let face_width = if layout.wrap_buttons { 0.0 } else { icon_sz + icon_gap + ACTION_MIN + m::SPACING };
+        let room = width - face_width - menu_width;
+        let start_width = start_btn.as_ref().map_or(0.0, |start| start.natural_width() + HEADER_BTN_GAP);
+        let show_shot = (!layout.wrap_buttons || running) && start_width + shot.natural_width() + HEADER_BTN_GAP <= room;
+        let mut buttons: Vec<Element> = Vec::new();
+        if show_shot {
+            buttons.push(shot.into_any_element());
+        }
+        if let Some(start) = start_btn
+            && start_width <= room
+        {
+            buttons.push(start.into_any_element());
+        }
+        buttons.push(make_overflow_btn(true, !show_shot, true, false, cx).into_any_element());
         if layout.wrap_buttons {
-            let mut buttons: Vec<Element> = Vec::new();
-            if running {
-                buttons.push(shot.into_any_element());
-            } else if let Some(sb) = start_btn {
-                buttons.push(sb.into_any_element());
-            }
-            // `Screen ▾` always rightmost (Opus #3).
-            buttons.push(make_overflow_btn(true, !running, true, false, cx).into_any_element());
             let row1 = div().w_full().h(px(HEADER_H)).flex().flex_row().items_center().child(face);
             let row2 = div().w_full().mt(px(HEADER_BTN_GAP)).flex().flex_row().items_center().justify_end().gap(px(HEADER_BTN_GAP)).children(buttons);
             return div().w_full().flex_shrink_0().flex().flex_col().child(row1).child(row2).into_any_element();
         }
 
-        // 4. Standard / quarter / h-half / v-half (`pane_w >= 460 pt`, Opus #3):
-        //    consistent `[Take Screenshot…] [Screen ▾]` (running) or
-        //    `[Take Screenshot…] [Start Screen] [Screen ▾]` (stopped), with
-        //    `Export Video…` and destructive `Stop Screen…` / `Clear History…`
-        //    cleanly tucked inside `Screen ▾` (always rightmost!).
-        let mut buttons: Vec<Element> = vec![shot.into_any_element()];
-        if let Some(sb) = start_btn {
-            buttons.push(sb.into_any_element());
-        }
-        buttons.push(make_overflow_btn(true, false, true, false, cx).into_any_element());
         if hide_sub {
             let btn_row = div().flex_shrink_0().flex().flex_row().items_center().gap(px(HEADER_BTN_GAP)).children(buttons);
             div().flex().flex_row().items_center().gap(px(m::SPACING)).h(px(COMPACT_HEADER_H)).flex_shrink_0().child(face).child(btn_row).into_any_element()
@@ -3009,15 +3109,15 @@ impl ScreenPane {
         let p = theme::palette();
         let (host_id, host_label) = match &info.id.location {
             ScreenLocation::Host { host_id, host_label } => (host_id.clone(), host_label.clone()),
-            ScreenLocation::Local => (String::new(), "this computer".to_owned()),
+            ScreenLocation::Local => (String::new(), tr!("this computer").to_owned()),
         };
         let bg = if on_well { p.shade(p.panel_background, 1.18) } else { p.panel_background };
         let title_ink = c(olo_theme::readable(p.panel_text, bg, 7.0));
         // On the medium-grey Live viewport fill (`on_well`), render the second
         // line in primary ink too so it reads crisply in light & dark (Gemini 4).
         let body_ink = if on_well { title_ink } else { c(olo_theme::readable(olo_theme::mix(p.panel_text, bg, 0.30), bg, 4.5)) };
-        let title_str = SharedString::from(format!("{host_label} is disconnected."));
-        let detail_str = SharedString::from("Reconnect to it in Olo Rex Client to see this screen again.");
+        let title_str = SharedString::from(tr!("“{}” is disconnected.", host_label));
+        let detail_str = SharedString::from(tr!("Reconnect to it in Olo Rex Client to see this screen again."));
         let icon = canvas(|g, b| {
             icons::paint_faded(g, b, "rex", DISABLED_OPACITY);
         })
@@ -3193,6 +3293,7 @@ impl ScreenPane {
             .flex_1()
             .min_h_0()
             .relative()
+            .overflow_hidden()
             .on_key_down(cx.listener(|p: &mut ScreenPane, e: &KeyDownEvent, cx| p.key(e.keystroke.clone(), true, e.is_held, cx)))
             .on_key_up(cx.listener(|p: &mut ScreenPane, e: &KeyUpEvent, cx| p.key(e.keystroke.clone(), false, false, cx)))
             .on_modifiers_changed(cx.listener(|p: &mut ScreenPane, e: &ModifiersChangedEvent, cx| {
@@ -3240,9 +3341,10 @@ impl ScreenPane {
                 // then drop `"Latest: "` if `{cmd}  ·  {age}` fits whole, then drop the
                 // trailing age segment and end-truncate `{cmd}` cleanly at a word/token
                 // boundary (`click --name 'Confirm…'`).
-                let full_with_prefix: SharedString = format!("Latest: {cmd}{suffix}").into();
+                let prefix = tr!("Latest:");
+                let full_with_prefix: SharedString = format!("{prefix} {cmd}{suffix}").into();
                 let prefix_runs = [
-                    TextRun { len: "Latest: ".len(), font: ui.clone(), color, background_color: None, underline: None, strikethrough: None, size: None },
+                    TextRun { len: prefix.len() + 1, font: ui.clone(), color, background_color: None, underline: None, strikethrough: None, size: None },
                     TextRun { len: cmd.len(), font: mono.clone(), color, background_color: None, underline: None, strikethrough: None, size: Some(px(mono_sz)) },
                     TextRun { len: suffix.len(), font: ui.clone(), color, background_color: None, underline: None, strikethrough: None, size: None },
                 ];
@@ -3284,19 +3386,13 @@ impl ScreenPane {
         .h_full();
         let can_control = !disconnected && info.capabilities.can_control && (info.id.is_local() || has_shot || controlling);
         let pending = self.state.control_pending;
-        let control_label = if controlling {
-            "Stop Controlling"
-        } else if pending {
-            "Taking Control…"
-        } else {
-            "Take Control"
-        };
+        let control_label = control_label(controlling, pending);
         // Opus #6: draw `Stop Controlling` as a normal regular-weight button
         // (no `.pushed(controlling)` double state). As wide as the widest of
         // its words, so it keeps its width as they change, and no wider (140
         // points, it ran past the well's edge in a vertical third: Opus's
         // look of Wave 2A's tiles).
-        let control_w = ["Stop Controlling", "Taking Control…", "Take Control"].iter().map(|l| olo_kit::widgets::button_width(l, false)).fold(0.0, f32::max);
+        let control_w = control_width(false);
         let control = Button::new(control_label).id("take-control").min_width(control_w).enabled(can_control).on_click(cx.listener(|p: &mut ScreenPane, _, cx| {
             if p.state.controlling() || p.state.control_pending {
                 p.stop_controlling(cx);
@@ -3458,7 +3554,7 @@ impl ScreenPane {
                             if let Some(msg) = refusal
                                 && shown_tab != Tab::Live
                             {
-                                self.alert(&format!("Couldn’t take control: {msg}"), cx);
+                                self.alert(&tr!("Couldn’t take control: {}", msg), cx);
                             }
                         }
                     }
@@ -3481,20 +3577,20 @@ impl ScreenPane {
             PaneMsg::Spaces(spaces) => self.state.spaces = spaces,
             PaneMsg::Shot(shot_id, Ok(path)) => {
                 self.state.finish_shot(shot_id);
-                let message = format!("The screenshot “{}” is saved.", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                let message = tr!("The screenshot “{}” is saved.", path.file_name().and_then(|n| n.to_str()).unwrap_or(""));
                 let me = cx.view_ref();
                 open_alert(cx, "Take Screenshot", "screenshot", &message, &[olo_kit::tracker::LABEL, "OK"], move |choice, cx| {
                     if *choice == Some(0)
                         && let Err(e) = olo_kit::tracker::open(&path)
                     {
-                        me.update(cx, move |p, cx| p.alert(&format!("Tracker couldn’t show it: {e}"), cx));
+                        me.update(cx, move |p, cx| p.alert(&tr!("Tracker couldn’t show it: {}", e), cx));
                     }
                 });
             }
             PaneMsg::Shot(shot_id, Err(e)) => {
                 self.state.finish_shot(shot_id);
                 if e != "cancelled" {
-                    self.alert(&format!("The screenshot couldn’t be made: {e}"), cx);
+                    self.alert(&tr!("The screenshot couldn’t be made: {}", e), cx);
                 }
             }
             PaneMsg::ExportTo { id, source, part, path, zoom } => {
@@ -3554,7 +3650,7 @@ impl ScreenPane {
                 }
                 Err(e) => {
                     self.state.on_started_reply(&orig_id, None);
-                    self.alert(&format!("The screen couldn't be started: {e}"), cx);
+                    self.alert(&tr!("The screen couldn’t be started: {}", e), cx);
                 }
             },
             PaneMsg::Stopped(id, source, expected_started, r) => {
@@ -3586,10 +3682,13 @@ impl ScreenPane {
             },
             PaneMsg::Cleared(id, source, r) => {
                 if let Err(e) = r {
-                    self.alert(&e, cx);
+                    let reason = e.trim_start_matches("olo-screen: ").trim_start_matches("olo screen: ");
+                    let message = if reason == olo_screen_codec::history_files::STOP_TO_CLEAR { olo_kit::words::tr(olo_screen_codec::history_files::STOP_TO_CLEAR) } else { &e };
+                    self.alert(message, cx);
                 } else {
                     if self.state.matches_captured_session(&id, &source, None) {
                         self.replay = None;
+                        self.forget_live(cx);
                     }
                     cx.emit(ScreenPaneEvent::Cleared(id));
                 }
@@ -3618,22 +3717,38 @@ impl View for ScreenPane {
         let pane_w = self.width.unwrap_or_else(|| f32::from(cx.viewport_size().width));
         let pane_h = self.height.unwrap_or_else(|| f32::from(cx.viewport_size().height));
         let shown = self.state.shown_tab();
-        let layout = plan_pane_chrome(pane_w, pane_h, running && shown == Tab::Live, self.live_only_when_cramped);
-        // The tab's area: inside the pane's inset, then the tab view's.
-        let area_w = (pane_w - 4.0 * m::WINDOW_INSET).max(120.0);
+        let compact_page = pane_h < 260.0;
+        let short_shares = compact_page && shown == Tab::Passwords && matches!(info.capabilities.passwords, PasswordsMode::Local(_));
+        let mut layout = plan_pane_chrome(pane_w, pane_h, running && shown == Tab::Live, self.live_only_when_cramped);
+        if short_shares {
+            layout.hide_subtitle = true;
+            layout.outer_py = m::TIGHT;
+            layout.outer_gap = m::TIGHT;
+        }
+        let tabs = self.state.tabs();
+        let labels: Vec<SharedString> = tabs.iter().map(|t| SharedString::from(t.label())).collect();
+        let i = tabs.iter().position(|t| *t == shown).unwrap_or(0);
+        let mut tab_view = TabView::new("screen-tabs", labels, i);
+        let mut inset = m::WINDOW_INSET;
+        if self.beside_sheet && !running {
+            let whole = tab_view.whole_width();
+            inset = ((pane_w - whole) / 2.0).floor().clamp(0.0, m::WINDOW_INSET);
+            if pane_w < whole {
+                tab_view = tab_view.fit_names();
+            }
+        }
+        // The tab view keeps its own inset inside the pane's margins.
+        let area_w = (pane_w - 2.0 * (inset + m::WINDOW_INSET)).max(120.0);
         if let Some(replay) = &self.replay {
             replay.update(cx, |r, cx| {
-                if r.width != area_w || r.running != running {
+                if r.width != area_w || r.running != running || r.compact_empty != compact_page {
                     r.width = area_w;
                     r.running = running;
+                    r.compact_empty = compact_page;
                     cx.invalidate();
                 }
             });
         }
-        let tabs = self.state.tabs();
-        let tab_strs: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
-        let labels: Vec<SharedString> = tabs.iter().map(|t| SharedString::from(t.label())).collect();
-        let i = tabs.iter().position(|t| *t == shown).unwrap_or(0);
         let show_disconnected_history = matches!(shown, Tab::History | Tab::Stats)
             && should_show_disconnected_for_history(
                 info.capabilities.host_disconnected,
@@ -3648,7 +3763,7 @@ impl View for ScreenPane {
             match (shown, &self.replay) {
                 (Tab::Live, _) => self.live_tab(layout, cx),
                 (Tab::History, Some(replay)) => replay.element(),
-                (Tab::Stats, Some(replay)) => stats::view(replay, running, area_w, &self.stats_scroll, cx),
+                (Tab::Stats, Some(replay)) => stats::view(replay, running, area_w, compact_page, &self.stats_scroll, cx),
                 (Tab::Passwords, _) => match &info.capabilities.passwords {
                     PasswordsMode::Local(screen_name) => {
                         if self.shares.as_ref().is_none_or(|(n, _)| n != screen_name) {
@@ -3657,17 +3772,16 @@ impl View for ScreenPane {
                         }
                         let (_, shares) = self.shares.as_ref().expect("made");
                         shares.update(cx, |s, cx| {
-                            if s.width != area_w {
+                            if s.width != area_w || s.short != short_shares {
                                 s.width = area_w;
+                                s.short = short_shares;
                                 cx.invalidate();
                             }
                         });
                         shares.element()
                     }
-                    // (Short where the pane leaves its tab less than the view's ~140 pt with
-                    // its icon: the pane's head and tabs take ~100.)
-                    PasswordsMode::Unavailable(reason) => shares::unavailable_view(reason.clone(), None, pane_h < 260.0),
-                    PasswordsMode::Elsewhere { title, detail } => shares::unavailable_view(title.clone(), Some(detail.clone()), pane_h < 260.0),
+                    PasswordsMode::Unavailable(reason) => tab_placeholder(reason.clone(), None, "passwords", compact_page, &self.passwords_scroll),
+                    PasswordsMode::Elsewhere { title, detail } => tab_placeholder(title.clone(), Some(detail.clone().into()), "passwords", compact_page, &self.passwords_scroll),
                 },
                 (_, None) => div().into_any_element(),
             }
@@ -3676,7 +3790,8 @@ impl View for ScreenPane {
             return div().size_full().child(content).into_any_element();
         }
         let tab_count = tabs.len();
-        let tab_view = TabView::new("screen-tabs", labels, i).on_select(cx.listener(move |p: &mut ScreenPane, i: &usize, cx| {
+        let tab_strs: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
+        let tab_view = tab_view.on_select(cx.listener(move |p: &mut ScreenPane, i: &usize, cx| {
             if let Some(tab) = tabs.get(*i) {
                 p.set_tab(*tab, cx);
             }
@@ -3718,7 +3833,7 @@ impl View for ScreenPane {
                 )
                 .into_any_element();
         }
-        let header = self.header(layout, cx);
+        let header = self.header(layout, pane_w - 2.0 * inset, cx);
         let tab_body = if layout.hide_footer_caption && shown == Tab::Live {
             let mut pages: Vec<Element> = Vec::with_capacity(tab_count);
             let mut live_el = Some(div().size_full().p(px(COMPACT_WELL_PAD)).child(content).into_any_element());
@@ -3733,7 +3848,7 @@ impl View for ScreenPane {
         } else {
             tab_view.child(content).into_any_element()
         };
-        div().size_full().px(px(m::WINDOW_INSET)).py(px(layout.outer_py)).flex().flex_col().gap(px(layout.outer_gap)).child(header).child(div().flex_1().min_h_0().child(tab_body)).into_any_element()
+        div().size_full().px(px(inset)).py(px(layout.outer_py)).flex().flex_col().gap(px(layout.outer_gap)).child(header).child(div().flex_1().min_h_0().child(tab_body)).into_any_element()
     }
 }
 
@@ -3842,18 +3957,9 @@ fn analytical_live_fit_scale(pane_w: f32, pane_h: f32, hide_header_actions: bool
         let h = (tab_outer_h - tab_h - 2.0 * frame_pts - 2.0 * COMPACT_WELL_PAD).max(1.0);
         (w, h)
     } else {
-        let header_h = if hide_header_actions {
-            HEADER_H
-        } else if layout.wrap_buttons {
-            HEADER_H + HEADER_BTN_GAP + m::CONTROL_HEIGHT
-        } else if layout.hide_subtitle {
-            COMPACT_HEADER_H
-        } else {
-            HEADER_H
-        };
         let live_gap = if layout.outer_gap < m::SPACING { layout.outer_gap } else { m::SPACING };
         let w = (pane_w - 4.0 * m::WINDOW_INSET).max(1.0);
-        let tab_content_h = (pane_h - 2.0 * layout.outer_py - header_h - layout.outer_gap - tab_h - 2.0 * m::WINDOW_INSET).max(1.0);
+        let tab_content_h = layout.tab_content_height(pane_h, hide_header_actions).max(1.0);
         let h = (tab_content_h - live_gap - m::CONTROL_HEIGHT).max(1.0);
         (w, h)
     };
@@ -4106,7 +4212,7 @@ mod tests {
         let mut pane = PaneState::new(Tab::Live);
         pane.set_source(Some(source));
         pane.update_info(info);
-        assert_eq!(pane.header_subtitle(3, None, None, 10_000), "Running on build-box · lead’s screen · up 9 s · 3 actions · 1280 × 800");
+        assert_eq!(pane.header_subtitle(3, None, None, 10_000), "Running on host build-box · lead’s screen · up 9 s · 3 actions · 1280 × 800");
     }
 
     #[test]
@@ -4127,10 +4233,10 @@ mod tests {
         assert!(ms.running && !ms.can_control && !ms.can_move_windows && !ms.can_airplay);
 
         let remote_sub = pane.header_subtitle(3, None, None, 10_000);
-        assert_eq!(remote_sub, "Running on build-box · up 9 s · 3 actions · 1280 × 800");
+        assert_eq!(remote_sub, "Running on host build-box · up 9 s · 3 actions · 1280 × 800");
         // A screen started again since its history was read (its history's start an older
         // one: 400 ms, the host's 1 s) is up since the later start, not the earlier.
-        assert_eq!(pane.header_subtitle(3, None, Some(400), 10_000), "Running on build-box · up 9 s · 3 actions · 1280 × 800");
+        assert_eq!(pane.header_subtitle(3, None, Some(400), 10_000), "Running on host build-box · up 9 s · 3 actions · 1280 × 800");
 
         // Remote screen with known action count (lazy history unopened) leaves footer quiet
         // instead of showing "Watching." or contradicting "3 actions" with "No actions yet".
@@ -4169,7 +4275,7 @@ mod tests {
         disc.disconnected_at_ms = Some(now.saturating_sub(25 * 60_000));
         pane.update_info(disc);
         let disc_sub = pane.header_subtitle(0, None, None, now);
-        assert_eq!(disc_sub, "Last seen running on build-box 25 min ago · 1280 × 800");
+        assert_eq!(disc_sub, "Last seen running on host build-box 25 min ago · 1280 × 800");
         assert!(!pane.menu_state(false, false, false, false, false, true).can_control);
 
         // Reconnect and verify Take Control acquires and releases cleanly without touching clipboard.
@@ -4645,7 +4751,7 @@ mod tests {
         pane.set_source(Some(remote.clone()));
         pane.update_info(info.clone());
 
-        let act3 = history::Action { at: act_at, ms: 50, kind: "click".into(), args: vec!["810".into(), "420".into()], result: None, error: None };
+        let act3 = history::Action { at: act_at, ms: 50, kind: "click".into(), args: vec!["810".into(), "420".into()], result: None, error: None, ..Default::default() };
 
         // A.4: While loading (`LiveStatus::Connecting`), shows `Latest: ACTION · TIME` as soon as known.
         assert_eq!(pane.live_status, LiveStatus::Connecting);
@@ -4656,7 +4762,7 @@ mod tests {
 
         // Agy-review R1 #7: `header_subtitle` uptime & `live_latest_runs` / `"Last seen"` relative times
         // format through `olo_kit::ago::age` (scheduling `holds_until` wakeups while keeping `now_ms` deterministic).
-        let syn_act = history::Action { at: 4_000, ms: 50, kind: "click".into(), args: vec!["10".into(), "20".into()], result: None, error: None };
+        let syn_act = history::Action { at: 4_000, ms: 50, kind: "click".into(), args: vec!["10".into(), "20".into()], result: None, error: None, ..Default::default() };
         assert_eq!(pane.live_latest_runs(Some(&syn_act), 10_000).unwrap().1, "  ·  just now");
         assert_eq!(pane.live_latest_runs(Some(&syn_act), 70_050).unwrap().1, "  ·  1 min ago");
         let up_fmt = |a: Duration| format!("up {}", stats::span(a.as_millis() as u64));
@@ -4830,7 +4936,8 @@ mod tests {
         assert!(!plan_pane_chrome(234.0, 400.0, true, false).live_only, "a narrow pane lost its tabs to a host that didn't ask");
 
         // Astra #6 / Neon #2: strict Stop expectations fail closed when local history is unreadable/unverified.
-        assert!(capture_stop_expectations_strict(true, Some(1000), None, None, None, false).is_err());
+        let refusal = capture_stop_expectations_strict(true, Some(1000), None, None, None, false).unwrap_err();
+        assert!(refusal.ends_with("Try again once its history can be read."));
         assert!(capture_stop_expectations_strict(true, Some(1000), None, None, Some(1), false).is_err());
         assert_eq!(capture_stop_expectations_strict(true, Some(1000), None, None, Some(0), true).unwrap(), (Some(1000), Some(0)));
         assert_eq!(capture_stop_expectations_strict(true, Some(1000), None, Some(5000), Some(2), false).unwrap(), (Some(1000), Some(5000)));

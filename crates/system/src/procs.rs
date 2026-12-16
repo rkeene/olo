@@ -613,10 +613,18 @@ mod tests {
         assert!(s.top(&Rank::Cpu, 5).is_some(), "measured from the look before");
         let mut fresh = Sampler::new();
         assert!(fresh.top(&Rank::Cpu, 5).is_none(), "nothing to measure from");
-        // Spin a little: this process uses some CPU.
-        let t = Instant::now();
-        while t.elapsed().as_millis() < 120 {
-            std::hint::black_box(0u64.wrapping_add(1));
+        // Wait for the kernel to count a tick for this process. Time
+        // spent waiting for a processor doesn't advance its counters.
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+        let ticks = || {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+            let fields = stat.rsplit_once(')').unwrap().1.split_whitespace();
+            fields.skip(11).take(2).map(num).sum::<u64>()
+        };
+        let first = ticks();
+        let start = Instant::now();
+        while ticks() == first {
+            assert!(start.elapsed() < HANG_GUARD, "the process CPU counters never advanced");
         }
         let cpu = fresh.top(&Rank::Cpu, 50).unwrap();
         assert!(!cpu.is_empty(), "something used the CPU");
@@ -649,10 +657,14 @@ mod tests {
             assert!(mine.read.is_some() && io.contains_key(&me), "look {look}");
             assert!(!known.by_pid[&me].io_hidden);
         }
-        // (pid 1 is root's: hidden unless the test runs as root.)
-        // SAFETY: getuid has no preconditions.
-        if unsafe { libc::getuid() } != 0 {
-            assert!(known.by_pid.get(&1).is_none_or(|k| k.io_hidden));
+        // In a private PID namespace the first process can be our own.
+        // Check the other-user case only when it belongs to someone else.
+        let uid = known.by_pid[&me].uid;
+        if uid != 0
+            && let Some(init) = known.by_pid.get(&1)
+            && init.uid != uid
+        {
+            assert!(init.io_hidden);
         }
     }
 }

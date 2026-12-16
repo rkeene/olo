@@ -56,4 +56,4 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 olo-ai.workspace = true
 tempfile = "3"
 brotli = "8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "test-util"] }

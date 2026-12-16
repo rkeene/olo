@@ -137,6 +137,9 @@ pub fn run(name: &str) -> Result<(), String> {
     // (Held until this process ends or becomes its new version, which
     // takes it again itself.)
     let Some(_lock) = screens::take_recorder_lock(name) else { return Ok(()) };
+    if !screen.alive() {
+        return Ok(());
+    }
     let picture = screens::recorder_frame(name);
     let _ = std::fs::create_dir_all(picture.parent().unwrap());
     // (The frame read through it is gone with the recorder: in the

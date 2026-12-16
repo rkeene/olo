@@ -68,6 +68,9 @@ enum Msg {
         new: Vec<Seen>,
     },
     Off,
+    /// Acknowledge all earlier messages, including the moves they made.
+    #[cfg(test)]
+    Flush(mpsc::Sender<()>),
 }
 
 /// The supervisor's end of it.
@@ -191,6 +194,11 @@ fn work(groups: &Groups, desk: &str, lock: &std::path::Path, guard: Option<&std:
             },
         };
         match msg {
+            #[cfg(test)]
+            Some(Msg::Flush(done)) => {
+                let _ = done.send(());
+                continue;
+            }
             Some(Msg::Off) => {
                 waiting.clear();
                 not_ours = false;
@@ -304,6 +312,7 @@ fn work(groups: &Groups, desk: &str, lock: &std::path::Path, guard: Option<&std:
 mod tests {
     use super::*;
     use crate::detect::Sample;
+    use crate::fixtures::{self, HANG_GUARD, WaitingChild};
 
     fn proc(pid: i32, name: &str, start: u64) -> Proc {
         Proc { pid, ppid: 1, name: name.into(), state: 'S', start, sample: Sample::default() }
@@ -333,13 +342,17 @@ mod tests {
         assert_eq!(compilers(&[zombie], &background, &none, &mut sent), vec![]);
     }
 
-    /// The thread against groups of plain files: a compiler of the
-    /// test's own (a `sleep` under a compiler's name) is put in the
-    /// background's group and the group is given an allowance; turned
-    /// off, the allowance is lifted and what is in the group goes back.
+    fn flush(group: &Group, waiting_for: &str) {
+        let (done, reply) = mpsc::channel();
+        group.to.as_ref().unwrap().send(Msg::Flush(done)).unwrap();
+        reply.recv_timeout(HANG_GUARD).unwrap_or_else(|e| panic!("group hang guard waiting for {waiting_for}: {e}"));
+    }
+
+    /// The worker moves our compiler into a group of plain files.
+    /// Turning the group off lifts its allowance and moves the compiler back.
     #[test]
     fn puts_a_compiler_in_and_takes_everything_out_when_turned_off() {
-        let dir = tempfile::Builder::new().prefix("olo-supervisor-group-").tempdir_in("/var/tmp").unwrap();
+        let dir = fixtures::scratch("olo-supervisor-group-");
         let (desk, bg) = (dir.path().join("desk"), dir.path().join("bg"));
         for d in [&desk, &bg] {
             std::fs::create_dir(d).unwrap();
@@ -357,35 +370,40 @@ mod tests {
         // so running the copy failed, "Text file busy", 2026-12-08. A process run through the
         // link is named for it, as the kernel names it.)
         let cc1 = dir.path().join("cc1");
-        std::os::unix::fs::symlink("/usr/bin/sleep", &cc1).unwrap();
-        let mut child = std::process::Command::new(&cc1).arg("60").spawn().unwrap();
+        std::os::unix::fs::symlink("/usr/bin/cat", &cc1).unwrap();
+        let child = WaitingChild::start(&cc1);
         let pid = child.id();
         let start = background::started(pid).unwrap();
         let own = session_groups::own().unwrap();
         let mut group = Group::with(Some(Groups { desk: desk.clone(), bg: bg.clone() }), own, dir.path().join("lock"), None);
         assert!(group.available());
-        let until = |what: &dyn Fn() -> bool| {
-            let t = Instant::now();
-            while !what() && t.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(10));
+        // The keeper sets memory.high on its own thread. Watch before
+        // starting it so even its first write reaches us.
+        let (set, allowance) = mpsc::channel();
+        let path = bg.clone();
+        let _watch = olo_kit::watch::watch([bg.join("memory.high")], move |_| {
+            if let Some(Some(bytes)) = background::allowed(&path) {
+                let _ = set.send(bytes);
             }
-            what()
-        };
+        })
+        .unwrap();
         let procs = vec![proc(pid as i32, "cc1", start), proc(1, "cargo", 1)];
-        let mut notes = group.look(&procs, &|_| true, &HashSet::new(), 12.0);
-        assert!(until(&|| std::fs::read_to_string(bg.join("cgroup.procs")).unwrap() == pid.to_string()));
-        assert!(until(&|| matches!(background::allowed(&bg), Some(Some(v)) if v >= 1 << 30)));
-        // Turned off: lifted; "moved back" (plain files keep what was
-        // written to them, so the list still names it and it is said).
+        // With no reserve the compiler keeps its GiB even on a busy host.
+        let mut notes = group.look(&procs, &|_| true, &HashSet::new(), 0.0);
+        flush(&group, "the compiler move");
+        assert_eq!(std::fs::read_to_string(bg.join("cgroup.procs")).unwrap(), pid.to_string());
+        let bytes = allowance.recv_timeout(HANG_GUARD).expect("keeper hang guard waiting for the first memory allowance");
+        assert!(bytes >= 1 << 30, "allowance was {bytes} bytes");
+
+        // Off joins the keeper, moves the compiler back and posts its
+        // report before the worker takes another message.
         notes.extend(group.off());
-        assert!(until(&|| background::allowed(&bg) == Some(None)));
-        assert!(until(&|| std::fs::read_to_string(desk.join("cgroup.procs")).unwrap() == pid.to_string()));
-        std::thread::sleep(Duration::from_millis(50));
-        notes.extend(group.off());
+        flush(&group, "Off to stop the keeper and return the compiler");
+        assert_eq!(background::allowed(&bg), Some(None), "Off should lift the background allowance");
+        assert_eq!(std::fs::read_to_string(desk.join("cgroup.procs")).unwrap(), pid.to_string());
+        notes.extend(group.said());
         assert!(notes.iter().any(|n| n.starts_with("Compilers are in the background group")), "{notes:?}");
         assert!(notes.iter().any(|n| n.starts_with("Turned off: the background group has no allowance")), "{notes:?}");
-        let _ = child.kill();
-        let _ = child.wait();
     }
 
     /// What the supervisor's own thread pays at each look: the filter of

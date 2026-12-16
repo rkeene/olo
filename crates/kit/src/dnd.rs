@@ -61,16 +61,29 @@ pub fn taking(out: f32) -> Element {
     .bottom(px(-out))
 }
 
+/// Queue the drag icon while the item is drawn. A fractional window uses
+/// a different bitmap size for its icon than Wayland uses for the drag.
+pub fn prepare_picture(icon: &str, logical: f32, window_scale: f32) {
+    let (scale, side) = drag_bitmap_size(logical, window_scale);
+    if scale as f32 != window_scale {
+        let _ = crate::icons::bitmap(icon, side);
+    }
+}
+
+fn drag_bitmap_size(logical: f32, window_scale: f32) -> (u32, u32) {
+    // A Wayland buffer scale is a whole number.
+    let scale = window_scale.ceil().max(1.0) as u32;
+    (scale, (logical * scale as f32).round().max(1.0) as u32)
+}
+
 /// Icon `icon` `logical` points square, faded a little, with `label`
 /// below it in the selection's colours, for this window's scale (whole
 /// device pixels: a picture's pixel to a device pixel); the pointer at
 /// `hotspot` on the icon. None while the icon loads (ask for it ahead
-/// with [`crate::icons::bitmap`]).
+/// with [`prepare_picture`] when drawing fractional icons).
 pub fn picture(cx: &WindowCx, icon: &str, logical: f32, label: Option<&str>, hotspot: Point<Pixels>) -> Option<DragImage> {
-    // Whole device pixels: the compositor scales a buffer by whole numbers.
-    let scale = cx.scale_factor().ceil().max(1.0) as u32;
+    let (scale, side) = drag_bitmap_size(logical, cx.scale_factor());
     let sc = scale as usize;
-    let side = (logical * scale as f32).round().max(1.0) as u32;
     let bmp = crate::icons::bitmap(icon, side)?;
     let s = bmp.size(0);
     let (w, h) = (s.width.0 as usize, s.height.0 as usize);
@@ -82,8 +95,8 @@ pub fn picture(cx: &WindowCx, icon: &str, logical: f32, label: Option<&str>, hot
     });
     let (pad_x, pad_y, gap) = (4 * sc, sc, 2 * sc);
     let (lw, lh) = text.as_ref().map_or((0, 0), |(size, ..)| (size.width.0 as usize + 2 * pad_x, size.height.0 as usize + 2 * pad_y));
-    let cw = w.max(lw);
-    let ch = h + if lh > 0 { gap + lh } else { 0 };
+    let cw = w.max(lw).next_multiple_of(sc);
+    let ch = (h + if lh > 0 { gap + lh } else { 0 }).next_multiple_of(sc);
     let (ix, lx, ly) = ((cw - w) / 2, (cw - lw) / 2, h + gap);
     // Premultiplied RGBA, source over destination.
     let mut out = vec![0u8; cw * ch * 4];

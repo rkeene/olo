@@ -228,7 +228,7 @@ pub fn listing(shown: &[Shown], calendar: impl Fn(&Shown) -> String) -> (String,
             "{} | {} ({}) | {} | {}{}\n",
             index.len(),
             when,
-            &words::weekday_name(s.start.date())[..3],
+            &words::WEEKDAYS[s.start.date().weekday().to_monday_zero_offset() as usize][..3],
             s.title.replace(['|', '\n'], " "),
             calendar(s).replace(['|', '\n'], " "),
             if more.is_empty() { String::new() } else { format!(" | {}", more.join(", ")) }
@@ -296,7 +296,7 @@ rest as it is). You can't change anything yourself: each change is shown to them
 written until they approve it, so say \"I can\" or \"I've drafted\", never \"I've added\", \"I've moved\" or \"I've \
 deleted\".\n\n\
 Events:\n{events}",
-        day = words::weekday_name(now.date()),
+        day = words::WEEKDAYS[now.date().weekday().to_monday_zero_offset() as usize],
         date = now.date(),
         hour = now.hour(),
         minute = now.minute(),
@@ -420,8 +420,8 @@ pub fn read(answer: &Value, index: &[(String, DateTime)], shown: &[Shown], calen
 
 /// How a proposal's time is said: "Thu, Nov 19, 12 PM – 1 PM".
 fn when_said(p: &Proposal, h24: bool) -> String {
-    let day = format!("{}, {} {}", &words::weekday_name(p.start.date())[..3], &words::month_name(p.start.date())[..3], p.start.date().day());
-    if p.all_day { day } else { format!("{day}, {}", words::when(p.start, p.end, false, h24)) }
+    let day = words::named_day(p.start.date(), true, false);
+    if p.all_day { day } else { olo_kit::when::with_time(&day, &words::when(p.start, p.end, false, h24)) }
 }
 
 /// How a proposal is said on its card's title: what it would do, and to
@@ -699,7 +699,7 @@ pub fn question(text: String, wrap: f32) -> Element {
 /// A proposal's time said whole: its day and times, or its days (a
 /// day's run ends on its last day: "Fri, Nov 20 – Sun, Nov 22"), all day.
 pub fn when_whole(p: &Proposal, h24: bool) -> String {
-    let day = |d: jiff::civil::Date| format!("{}, {} {}", &words::weekday_name(d)[..3], &words::month_name(d)[..3], d.day());
+    let day = |d: jiff::civil::Date| words::named_day(d, true, false);
     if !p.all_day {
         return when_said(p, h24);
     }
@@ -963,6 +963,7 @@ mod tests {
             repeats: false,
             tentative: false,
             going: None,
+            editable: true,
             free: false,
         }
     }

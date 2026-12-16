@@ -13,40 +13,22 @@
 
 use std::path::Path;
 
-/// Is a separate proprietary NVIDIA ICD unnecessary on this seat? Only infer
-/// this for the unambiguous non-NVIDIA PCI boot GPU with a render node.
+/// Is a separate proprietary NVIDIA ICD unnecessary on this seat? Only
+/// where the preferred GPU (`olo_boot_gpu`) is a non-NVIDIA PCI
+/// device with a render node and a separate NVIDIA card is present.
 pub fn nvidia_beside_another() -> bool {
     beside(Path::new("/sys"))
 }
 
 fn beside(sys: &Path) -> bool {
-    let Some(pci) = std::fs::read_dir(sys.join("bus/pci/devices")).ok() else { return false };
-    let mut nvidia = false;
-    let mut preferred = false;
-    for entry in pci {
-        let Ok(entry) = entry else { return false };
-        let path = entry.path();
-        let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
-        if !read("class").trim().starts_with("0x03") {
-            continue;
-        }
-        let vendor = read("vendor");
-        if vendor.trim() == "0x10de" {
-            if read("boot_vga").trim() == "1" {
-                return false;
-            }
-            nvidia = true;
-        } else if !vendor.trim().is_empty() && read("boot_vga").trim() == "1" {
-            if preferred {
-                return false;
-            }
-            preferred = std::fs::read_dir(path.join("drm")).into_iter().flatten().flatten().any(|entry| {
-                let name = entry.file_name();
-                name.to_string_lossy().strip_prefix("renderD").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            });
-        }
+    let Some(boot) = olo_boot_gpu::started_on(sys) else { return false };
+    if boot.gpu.is_nvidia() || boot.gpu.vendor == 0 || boot.gpu.render_node().is_none() {
+        return false;
     }
-    preferred && nvidia
+    std::fs::read_dir(sys.join("bus/pci/devices")).into_iter().flatten().flatten().any(|entry| {
+        let read = |name| std::fs::read_to_string(entry.path().join(name)).unwrap_or_default();
+        read("class").trim().starts_with("0x03") && read("vendor").trim() == "0x10de"
+    })
 }
 
 fn set(name: &str) -> bool {
@@ -72,7 +54,7 @@ fn mesa_egl_vendor() -> Option<String> {
 /// The variables to start a program with so it leaves NVIDIA's GPU asleep
 /// (none if there's no such GPU, or the person chose otherwise).
 pub fn asleep_env() -> Vec<(&'static str, String)> {
-    if !nvidia_beside_another() || gpu_chosen() {
+    if gpu_chosen() || !nvidia_beside_another() {
         return Vec::new();
     }
     let mut env = Vec::new();
@@ -142,7 +124,8 @@ fn nvidia_drives_nothing(sys: &Path) -> bool {
 mod tests {
     #[test]
     fn beside_another() {
-        let tmp = std::env::temp_dir().join(format!("olo-chrome-gpus-{}", std::process::id()));
+        let scratch = crate::test_dir::new("gpu-");
+        let tmp = scratch.path();
         let pci = tmp.join("bus/pci/devices");
         let other = pci.join("0000:00:02.0");
         let nvidia = pci.join("0000:01:00.0");
@@ -153,18 +136,34 @@ mod tests {
             std::fs::write(p.join("class"), "0x030000").unwrap();
             std::fs::write(p.join("boot_vga"), boot).unwrap();
         }
-        assert!(super::beside(&tmp));
+        assert!(super::beside(tmp));
         // A card that drives no display: its DRM device there, with no
         // connector. Not known of one whose device isn't there (yet),
         // nor true of one with a connector, plugged or not.
-        assert!(!super::nvidia_drives_nothing(&tmp));
+        assert!(!super::nvidia_drives_nothing(tmp));
         std::fs::create_dir_all(nvidia.join("drm/card1")).unwrap();
         std::fs::create_dir_all(nvidia.join("drm/renderD129")).unwrap();
-        assert!(super::nvidia_drives_nothing(&tmp));
+        assert!(super::nvidia_drives_nothing(tmp));
         std::fs::create_dir_all(nvidia.join("drm/card1/card1-HDMI-A-1")).unwrap();
-        assert!(!super::nvidia_drives_nothing(&tmp));
+        assert!(!super::nvidia_drives_nothing(tmp));
+        std::fs::write(other.join("boot_vga"), "0").unwrap();
         std::fs::write(nvidia.join("boot_vga"), "1").unwrap();
-        assert!(!super::beside(&tmp));
-        std::fs::remove_dir_all(tmp).unwrap();
+        assert!(!super::beside(tmp));
+        // A laptop whose own GPU is a "Display controller" with no
+        // `boot_vga` (AMD's Radeon 890M), its panel connected, NVIDIA's
+        // card saying `0`: NVIDIA's is beside it, kept out (2026-12-11).
+        std::fs::write(nvidia.join("boot_vga"), "0").unwrap();
+        std::fs::remove_file(other.join("boot_vga")).unwrap();
+        std::fs::write(other.join("class"), "0x038000").unwrap();
+        for (name, device) in [("card0", &other), ("card1", &nvidia)] {
+            let card = tmp.join("class/drm").join(name);
+            std::fs::create_dir_all(&card).unwrap();
+            std::os::unix::fs::symlink(device, card.join("device")).unwrap();
+        }
+        std::fs::create_dir_all(other.join("drm/card0/card0-eDP-1")).unwrap();
+        std::fs::write(other.join("drm/card0/card0-eDP-1/status"), "connected\n").unwrap();
+        assert!(super::beside(tmp));
+        std::fs::write(tmp.join("class/drm/card1/boot_display"), "1").unwrap();
+        assert!(!super::beside(tmp));
     }
 }

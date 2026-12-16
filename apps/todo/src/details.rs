@@ -50,7 +50,14 @@ pub const FOOT: f32 = m::CONTROL_HEIGHT + 2.0 * m::WINDOW_INSET;
 /// The due the day and time fields say; or what's wrong with them.
 pub fn read_due(v: &ToDoApp, cx: &Cx<ToDoApp>) -> Result<Option<When>, String> {
     let (day, time) = (v.due_day.read(cx).text().to_owned(), v.due_time.read(cx).text().to_owned());
-    quick::fields(&day, &time, &v.now, v.month_first).map_err(|which| match which {
+    let shown_day = mini::Day::parse_date(&day)
+        .and_then(|d| jiff::civil::Date::new(d.year.try_into().ok()?, d.month as i8, d.day as i8).ok())
+        .map(|d| d.to_string());
+    // The quick-entry parser accepts English periods. Read back the
+    // prefix or suffix that this field displayed in the desktop language.
+    let (digits, period) = olo_kit::clock::split_period(&time);
+    let normalized = period.map(|pm| format!("{digits} {}", if pm { "PM" } else { "AM" }));
+    quick::fields(shown_day.as_deref().unwrap_or(&day), normalized.as_deref().unwrap_or(&time), &v.now, v.month_first).map_err(|which| match which {
         quick::Field::Day => olo_kit::tr!("“{}” isn’t a day I can read: try tomorrow, Friday, Nov 21 or 2026-11-21.", day.trim()),
         quick::Field::Time => olo_kit::tr!("“{}” isn’t a time I can read: try 14:30 or 2:30 PM.", time.trim()),
     })
@@ -79,7 +86,12 @@ pub fn set_due(todo: &mut ToDo, due: Option<When>) {
 pub fn reminders(todo: &ToDo) -> Vec<(Option<Remind>, SharedString)> {
     let mut out: Vec<(Option<Remind>, SharedString)> = vec![(None, "None".into())];
     match &todo.due {
-        Some(When::Date(_)) => out.extend(words::BEFORE_A_DAY.iter().map(|(s, w)| (Some(Remind::Before(*s)), SharedString::from(*w)))),
+        Some(When::Date(_)) => {
+            let at = olo_kit::when::compact_time(9, 0, olo_kit::when::twenty_four_hour());
+            out.extend(words::BEFORE_A_DAY.iter().map(|(s, w)| {
+                (Some(Remind::Before(*s)), olo_kit::words::fill(olo_kit::words::tr(w), &[&at]).into())
+            }));
+        }
         Some(_) => out.extend(words::BEFORE_A_TIME.iter().map(|(s, w)| (Some(Remind::Before(*s)), SharedString::from(*w)))),
         None => {}
     }
@@ -120,9 +132,6 @@ pub fn link_name(uri: &str) -> String {
     bare.trim_end_matches('/').to_owned()
 }
 
-fn day_of(d: jiff::civil::Date) -> mini::Day {
-    mini::Day::new(i32::from(d.year()), d.month() as u8, d.day() as u8)
-}
 
 /// A line across the pane, between its groups.
 fn rule() -> Element {
@@ -343,23 +352,35 @@ pub fn pane(v: &mut ToDoApp, alone: bool, width: f32, height: f32, cx: &mut Cx<T
             });
         }),
     );
-    let mut when = div().w_full().flex_shrink_0().flex().flex_col().gap(px(m::STACK)).child(
-        row()
-            .child(div().flex_1().min_w_0().child(TextControl::new(cx, &v.due_day).label("Due:").divider(DIVIDER)))
-            .child(div().w(px(TIME)).flex_shrink_0().child(TextControl::new(cx, &v.due_time)))
-            .child(more),
-    );
+    let due_day = t.due.as_ref().map(|d| places::due_day(d, &v.zone));
+    let date_text = due_day.map_or_else(|| olo_kit::words::tr("No due date").to_owned(), words::day_field);
+    let time_text = t.due.as_ref().filter(|d| !d.is_date())
+        .map_or_else(|| olo_kit::words::tr("Any time").to_owned(), |d| words::time(d.moment(&v.zone).time(), v.h24));
+    let font = style::ui_font(FontWeight::NORMAL);
+    let well_width = |text| f32::from(style::text_width(text, style::PLAIN_SIZE, font.clone())).ceil() + 2.0 * m::TEXT_INSET + 1.0;
+    let divider = DIVIDER.max(TextControl::label_room("Due:"));
+    let time_width = TIME.max(well_width(time_text));
+    let row_room = inner - olo_kit::widgets::scroll::SCROLL_BAR;
+    let time_beside = divider + well_width(date_text) + time_width + m::CONTROL_HEIGHT + 2.0 * m::TIGHT <= row_room;
+    let mut day_row = row().child(div().flex_1().min_w_0().child(TextControl::new(cx, &v.due_day).label("Due:").divider(divider)));
+    if time_beside {
+        day_row = day_row.child(div().w(px(time_width)).flex_shrink_0().child(TextControl::new(cx, &v.due_time)));
+    }
+    let mut when = div().w_full().flex_shrink_0().flex().flex_col().gap(px(m::STACK)).child(day_row.child(more));
+    if !time_beside {
+        let time_divider = divider.max(TextControl::label_room("Time:"));
+        when = when.child(TextControl::new(cx, &v.due_time).label("Time:").divider(time_divider).width(time_divider + time_width));
+    }
     if let Some(wrong) = &v.due_wrong {
-        when = when.child(div().pl(px(DIVIDER)).child(StringView::new(wrong.clone()).small(true).wrap(true).color(style::c(p.failure))));
+        when = when.child(div().pl(px(divider)).child(StringView::new(wrong.clone()).small(true).wrap(true).color(style::c(p.failure))));
     }
     let today = v.now.date();
-    let due_day = t.due.as_ref().map(|d| places::due_day(d, &v.zone));
     if v.month_open {
         let shown = v.month.unwrap_or_else(|| {
             let d = due_day.unwrap_or(today);
             (i32::from(d.year()), d.month() as u8)
         });
-        let mut month = MonthGrid::new("Due Day", shown.0, shown.1, day_of(today))
+        let mut month = MonthGrid::new("Due Day", shown.0, shown.1, words::kit_day(today))
             .on_pick(cx.listener(|v: &mut ToDoApp, d: &mini::Day, cx| {
                 let Ok(day) = jiff::civil::Date::new(d.year as i16, d.month as i8, d.day as i8) else { return };
                 // (Its time, where it has one, stays.)
@@ -378,7 +399,7 @@ pub fn pane(v: &mut ToDoApp, alone: bool, width: f32, height: f32, cx: &mut Cx<T
                 cx.invalidate();
             }));
         if let Some(d) = due_day {
-            month = month.chosen(day_of(d), day_of(d));
+            month = month.chosen(words::kit_day(d), words::kit_day(d));
         }
         // (In a well as wide as the fields over it, as their own are: a
         // month loose on the pane's ground read as stray text.)
@@ -392,7 +413,7 @@ pub fn pane(v: &mut ToDoApp, alone: bool, width: f32, height: f32, cx: &mut Cx<T
         .absolute()
         .inset_0();
         when = when.child(
-            div().pl(px(DIVIDER)).child(
+            div().pl(px(divider)).child(
                 div()
                     .relative()
                     .w_full()

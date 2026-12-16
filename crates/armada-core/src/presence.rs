@@ -9,7 +9,11 @@ use std::{
     collections::BTreeMap,
     io::{BufReader, Write as _},
     os::unix::net::UnixStream,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,9 +23,51 @@ use olo_armada_proto::{
 };
 use olo_sync::Mutex;
 
-use super::{ArmadaEngine, PUSH_QUEUE_CAP};
+use super::{ArmadaEngine, PUSH_QUEUE_CAP, quick_channel::Channel};
+use olo_armada_proto::quick::{self, Notice};
 
 type Subs = crate::engine::PushSubs;
+
+// A terminal can repaint one short row at a time. Counting each as a full
+// push disconnected viewers after only a few kilobytes. Charge at least
+// 1 KiB per write and keep the old limit for all other pushes.
+const SLOT: usize = 8 << 10;
+const BUDGET: usize = PUSH_QUEUE_CAP * SLOT;
+const SMALLEST: usize = 1 << 10;
+
+fn charge(push: &ServerPush, scoped: bool) -> usize {
+    match push {
+        ServerPush::PtyOutput { bytes, .. } if scoped => bytes.len().max(SMALLEST),
+        _ => SLOT,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Sender {
+    Plain(mpsc::SyncSender<ServerPush>),
+    Presence { tx: mpsc::SyncSender<Box<ServerPush>>, left: Arc<AtomicUsize>, scoped: bool },
+}
+
+impl From<mpsc::SyncSender<ServerPush>> for Sender {
+    fn from(tx: mpsc::SyncSender<ServerPush>) -> Self {
+        Self::Plain(tx)
+    }
+}
+
+impl Sender {
+    pub(super) fn try_send(&self, push: ServerPush) -> Result<(), ()> {
+        match self {
+            Self::Plain(tx) => tx.try_send(push).map_err(|_| ()),
+            Self::Presence { tx, left, scoped } => {
+                let cost = charge(&push, *scoped);
+                left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(cost)).map_err(|_| ())?;
+                tx.try_send(Box::new(push)).map_err(|_| {
+                    left.fetch_add(cost, Ordering::Relaxed);
+                })
+            }
+        }
+    }
+}
 
 /// The people connected now, by their apps' channels.
 pub(crate) struct People {
@@ -53,7 +99,7 @@ struct Conn {
     place: Place,
     typing_since_ms: Option<i64>,
     changed_ms: i64,
-    tx: mpsc::SyncSender<ServerPush>,
+    tx: Sender,
     /// This channel's entry id in `push_subs`, so eviction and leave drop both together.
     sub_id: u64,
     /// Cloned presence socket shut down outside locks on eviction so both `serve_presence`
@@ -63,6 +109,7 @@ struct Conn {
     draws_pins: bool,
     /// Opted into scoped agent PTY delivery and compact base64 `PtyOutput`.
     scoped_pty: bool,
+    quick: Option<Arc<Channel>>,
 }
 
 /// Which app is asked to draw a pin of a tree ([`People::drawer`]).
@@ -151,6 +198,34 @@ impl People {
     /// Whether channel `conn` opted into scoped agent PTY delivery (`Presenting::scoped_pty`).
     pub(crate) fn is_scoped_pty(&self, conn: u64) -> bool {
         self.shared.reg.lock().unwrap_or_else(|e| e.into_inner()).conns.get(&conn).is_some_and(|c| c.scoped_pty)
+    }
+
+    pub(super) fn quick(&self, conn: u64) -> Option<Arc<Channel>> {
+        self.shared.reg.lock().unwrap().conns.get(&conn)?.quick.clone()
+    }
+
+    pub(super) fn quick_sender(&self, conn: u64) -> Option<Sender> {
+        self.shared.reg.lock().unwrap().conns.get(&conn).map(|c| c.tx.clone())
+    }
+
+    pub(super) fn quick_push(&self, conn: u64, notice: Notice) {
+        if let Some(tx) = self.quick_sender(conn) && tx.try_send(ServerPush::Quick(notice)).is_err() {
+            self.evict(&[conn]);
+        }
+    }
+
+    fn enable_answers(&self, conn: u64, actor: UserIdentity, via: PresenceVia) {
+        let Some(channel) = Channel::new(conn, actor, via) else { return };
+        let ready = channel.ready();
+        {
+            let mut reg = self.shared.reg.lock().unwrap();
+            let Some(c) = reg.conns.get_mut(&conn) else { return };
+            if !c.scoped_pty || c.user.handle != channel.handle() {
+                return;
+            }
+            c.quick = Some(Arc::new(channel));
+        }
+        self.quick_push(conn, ready);
     }
 
     /// Sends `push` to channel `conn` alone: whether it took it.
@@ -259,9 +334,10 @@ impl People {
         replaces: Option<u64>,
         draws_pins: bool,
         scoped_pty: bool,
-        tx: mpsc::SyncSender<ServerPush>,
+        tx: impl Into<Sender>,
         socket: Option<Arc<UnixStream>>,
     ) -> u64 {
+        let tx = tx.into();
         let (conn, evicted, extra_sockets) = {
             let mut reg = self.shared.reg.lock().unwrap_or_else(|e| e.into_inner());
             reg.last += 1;
@@ -284,10 +360,10 @@ impl People {
                 if let Some(old_sub) = replaced_sub {
                     subs.retain(|s| s.id != old_sub);
                 }
-                subs.push(crate::engine::PushSub { id: sub_id, tx: tx.clone(), present: Some(conn), scoped_pty, on_full: socket.clone() });
+                subs.push(crate::engine::PushSub { id: sub_id, tx: super::PushSink::Stream(tx.clone()), present: Some(conn), scoped_pty, on_full: socket.clone() });
             }
             let now = now_ms();
-            reg.conns.insert(conn, Conn { user, since_ms: now, via, place: Place::default(), typing_since_ms: None, changed_ms: now, tx, sub_id, socket, draws_pins, scoped_pty });
+            reg.conns.insert(conn, Conn { user, since_ms: now, via, place: Place::default(), typing_since_ms: None, changed_ms: now, tx, sub_id, socket, draws_pins, scoped_pty, quick: None });
             let (mut more, extra_sockets) = push_now(&self.shared, &mut reg);
             evicted.append(&mut more);
             (conn, evicted, extra_sockets)
@@ -394,7 +470,8 @@ fn push_now(shared: &Shared, reg: &mut Registry) -> (Vec<Conn>, Vec<Arc<UnixStre
     {
         let mut subs = shared.subs.lock().unwrap_or_else(|e| e.into_inner());
         subs.retain(|sub| {
-            if sub.tx.try_send(ServerPush::PresenceUpdated(list.clone())).is_ok() {
+            let super::PushSink::Stream(tx) = &sub.tx else { return true };
+            if tx.try_send(ServerPush::PresenceUpdated(list.clone())).is_ok() {
                 true
             } else {
                 if let Some(conn) = sub.present {
@@ -482,7 +559,7 @@ impl ArmadaEngine {
     /// closing, ends it, and the person's place goes at once.
     pub(crate) fn serve_presence(&self, header: &str, mut reader: BufReader<UnixStream>, out: UnixStream) {
         let presenting = serde_json::from_str::<Presenting>(header).unwrap_or_default();
-        let Some(user) = who_presents(presenting.user) else {
+        let Some(user) = who_presents(presenting.user.clone()) else {
             // (An app whose person has no name: its pushes as a push stream's, and nobody
             // present. Refused, it was told nothing more and connected again and again.)
             self.serve_push_stream(out);
@@ -490,15 +567,25 @@ impl ArmadaEngine {
         };
         let Ok(writer) = out.try_clone() else { return };
         let shutdown_sock = out.try_clone().ok().map(Arc::new);
-        let (tx, rx) = mpsc::sync_channel(PUSH_QUEUE_CAP);
+        // Reserve pointers only. Even a quiet viewer used to reserve room for
+        // 512 copies of the largest ServerPush variant.
+        let (tx, rx) = mpsc::sync_channel(BUDGET / SMALLEST);
+        let left = Arc::new(AtomicUsize::new(BUDGET));
+        let tx = Sender::Presence { tx, left: left.clone(), scoped: presenting.scoped_pty };
         let draws_pins = presenting.draws.iter().any(|d| d == olo_armada_proto::presence::DRAWS_PIN);
         let scoped_pty = presenting.scoped_pty;
+        let handle = user.handle.clone();
         let conn = self.people.join(user, presenting.via.unwrap_or_default(), presenting.replaces, draws_pins, scoped_pty, tx, shutdown_sock);
+        if presenting.quick == quick::VERSION && let Some(actor) = presenting.user {
+            self.people.enable_answers(conn, actor, presenting.via.unwrap_or_default());
+        }
+        self.ports_join(conn, handle, presenting.ports, presenting.via.unwrap_or_default());
         // (Pushes on a thread of their own, as they come; this one reads what the app says.)
         let wrote = std::thread::Builder::new().name("armada-present".into()).spawn(move || {
             let mut writer = writer;
             while let Ok(push) = rx.recv() {
-                let Ok(json) = push.to_json_line(scoped_pty) else { continue };
+                left.fetch_add(charge(&push, scoped_pty), Ordering::Relaxed);
+                let Ok(json) = push.for_wire(presenting.wire).to_json_line(scoped_pty) else { continue };
                 if writer.write_all(format!("{json}\n").as_bytes()).is_err() {
                     break;
                 }
@@ -508,8 +595,21 @@ impl ArmadaEngine {
         if wrote.is_ok() {
             while let Some(line) = crate::endpoints::read_line_bounded(&mut reader, SAYS_LINE_MOST) {
                 match serde_json::from_slice::<PresenceSays>(&line) {
+                    Ok(PresenceSays::Viewing { place, visit, showing }) => {
+                        let Some(app) = self.people.quick(conn) else { continue };
+                        let place = self.known_place(place);
+                        let Some(refresh) = app.visit(self, &place, visit, showing) else { continue };
+                        self.people.moved(conn, place);
+                        if refresh {
+                            app.refresh(self);
+                        }
+                        self.sources_places_changed();
+                    }
                     Ok(PresenceSays::Place { place }) => {
                         let place = self.known_place(place);
+                        if let Some(app) = self.people.quick(conn) {
+                            app.check_place(&place);
+                        }
                         self.people.moved(conn, place);
                         self.sources_places_changed();
                     }
@@ -521,6 +621,7 @@ impl ArmadaEngine {
         // (Closed first: its writer, woken by the push of who is here now, ends at once.)
         let _ = out.shutdown(std::net::Shutdown::Both);
         self.clear_viewers(conn);
+        self.ports_left(conn);
         self.people.left(conn);
         self.sources_places_changed();
     }

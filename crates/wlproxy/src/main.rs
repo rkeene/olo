@@ -169,13 +169,17 @@ fn main() {
         }
         let immediate = clients.iter().any(|c| (c.phase == Phase::Down && c.last_try.is_none()) || c.sides.iter().any(|s| s.phase == Phase::Down && s.last_try.is_none()));
         let waiting = clients.iter().any(|c| c.phase == Phase::Down || c.sides.iter().any(|s| s.phase == Phase::Down));
-        let timeout = if immediate {
+        let mut timeout = if immediate {
             0
         } else if waiting {
             RETRY.as_millis() as i32
         } else {
             -1
         };
+        if let Some(launch) = clients.iter().filter_map(Client::launch_timeout).min() {
+            let launch = launch.as_millis().saturating_add(1).min(i32::MAX as u128) as i32;
+            timeout = if timeout < 0 { launch } else { timeout.min(launch) };
+        }
         // SAFETY: polling our own descriptors.
         let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
         if n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {

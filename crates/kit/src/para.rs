@@ -83,6 +83,11 @@ impl Para {
         let mut w: f32 = 0.0;
         let mut rows = 0;
         for p in &lines {
+            if p.is_clipped() {
+                w = w.max(f32::from(p.width()));
+                rows += p.wrap_boundaries().len() + 1;
+                continue;
+            }
             let starts = row_starts(p);
             for (r, &s) in starts.iter().enumerate() {
                 let e = starts.get(r + 1).copied().unwrap_or(p.len());
@@ -143,6 +148,11 @@ impl Para {
     pub fn rects_of(&self, range: std::ops::Range<usize>) -> Vec<Bounds<Pixels>> {
         let mut rects = Vec::new();
         for (p, (start, y)) in self.lines.iter().zip(self.tops()) {
+            if p.is_clipped() {
+                let local = range.start.saturating_sub(start)..range.end.saturating_sub(start);
+                rects.extend(p.range_rects(point(px(0.0), px(y)), px(self.lh), self.align, Some(px(self.w)), local));
+                continue;
+            }
             let starts = row_starts(p);
             for (r, &s) in starts.iter().enumerate() {
                 let e = starts.get(r + 1).copied().unwrap_or(p.len());
@@ -162,7 +172,7 @@ impl Para {
         let Some(p) = self.lines.last() else { return (0.0, self.h * 0.8) };
         let starts = row_starts(p);
         let x0 = p.unwrapped_layout.x_for_index(*starts.last().unwrap_or(&0));
-        let right = f32::from(p.unwrapped_layout.x_for_index(p.len()) - x0);
+        let right = f32::from(p.unwrapped_layout.width - x0);
         let (a, d) = (f32::from(p.unwrapped_layout.ascent), f32::from(p.unwrapped_layout.descent));
         (right, self.h - self.lh + (self.lh - a - d) / 2.0 + a)
     }
@@ -171,6 +181,14 @@ impl Para {
     pub fn rows_of(&self, range: std::ops::Range<usize>) -> Option<(f32, f32)> {
         let mut span: Option<(f32, f32)> = None;
         for (p, (start, y)) in self.lines.iter().zip(self.tops()) {
+            if p.is_clipped() {
+                let local = range.start.saturating_sub(start)..range.end.saturating_sub(start);
+                for rect in p.range_rects(point(px(0.0), px(y)), px(self.lh), self.align, Some(px(self.w)), local) {
+                    let (top, bottom) = (f32::from(rect.origin.y), f32::from(rect.bottom()));
+                    span = Some(span.map_or((top, bottom), |(a, b)| (a.min(top), b.max(bottom))));
+                }
+                continue;
+            }
             let starts = row_starts(p);
             for (r, &s) in starts.iter().enumerate() {
                 let e = starts.get(r + 1).copied().unwrap_or(p.len() + 1);

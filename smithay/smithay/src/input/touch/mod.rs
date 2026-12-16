@@ -643,9 +643,11 @@ impl<D: SeatHandler + 'static> TouchInternal<D> {
             return;
         };
 
-        for state in self.focus.values_mut() {
+        // A touch ID only belongs to one contact. Keep the focus
+        // through its up frame, then release the slot.
+        self.focus.retain(|_, state| {
             if state.current.map(|c| c == state.pending).unwrap_or(false) {
-                continue;
+                return state.focus.is_some();
             }
             state.current = Some(marker);
 
@@ -661,28 +663,24 @@ impl<D: SeatHandler + 'static> TouchInternal<D> {
                     focus.frame(seat, data, marker);
                 }
             }
-        }
+            state.focus.is_some()
+        });
 
         frame_marker::remove(marker.0);
     }
 
     fn cancel(&mut self, data: &mut D, seat: &Seat<D>) {
-        let Some(marker) = self.pending_frame.take() else {
-            tracing::warn!("cancel called without prior events");
-            return;
-        };
+        // A device or output can go away after the last frame. Every
+        // contact still held is cancelled, including those unchanged
+        // in the current report.
+        let marker = self.frame_marker();
+        self.pending_frame = None;
 
-        for state in self.focus.values_mut() {
-            if state.current.map(|c| c == state.pending).unwrap_or(false) {
-                continue;
-            }
-
-            state.current = Some(marker);
-
-            if let Some((focus, _)) = state.focus.take() {
-                if focus.last_frame(seat, data) != Some(marker) {
-                    focus.cancel(seat, data, marker);
-                }
+        for (_, state) in self.focus.drain() {
+            if let Some(focus) = state.focus.map(|(focus, _)| focus).or(state.frame_pending)
+                && focus.last_frame(seat, data) != Some(marker)
+            {
+                focus.cancel(seat, data, marker);
             }
         }
 

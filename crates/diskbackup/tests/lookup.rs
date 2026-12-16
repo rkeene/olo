@@ -2,10 +2,11 @@
 //! versions of it were; answered by a tree reader (another thread's, while
 //! a backup runs) as a repository would.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-};
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+mod sources;
+
+use std::sync::{Arc, atomic::AtomicBool};
 
 use olo_diskbackup::{
     Key, LocalStore, Options, Progress, Repo, Store,
@@ -16,8 +17,8 @@ use olo_diskbackup::{
 
 #[test]
 fn versions_and_marks() {
-    let base = PathBuf::from(format!("/var/tmp/olo-diskbackup-lookup-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let scratch = test_dir::new("lookup-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/a.txt"), "first").unwrap();
@@ -25,7 +26,7 @@ fn versions_and_marks() {
     let store: Arc<dyn Store> = Arc::new(LocalStore::new(base.join("store")));
     let mut repo = Repo::init(store, Key::generate(), Some(base.join("cache"))).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     let (id1, s1) = backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
     // (A second later: the snapshots' times apart.)
@@ -53,5 +54,4 @@ fn versions_and_marks() {
     assert!(unchanged_since(&a, &docs.join("a.txt")));
     std::fs::write(docs.join("a.txt"), "third").unwrap();
     assert!(!unchanged_since(&a, &docs.join("a.txt")));
-    let _ = std::fs::remove_dir_all(base);
 }

@@ -5,7 +5,9 @@
 //! remembered across the daemon's restart, and what wasn't is given after it; and a wait
 //! whose `oa` is killed (a harness's tool timing out) is held no longer.
 
-use std::path::PathBuf;
+#[path = "../src/test_dir.rs"]
+mod test_dir;
+
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -35,7 +37,7 @@ done
 
 struct Daemon {
     child: Child,
-    dir: PathBuf,
+    dir: test_dir::TestDir,
 }
 
 impl Drop for Daemon {
@@ -45,7 +47,6 @@ impl Drop for Daemon {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -53,8 +54,7 @@ impl Daemon {
     /// A daemon on a state of its own, the stand-in its agents' `claude`.
     fn start() -> Daemon {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        let dir = PathBuf::from(format!("/var/tmp/olo-armadad-wait-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = test_dir::TestDir::new("wait");
         for d in ["home", "state", "rt", "bin", "a", "b"] {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir.join(d)).unwrap();
         }
@@ -124,7 +124,7 @@ impl Daemon {
     }
 
     fn state_of(&self, handle: &str) -> String {
-        let Some(ResponseData::Agents(agents)) = self.ask(Request::AgentList { tree_id: Some("t".into()), tag: None }).and_then(|r| r.data) else { return String::new() };
+        let Some(ResponseData::Agents(agents)) = self.ask(Request::AgentList { tree_id: Some("t".into()), tag: None, include_screens: false }).and_then(|r| r.data) else { return String::new() };
         agents.into_iter().find(|a| a.handle == handle).map(|a| a.state.short_label().to_owned()).unwrap_or_default()
     }
 
@@ -210,7 +210,7 @@ fn oa_wait_gives_each_turns_end_once_with_its_words_whole() {
     let given = waited_of(&out);
     assert_eq!(said(&given), [("a".to_owned(), long.clone())]);
     assert!(!given.happenings[0].words_cut && given.happenings[0].words_from.as_deref() == Some("record"));
-    let Some(ResponseData::Agents(agents)) = daemon.ask(Request::AgentList { tree_id: Some("t".into()), tag: None }).and_then(|r| r.data) else { panic!() };
+    let Some(ResponseData::Agents(agents)) = daemon.ask(Request::AgentList { tree_id: Some("t".into()), tag: None, include_screens: false }).and_then(|r| r.data) else { panic!() };
     let kept = agents.iter().find(|x| x.handle == "a").and_then(|x| x.last_message.clone()).unwrap_or_default();
     assert_eq!(kept.chars().count(), 4096, "its record keeps more than its first 4096 characters: the test shows nothing");
     let last = daemon.oa(&["last", "t", "a"]).output().unwrap();

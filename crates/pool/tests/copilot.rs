@@ -155,8 +155,7 @@ async fn copilot_routes_models_and_fails_over_without_changing_client_discovery(
     saved.credentials.insert("next".into(), Credential { access: "available".into(), refresh: None, expires_at: None, account_id: None });
     let shared = Shared::new(saved, None, Upstreams::fake(&format!("http://{upstream}")), || {});
     let ca = Arc::new(Authority::ephemeral());
-    let s = shared.clone();
-    let proxy = intercept::serve(shared.clone(), ca.clone(), 0, Arc::new(move |p| s.serves(p)), intercept::Who::Anyone).await.unwrap();
+    let proxy = intercept::serve(shared.clone(), ca.clone(), 0, intercept::Who::Anyone).await.unwrap();
     let client = reqwest::Client::builder()
         .proxy(reqwest::Proxy::https(format!("http://{proxy}")).unwrap())
         .add_root_certificate(reqwest::Certificate::from_pem(ca.copilot_pem().unwrap().as_bytes()).unwrap())
@@ -198,6 +197,14 @@ async fn copilot_routes_models_and_fails_over_without_changing_client_discovery(
     assert!(!paid.status().is_success(), "nonzero output pricing must not bypass exhausted allowance");
     let unknown = client.post("https://api.individual.githubcopilot.com/v1/messages").bearer_auth("different-identity").body(r#"{"model":"free-zero","messages":[]}"#).send().await.unwrap();
     assert!(!unknown.status().is_success(), "free-model discovery belongs to its original account");
+    for account in &mut shared.pool.lock().unwrap().saved.accounts {
+        account.enabled = false;
+    }
+    let free = client.post("https://api.individual.githubcopilot.com/v1/messages").bearer_auth("client").body(r#"{"model":"free-zero","messages":[]}"#).send().await.unwrap();
+    assert_eq!(free.status(), StatusCode::OK, "free models use the client's account even when the pool has no available account");
+    let _ = free.bytes().await.unwrap();
+    let paid = client.post("https://api.individual.githubcopilot.com/v1/messages").bearer_auth("client").body(r#"{"model":"not-free","messages":[]}"#).send().await.unwrap();
+    assert_eq!(paid.status(), StatusCode::SERVICE_UNAVAILABLE);
     let credential = Credential { access: "test".into(), refresh: None, expires_at: None, account_id: None };
     assert!(
         olo_token_pool::upstream::usage(&reqwest::Client::new(), &Upstreams::fake(&format!("http://{upstream}")), Provider::Copilot, &credential, None).await.is_err(),
@@ -223,8 +230,7 @@ async fn installed_copilot_uses_an_isolated_pool() {
     let dir = tempfile::Builder::new().prefix("olo-copilot-live-").tempdir_in("/var/tmp").unwrap();
     let ca = Arc::new(Authority::open_in(dir.path()).unwrap());
     let shared = Shared::new(saved(&imported.credential.access), None, Upstreams::default(), || {});
-    let s = shared.clone();
-    let proxy = intercept::serve(shared.clone(), ca, 0, Arc::new(move |p| s.serves(p)), intercept::Who::Clients).await.unwrap();
+    let proxy = intercept::serve(shared.clone(), ca, 0, intercept::Who::Clients(olo_token_pool::peer::program)).await.unwrap();
     std::fs::write(dir.path().join("settings.json"), r#"{"disableAllHooks":true,"telemetry":false}"#).unwrap();
     std::fs::write(dir.path().join("mcp-config.json"), r#"{"mcpServers":{}}"#).unwrap();
     let child = tokio::process::Command::new(cli)

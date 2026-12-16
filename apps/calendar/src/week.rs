@@ -148,8 +148,8 @@ const READABLE: f32 = 96.0;
 
 /// The columns' edges across `b`, right of the hours' names
 /// ([`widths`]; `focus`, the day chosen's column).
-fn columns(g: &olo_kit::Painter, b: Bounds<Pixels>, n: usize, focus: Option<usize>) -> Vec<Pixels> {
-    let left = b.left() + px(GUTTER);
+fn columns(g: &olo_kit::Painter, b: Bounds<Pixels>, gutter: Pixels, n: usize, focus: Option<usize>) -> Vec<Pixels> {
+    let left = b.left() + gutter;
     let mut x = 0.0;
     let mut edges = vec![style::snap_coord(g, left)];
     for w in widths(f32::from(b.right() - left), n, focus) {
@@ -321,7 +321,10 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
     // (A whole number of device pixels at every scale, quarters too:
     // what scrolls under it starts on one.)
     let head = ((NAMES + strip as f32 * LANE + 3.0) / 4.0).ceil() * 4.0;
-    let key = |v: &Calendar| style::key((v.cursor, v.settings.mode, v.today, v.week_start(), v.shown_version, &v.selected, v.h24));
+    let all_day = olo_kit::words::tr("all day");
+    let label_w = style::text_width(all_day.to_owned(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL));
+    let gutter = px(GUTTER.max(f32::from(label_w).ceil() + 16.0));
+    let key = move |v: &Calendar| style::key((v.cursor, v.settings.mode, v.today, v.week_start(), v.shown_version, &v.selected, v.h24, all_day));
     // The days' names, and what's on all day.
     let top = cx
         .canvas(move |v: &Calendar, g, b| {
@@ -332,7 +335,7 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
             let (regular, bold) = (style::ui_font(FontWeight::NORMAL), style::ui_font(FontWeight::BOLD));
             let (first, n) = days(v);
             // (As wide as the hours under it: not over their scroll bar.)
-            let xs = columns(g, Bounds::from_corners(b.origin, point(b.right() - px(SCROLL_BAR), b.bottom())), n, focus(v, first, n));
+            let xs = columns(g, Bounds::from_corners(b.origin, point(b.right() - px(SCROLL_BAR), b.bottom())), gutter, n, focus(v, first, n));
             let mut parts: Vec<(Bounds<Pixels>, Part)> = Vec::new();
             olo_kit::review::own_grid(g, b);
             let mid = b.top() + px(NAMES / 2.0);
@@ -346,14 +349,16 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
                     .map(|col| layout::day_of(layout::day_number(first) + col as i32))
                     .map(|d| width(&d.day().to_string(), style::PLAIN_SIZE, &bold) + if d == v.today { 10.0 } else { 0.0 })
                     .fold(0.0, f32::max);
-                let names = |len: usize| (0..n).map(|col| width(&words::weekday_name(layout::day_of(layout::day_number(first) + col as i32))[..len], style::DETAIL_SIZE, &regular)).fold(0.0, f32::max);
+                let names = |name: fn(Date) -> &'static str| {
+                    (0..n).map(|col| width(name(layout::day_of(layout::day_number(first) + col as i32)), style::DETAIL_SIZE, &regular)).fold(0.0, f32::max)
+                };
                 let fits = |name: f32, gap: f32| EDGE + PAD + name + gap + numbers + PAD <= narrowest;
                 // ("W 18" centred in its column, with a little room each
                 // side: at its left inset it didn't fit a third of a
                 // screen's columns, and the names went.)
-                if fits(names(3), 6.0) {
+                if fits(names(words::weekday_short), 6.0) {
                     Heading::Short
-                } else if names(1) + 2.0 + numbers + 2.0 <= narrowest {
+                } else if names(words::weekday_initial) + 2.0 + numbers + 2.0 <= narrowest {
                     Heading::Initial
                 } else {
                     Heading::Number
@@ -374,10 +379,10 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
                 let number = day.day().to_string();
                 let (name, gap) = match heading {
                     _ if n == 1 => (full.to_owned(), 6.0),
-                    Heading::Short => (full[..3].to_owned(), 6.0),
+                    Heading::Short => (words::weekday_short(day).to_owned(), 6.0),
                     // (Today's pill starts a point before its number: a
                     // wider gap, or "W" ran into it.)
-                    Heading::Initial => (full[..1].to_owned(), if day == v.today { 4.0 } else { 2.0 }),
+                    Heading::Initial => (words::weekday_initial(day).to_owned(), if day == v.today { 4.0 } else { 2.0 }),
                     Heading::Number => (String::new(), 0.0),
                 };
                 let col_w = f32::from(xs[col + 1] - xs[col]);
@@ -432,7 +437,8 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
             let laid = layout::row(&v.shown, first, n, strip, true);
             let top = b.top() + px(NAMES);
             if strip > 0 {
-                style::label(g, b.left() + px(GUTTER - 8.0), top + px(LANE / 2.0), style::Align::Right, "all day", style::SMALL_SIZE, regular.clone(), quiet);
+                let r = style::label(g, xs[0] - px(8.0), top + px(LANE / 2.0), style::Align::Right, all_day, style::SMALL_SIZE, regular.clone(), quiet);
+                g.agent(agent::Node::label(all_day, r));
             }
             for piece in &laid.pieces {
                 let s = &v.shown[piece.item];
@@ -521,7 +527,7 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
         .on_window_mouse_up(cx.listener(|v: &mut Calendar, _: &MouseUpEvent, cx| v.day_drag_drop(cx)));
     // The hours.
     let hours = cx
-        .canvas(|v: &Calendar, g, b| {
+        .canvas(move |v: &Calendar, g, b| {
             let p = theme::palette();
             let b = style::snap(g, b);
             let (text, quiet) = (style::c(p.document_text), style::secondary_text(&p));
@@ -529,7 +535,7 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
             let faint = style::c(olo_theme::mix(p.document_text, p.document_background, 0.95));
             let (regular, bold) = (style::ui_font(FontWeight::NORMAL), style::ui_font(FontWeight::BOLD));
             let (first, n) = days(v);
-            let xs = columns(g, b, n, focus(v, first, n));
+            let xs = columns(g, b, gutter, n, focus(v, first, n));
             let mut parts: Vec<(Bounds<Pixels>, Part)> = Vec::new();
             let mut grips: Vec<(Bounds<Pixels>, Key, Date)> = Vec::new();
             olo_kit::review::own_grid(g, b);
@@ -547,7 +553,7 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
                 let y = y_at(h as f32 * 60.0);
                 if h > 0 {
                     style::hline(g, xs[0], b.right(), y, line);
-                    let r = style::label(g, b.left() + px(GUTTER - 8.0), y, style::Align::Right, words::hour(h, v.h24), style::SMALL_SIZE, regular.clone(), quiet);
+                    let r = style::label(g, xs[0] - px(8.0), y, style::Align::Right, words::hour(h, v.h24), style::SMALL_SIZE, regular.clone(), quiet);
                     g.agent(agent::Node::label(words::hour(h, v.h24), r));
                 }
                 style::hline(g, xs[0], b.right(), y_at(h as f32 * 60.0 + 30.0), faint);
@@ -625,7 +631,7 @@ pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
                     // Its bottom edge drags its end, where it ends on this
                     // day (and its calendar can be written to).
                     let ends_here = s.end.date() == day || s.end == layout::day_of(layout::day_number(day) + 1).at(0, 0, 0, 0);
-                    if ends_here && v.changeable(&s.key()) {
+                    if ends_here && s.editable {
                         let grip = Bounds::from_corners(point(r.left(), r.bottom() - px(GRIP.min(tall / 3.0))), r.bottom_right());
                         g.set_cursor_style(olo_kit::CursorStyle::ResizeUpDown, grip);
                         grips.push((grip, s.key(), day));

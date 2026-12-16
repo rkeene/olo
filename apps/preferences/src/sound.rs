@@ -223,10 +223,14 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     if st.dragging.as_ref().is_some_and(|(.., at)| at.elapsed() > crate::form::HELD) {
         st.dragging = None;
     }
-    // (Two columns: the devices, and what's done to the voice.)
+    // Keep the sound devices together, with voice processing and the
+    // startup chime beside them.
     let left = ui.collect(|ui| {
         section(ui, st, &devices, Kind::Output);
         section(ui, st, &devices, Kind::Input);
+    });
+    let right = ui.collect(|ui| {
+        voice_section(ui, st, &devices);
         ui.bbox("Starting Up", |ui| {
             let (on, chime) = (ui.s.startup_sound, ui.s.startup_chime);
             ui.check("Play a sound when Olo starts", on, |s, v| s.startup_sound = v);
@@ -245,7 +249,6 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
             ui.note("It plays at a quarter of full volume, whatever yours is set to, and not while the sound is muted.");
         });
     });
-    let right = ui.collect(|ui| voice_section(ui, st, &devices));
     ui.add_columns(left, right);
 }
 
@@ -315,27 +318,13 @@ fn voice_section(ui: &mut Ui, st: &mut State, devices: &Devices) {
             ui.note(boost_note(state.speech_db, boost));
         }
         let s2 = save.clone();
-        // Trying it on your own voice (each setting, heard and measured) at
-        // the last setting's right: alone at the box's foot it sat nearly
-        // level with the other column's controls. As tall as the button,
-        // the check box's text shares its baseline.
-        let microphone = state.microphone.clone();
-        ui.add(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(
-                    CheckBox::new("Even out the voice's level", settings.normalize)
-                        .height(olo_kit::metrics::CONTROL_HEIGHT)
-                        .enabled(settings.enabled)
-                        .on_toggle(move |on, _| s2(voice::Settings { normalize: *on, ..settings })),
-                )
-                .child(div().flex_1())
-                .child(Button::new("Try It…").on_click(move |_, cx| {
-                    crate::voice_try::open(settings, microphone.clone(), cx);
-                })),
+        ui.add_mark(
+            CheckBox::new("Even out the voice's level", settings.normalize)
+                .enabled(settings.enabled)
+                .on_toggle(move |on, _| s2(voice::Settings { normalize: *on, ..settings })),
         );
+        let microphone = state.microphone.clone();
+        ui.button("Try It…", move |_, cx| crate::voice_try::open(settings, microphone.clone(), cx));
         ui.note(voice_note(&state, &settings, devices));
     });
 }

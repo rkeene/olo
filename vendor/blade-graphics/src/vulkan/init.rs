@@ -340,8 +340,16 @@ impl super::Context {
             .and_then(|entry| entry.try_enumerate_instance_version().ok().flatten())
             .is_some_and(super::direct::loader_takes_drivers);
         #[cfg(target_os = "linux")]
+        let driver = std::cell::OnceCell::new();
+        #[cfg(target_os = "linux")]
+        let boot = || {
+            driver
+                .get_or_init(|| super::direct::boot_driver(std::path::Path::new("/sys")))
+                .clone()
+        };
+        #[cfg(target_os = "linux")]
         if desc.device_id == 0 && takes_drivers {
-            if let Some(drivers) = super::direct::find() {
+            if let Some(drivers) = super::direct::find(boot) {
                 let names = drivers.names.join(", ");
                 match Self::init_with(desc.clone(), Some(&drivers)) {
                     Ok(context) => {
@@ -355,7 +363,7 @@ impl super::Context {
             }
         }
         #[cfg(target_os = "linux")]
-        if desc.device_id == 0 && takes_drivers && super::direct::needs_scoped_retry() {
+        if desc.device_id == 0 && takes_drivers && super::direct::needs_scoped_retry(boot) {
             // (Olo: never widened to every driver installed on a computer
             // with a card of NVIDIA's beside the one it started on: that
             // search is what loads NVIDIA's. Mesa's software driver,

@@ -850,11 +850,12 @@ impl TrainerWindow {
         self.outcome = Some(match out {
             Some((model, report)) if report.better_than_baseline() => {
                 let kept = model.clone();
+                let kind = Kind::of_model(&model);
                 crate::prefs().edit_as("", "Palm Model", move |s| {
-                    s.touchpad.filter.palm_model = Some(kept);
+                    kind.save_model(&mut s.touchpad.filter, Some(kept));
                     s.touchpad.filter.use_palm_model = true;
                 });
-                self.confirm(model.trained, cx);
+                self.confirm(kind, model.trained, cx);
                 *self.model.lock().unwrap() = model;
                 Outcome::Kept(report)
             }
@@ -869,7 +870,7 @@ impl TrainerWindow {
 impl TrainerWindow {
     /// Ask app_server whether it has the model trained at `trained` (a
     /// few times, for a moment: the settings reach it on another thread).
-    fn confirm(&mut self, trained: u64, _cx: &mut Cx<Self>) {
+    fn confirm(&mut self, kind: Kind, trained: u64, _cx: &mut Cx<Self>) {
         let (saved, proxy) = (self.saved.clone(), self.proxy());
         *saved.lock().unwrap() = None;
         std::thread::spawn(move || {
@@ -877,7 +878,10 @@ impl TrainerWindow {
             for _ in 0..10 {
                 std::thread::sleep(Duration::from_millis(300));
                 let now = Client::connect().ok().and_then(|mut c| match c.request(&Request::GetSettings) {
-                    Ok(Reply::Settings { settings }) => Some(settings.touchpad.filter.palm_model.is_some_and(|m| m.trained == trained) && settings.touchpad.filter.use_palm_model),
+                    Ok(Reply::Settings { settings }) => {
+                        let filter = &settings.touchpad.filter;
+                        Some(filter.use_palm_model && kind.saved_model(filter).is_some_and(|m| m.trained == trained))
+                    }
                     _ => None,
                 });
                 has = now == Some(true);

@@ -140,15 +140,15 @@ impl TextSystem {
     }
 
     /// Families whose regular face has equal printable ASCII advances.
-    /// Reads font files; call on a worker.
+    /// Call this on a worker because it reads font files.
     pub fn monospaced_font_names(&self) -> Vec<String> {
         self.platform_text_system.monospaced_font_names()
     }
 
-    /// Upright faces and named variable instances, read from font files.
-    /// Call on a worker; names are the font's own, not translated labels.
-    pub fn font_styles(&self, family: &str) -> Result<FontFamilyStyles> {
-        self.platform_text_system.font_styles(family)
+    /// Fixed-width upright faces and named instances of a monospaced family.
+    /// Call this on a worker. Use the font's own names in every language.
+    pub fn monospaced_font_styles(&self, family: &str) -> Result<FontFamilyStyles> {
+        self.platform_text_system.monospaced_font_styles(family)
     }
 
     /// Add a font's data to the text system.
@@ -611,18 +611,28 @@ impl WindowTextSystem {
     /// Subsets of the text can be styled independently with the `runs` parameter.
     /// If `wrap_width` is provided, the line breaks will be adjusted to fit within the given width.
     pub fn shape_text(&self, text: SharedString, font_size: Pixels, runs: &[TextRun], wrap_width: Option<Pixels>, line_clamp: Option<usize>) -> Result<SmallVec<[WrappedLine; 1]>> {
+        if line_clamp == Some(0) {
+            return Ok(SmallVec::new());
+        }
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
         let mut last_font = None;
 
         let mut lines = SmallVec::new();
         let mut line_start = 0;
-        let mut max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
-        let mut wrapped_lines = 0;
+        // Rows laid out so far: each line's first and its wraps. Once
+        // `line_clamp` of them are, the lines after are left out (they
+        // had each been given rows of their own, and the count of rows
+        // left went below nothing when a line came back with more wraps
+        // than it was allowed).
+        let mut rows = 0usize;
 
+        let text_len = text.len();
         let mut process_line = |line_text: SharedString| {
+            let rows_left = line_clamp.map(|clamp| clamp - rows);
             font_runs.clear();
             let line_end = line_start + line_text.len();
+            let following = line_end < text_len;
 
             let mut decoration_runs = line::DecorationRuns::new();
             let mut run_start = line_start;
@@ -672,39 +682,53 @@ impl WindowTextSystem {
                 run_start += run_len_within_line;
             }
 
-            let layout = self.line_layout_cache.layout_wrapped_line(&line_text, font_size, &font_runs, wrap_width, Some(max_wrap_lines - wrapped_lines));
-            wrapped_lines += layout.wrap_boundaries.len();
+            let next_color = runs.peek().map(|run| run.color);
+            if font_runs.is_empty() && rows_left == Some(1) && following && let Some(run) = runs.peek() {
+                let font_id = self.resolve_font_after(&run.font, &mut last_font);
+                font_runs.push(FontRun { len: 0, font_id, size: run.size });
+            }
+            let layout = self.line_layout_cache.layout_wrapped_line(&line_text, font_size, &font_runs, wrap_width, rows_left, following);
+            let clipped = layout.is_clipped();
+            if clipped {
+                let last_visible = layout.runs().iter().rev().flat_map(|run| run.glyphs.iter().rev()).find(|glyph| glyph.index < line_text.len());
+                let at = last_visible.map_or(0, |glyph| glyph.index);
+                let color = decoration_runs.iter().scan(0, |end, run| {
+                    *end += run.len as usize;
+                    Some((*end, run.color))
+                }).find(|(end, _)| at < *end).map(|(_, color)| color).or(next_color);
+                decoration_runs.push(DecorationRun {
+                    len: "…".len() as u32,
+                    color: color.unwrap_or_else(crate::black),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+            }
+            rows += 1 + layout.wrap_boundaries.len();
 
             lines.push(WrappedLine { layout, decoration_runs, text: line_text });
 
             // Skip `\n` character.
             line_start = line_end + 1;
-            if let Some(run) = runs.peek_mut() {
+            if following && let Some(run) = runs.peek_mut() {
                 run.len -= 1;
                 if run.len == 0 {
                     runs.next();
                 }
             }
+            !clipped && line_clamp.is_none_or(|clamp| rows < clamp)
         };
 
-        let mut split_lines = text.split('\n');
-        let mut processed = false;
-
-        if let Some(first_line) = split_lines.next()
-            && let Some(second_line) = split_lines.next()
-        {
-            processed = true;
-            // (Each line's text copied once, into what's shared: through
-            // a String it was allocated twice.)
-            process_line(SharedString::new(first_line));
-            process_line(SharedString::new(second_line));
-            for line_text in split_lines {
-                process_line(SharedString::new(line_text));
-            }
-        }
-
-        if !processed {
+        let mut paragraphs = text.split('\n');
+        let first = paragraphs.next().unwrap_or_default();
+        if first.len() == text_len {
             process_line(text);
+        } else {
+            for paragraph in std::iter::once(first).chain(paragraphs) {
+                if !process_line(SharedString::new(paragraph)) {
+                    break;
+                }
+            }
         }
 
         self.font_runs_pool.lock().push(font_runs);
@@ -1082,9 +1106,9 @@ pub struct FontStyleSelection<'a> {
 }
 
 impl FontFamilyStyles {
-    /// An empty name carries an older weight setting. Otherwise only an
-    /// exact installed name is accepted; missing styles use Regular, or
-    /// the closest upright face when the family has no Regular.
+    /// Match the saved name exactly, or use the older weight setting if
+    /// the name is empty. A missing style falls back to Regular or the
+    /// upright face closest to regular weight.
     pub fn select(&self, name: &str, legacy_weight: FontWeight) -> Option<FontStyleSelection<'_>> {
         let regular = self.styles.iter().find(|s| s.name.eq_ignore_ascii_case("Regular")).or_else(|| self.styles.iter().min_by_key(|s| (s.weight.0 - 400.0).abs().to_bits()))?;
         let requested = if name.is_empty() {
@@ -1093,8 +1117,15 @@ impl FontFamilyStyles {
             self.styles.iter().find(|s| s.name == name)
         };
         let normal = requested.unwrap_or(regular);
-        let next = self.styles.iter().find(|s| s.weight > normal.weight);
-        let bold = next.and_then(|next| self.styles.iter().filter(|s| s.weight == next.weight).min_by_key(|s| s.other_axes != normal.other_axes)).unwrap_or(normal);
+        // Keep the contrast of Regular (400) and Bold (700). At equal
+        // distances choose the heavier weight, then match the other axes.
+        let target = normal.weight.0 + 300.0;
+        let bold = self
+            .styles
+            .iter()
+            .filter(|s| s.weight > normal.weight)
+            .min_by_key(|s| ((s.weight.0 - target).abs().to_bits(), s.weight.0 < target, s.other_axes != normal.other_axes))
+            .unwrap_or(normal);
         Some(FontStyleSelection { normal, bold, missing: requested.is_none() && (!name.is_empty() || legacy_weight != FontWeight::NORMAL) })
     }
 }
@@ -1237,6 +1268,52 @@ mod olo_shaping_speed {
                 assert_eq!(a, b, "{family}: {row}");
             }
         }
+    }
+
+    /// Olo: text cut to so many rows keeps to them, whatever was laid
+    /// out before it. The line cache once handed a link preview's
+    /// description, cut to four rows, the layout of the same text uncut,
+    /// and Telegram crashed counting the rows left; text with line breaks
+    /// also took a row a line past its limit.
+    #[test]
+    fn a_clamp_keeps_to_its_rows() {
+        let font = crate::font("Noto Sans");
+        let words = "a long paragraph of words that wraps onto many rows at this width";
+        let text: SharedString = format!("{words}\n{words}\n{words}").into();
+        let run = vec![TextRun { len: text.len(), font, color: crate::black(), background_color: None, underline: None, strikethrough: None, size: None }];
+        for (first, second) in [(None, Some(4)), (Some(4), None)] {
+            let ts = WindowTextSystem::new(TextSystem::standalone());
+            let rows = |clamp| {
+                let lines = ts.shape_text(text.clone(), px(12.0), &run, Some(px(120.0)), clamp).unwrap();
+                let actual: usize = lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum();
+                if let Some(clamp) = clamp {
+                    assert_eq!(actual, clamp);
+                } else {
+                    assert!(actual > 6, "the uncut text has {actual} rows");
+                }
+            };
+            rows(first);
+            rows(second);
+        }
+    }
+
+    #[test]
+    fn a_clamped_hard_break_draws_an_ellipsis_without_a_wrap_width() {
+        let ts = WindowTextSystem::new(TextSystem::standalone());
+        let run = |len| TextRun {
+            len, font: crate::font("Noto Sans"), color: crate::black(), background_color: None, underline: None, strikethrough: None, size: None,
+        };
+        let font_size = px(12.0);
+        let expected = ts.shape_line("Map…".into(), font_size, &[run("Map…".len())], None);
+        let full = ts.shape_text("Map".into(), font_size, &[run(3)], None, Some(1)).unwrap();
+        let multiline = "Map  \nDirections";
+        let cut = ts.shape_text(multiline.into(), font_size, &[run(multiline.len())], None, Some(1)).unwrap();
+        assert_eq!(cut.len(), 1);
+        let actual: Vec<_> = cut[0].runs().iter().flat_map(|r| r.glyphs.iter().map(|g| g.id)).collect();
+        let drawn: Vec<_> = expected.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| g.id)).collect();
+        assert_eq!(actual, drawn, "the last allowed row ends in a drawn ellipsis");
+        assert_eq!(cut[0].width(), expected.width);
+        assert!(full[0].width() < cut[0].width(), "no ellipsis when there is no text after the row");
     }
 
     /// Olo: how long shaping takes, a screen of log rows in the UI face

@@ -216,6 +216,8 @@ pub struct Icon {
 #[derive(Debug, Clone, Default)]
 pub struct Parts {
     pub texts: Vec<Text>,
+    /// Whole visible lines for the opt-in words check.
+    pub word_samples: Vec<(Rect, String)>,
     pub fills: Vec<Fill>,
     /// Everything opaque painted over an area (fills and gradients): what
     /// a crack between two of them might be covered by.
@@ -236,6 +238,8 @@ pub struct Parts {
     pub controls: Vec<Control>,
     /// Text a clip cut short.
     pub cut_texts: Vec<CutText>,
+    /// Single-line field values shortened before they were painted.
+    pub field_cuts: Vec<FieldCut>,
     /// Scroll views' viewports: what they cut is scrolled out of sight,
     /// not cut off.
     pub scrolls: Vec<Rect>,
@@ -257,7 +261,7 @@ pub struct Parts {
     /// The same of `controls`.
     pub control_lineages: Vec<(usize, Vec<u64>)>,
     /// What a control is seen by where its agent rect is only part of it:
-    /// a text field's frame (its well), round the text area its rect is.
+    /// a text field's well around its text area, or a default button's ring.
     pub frames: Vec<Rect>,
     /// Room kept by what is hidden (laid out for another state, never
     /// drawn): what the window shows, to [`bottom_slack`], and to nothing
@@ -300,6 +304,13 @@ pub struct CutText {
     /// sidebar's section's): a fault wherever it is, in a scroll view too, where text a
     /// clip cuts is taken for scrolled out of sight. (A sidebar's were never found so.)
     pub named: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldCut {
+    pub name: String,
+    pub rect: Rect,
+    pub value_width: f32,
 }
 
 /// What looks wrong in a frame (its `parts`), drawn at `ppp` device
@@ -455,6 +466,16 @@ fn controls(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
         let (kind, said) = if !screen.expand(SAME).contains_rect(c.rect) { ("outside", "runs past the window") } else { ("cut", "is cut off by what it's in") };
         push(out, finding(Level::Error, kind, format!("{} ({:.0}×{:.0}) {said}: give it room", c.said(), c.rect.width(), c.rect.height()), c.rect));
     }
+    // A disabled button still paints over its neighbours. Ignore an icon
+    // inside the button and anything clipped at the edge of a scroll view.
+    for button in p.controls.iter().filter(|c| c.role == "Button" && c.clip.expand(SAME).contains_rect(c.rect)) {
+        for icon in p.icons.iter().filter(|i| i.whole) {
+            let over = button.rect.intersect(icon.rect);
+            if over.width() > 1.0 && over.height() > 1.0 && !button.rect.contains_rect(icon.rect) && !icon.rect.contains_rect(button.rect) {
+                push(out, finding(Level::Error, "overlap", format!("{} and an icon overlap by {:.1}×{:.1}", button.said(), over.width(), over.height()), over));
+            }
+        }
+    }
     let shown: Vec<&Control> = showing(p).collect();
     for (i, a) in shown.iter().enumerate() {
         for b in &shown[i + 1..] {
@@ -608,6 +629,18 @@ fn overflow(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
 
 /// Text cut off (by what it's in, or the window's edge), or over text.
 fn texts_over(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
+    for field in &p.field_cuts {
+        let name = if field.name.is_empty() { "Text field" } else { &field.name };
+        push(
+            out,
+            finding(
+                Level::Error,
+                "field-cut",
+                format!("Field “{name}” needs {:.1} pt for its value, {:.1} pt available", field.value_width, field.rect.width()),
+                field.rect,
+            ),
+        );
+    }
     for t in &p.cut_texts {
         if !t.named && scrolled(p, t.clip) {
             continue;
@@ -856,6 +889,40 @@ fn window_edges(p: &Parts, screen: Rect, out: &mut Vec<Finding>) {
     }
 }
 
+/// A small button centred in a menu bar has three points above and
+/// below it. Match the two frames so a panel beside the
+/// button, even at the same height, still gets checked.
+fn menu_button_lines(p: &Parts, edge: Rect, face: Rect) -> bool {
+    let near = |a: f32, b: f32| (a - b).abs() <= SAME;
+    p.grids.iter().any(|bar| {
+        if bar.height() != crate::metrics::MENU_BAR_HEIGHT || !near(edge.left(), bar.left()) || !near(edge.right(), bar.right()) {
+            return false;
+        }
+        let top = near(edge.top(), bar.top());
+        if !top && !near(edge.bottom(), bar.bottom()) {
+            return false;
+        }
+        if !p.controls.iter().any(|c| c.role == "MenuBarItem" && bar.contains_rect(c.rect)) {
+            return false;
+        }
+        p.controls.iter().any(|c| {
+            let r = c.rect;
+            if c.role != "Button" || r.height() != crate::metrics::SMALL_BUTTON_HEIGHT || !bar.contains_rect(r) || !c.clip.contains_rect(r) || (r.center().y - bar.center().y).abs() >= SAME {
+                return false;
+            }
+            // The inner bevel sits one line inside the frame. Its top
+            // ends where the right bevel begins (style::bevel).
+            let line = face.height();
+            let matches = |b: Rect, right: f32| {
+                let aligned = if top { near(face.top(), b.top()) } else { near(face.bottom(), b.bottom()) };
+                aligned && near(face.left(), b.left()) && near(face.right(), right)
+            };
+            let inner = r.shrink(line);
+            matches(r, r.right()) || matches(inner, inner.right()) || (top && matches(inner, inner.right() - line))
+        })
+    })
+}
+
 /// Two long lines side by side, a point or three apart: a box's edge
 /// almost on its container's (a box run down onto the tab view's edge).
 fn crowded_lines(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
@@ -897,6 +964,9 @@ fn crowded_lines(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
                 continue;
             }
             if overlap >= 0.5 * shorter && gap > touching && gap < LINE_ROOM {
+                if flat && (menu_button_lines(p, *a, *b) || menu_button_lines(p, *b, *a)) {
+                    continue;
+                }
                 let text = format!(
                     "two lines {gap:.1} pt apart (at {:.0},{:.0} and {:.0},{:.0}): an edge almost on another's; give it room (`metrics::BOX_INSET`, `WINDOW_INSET`)",
                     a.min.x, a.min.y, b.min.x, b.min.y
@@ -1001,26 +1071,26 @@ fn section_of(p: &Parts, r: &Rect) -> Option<usize> {
 /// A row of controls one height (buttons along the bottom) spaced
 /// unevenly by a point or few.
 fn uneven_gaps(p: &Parts, ppp: f32, out: &mut Vec<Finding>) {
-    // (A text field by its frame, as it's seen: its rect is the text area
-    // inside, whose insets round on their own and came out two device
-    // pixels apart at 1.25×, the frames' gaps even.)
+    // Text fields and default buttons are spaced by their painted frames.
+    // Group them by their control bounds so a ring stays in its button row.
     let seen = |c: &Control| {
         let r = c.shown();
-        if c.role != "TextInput" {
+        if !matches!(c.role.as_str(), "Button" | "TextInput") {
             return r;
         }
         p.frames.iter().filter(|f| f.expand(SAME).contains_rect(r)).min_by(|a, b| a.area().total_cmp(&b.area())).map_or(r, |f| f.intersect(c.clip))
     };
-    let shown: Vec<Rect> = showing(p).filter(|c| matches!(c.role.as_str(), "Button" | "CheckBox" | "RadioButton" | "ComboBox" | "PopUpButton" | "TextInput")).map(seen).collect();
     let rounding = 1.0 / ppp + 0.01;
-    let mut rows: Vec<Vec<Rect>> = Vec::new();
-    for r in shown {
-        match rows.iter_mut().find(|row| (row[0].min.y - r.min.y).abs() <= SAME && (row[0].height() - r.height()).abs() <= SAME) {
-            Some(row) => row.push(r),
-            None => rows.push(vec![r]),
+    let mut rows: Vec<(Rect, Vec<Rect>)> = Vec::new();
+    for c in showing(p).filter(|c| matches!(c.role.as_str(), "Button" | "CheckBox" | "RadioButton" | "ComboBox" | "PopUpButton" | "TextInput")) {
+        let painted = seen(c);
+        let bounds = if c.role == "TextInput" { painted } else { c.shown() };
+        match rows.iter_mut().find(|(first, _)| (first.min.y - bounds.min.y).abs() <= SAME && (first.height() - bounds.height()).abs() <= SAME) {
+            Some((_, row)) => row.push(painted),
+            None => rows.push((bounds, vec![painted])),
         }
     }
-    for mut row in rows {
+    for (_, mut row) in rows {
         row.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
         let gaps: Vec<f32> = row.windows(2).map(|w| w[1].min.x - w[0].max.x).filter(|g| (0.0..=40.0).contains(g)).collect();
         for w in gaps.windows(2) {
@@ -1555,6 +1625,19 @@ mod tests {
 
     fn text(label: &str, x: f32, width: f32) -> Text {
         Text { rect: Rect::from_min_max(pos2(x, 20.0), pos2(x + width, 52.0)), baseline: 44.0, middle: 36.0, left: x, label: label.into(), size: 26.0 }
+    }
+
+    #[test]
+    fn a_disabled_button_may_contain_an_icon_but_must_not_cover_its_neighbour() {
+        let mut shot = button("Take Screenshot…", 250.0, "[shot]");
+        shot.clickable = false;
+        for (x, covered) in [(230.0, true), (260.0, false), (220.0, false)] {
+            let rect = Rect::from_min_max(pos2(x, 20.0), pos2(x + 24.0, 44.0));
+            let icon = Icon { rect, texture: Some([24, 24]), whole: true };
+            let parts = Parts { controls: vec![shot.clone()], icons: vec![icon], ..Parts::default() };
+            let found = review(&parts, 400.0, 300.0, 1.0);
+            assert_eq!(found.iter().any(|f| f.kind == "overlap" && f.text.contains("Take Screenshot")), covered, "{found:?}");
+        }
     }
 
     #[test]

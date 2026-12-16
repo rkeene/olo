@@ -30,6 +30,9 @@
 //! column sorts nothing; a column as wide as its title shows it whole
 //! when its list is sorted by it.
 
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 use olo_kit::{
     Child, Cx, Element, ParentElement as _, Styled as _, View, WindowOptions, div,
     lint::{Found, Lint, assert_clean},
@@ -76,6 +79,74 @@ fn form(stacked: bool) -> Vec<Found> {
 #[test]
 fn ui_lint_a_kit_form_is_clean() {
     assert_clean("the form", &form(false));
+}
+
+#[test]
+fn ui_lint_allows_a_wide_small_button_centred_in_the_menu_bar() {
+    use olo_kit::{
+        IntoElement as _, Menu, canvas,
+        menu::{BAR_HEIGHT, MenuBar},
+        style, theme,
+        widgets::SMALL_BUTTON_HEIGHT,
+    };
+
+    #[derive(Clone, Copy, Debug)]
+    struct Notice {
+        height: f32,
+        offset: f32,
+        panel: bool,
+    }
+    impl View for Notice {
+        type Message = ();
+
+        fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+            let bar = MenuBar::fixed(cx, vec![Menu::new("Notice").app_items(Some("notice")).close_quit()]).into_element().h(px(self.height));
+            let top = (self.height - SMALL_BUTTON_HEIGHT) / 2.0;
+            let button = Button::new("Start Fresh…").small().min_width(148.0);
+            let mut row = div().size_full().relative().child(bar).child(div().absolute().right(px(m::WINDOW_INSET)).top(px(top + self.offset)).child(button));
+            if self.panel {
+                let frame = canvas(|g, b| style::frame_rect(g, b, style::c(theme::palette().panel_text)));
+                row = row.child(frame.absolute().left(px(180.0)).top(px(top)).w(px(148.0)).h(px(SMALL_BUTTON_HEIGHT)));
+            }
+            row
+        }
+    }
+
+    let normal = Notice { height: BAR_HEIGHT, offset: 0.0, panel: false };
+    let draw = |notice| Lint::new().window(&WindowOptions::new("Notice", 640.0, BAR_HEIGHT + m::WINDOW_INSET), move |_| notice);
+    assert_clean("a small button in the menu bar", &draw(normal));
+    for notice in [Notice { panel: true, ..normal }, Notice { offset: 1.0, ..normal }, Notice { height: BAR_HEIGHT - 2.0, ..normal }] {
+        let found = draw(notice);
+        for &scale in olo_kit::lint::SCALES {
+            assert!(found.iter().any(|f| f.scale == scale && f.kind == "crowded-lines"), "missed the close edges of {notice:?} at {scale}×: {found:#?}");
+        }
+    }
+}
+
+struct NarrowFields([Child<TextField>; 3]);
+
+impl View for NarrowFields {
+    type Message = ();
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        div().size_full().p(px(m::WINDOW_INSET)).flex().flex_col().gap(px(m::SPACING))
+            .children(self.0.iter().map(|field| TextControl::new(cx, field).width(76.0)))
+    }
+}
+
+#[test]
+fn ui_lint_names_a_cut_value_without_showing_it() {
+    const VALUE: &str = "A field value much wider than the well";
+    let found = Lint::new().window(&WindowOptions::new("Narrow fields", 320.0, 240.0), |cx| {
+        NarrowFields([
+            text_field(cx, |f| f.name("Date").with_text(VALUE)),
+            text_field(cx, |f| f.name("Path").with_text(VALUE).may_shorten()),
+            text_field(cx, |f| f.name("Password").with_text(VALUE).password(true)),
+        ])
+    });
+    let cuts: Vec<_> = found.iter().filter(|f| f.kind == "field-cut").collect();
+    assert_eq!(cuts.len(), 6, "{found:#?}");
+    assert!(cuts.iter().all(|f| f.text.contains(olo_kit::words::tr("Date")) && f.text.contains("64.0 pt available") && !f.text.contains(VALUE)), "{cuts:#?}");
 }
 
 #[test]
@@ -206,6 +277,78 @@ fn ask<V: View, R: Send + 'static>(window: &olo_kit::WindowHandle<V>, f: impl Fn
         });
     });
     rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the window's looper answers")
+}
+
+/// The top two rows trade places while the display thread queues input.
+/// A busy looper tries to draw between messages. It must keep the old
+/// targets for that input, then draw even if more presses are coming.
+#[test]
+fn queued_input_reaches_the_row_drawn_before_the_list_moves() {
+    use olo_kit::{FileDropEvent, InteractiveElement as _, MouseButton, point, with_window_on};
+    use std::{sync::mpsc, time::Duration};
+
+    type Log = Vec<&'static str>;
+    struct Rows([&'static str; 2]);
+    impl View for Rows {
+        type Message = ();
+
+        fn body(&mut self, _: &mut Cx<Self>) -> Element {
+            let mut list = div().size_full().flex().flex_col();
+            for name in self.0 {
+                let row = div()
+                    .h(px(30.0))
+                    .child(name)
+                    .on_mouse_down(MouseButton::Left, move |_, cx| cx.window_state::<Log>().push(name))
+                    .on_mouse_up(MouseButton::Left, move |_, cx| cx.window_state::<Log>().push(name))
+                    .on_scroll_wheel(move |_, cx| cx.window_state::<Log>().push(name))
+                    .on_drop(move |_, cx| cx.window_state::<Log>().push(name));
+                list = list.child(row);
+            }
+            list.on_mouse_down(MouseButton::Right, |_, cx| cx.window_state::<Log>().push("next press"))
+        }
+    }
+
+    const GUARD: Duration = Duration::from_secs(10);
+    let _lint = Lint::new();
+    let window = olo_kit::open_window(WindowOptions::new("Projects", 160.0, 120.0), |_| Rows(["Amber", "Blue"]));
+    let at = point(px(12.0), px(12.0));
+    let queued = |rx: mpsc::Receiver<()>| rx.recv_timeout(GUARD).expect("input queued");
+    let mut results = Vec::new();
+    for event in ["press", "release", "wheel", "drop"] {
+        ask(&window, |rows, cx| {
+            rows.0 = ["Amber", "Blue"];
+            cx.invalidate();
+        });
+        let next = window.clone();
+        let (tx, rx) = mpsc::channel();
+        window.update(move |rows, cx| {
+            match event {
+                "press" => queued(cx.headless_button(at, MouseButton::Left, true)),
+                "release" => queued(cx.headless_button(at, MouseButton::Left, false)),
+                "wheel" => queued(cx.headless_wheel(at, point(px(0.), px(4.)))),
+                _ => {
+                    let paths = [std::path::PathBuf::from("plan.txt")].into_iter().collect();
+                    queued(cx.headless_drop(FileDropEvent::Entered { position: at, paths }));
+                    queued(cx.headless_drop(FileDropEvent::Submit { position: at }));
+                }
+            }
+            rows.0.swap(0, 1);
+            cx.invalidate();
+            cx.after_flush(|cx| cx.window_state::<Log>().push("draw"));
+            cx.looper().defer(move |looper| {
+                with_window_on(looper, next.id(), |cx| {
+                    let _ = cx.flush_now();
+                    // Try again after the first input with a second already queued.
+                    next.with(|cx| { let _ = cx.flush_now(); });
+                    queued(cx.headless_button(at, MouseButton::Right, true));
+                    next.with(move |cx| tx.send(std::mem::take(cx.window_state::<Log>())).unwrap());
+                }).expect("the list is open");
+            });
+        });
+        results.push((event, rx.recv_timeout(GUARD).expect("the window took both inputs")));
+    }
+    window.close();
+    assert!(results.iter().all(|(_, log)| log.as_slice() == ["Amber", "draw", "next press"]), "{results:?}");
 }
 
 /// `Due` wakes its view once, at the time set; set to the same time
@@ -500,6 +643,37 @@ impl View for Moves {
                     .on_mouse_move(move |_, _| drawn.set(drawn.get() + 1)),
             )
     }
+}
+
+/// Moving inside a field can leave the last picture current. A change
+/// held for the next commit must still prevent a stale screenshot.
+#[test]
+fn window_picture_distinguishes_an_idle_move_from_a_held_draw() {
+    use olo_kit::{Modifiers, point};
+    use std::time::Duration;
+
+    const GUARD: Duration = Duration::from_secs(30);
+    let _lint = Lint::new();
+    let window = olo_kit::open_window(WindowOptions::new("Picture", 200.0, 100.0), |_| Moves { heard: Default::default(), over: Default::default(), drawn: Default::default(), top: 20.0 });
+    let ready = || olo_interface::wait_for_window_picture(window.id(), GUARD);
+    ask(&window, |_, _| ());
+    assert!(ready(), "the initial picture");
+    for n in 1..=2 {
+        let sent = ask(&window, |_, cx| cx.headless_move(point(px(120.0), px(30.0)), None, Modifiers::default()));
+        sent.recv_timeout(GUARD).expect("the display thread queued the move");
+        assert_eq!(ask(&window, |v, _| v.heard.get()), n);
+    }
+    let idle = ready();
+    ask(&window, |v, cx| {
+        cx.hold_commit(GUARD);
+        v.top = 50.0;
+        cx.invalidate();
+    });
+    let held = ready();
+    ask(&window, |_, cx| cx.release_commit());
+    let released = ready();
+    window.close();
+    assert_eq!((idle, held, released), (true, false, true), "after the move, with the new drawing held, then released");
 }
 
 /// A window's looper is sent the pointer's moves only where they mean
@@ -1859,6 +2033,120 @@ fn ui_lint_a_multiline_fields_long_hint_wraps_in_it() {
     assert!(field.height >= 3.0 * f32::from(line) - 0.5, "its hint isn't on the lines it takes: {} tall", field.height);
 }
 
+#[test]
+fn a_short_scroll_bar_gives_the_knob_the_whole_track() {
+    use olo_kit::{MouseButton, ScrollHandle, point, widgets::ScrollView};
+
+    struct Well {
+        vertical: bool,
+        length: f32,
+        scroll: ScrollHandle,
+    }
+    impl View for Well {
+        type Message = ();
+
+        fn body(&mut self, _: &mut Cx<Self>) -> Element {
+            let (w, h) = if self.vertical { (80.0, self.length) } else { (self.length, 80.0) };
+            let content = div().flex_shrink_0().w(px(if self.vertical { 40.0 } else { 400.0 })).h(px(if self.vertical { 400.0 } else { 40.0 }));
+            let view = ScrollView::new(&self.scroll).border(false).vertical(self.vertical).horizontal(!self.vertical).child(content);
+            div().size_full().child(div().w(px(w)).h(px(h)).child(view))
+        }
+    }
+
+    let _lint = Lint::new();
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+    let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(HANG_GUARD).expect("the display thread takes the input");
+    for vertical in [true, false] {
+        for length in [21.0, 46.0, 8.0, 80.0] {
+            let window = olo_kit::open_window(WindowOptions::new("Scroll", 128.0, 128.0), move |_| Well { vertical, length, scroll: ScrollHandle::new() });
+            ask(&window, |_, _| ());
+            let nodes = olo_kit::lint::nodes(&window);
+            let arrows = nodes.iter().filter(|n| n.role == "Button").count();
+            assert_eq!(arrows, if length > 46.0 { 2 } else { 0 }, "{length} pt bar: {nodes:?}");
+            let track = nodes.iter().find(|n| n.role == "ScrollBar").expect("the scroll bar");
+            let (from, to) = if length > 46.0 {
+                (length - 7.0, length - 7.0)
+            } else {
+                assert_eq!(if vertical { track.height } else { track.width }, length);
+                (3.0, length - 2.0)
+            };
+            let along = |at| if vertical { point(px(track.x + 7.0), px(at)) } else { point(px(at), px(track.y + 7.0)) };
+            let (start, end) = (along(from), along(to));
+            queued(ask(&window, move |_, cx| cx.headless_move(start, None, Default::default())));
+            queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, true)));
+            queued(ask(&window, move |_, cx| cx.headless_move(end, Some(MouseButton::Left), Default::default())));
+            queued(ask(&window, move |_, cx| cx.headless_button(end, MouseButton::Left, false)));
+            let offset = || ask(&window, |v, _| if v.vertical { -v.scroll.offset().y } else { -v.scroll.offset().x });
+            match length {
+                8.0 => assert_eq!(offset(), px(0.0), "the gutter took a click"),
+                80.0 => assert!(offset() > px(0.0), "the forward arrow did nothing"),
+                _ => {
+                    let last = px(400.0 - length);
+                    assert_eq!(offset(), last, "the knob did not reach the end");
+                    queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, true)));
+                    queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, false)));
+                    assert!(offset() < last, "the track did not page back");
+                }
+            }
+            window.close();
+        }
+    }
+}
+
+#[test]
+fn clicking_and_dragging_in_scrolled_text_uses_the_visible_lines() {
+    use olo_kit::{MouseButton, point, style};
+
+    let _lint = Lint::new();
+    let window = olo_kit::open_window(WindowOptions::new("Message", 212.0, 122.0), hinted);
+    let lines = [
+        "First line",
+        "    agent 01a2: the poll finished after journal entry 141",
+        "",
+        "error[E0308]: expected a build artifact, found a file entry in the output",
+        "Build failed",
+        "commit",
+        "Last line",
+    ];
+    let expected = lines.join("\n");
+    let commit = expected.find("commit").unwrap();
+    let error = expected.find("Build failed").unwrap();
+    let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the display thread takes the input");
+    let selection = || ask(&window, |v, cx| v.field.read(cx).selection());
+    for ending in ["\n", "\r\n", "\r"] {
+        let pasted = lines.join(ending);
+        ask(&window, move |v, cx| {
+            v.field.update(cx, |f, cx| {
+                f.select_all_text(cx);
+                f.insert(&pasted, cx);
+            });
+            v.scroll.scroll_to_bottom(cx);
+        });
+        assert_eq!(ask(&window, |v, cx| v.field.read(cx).text().to_owned()), expected);
+        let (offset, line) = ask(&window, |v, cx| (v.scroll.offset().y, TextField::line_height_for(cx.scale_factor(), style::PLAIN_SIZE)));
+        assert!(offset < px(0.0), "the message must overflow the well");
+        let field = olo_kit::lint::nodes(&window).into_iter().find(|n| n.role == "TextInput").expect("the message field");
+        let start = point(px(field.x + 1.0), px(field.y + field.height) - line * 1.5);
+        let end = point(start.x + px(90.0), start.y);
+
+        queued(ask(&window, move |_, cx| cx.headless_move(start, None, Default::default())));
+        queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, true)));
+        queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, false)));
+        assert_eq!(selection(), commit..commit, "click with {ending:?} line breaks");
+
+        queued(ask(&window, |_, cx| cx.headless_key("up")));
+        assert_eq!(selection(), error..error, "Up from the clicked line");
+        queued(ask(&window, |_, cx| cx.headless_key("down")));
+        assert_eq!(selection(), commit..commit, "Down returns to the clicked line");
+
+        queued(ask(&window, move |_, cx| cx.headless_button(start, MouseButton::Left, true)));
+        queued(ask(&window, move |_, cx| cx.headless_move(end, Some(MouseButton::Left), Default::default())));
+        queued(ask(&window, move |_, cx| cx.headless_button(end, MouseButton::Left, false)));
+        assert_eq!(selection(), commit..commit + "commit".len(), "drag with {ending:?} line breaks");
+    }
+    window.close();
+}
+
 /// A table of decisions `width` wide: in each row words to read, words that
 /// wrap over lines, and two buttons.
 struct Decisions {
@@ -2208,9 +2496,11 @@ const LONG_ROW: &str = "Archive Everything Older Than a Year";
 /// offers (Telegram's More, 2026-12-09).
 #[test]
 fn ui_lint_a_menu_is_reviewed_when_asked_and_only_then() {
+    use olo_kit::words::tr;
     use olo_kit_base::{commands::WindowReview, review::Level};
     let mut lint = Lint::new();
     let options = WindowOptions::new("Under", 400.0, 300.0);
+    let more = tr("More");
     let open = |cx: &mut olo_kit::WindowCx| {
         let menu = olo_kit::menu::Menu::new("More").item(LONG_ROW, "archive").item("Mute", "mute");
         olo_kit::menu::context_menu(cx, menu, olo_kit::point(px(20.0), px(20.0)), |_, _| {}).map(|menu| menu.id())
@@ -2218,19 +2508,21 @@ fn ui_lint_a_menu_is_reviewed_when_asked_and_only_then() {
     // (The program's answer, of its window and its menu: tests that hold no `Lint` open
     // windows of their own meanwhile, "Bounded" and "Hung off", and the answer has them too.)
     let said = |reviews: &[WindowReview]| {
-        let mut said: Vec<(String, bool)> = reviews.iter().filter(|r| r.title == "Under" || r.title == "More").map(|r| (r.title.clone(), r.menu)).collect();
+        let mut said: Vec<(String, bool)> = reviews.iter().filter(|r| r.title == "Under" || r.title == more).map(|r| (r.title.clone(), r.menu)).collect();
         said.sort();
         said
     };
     let (plain, asked) = lint.menu_reviews(&options, |_| Under, open, None);
     assert_eq!(said(&plain), [("Under".to_string(), false)], "the review with a menu open: the window's alone");
     assert!(!serde_json::to_string(&plain).expect("an answer").contains("\"menu\""), "the review says nothing of menus: {plain:#?}");
-    assert_eq!(said(&asked), [("More".to_string(), true), ("Under".to_string(), false)], "asked for menus: the menu besides, marked");
-    let menu = asked.iter().find(|r| r.menu && r.title == "More").expect("the menu's review");
+    let mut expected = [(more.to_owned(), true), ("Under".to_owned(), false)];
+    expected.sort_unstable();
+    assert_eq!(said(&asked), expected, "asked for menus: the menu besides, marked");
+    let menu = asked.iter().find(|r| r.menu && r.title == more).expect("the menu's review");
     assert!(menu.findings.is_empty(), "a menu as wide as its rows: {:#?}", menu.findings);
     let (plain, asked) = lint.menu_reviews(&options, |_| Under, open, Some(120.0));
     assert_eq!(said(&plain), [("Under".to_string(), false)], "narrowed, the review: the window's alone");
-    let menu = asked.iter().find(|r| r.menu && r.title == "More").expect("the narrowed menu's review");
+    let menu = asked.iter().find(|r| r.menu && r.title == more).expect("the narrowed menu's review");
     // (Named as the review names a line of words: by its first 28 characters.)
     let named = format!("\"{}\"", LONG_ROW.chars().take(28).collect::<String>());
     assert!(menu.findings.iter().any(|f| f.level == Level::Error && f.text.starts_with(&named)), "a row that doesn't fit, named {named}: {:#?}", menu.findings);
@@ -2261,18 +2553,15 @@ fn in_a_home_of_its_own(name: &str) -> Option<std::path::PathBuf> {
     if let Some(home) = std::env::var_os(CHILD_HOME) {
         return Some(home.into());
     }
-    let scratch = std::env::var_os("TMPDIR").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| "/var/tmp".into());
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let home = scratch.join(format!("olo-kit-test-{}-{since}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
+    let scratch = test_dir::new("kit-");
+    let home = scratch.path();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([name, "--exact", "--nocapture", "--test-threads", "1"])
-        .env(CHILD_HOME, &home)
-        .env("HOME", &home)
+        .env(CHILD_HOME, home)
+        .env("HOME", home)
         .env("XDG_CACHE_HOME", home.join("cache"))
         .output()
         .unwrap();
-    let _ = std::fs::remove_dir_all(&home);
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success() && said.contains("1 passed"), "{name}, in a home of its own:\n{said}");
     None
@@ -2296,7 +2585,7 @@ fn ui_lint_a_picture_dropped_by_its_contents_is_handed_over_as_a_file() {
         let at = point(px(x), px(50.0));
         let types = vec!["text/x-moz-url".to_owned(), "application/octet-stream;name=\"sun.png\"".to_owned(), "text/html".to_owned(), "text/plain;charset=utf-8".to_owned()];
         let events = [
-            FileDropEvent::Offered(DropOffer { types, copy: true, ..Default::default() }),
+            FileDropEvent::Offered { offer: DropOffer { types, copy: true, ..Default::default() }, position: at },
             FileDropEvent::Entered { position: at, paths: Default::default() },
             FileDropEvent::Pending { position: at },
             FileDropEvent::Contents { position: at, name: "sun.png".into(), data: PICTURE.to_vec() },
@@ -2361,8 +2650,9 @@ impl View for Table {
 /// Armada among them: activity-sort.)
 #[test]
 fn ui_lint_a_header_sorts_only_where_its_list_does() {
-    use olo_kit::{MouseButton, point};
+    use olo_kit::{MouseButton, point, words::tr};
     let _lint = Lint::new();
+    let (name, size) = (tr("Name"), tr("Size"));
     for sorts in [true, false] {
         let window = olo_kit::open_window(WindowOptions::new("Sorting", 300.0, 160.0), move |_| Table { list: olo_kit::widgets::ListModel::new(false), sorts, told: 0 });
         ask(&window, |_, _| ());
@@ -2376,7 +2666,7 @@ fn ui_lint_a_header_sorts_only_where_its_list_does() {
                 .collect::<Vec<_>>()
         };
         let first = headers();
-        assert_eq!(first.iter().map(|h| (h.0.as_str(), h.1, h.2)).collect::<Vec<_>>(), [("Name", sorts, false), ("Size", sorts, false), ("", false, false)], "sorts: {sorts}");
+        assert_eq!(first.iter().map(|h| (h.0.as_str(), h.1, h.2)).collect::<Vec<_>>(), [(name, sorts, false), (size, sorts, false), ("", false, false)], "sorts: {sorts}");
         let at = |name: &str| first.iter().find(|h| h.0 == name).unwrap().4;
         let queued = |rx: std::sync::mpsc::Receiver<()>| rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the display thread takes it");
         let click = |at| {
@@ -2387,18 +2677,18 @@ fn ui_lint_a_header_sorts_only_where_its_list_does() {
         };
         let shown = || headers().into_iter().filter(|h| h.2).map(|h| (h.0, h.3.unwrap_or_default())).collect::<Vec<_>>();
         if !sorts {
-            assert_eq!(click(at("Name")), (None, 0), "a title sorted a table its app sorts nothing in");
+            assert_eq!(click(at(name)), (None, 0), "a title sorted a table its app sorts nothing in");
             assert!(shown().is_empty());
             window.close();
             continue;
         }
-        assert_eq!(click(at("Name")), (Some((0, true)), 1));
-        assert_eq!(shown(), [("Name".to_owned(), "ascending".to_owned())]);
-        assert_eq!(click(at("Name")), (Some((0, false)), 2), "a second click turns it");
-        assert_eq!(shown(), [("Name".to_owned(), "descending".to_owned())]);
+        assert_eq!(click(at(name)), (Some((0, true)), 1));
+        assert_eq!(shown(), [(name.to_owned(), "ascending".to_owned())]);
+        assert_eq!(click(at(name)), (Some((0, false)), 2), "a second click turns it");
+        assert_eq!(shown(), [(name.to_owned(), "descending".to_owned())]);
         assert_eq!(click(at("")), (Some((0, false)), 2), "the mark's column, which sorts nothing, took the press");
-        assert_eq!(click(at("Size")), (Some((1, true)), 3));
-        assert_eq!(shown(), [("Size".to_owned(), "ascending".to_owned())]);
+        assert_eq!(click(at(size)), (Some((1, true)), 3));
+        assert_eq!(shown(), [(size.to_owned(), "ascending".to_owned())]);
         window.close();
     }
 }
@@ -2483,7 +2773,7 @@ impl View for Sorted {
 /// click on a title and left its rows as they were.)
 #[test]
 fn ui_lint_a_list_its_app_sorts_shows_its_rows_so_and_keeps_the_selection() {
-    use olo_kit::{MouseButton, point};
+    use olo_kit::{MouseButton, point, words::tr};
     let _lint = Lint::new();
     let rows = vec![("host-10", Some(3.0)), ("Host-2", Some(12.0)), ("alpha", None), ("Ärger", Some(7.0)), ("beta", Some(0.5))];
     let window = olo_kit::open_window(WindowOptions::new("Sorted", 300.0, 200.0), move |_| Sorted { list: olo_kit::widgets::ListModel::new(false), rows });
@@ -2503,7 +2793,7 @@ fn ui_lint_a_list_its_app_sorts_shows_its_rows_so_and_keeps_the_selection() {
         let name = |n: &olo_kit_base::commands::UiNode| n.name.clone().unwrap_or_default().split("  ").next().unwrap_or_default().to_owned();
         (rows.iter().map(name).collect::<Vec<_>>(), rows.iter().find(|n| n.selected == Some(true)).map(name))
     };
-    let title = |name: &str| middle(&nodes().into_iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some(name)).expect("no such title"));
+    let title = |key| middle(&nodes().into_iter().find(|n| n.role == "ColumnHeader" && n.name.as_deref() == Some(tr(key))).expect("no such title"));
     let row = |name: &str| middle(&nodes().into_iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|n| n.starts_with(name))).expect("no such row"));
 
     assert_eq!(shown(), (vec!["host-10".to_owned(), "Host-2".into(), "alpha".into(), "Ärger".into(), "beta".into()], None), "unsorted, the app's order");

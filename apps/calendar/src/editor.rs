@@ -5,18 +5,18 @@
 //! moving the start moves the end with it. Save hands the main window a
 //! draft, and it does the rest (which occurrences, the server). An
 //! event with guests lists them with what each has answered; where the
-//! person is one of them, Going says theirs, and changes it at once.
+//! person is one of them, Going holds their reply until Save.
 
 use jiff::civil::{Date, DateTime};
-use olo_calendar::event::{Answer, When};
+use olo_calendar::event::{Answer, GuestEdit, When};
 use olo_kit::{
     Bounds, Child, Cx, Element, FontWeight, InteractiveElement as _, IntoElement as _, KeyDownEvent, Messenger, ParentElement as _, ScrollHandle, SharedString, Styled as _, View, WindowHandle,
     WindowOptions, agent, canvas, div, metrics as m, point, px, style, theme,
-    widgets::{Button, CheckBox, MenuField, ScrollView, StringView, TextControl, TextField, TextFieldEvent, button_row, button_width, text_field},
+    widgets::{Button, CheckBox, MenuField, ScrollView, StringView, TextControl, TextField, TextFieldEvent, button_row, button_width, divider_for, text_field},
 };
 
 use crate::{
-    Msg,
+    Deletion, Msg,
     edit::{self, Draft, REMINDERS, Repeat},
     words,
 };
@@ -93,7 +93,7 @@ pub const GUEST_MARK: f32 = m::TIGHT + 10.0 + m::SPACING;
 /// preview pane's (`preview.rs`).
 pub fn guest_rows(guests: Vec<Guest>) -> Element {
     let tall = guests.len() as f32 * m::LIST_ROW;
-    let key = style::key(&guests);
+    let key = style::key((&guests, olo_kit::words::current().code));
     let rows = canvas(move |g, b| {
         let p = theme::palette();
         let (text, quiet) = (style::c(p.document_text), style::secondary_text(&p));
@@ -113,9 +113,10 @@ pub fn guest_rows(guests: Vec<Guest>) -> Element {
             }
             let x = row.left() + px(GUEST_MARK);
             let note = guest.note();
-            let noted = style::label(g, row.right() - px(m::TIGHT), mid, style::Align::Right, note.clone(), style::SMALL_SIZE, regular.clone(), quiet);
+            let baseline = style::baseline_at(g, mid, style::PLAIN_SIZE);
+            let noted = style::label_on_baseline(g, row.right() - px(m::TIGHT), baseline, style::Align::Right, note.clone(), style::SMALL_SIZE, regular.clone(), quiet);
             let room = (if note.is_empty() { row.right() - px(m::TIGHT) } else { noted.left() - px(m::SPACING) } - x).max(px(0.0));
-            style::label_fit(g, x, mid, style::Align::Left, guest.name.clone(), style::PLAIN_SIZE, regular.clone(), text, room);
+            style::label_on_baseline_fit(g, x, baseline, style::Align::Left, guest.name.clone(), style::PLAIN_SIZE, regular.clone(), text, room);
             let said: Vec<&str> = [guest.name.as_str(), note.as_str(), guest.answered()].into_iter().filter(|w| !w.is_empty()).collect();
             g.agent(agent::Node { role: "ListItem", name: Some(said.join(", ").into()), bounds: row, enabled: true, ..Default::default() });
         }
@@ -138,6 +139,18 @@ pub struct Saving {
     pub cal: usize,
 }
 
+/// An invitation tied to the calendar account and the occurrence opened.
+#[derive(Debug, Clone)]
+pub struct Invitation {
+    pub account: String,
+    pub calendar: String,
+    pub href: String,
+    pub id: Option<When>,
+    pub ask_scope: bool,
+    pub title: String,
+    pub answer: Answer,
+}
+
 /// What the window is opened with.
 pub struct Opening {
     pub target: Target,
@@ -155,7 +168,10 @@ pub struct Opening {
     /// Its guests (none: an event of one's own), and what the person has
     /// answered, where they're one of them and can say.
     pub guests: Vec<Guest>,
-    pub going: Option<Answer>,
+    pub invitation: Option<Invitation>,
+    /// The organizer can change the event fields.
+    pub editable: bool,
+    pub deletion: Option<Deletion>,
     /// Who's invited is the person's to say (a new event, or one they
     /// organize): the guests' addresses now. None: someone else's.
     pub invite: Option<Vec<String>>,
@@ -179,6 +195,7 @@ pub struct Editor {
     repeats: Vec<Repeat>,
     repeat: usize,
     reminder: Option<i64>,
+    initial_reminder: Option<i64>,
     today: Date,
     h24: bool,
     month_first: bool,
@@ -190,6 +207,9 @@ pub struct Editor {
     wrong: Option<String>,
     guests: Vec<Guest>,
     going: Option<Answer>,
+    invitation: Option<Invitation>,
+    editable: bool,
+    deletion: Option<Deletion>,
     guests_scroll: ScrollHandle,
     /// The notes' scroll view: they're as tall as their lines in it.
     notes_scroll: ScrollHandle,
@@ -206,8 +226,8 @@ pub enum Edit {
     Reminder(usize),
     /// The start was typed in: the end follows.
     StartTyped,
-    /// Going chosen (its place among what's offered).
-    Going(usize),
+    Going(Answer),
+    KeepGoing,
     Save,
     Delete,
     Cancel,
@@ -215,12 +235,12 @@ pub enum Edit {
 
 impl Editor {
     pub fn open(o: Opening, to_main: Messenger<Msg>) -> WindowHandle<Editor> {
-        let name = if o.target == Target::New { "New Event" } else { "Event" };
+        let name = if o.target == Target::New { olo_kit::tr!("New Event") } else { olo_kit::tr!("Event") };
         olo_kit::open_window(WindowOptions::new(name, WIDTH, 420.0).dialog().fits_content(), move |cx| {
             let d = &o.draft;
             let field = |cx: &mut Cx<Editor>, name: &'static str, text: String, hint: &'static str| text_field(cx, |f| f.name(name).hint(hint).with_text(text));
-            let title = field(cx, "Title", d.title.clone(), "");
-            let location = field(cx, "Where", d.location.clone(), "");
+            let title = text_field(cx, |f| f.name("Title").with_text(d.title.clone()).may_shorten());
+            let location = text_field(cx, |f| f.name("Where").with_text(d.location.clone()).may_shorten());
             let start_day = field(cx, "Start Day", edit::date_text(d.start.date()), "");
             let start_time = field(cx, "Start Time", words::time(d.start.time(), o.h24), "");
             let end_day = field(cx, "End Day", edit::date_text(d.end.date()), "");
@@ -230,7 +250,9 @@ impl Editor {
             // wheel and the bar, the caret kept in sight as it's typed.)
             let notes_scroll = ScrollHandle::new();
             let notes = text_field(cx, |f| f.name("Notes").multiline(false).with_text(d.notes.clone()).scrolled_by(&notes_scroll));
-            let invite = o.invite.as_ref().map(|guests| field(cx, "Invite", guests.join(", "), "addresses, with commas between"));
+            let invite = o.invite.as_ref().map(|guests| text_field(cx, |f| {
+                f.name("Invite").hint(olo_kit::words::tr("Email addresses separated by commas")).with_text(guests.join(", ")).may_shorten()
+            }));
             for start in [&start_day, &start_time] {
                 cx.subscribe(start, |_: &mut Editor, e: &TextFieldEvent, cx| {
                     if matches!(e, TextFieldEvent::Changed) {
@@ -238,7 +260,13 @@ impl Editor {
                     }
                 });
             }
-            title.focus(cx);
+            if o.editable {
+                title.focus(cx);
+            } else {
+                for field in [&title, &location, &start_day, &start_time, &end_day, &end_time, &until, &notes] {
+                    field.update(cx, |f, cx| f.set_enabled(false, cx));
+                }
+            }
             let mut repeats = Repeat::OFFERED.to_vec();
             let repeat = match repeats.iter().position(|r| *r == d.repeat) {
                 Some(i) => i,
@@ -263,6 +291,7 @@ impl Editor {
                 repeats,
                 repeat,
                 reminder: d.reminder,
+                initial_reminder: d.reminder,
                 today: o.today,
                 h24: o.h24,
                 month_first: o.month_first,
@@ -270,7 +299,10 @@ impl Editor {
                 start: d.start,
                 wrong: None,
                 guests: o.guests.clone(),
-                going: o.going,
+                going: o.invitation.as_ref().map(|i| i.answer),
+                invitation: o.invitation.clone(),
+                editable: o.editable,
+                deletion: o.deletion,
                 guests_scroll: ScrollHandle::new(),
                 notes_scroll,
                 invite,
@@ -407,22 +439,23 @@ impl View for Editor {
                 }
                 return;
             }
-            Edit::Going(i) => {
-                // (While it isn't answered, "Not Answered" is the first
-                // offered: choosing it again changes nothing.)
-                let offset = usize::from(self.going == Some(Answer::NotYet));
-                let Some((answer, _)) = i.checked_sub(offset).and_then(|i| GOING.get(i)) else { return };
-                let Target::Existing { cal, href, .. } = &self.target else { return };
-                if self.going == Some(*answer) {
-                    return;
-                }
-                // Said at once (it's an answer, not a change to the
-                // event that Save would make), and shown in the list.
-                self.to_main.send(Msg::Answer(*cal, href.clone(), *answer));
-                self.going = Some(*answer);
+            Edit::Going(answer) if self.invitation.is_some() => {
+                self.going = Some(answer);
                 for g in self.guests.iter_mut().filter(|g| g.me) {
-                    g.answer = Some(*answer);
+                    g.answer = Some(answer);
                 }
+            }
+            Edit::Going(_) | Edit::KeepGoing => return,
+            Edit::Save if !self.editable => {
+                if let Some(invitation) = self.invitation.clone() {
+                    let answer = self.going.filter(|answer| *answer != invitation.answer);
+                    let reminder = (self.reminder != self.initial_reminder).then_some(self.reminder);
+                    if answer.is_some() || reminder.is_some() {
+                        self.to_main.send(Msg::SaveGuest(Box::new(invitation), GuestEdit { answer, reminder }));
+                    }
+                }
+                cx.close_window();
+                return;
             }
             Edit::Save => match self.draft(cx) {
                 Ok(draft) => {
@@ -434,7 +467,8 @@ impl View for Editor {
                 Err(wrong) => self.wrong = Some(wrong),
             },
             Edit::Delete => {
-                self.to_main.send(Msg::Delete(Box::new(self.target.clone())));
+                let Some(deletion) = self.deletion.take() else { return };
+                self.to_main.send(Msg::Delete(Box::new(deletion)));
                 cx.close_window();
                 return;
             }
@@ -449,6 +483,7 @@ impl View for Editor {
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let p = theme::palette();
         let existing = self.target != Target::New;
+        let divider = DIVIDER.max(divider_for(&["Title:", "Where:", "Calendar:", "Starts:", "Ends:", "Repeats:", "Until:", "Reminder:", "Going:", "Invite:", "Notes:"]));
         let row = || div().w_full().flex().flex_row().items_center().gap(px(m::TIGHT));
         let names: Vec<SharedString> = self.calendars.iter().map(|c| SharedString::from(c.1.clone())).collect();
         let mut col = div()
@@ -465,53 +500,50 @@ impl View for Editor {
                     cx.send(Edit::Cancel);
                 }
             }))
-            .child(TextControl::new(cx, &self.title).label("Title:").divider(DIVIDER))
-            .child(TextControl::new(cx, &self.location).label("Where:").divider(DIVIDER))
+            .child(TextControl::new(cx, &self.title).label("Title:").divider(divider))
+            .child(TextControl::new(cx, &self.location).label("Where:").divider(divider))
             // (An event there stays in its calendar.)
             .child(
                 MenuField::new("event-calendar", names, self.calendar)
                     .label("Calendar:")
-                    .divider(DIVIDER)
-                    .width(DIVIDER + DAY_FIELD)
+                    .divider(divider)
+                    .width(divider + DAY_FIELD)
                     .enabled(!existing && self.calendars.len() > 1)
                     .on_change(cx.msg_with(|i: &usize| Edit::Calendar(*i))),
             )
-            .child(div().pl(px(DIVIDER)).child(CheckBox::new("All day", self.all_day).id("all-day").on_toggle(cx.msg_with(|on: &bool| Edit::AllDay(*on)))));
-        let mut starts = row().child(TextControl::new(cx, &self.start_day).label("Starts:").divider(DIVIDER).width(DIVIDER + DAY_FIELD));
-        let mut ends = row().child(TextControl::new(cx, &self.end_day).label("Ends:").divider(DIVIDER).width(DIVIDER + DAY_FIELD));
+            .child(div().pl(px(divider)).child(CheckBox::new("All day", self.all_day).id("all-day").enabled(self.editable).on_toggle(cx.msg_with(|on: &bool| Edit::AllDay(*on)))));
+        let mut starts = row().child(TextControl::new(cx, &self.start_day).label("Starts:").divider(divider).width(divider + DAY_FIELD));
+        let mut ends = row().child(TextControl::new(cx, &self.end_day).label("Ends:").divider(divider).width(divider + DAY_FIELD));
         if !self.all_day {
             starts = starts.child(TextControl::new(cx, &self.start_time).width(TIME_FIELD));
             ends = ends.child(TextControl::new(cx, &self.end_time).width(TIME_FIELD));
         }
         col = col.child(starts).child(ends);
         if let Some(clock) = &self.clock {
-            col = col.child(div().pl(px(DIVIDER)).child(StringView::new(olo_kit::tr!("Times in {}.", clock)).small(true).dim(true).height(m::LABEL_ROW)));
+            col = col.child(div().pl(px(divider)).child(StringView::new(olo_kit::tr!("Times in {}.", clock)).small(true).dim(true).height(m::LABEL_ROW)));
         }
         let repeats: Vec<SharedString> = self.repeats.iter().map(|r| SharedString::from(r.name())).collect();
-        col = col.child(MenuField::new("event-repeat", repeats, self.repeat).label("Repeats:").divider(DIVIDER).width(DIVIDER + DAY_FIELD).on_change(cx.msg_with(|i: &usize| Edit::Repeat(*i))));
+        col = col.child(MenuField::new("event-repeat", repeats, self.repeat).label("Repeats:").divider(divider).width(divider + DAY_FIELD).enabled(self.editable).on_change(cx.msg_with(|i: &usize| Edit::Repeat(*i))));
         if !matches!(self.repeats[self.repeat], Repeat::Never | Repeat::Other(_)) {
-            col = col.child(TextControl::new(cx, &self.until).label("Until:").divider(DIVIDER).width(DIVIDER + DAY_FIELD));
+            col = col.child(TextControl::new(cx, &self.until).label("Until:").divider(divider).width(divider + DAY_FIELD));
         }
         let reminders: Vec<SharedString> = REMINDERS.iter().map(|r| SharedString::from(r.1)).collect();
         // (One it has that isn't offered shows as the nearest longer.)
         let reminder = REMINDERS.iter().position(|r| r.0 == self.reminder).or_else(|| REMINDERS.iter().position(|r| r.0 >= self.reminder)).unwrap_or(0);
-        col = col.child(MenuField::new("event-reminder", reminders, reminder).label("Reminder:").divider(DIVIDER).width(DIVIDER + DAY_FIELD).on_change(cx.msg_with(|i: &usize| Edit::Reminder(*i))));
+        col = col.child(MenuField::new("event-reminder", reminders, reminder).label("Reminder:").divider(divider).width(divider + DAY_FIELD).enabled(self.editable || self.invitation.is_some()).on_change(cx.msg_with(|i: &usize| Edit::Reminder(*i))));
         // An invitation: what the person answers, and who else is asked.
         if let Some(going) = self.going {
-            let mut offered: Vec<SharedString> = GOING.iter().map(|(_, name)| SharedString::from(*name)).collect();
-            let at = match GOING.iter().position(|(answer, _)| *answer == going) {
-                Some(i) => i,
-                None => {
-                    offered.insert(0, SharedString::from("Not Answered"));
-                    0
-                }
-            };
-            col = col.child(MenuField::new("event-going", offered, at).label("Going:").divider(DIVIDER).width(DIVIDER + DAY_FIELD).on_change(cx.msg_with(|i: &usize| Edit::Going(*i))));
+            let unanswered = self.invitation.as_ref().is_some_and(|invitation| invitation.answer == Answer::NotYet);
+            let choices = unanswered.then_some((Answer::NotYet, "Not Answered")).into_iter().chain(GOING).collect::<Vec<_>>();
+            let at = choices.iter().position(|(answer, _)| *answer == going).unwrap_or(0);
+            let offered = choices.iter().map(|(_, name)| SharedString::from(*name)).collect();
+            let chosen = cx.msg_with(move |i: &usize| choices.get(*i).map_or(Edit::KeepGoing, |&(answer, _)| Edit::Going(answer)));
+            col = col.child(MenuField::new("event-going", offered, at).label("Going:").divider(divider).width(divider + DAY_FIELD).on_change(chosen));
         }
         // Who's invited, where that's the person's to say (saving it is
         // what invites them), and what each has answered.
         if let Some(invite) = &self.invite {
-            col = col.child(TextControl::new(cx, invite).label("Invite:").divider(DIVIDER));
+            col = col.child(TextControl::new(cx, invite).label("Invite:").divider(divider));
         }
         if !self.guests.is_empty() {
             col = col.child(self.guest_list());
@@ -519,7 +551,7 @@ impl View for Editor {
         // Notes: several lines, in a scroll view (its bar while they
         // overflow), its frame the keyboard's while they have it.
         let notes_focused = self.notes.read(cx).is_focused();
-        col = col.child(div().w_full().flex().flex_row().child(div().w(px(DIVIDER)).flex_shrink_0().child(StringView::new("Notes:"))).child(div().flex_1().min_w_0().h(px(NOTES)).child(
+        col = col.child(div().w_full().flex().flex_row().child(div().w(px(divider)).flex_shrink_0().child(StringView::new("Notes:"))).child(div().flex_1().min_w_0().h(px(NOTES)).child(
             ScrollView::new(&self.notes_scroll).auto_hide(true).focused(notes_focused).background(p.document_background).child(
                 // (All of the box takes a click, as a text view's does: below
                 // the text, the caret goes to its end. The field alone is as
@@ -535,17 +567,17 @@ impl View for Editor {
             ),
         )));
         if let Some(wrong) = &self.wrong {
-            col = col.child(div().pl(px(DIVIDER)).child(StringView::new(wrong.clone()).wrap(true).color(style::c(p.failure))));
+            col = col.child(div().pl(px(divider)).child(StringView::new(wrong.clone()).wrap(true).color(style::c(p.failure))));
         }
         let wide = button_width("Cancel", false).max(button_width("Save", false)).max(button_width("Delete", false));
         let mut buttons = div().w_full().mt(px(m::TIGHT)).flex().flex_row().items_center();
-        if existing {
+        if self.deletion.is_some() {
             buttons = buttons.child(Button::new("Delete").id("delete").min_width(wide).on_click(cx.msg(Edit::Delete)));
         }
         buttons = buttons.child(div().flex_1()).child(
             button_row()
                 .child(Button::new("Cancel").id("cancel").min_width(wide).on_click(cx.msg(Edit::Cancel)))
-                .child(Button::new("Save").id("save").default(true).min_width(wide).on_click(cx.msg(Edit::Save))),
+                .child(Button::new("Save").id("save").default(true).min_width(wide).enabled(self.editable || self.invitation.is_some()).on_click(cx.msg(Edit::Save))),
         );
         col.child(buttons).into_element()
     }

@@ -1,6 +1,6 @@
 //! BeOS scroll bars and the scroll view that wears them: a recessed
 //! track, arrow buttons at both ends (held, they scroll on), a bevelled
-//! knob with three grip lines, sized by how much of the content shows; a
+//! knob with a grip, sized by how much of the content shows; a
 //! click in the track pages towards it. A [`ScrollBar`] drives any
 //! [`ScrollHandle`] (an element that scrolls and `track_scroll`s it), so
 //! the wheel and the touchpad, which the window's stage scrolls with at
@@ -17,6 +17,7 @@ use crate::{style, theme};
 
 /// A scroll bar's breadth.
 pub const SCROLL_BAR: f32 = 14.0;
+const KNOB_MIN: f32 = SCROLL_BAR + 4.0;
 /// How far an arrow scrolls at a click (then on, while it's held).
 const LINE: f32 = 16.0;
 /// How long an arrow is held before it scrolls on, and how fast it does
@@ -76,8 +77,7 @@ struct Bar {
 
 /// The bar's parts: the arrows at each end and the track between.
 struct Geometry {
-    back: Bounds<Pixels>,
-    forward: Bounds<Pixels>,
+    arrows: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
     track: Bounds<Pixels>,
     knob: Option<Bounds<Pixels>>,
     /// How far the knob can travel, and the content's.
@@ -106,21 +106,22 @@ impl Bar {
 
     fn geometry(&self, bar: Bounds<Pixels>, scale: f32) -> Geometry {
         let (offset, max, view) = self.offsets();
-        // (A bar shorter than its two arrows, in a view a few points
-        // tall, has them half its length each, not one over the other:
-        // Calendar's hours in a third of a screen's height.)
+        // Keep both arrows only if the knob can travel between them.
+        // In Armada's History tab two 10 pt arrows left a 1 pt track.
         let len = f32::from(if self.vertical { bar.size.height } else { bar.size.width });
-        let a = px(SCROLL_BAR.min((len / 2.0).floor()).max(0.0));
-        let (back, forward, track) = if self.vertical {
+        let a = px(SCROLL_BAR);
+        let (arrows, track) = if len <= 2.0 * SCROLL_BAR + KNOB_MIN {
+            (None, bar)
+        } else if self.vertical {
+            let size = size(bar.size.width, a);
             (
-                Bounds { origin: bar.origin, size: size(bar.size.width, a) },
-                Bounds { origin: point(bar.left(), bar.bottom() - a), size: size(bar.size.width, a) },
+                Some((Bounds { origin: bar.origin, size }, Bounds { origin: point(bar.left(), bar.bottom() - a), size })),
                 Bounds::from_corners(point(bar.left(), bar.top() + a), point(bar.right(), bar.bottom() - a)),
             )
         } else {
+            let size = size(a, bar.size.height);
             (
-                Bounds { origin: bar.origin, size: size(a, bar.size.height) },
-                Bounds { origin: point(bar.right() - a, bar.top()), size: size(a, bar.size.height) },
+                Some((Bounds { origin: bar.origin, size }, Bounds { origin: point(bar.right() - a, bar.top()), size })),
                 Bounds::from_corners(point(bar.left() + a, bar.top()), point(bar.right() - a, bar.bottom())),
             )
         };
@@ -130,7 +131,8 @@ impl Bar {
         let mut knob = None;
         let mut travel = 0.0;
         if max > 0.5 && track_len > 8.0 && content > 0.0 {
-            let knob_len = (track_len * view / content).clamp((SCROLL_BAR + 4.0).min(track_len), track_len);
+            let least = KNOB_MIN.min(if arrows.is_some() { track_len } else { track_len / 2.0 });
+            let knob_len = (track_len * view / content).clamp(least, track_len);
             travel = track_len - knob_len;
             let pos = (offset / max).clamp(0.0, 1.0) * travel;
             let k = if self.vertical {
@@ -142,15 +144,19 @@ impl Bar {
             let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
             knob = Some(Bounds::from_corners(point(snap(k.left()), snap(k.top())), point(snap(k.right()), snap(k.bottom()))));
         }
-        Geometry { back, forward, track, knob, travel, max }
+        Geometry { arrows, track, knob, travel, max }
     }
 
     fn part_at(&self, g: &Geometry, p: Point<Pixels>) -> Option<Part> {
-        if g.back.contains(&p) {
-            Some(Part::Back)
-        } else if g.forward.contains(&p) {
-            Some(Part::Forward)
-        } else if g.knob.is_some_and(|k| k.contains(&p)) {
+        if let Some((back, forward)) = g.arrows {
+            if back.contains(&p) {
+                return Some(Part::Back);
+            }
+            if forward.contains(&p) {
+                return Some(Part::Forward);
+            }
+        }
+        if g.knob?.contains(&p) {
             Some(Part::Knob)
         } else if g.track.contains(&p) {
             Some(Part::Track)
@@ -169,18 +175,19 @@ impl Bar {
         let p = theme::palette();
         let geo = self.geometry(bar, g.scale_factor());
         // The track: recessed, a shade darker than the panel.
-        let bg = p.panel_background;
-        style::fill_rect(g, bar, style::shade(&p, bg, 1.1));
+        let (track, edge) = p.scroll_track();
+        style::fill_rect(g, bar, style::c(track));
         if self.vertical {
-            style::vline(g, bar.left(), bar.top(), bar.bottom(), style::shade(&p, bg, 1.35));
+            style::vline(g, bar.left(), bar.top(), bar.bottom(), style::c(edge));
         } else {
-            style::hline(g, bar.left(), bar.right(), bar.top(), style::shade(&p, bg, 1.35));
+            style::hline(g, bar.left(), bar.right(), bar.top(), style::c(edge));
         }
+        let Some((back, forward)) = geo.arrows else { return };
         let down = |part| held == Some(part) && enabled;
         let (d0, d1) = if self.vertical { (Arrow::Up, Arrow::Down) } else { (Arrow::Left, Arrow::Right) };
-        arrow_button(g, geo.back, d0, down(Part::Back), enabled, &p);
-        arrow_button(g, geo.forward, d1, down(Part::Forward), enabled, &p);
-        for (b, name) in [(geo.back, d0.name()), (geo.forward, d1.name())] {
+        arrow_button(g, back, d0, down(Part::Back), enabled, &p);
+        arrow_button(g, forward, d1, down(Part::Forward), enabled, &p);
+        for (b, name) in [(back, d0.name()), (forward, d1.name())] {
             g.agent(agent::Node { role: "Button", name: Some(name.into()), bounds: b, enabled, clickable: enabled, ..Default::default() });
         }
     }
@@ -190,7 +197,7 @@ impl Bar {
     fn paint_knob(&self, g: &mut Painter, bar: Bounds<Pixels>, held: bool) {
         let p = theme::palette();
         let geo = self.geometry(bar, g.scale_factor());
-        let enabled = geo.max > 0.5;
+        let enabled = geo.knob.is_some();
         if let Some(k) = geo.knob {
             knob(g, k, self.vertical, held && enabled, &p);
         }
@@ -353,17 +360,11 @@ fn corner_tile(g: &mut Painter, r: Bounds<Pixels>, p: &olo_theme::Palette) {
 }
 
 fn arrow_button(g: &mut Painter, r: Bounds<Pixels>, dir: Arrow, down: bool, enabled: bool, p: &olo_theme::Palette) {
-    let base = p.control_background;
-    let bg = p.panel_background;
-    let fill = if down { style::shade(p, base, 1.15) } else { style::tint(base, 0.9) };
+    let face = p.scroll_arrow(down);
     let inner = style::inset(g, r, 1.0);
-    style::fill_rect(g, inner, fill);
-    style::frame_rect(g, r, style::shade(p, bg, 1.55));
-    if down {
-        style::bevel(g, inner, style::shade(p, base, 1.3), style::shade(p, base, 1.05));
-    } else {
-        style::bevel(g, inner, style::c(p.shine), style::shade(p, base, 1.18));
-    }
+    style::fill_rect(g, inner, style::c(face.gradient.0));
+    style::frame_rect(g, r, style::c(face.border));
+    style::bevel(g, inner, style::c(face.bevel.0), style::c(face.bevel.1));
     // (With nothing to scroll: the ink of a greyed button's label. It
     // was the panel shaded, which in the dark looks came out near black
     // on the arrow's slate: 2.2:1 where a greyed label beside it had
@@ -389,19 +390,13 @@ fn arrow_button(g: &mut Painter, r: Bounds<Pixels>, dir: Arrow, down: bool, enab
 }
 
 fn knob(g: &mut Painter, k: Bounds<Pixels>, vertical: bool, pressed: bool, p: &olo_theme::Palette) {
-    let base = p.control_background;
-    let bg = p.panel_background;
-    let dark = p.mode == olo_theme::ThemeMode::Dark;
-    let (t0, t1) = if dark {
-        // In dark mode, lift the thumb clearly above the recessed track so it reads at a glance.
-        let lifted = olo_theme::mix(base, p.panel_text, if pressed { 0.08 } else { 0.14 });
-        let lower = olo_theme::mix(base, p.panel_text, if pressed { 0.04 } else { 0.08 });
-        (style::c(lifted), style::c(lower))
-    } else if pressed {
-        (style::shade(p, base, 1.12), style::shade(p, base, 1.05))
-    } else {
-        (style::tint(base, 0.85), style::shade(p, base, 1.04))
-    };
+    // Subtracting snapped positions can leave a fraction of a device
+    // pixel either side of the 12 or 20 point boundary.
+    let scale = g.scale_factor();
+    let len = f32::from(if vertical { k.size.height } else { k.size.width });
+    let thumb = p.scroll_thumb_at((len * scale).round() / scale, pressed);
+    let face = thumb.face;
+    let (t0, t1) = (style::c(face.gradient.0), style::c(face.gradient.1));
     let inner = style::inset(g, k, 1.0);
     if vertical {
         // Shaded across the knob, as light falls on a vertical bar.
@@ -409,23 +404,21 @@ fn knob(g: &mut Painter, k: Bounds<Pixels>, vertical: bool, pressed: bool, p: &o
     } else {
         style::vgradient(g, inner, t0, t1);
     }
-    style::frame_rect(g, k, style::shade(p, bg, 1.55));
-    let shine = if dark { style::c(olo_theme::mix(base, [255, 255, 255, 255], 0.24)) } else { style::c(p.shine) };
-    style::bevel(g, inner, shine, style::shade(p, base, 1.18));
-    // Three grip lines in the middle.
-    let len = f32::from(if vertical { k.size.height } else { k.size.width });
-    if len > 20.0 {
-        let c = k.center();
-        let (cx, cy) = (style::snap_coord(g, c.x), style::snap_coord(g, c.y));
-        for i in -1..=1 {
-            let o = px(i as f32 * 3.0);
-            if vertical {
-                style::hline_above(g, k.left() + px(4.0), k.right() - px(4.0), cy + o, style::shade(p, base, 1.3));
-                style::hline(g, k.left() + px(4.0), k.right() - px(4.0), cy + o, style::c(p.shine));
-            } else {
-                style::vline_left_of(g, cx + o, k.top() + px(4.0), k.bottom() - px(4.0), style::shade(p, base, 1.3));
-                style::vline(g, cx + o, k.top() + px(4.0), k.bottom() - px(4.0), style::c(p.shine));
-            }
+    style::frame_rect(g, k, style::c(face.border));
+    style::bevel(g, inner, style::c(face.bevel.0), style::c(face.bevel.1));
+    let (shadow, shine) = thumb.grip;
+    let mid = if vertical { k.center().y } else { k.center().x };
+    // On a long grip the middle ridge sits on a pixel boundary. With
+    // two ridges, snap each side of the true centre independently.
+    let mid = if thumb.ridges.len() == 3 { style::snap_coord(g, mid) } else { mid };
+    for &offset in thumb.ridges {
+        let at = mid + px(offset);
+        if vertical {
+            style::hline_above(g, k.left() + px(4.0), k.right() - px(4.0), at, style::c(shadow));
+            style::hline(g, k.left() + px(4.0), k.right() - px(4.0), at, style::c(shine));
+        } else {
+            style::vline_left_of(g, at, k.top() + px(4.0), k.bottom() - px(4.0), style::c(shadow));
+            style::vline(g, at, k.top() + px(4.0), k.bottom() - px(4.0), style::c(shine));
         }
     }
 }

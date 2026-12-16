@@ -27,7 +27,7 @@ use std::{
 use olo_app::{Messenger, Task};
 
 use crate::{
-    Element, WindowId,
+    Element, Pixels, Size, WindowId,
     element::Kind,
     tree::ViewId,
     window::{WindowCx, deliver_to_view},
@@ -64,6 +64,12 @@ pub trait View: Sized + 'static {
 
     /// The window got the keyboard, or lost it.
     fn window_activated(&mut self, _active: bool, _cx: &mut Cx<Self>) {}
+
+    /// The compositor suspended or resumed this window. Its own view can
+    /// pause work such as a video preview while hidden. A direct share
+    /// keeps even a minimized window drawing.
+    /// See [`WindowCx::is_window_shown`].
+    fn window_shown(&mut self, _shown: bool, _cx: &mut Cx<Self>) {}
 
     /// The window is closing (for the window's own view): the last
     /// thing it's told.
@@ -130,6 +136,7 @@ pub(crate) trait AnyView: 'static {
     fn command(&mut self, id: ViewId, command: &str, cx: &mut WindowCx) -> bool;
     fn close_requested(&mut self, id: ViewId, cx: &mut WindowCx) -> bool;
     fn window_activated(&mut self, id: ViewId, active: bool, cx: &mut WindowCx);
+    fn window_shown(&mut self, id: ViewId, shown: bool, cx: &mut WindowCx);
     fn window_closing(&mut self, id: ViewId, cx: &mut WindowCx);
     fn displays_changed(&mut self, id: ViewId, cx: &mut WindowCx);
     fn save_state(&mut self, id: ViewId, cx: &mut WindowCx) -> Option<String>;
@@ -149,7 +156,11 @@ impl<V: View> AnyView for V {
     }
 
     fn body(&mut self, id: ViewId, cx: &mut WindowCx) -> Element {
-        View::body(self, &mut Cx::new(cx, id))
+        let mut cx = Cx::new(cx, id);
+        if cx.window.core.root_view != Some(id) {
+            cx.layout_width = cx.window.core.content_width;
+        }
+        View::body(self, &mut cx)
     }
 
     fn command(&mut self, id: ViewId, command: &str, cx: &mut WindowCx) -> bool {
@@ -162,6 +173,10 @@ impl<V: View> AnyView for V {
 
     fn window_activated(&mut self, id: ViewId, active: bool, cx: &mut WindowCx) {
         View::window_activated(self, active, &mut Cx::new(cx, id))
+    }
+
+    fn window_shown(&mut self, id: ViewId, shown: bool, cx: &mut WindowCx) {
+        View::window_shown(self, shown, &mut Cx::new(cx, id))
     }
 
     fn takes_drops(&self) -> bool {
@@ -441,6 +456,7 @@ impl<V: View> Doer<V> {
 pub struct Cx<'a, 'b, V> {
     window: &'a mut WindowCx<'b>,
     view: ViewId,
+    layout_width: Option<Pixels>,
     _view: PhantomData<fn() -> V>,
 }
 
@@ -460,7 +476,17 @@ impl<'b, V> DerefMut for Cx<'_, 'b, V> {
 
 impl<'a, 'b, V: View> Cx<'a, 'b, V> {
     pub(crate) fn new(window: &'a mut WindowCx<'b>, view: ViewId) -> Self {
-        Cx { window, view, _view: PhantomData }
+        Cx { window, view, layout_width: None, _view: PhantomData }
+    }
+
+    /// The window's viewport in points. While laying out a view inside a
+    /// fitted Frame, its width accounts for the Frame's scroll bars.
+    pub fn viewport_size(&self) -> Size<Pixels> {
+        let mut size = self.window.viewport_size();
+        if let Some(width) = self.layout_width {
+            size.width = width;
+        }
+        size
     }
 
     /// What the view shows changed: its `body` runs again before the
@@ -647,6 +673,7 @@ impl<'a, 'b, V: View> Cx<'a, 'b, V> {
 
     /// Sends this view `message` after `delay` (unless the view has
     /// ended): BeOS's `BMessageRunner`, once.
+    #[track_caller]
     pub fn after(&mut self, delay: Duration, message: V::Message) {
         let (window, view) = (self.window.core.id, self.view);
         self.window.looper.after(delay, move |looper| deliver_to_view::<V>(looper, window, view, |v, cx| v.message(message, cx)));
@@ -656,6 +683,7 @@ impl<'a, 'b, V: View> Cx<'a, 'b, V> {
     /// ended or the timer is cancelled (`cx.cancel(timer)`): for what a
     /// view has due at a time it works out as it goes (the kit's `Due`),
     /// where a message of its own would say no more.
+    #[track_caller]
     pub fn after_do(&mut self, delay: Duration, f: impl FnOnce(&mut V, &mut Cx<V>) + 'static) -> olo_app::TimerId {
         let (window, view) = (self.window.core.id, self.view);
         self.window.looper.after(delay, move |looper| deliver_to_view::<V>(looper, window, view, f))
@@ -664,6 +692,7 @@ impl<'a, 'b, V: View> Cx<'a, 'b, V> {
     /// Sends this view a message every `interval` until the view ends
     /// or the timer is cancelled (`cx.cancel(timer)`). Not for looking
     /// for changes: a clock's tick, a caret's blink.
+    #[track_caller]
     pub fn every(&mut self, interval: Duration, message: impl Fn() -> V::Message + 'static) -> olo_app::TimerId {
         let (window, view) = (self.window.core.id, self.view);
         let timer = self.window.looper.every(interval, move |looper| deliver_to_view::<V>(looper, window, view, |v, cx| v.message(message(), cx)));

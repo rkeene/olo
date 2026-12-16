@@ -20,7 +20,7 @@ pub use init::{SuperviseAnswer, SuperviseAsk};
 pub use proc_stats::{ProcSnapshot, ProcTable};
 pub use job::{JobHandoff, JobTerm};
 pub use pty::{HandedEnd, HandoffEntry, Inherit, PtyError, PtySpawnConfig, SpawnedPty, ended_unwaited, set_cloexec};
-pub use session::{CopySlot, PtyEvent, PtyManager, PtySession, SNAPSHOT_WAIT, ScreenLook, Snapshot};
+pub use session::{CopySlot, InputScreen, InputScreenStamp, PromptWrite, PtyEvent, PtyManager, PtySession, SNAPSHOT_WAIT, ScreenLook, Snapshot};
 
 #[cfg(test)]
 #[path = "../../armada-proto/tests/starts/read.rs"]

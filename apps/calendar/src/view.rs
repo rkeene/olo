@@ -607,7 +607,7 @@ fn beside(v: &Calendar, p: &crate::assistant::Proposal) -> crate::assistant::Bes
                     title: Some(s.title.to_string()),
                     calendar: v.book.cals.get(s.cal).map(|c| c.kept.name.clone()).unwrap_or_default(),
                     was: if edit { was_said(s.start, s.end, s.all_day, p, v.h24) } else { None },
-                    read_only: !v.changeable(&s.key()),
+                    read_only: !s.editable,
                 },
                 None => match &p.before {
                     Some(b) => {

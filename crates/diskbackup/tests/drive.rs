@@ -5,10 +5,13 @@
 //! the loopback address; then a whole repository: backed up, a big file
 //! resumably, restored, tidied.
 
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+mod sources;
+
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
@@ -42,6 +45,7 @@ fn noise(n: usize, seed: u64) -> Vec<u8> {
 
 #[test]
 fn sign_in_then_back_up_restore_and_tidy() {
+    olo_net::testing::seed_online();
     let google = Arc::new(Mutex::new(Google { slow_down: 1, expire: 1, cut: 1, ..Google::default() }));
     let api = serve(google.clone());
     let endpoints = Endpoints { auth: format!("{api}/auth"), token: format!("{api}/token"), api: api.clone() };
@@ -54,7 +58,6 @@ fn sign_in_then_back_up_restore_and_tidy() {
     let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap().to_owned();
     let redirect = unescape(url.split("redirect_uri=").nth(1).unwrap().split('&').next().unwrap());
     let browser = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(200));
         let mut s = TcpStream::connect(redirect.trim_start_matches("http://")).unwrap();
         s.write_all(format!("GET /?state={state}&code=the-code&scope=x HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
         let mut page = String::new();
@@ -94,8 +97,8 @@ fn sign_in_then_back_up_restore_and_tidy() {
     store.delete("snapshots/c").unwrap();
 
     // A whole repository on it.
-    let base = PathBuf::from(format!("/var/tmp/olo-diskbackup-drive-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
+    let scratch = test_dir::new("drive-");
+    let base = scratch.path();
     let src = base.join("home");
     std::fs::create_dir_all(src.join("docs")).unwrap();
     std::fs::write(src.join("docs/note.txt"), "a note").unwrap();
@@ -103,7 +106,7 @@ fn sign_in_then_back_up_restore_and_tidy() {
     let key = Key::generate();
     let mut repo = Repo::init(store.clone(), key.clone(), Some(base.join("cache"))).unwrap();
     let excludes = Excludes::none();
-    let opts = Options { paths: vec![src.clone()], excludes: &excludes, host: "test".into(), one_file_system: true };
+    let opts = Options { sources: sources::home(base, &src), excludes: &excludes, host: "test".into(), one_file_system: true };
     let (cancel, progress) = (AtomicBool::new(false), Progress::default());
     let lock = repo.lock(false).unwrap();
     let (_, s1) = backup(&mut repo, &opts, None, &cancel, &progress).unwrap();
@@ -164,6 +167,5 @@ fn sign_in_then_back_up_restore_and_tidy() {
     assert_eq!((g.slow_down, g.expire, g.cut, g.misplaced), (0, 0, 0, 0), "every fault met, every piece where it belongs");
     eprintln!("{} requests, {} token fetches, {} chunked bodies", g.requests, g.tokens, g.chunked);
     drop(g);
-    let _ = std::fs::remove_dir_all(base);
     let _ = AtomicUsize::new(0).load(Relaxed);
 }

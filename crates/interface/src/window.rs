@@ -131,6 +131,8 @@ pub(crate) struct WindowCore {
     pub(crate) gfx: Gfx,
     /// The window's content, in points.
     pub(crate) size: Size<Pixels>,
+    /// The width a wrapping Frame gives to the views inside it.
+    pub(crate) content_width: Option<Pixels>,
     pub(crate) title: SharedString,
     pub(crate) surface_id: Option<u32>,
     /// The display it's on, in points, if that's known.
@@ -218,6 +220,8 @@ pub(crate) struct WindowCore {
     /// The last input from the stage taken (`WindowEvent::Input`'s
     /// number): what's committed says so (`Commit::answered`).
     pub(crate) answered: u64,
+    /// Last input already on its way when this window tried to draw.
+    flush_after: u64,
     pub(crate) entered: Instant,
     /// When it was made: a pointer it opened under may have been on its
     /// way to click what was there before (`dispatch::ClickGuard`).
@@ -291,6 +295,9 @@ pub(crate) struct WindowCore {
     /// Views invalidated for the next frame (`Cx::invalidate_at_frame`),
     /// kept while the stage waits to draw one, and since when.
     pub(crate) at_frame: Vec<ViewId>,
+    /// Sight watches marked since the last commit
+    /// (`WindowCx::mark_sight`): they go with the next one.
+    pub(crate) sight_marks: Vec<u64>,
     pub(crate) held_since: Option<Instant>,
     pub(crate) pace: Arc<crate::stage::FramePace>,
     /// When what moves with time is drawn again.
@@ -583,6 +590,11 @@ pub(crate) fn open<V: View>(looper: &mut Looper, id: WindowId, params: WindowPar
     let mut core = Box::new(WindowCore::new(id, opened, title));
     core.shell = shell;
     core.offscreen = offscreen;
+    install(looper, core, building, build);
+    Ok(id)
+}
+
+fn install<V: View>(looper: &mut Looper, mut core: Box<WindowCore>, building: Instant, build: impl FnOnce(&mut Cx<V>) -> V) {
     {
         let mut cx = WindowCx { core: &mut core, looper };
         let root = cx.new_view(build);
@@ -601,12 +613,11 @@ pub(crate) fn open<V: View>(looper: &mut Looper, id: WindowId, params: WindowPar
         looper.set_state(Windows::default());
     }
     let windows = looper.state_mut::<Windows>().expect("set above");
-    windows.map.insert(id, core);
+    windows.map.insert(core.id, core);
     if !windows.hooked {
         windows.hooked = true;
         looper.on_idle(flush_all);
     }
-    Ok(id)
 }
 
 /// Does something with every window on a looper; `shown` alone, those
@@ -693,6 +704,7 @@ impl WindowCore {
             menu: false,
             gfx,
             size: opened.size,
+            content_width: None,
             title,
             surface_id: opened.surface_id,
             display: opened.display,
@@ -727,6 +739,7 @@ impl WindowCore {
             started: Some(Instant::now()),
             busy: Duration::ZERO,
             answered: 0,
+            flush_after: 0,
             entered: Instant::now(),
             opened_at: Instant::now(),
             pointer_came: false,
@@ -758,6 +771,7 @@ impl WindowCore {
             next_frame: Vec::new(),
             after_flush: Vec::new(),
             at_frame: Vec::new(),
+            sight_marks: Vec::new(),
             held_since: None,
             pace: opened.pace,
             clock: Clock::new(),
@@ -1417,6 +1431,17 @@ impl Drop for WindowCore {
     }
 }
 
+/// The display has created a tip but its looper has yet to claim it.
+struct PendingTip(Option<WindowId>);
+
+impl Drop for PendingTip {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            close_surface(id);
+        }
+    }
+}
+
 /// The window's surface goes (sent to the display thread).
 fn close_surface(id: WindowId) {
     display().post(move |on| {
@@ -1477,6 +1502,8 @@ impl<'a> WindowCx<'a> {
                 };
                 if may {
                     self.close_window();
+                } else {
+                    crate::app::close_refused();
                 }
             }
             WindowEvent::Closed => self.core.closed = true,
@@ -1497,8 +1524,8 @@ impl<'a> WindowCx<'a> {
             WindowEvent::FrameDue => self.core.release_at_frame(true),
             WindowEvent::Scrolled(report) => self.scrolled(report),
             WindowEvent::State(state) => {
-                if self.core.state != state {
-                    self.core.state = state;
+                let before = std::mem::replace(&mut self.core.state, state);
+                if before.held_as() != state.held_as() {
                     // (The window's first view lays out by it, and so
                     // does whatever asked how the window is held or how
                     // big it is: a video's transport full screen.)
@@ -1506,6 +1533,14 @@ impl<'a> WindowCx<'a> {
                     for view in by_it {
                         self.core.invalidate_view(view);
                     }
+                }
+                // (Out of sight or back, nothing is laid out again: the
+                // window's own view is told, and stops or starts what
+                // only shows.)
+                if before.hidden != state.hidden
+                    && let Some(view) = self.core.main_view.or(self.core.root_view)
+                {
+                    self.with_any_view(view, |view, id, cx| view.window_shown(id, !state.hidden, cx));
                 }
             }
         }
@@ -1716,20 +1751,34 @@ impl<'a> WindowCx<'a> {
 
     /// Shows what changed: views say what they show, the tree follows,
     /// layout and drawing catch up, and the stage is told.
-    fn flush(&mut self) {
+    fn flush(&mut self) -> bool {
         if self.core.closed || self.core.awaits_size {
-            return;
+            return false;
         }
+        // A busy looper tries to draw between messages. Keep the hit
+        // targets for input already queued, or a press can select the
+        // row moving into place. Later input can't put this draw off.
+        if self.core.flush_after == 0 {
+            self.core.flush_after = self.core.pace.targeted.load(std::sync::atomic::Ordering::Acquire);
+        }
+        if self.core.answered < self.core.flush_after {
+            return false;
+        }
+        self.core.flush_after = 0;
         self.flush_once();
         // (Asked for in what it drew, too: done now, not a flush later.)
         for f in std::mem::take(&mut self.core.after_flush) {
             f(self);
         }
+        true
     }
 
     fn flush_once(&mut self) {
-        // What's kept for the next frame, if one can be drawn now.
-        self.core.release_at_frame(false);
+        // What's kept for the next frame, if one can be drawn now (or a
+        // sight watch was marked: the frame it marks shows the views as
+        // they are now, those kept for a frame too).
+        let marked = !self.core.sight_marks.is_empty();
+        self.core.release_at_frame(marked);
         let flushing = Instant::now();
         let phases = crate::stats::frame_phases();
         let mut turns = 0;
@@ -2070,6 +2119,7 @@ impl<'a> WindowCx<'a> {
             externals,
             noted,
             answered: core.answered,
+            marks: std::mem::take(&mut core.sight_marks),
         };
         let id = core.id;
         // (On its way to be drawn: what's invalidated for a frame from
@@ -2141,6 +2191,20 @@ impl<'a> WindowCx<'a> {
     /// `main_view`): what its `WindowHandle` reaches.
     pub fn set_main_view<V: View>(&mut self, view: &Child<V>) {
         self.core.main_view = Some(view.id());
+    }
+
+    /// Tell the views inside a Frame how much width it gives them when
+    /// it scrolls. None gives them the window's full width again.
+    pub fn set_content_width(&mut self, width: Option<Pixels>) {
+        if self.core.content_width == width {
+            return;
+        }
+        self.core.content_width = width;
+        let root = self.core.root_view;
+        let readers: Vec<_> = self.core.views.iter().filter(|(id, slot)| Some(*id) != root && slot.reads_size).map(|(id, _)| id).collect();
+        for id in readers {
+            self.core.invalidate_view(id);
+        }
     }
 
     /// Gives the window's own view a command by name (a menu's, the
@@ -2325,6 +2389,59 @@ impl<'a> WindowCx<'a> {
         self.close_window();
     }
 
+    /// Start a text tip without making its owner wait for a surface.
+    /// On this looper, `ready` gets the handle if the tip opened and
+    /// the owner is still shown.
+    /// It can decline the tip or give its current contents and size.
+    /// Returning None means the display is gone and no reply will come.
+    pub fn open_text_tip<V: View>(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        place: crate::TipPlace,
+        initial: (f32, f32),
+        ready: impl FnOnce(&mut Looper, Option<LocalWindow<V>>) -> Option<(V, (f32, f32))> + Send + 'static,
+    ) -> Option<WindowId> {
+        let parent = self.core.id;
+        let id = display().next_window_id();
+        let kind = crate::WindowKind::Tip { parent, anchor, place, takes_pointer: false };
+        let mut params = crate::WindowSpec { kind, focus: false, ..crate::WindowSpec::new("", initial.0, initial.1) }.params();
+        params.opener = Some(parent);
+        let looper = self.looper.handle();
+        display()
+            .try_post(move |on| {
+                let link = WindowLink { looper: looper.clone(), id };
+                let opened = on.open_window(id, params, link).map(|window| (window, PendingTip(Some(id))));
+                // Queue the reply before the display dispatches the new
+                // window's events. A dropped reply must close its surface too.
+                looper.post(move |looper| {
+                    let owner = looper.state::<Windows>().and_then(|w| w.map.get(&parent)).is_some_and(|c| !c.closed && !c.state.hidden);
+                    let (opened, mut pending) = match opened {
+                        Ok(opened) if owner => opened,
+                        other => {
+                            if let Err(e) = other {
+                                tracing::warn!("could not open a tip: {e:#}");
+                            }
+                            ready(looper, None);
+                            return;
+                        }
+                    };
+                    let tip = LocalWindow { id, _view: std::marker::PhantomData };
+                    let Some((view, (w, h))) = ready(looper, Some(tip)) else { return };
+                    let building = Instant::now();
+                    let mut core = Box::new(WindowCore::new(id, opened, "".into()));
+                    pending.0 = None;
+                    core.owner = Some(parent);
+                    install(looper, core, building, |cx| {
+                        if (w, h) != initial {
+                            cx.resize_window(size(px(w), px(h)));
+                        }
+                        view
+                    });
+                });
+            })
+            .then_some(id)
+    }
+
     pub fn open_window_here<V: View>(&mut self, spec: crate::WindowSpec, build: impl FnOnce(&mut Cx<V>) -> V) -> Option<LocalWindow<V>> {
         let id = display().next_window_id();
         let title = spec.title.clone();
@@ -2452,6 +2569,15 @@ impl<'a> WindowCx<'a> {
         self.on_display(move |window| window.set_layer_margin(margin));
     }
 
+    /// Ask the display thread to route pointer events to these rectangles
+    /// in surface points. `None` restores the whole window. An empty list
+    /// lets every click through. Rectangles must be finite with positive
+    /// dimensions. Wayland rounds their edges out to whole points.
+    /// Set the region again when opening a new surface after a reconnect.
+    pub fn set_input_region(&self, region: Option<Vec<Bounds<Pixels>>>) {
+        self.on_display(move |window| window.set_input_region(region));
+    }
+
     /// A layer surface moved to other edges (top, bottom, left, right
     /// anchored) and given another exclusive zone (the points it keeps
     /// from windows along the edge it's on): Deskbar moved to another
@@ -2572,6 +2698,20 @@ impl<'a> WindowCx<'a> {
         self.on_display(move |window| window.headless_active(active));
     }
 
+    /// A window with no display put out of sight (minimized, on a
+    /// workspace not shown) or back, as a compositor says it: told to it,
+    /// and to its view (`View::window_shown`), as it is on a display.
+    #[doc(hidden)]
+    pub fn headless_suspended(&self, suspended: bool) {
+        let id = self.core.id;
+        display().post(move |on| {
+            if let Some(stage) = on.stage(id) {
+                stage.with_window(|window| window.headless_suspended(suspended));
+                stage.tell_state();
+            }
+        });
+    }
+
     /// A click at `at` handed to a window with no display, as if the
     /// person made it (the lint clicks each tab).
     #[doc(hidden)]
@@ -2634,6 +2774,18 @@ impl<'a> WindowCx<'a> {
             } else {
                 crate::PlatformInput::MouseUp(crate::MouseUpEvent { button, position: at, modifiers, click_count: 1 })
             });
+            let _ = tx.send(());
+        });
+        rx
+    }
+
+    /// Sends a single press, repeat or release through the headless
+    /// display. The receiver hears once the event reaches the looper queue.
+    #[doc(hidden)]
+    pub fn headless_key_event(&self, event: impl crate::KeyEvent + Send) -> std::sync::mpsc::Receiver<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.on_display(move |window| {
+            window.headless_input(event.to_platform_input());
             let _ = tx.send(());
         });
         rx
@@ -2988,10 +3140,21 @@ impl<'a> WindowCx<'a> {
         std::mem::replace(&mut self.core.gfx.ext, ext)
     }
 
-    /// Shows what changed now, not when the looper's queue is next dry
-    /// (for what must read the window as it will be: a review).
-    pub fn flush_now(&mut self) {
-        self.flush();
+    /// Tries to show what changed. False while input needs the current
+    /// layout, before the first size arrives or after the window closes.
+    #[must_use = "Use flush_then to read the layout if it cannot be drawn yet"]
+    pub fn flush_now(&mut self) -> bool {
+        self.flush()
+    }
+
+    /// Read the new layout as soon as the window can draw it. Closing
+    /// the window drops the request along with its other callbacks.
+    pub fn flush_then(&mut self, read: impl FnOnce(&mut WindowCx) + 'static) {
+        if self.flush_now() {
+            read(self);
+        } else {
+            self.after_flush(read);
+        }
     }
 
     /// Whether the window has the keyboard. (A view whose `body` asks
@@ -3005,6 +3168,14 @@ impl<'a> WindowCx<'a> {
     pub fn is_window_active(&self) -> bool {
         ACTIVE_READ.with(|r| r.set(true));
         self.core.active || self.has_menu_open()
+    }
+
+    /// Whether the compositor still needs this window to draw. A share,
+    /// the overview or another window covering this one can leave this
+    /// true. It also defaults to true on servers that never send the
+    /// suspended state. See [`crate::View::window_shown`].
+    pub fn is_window_shown(&self) -> bool {
+        !self.core.state.hidden
     }
 
     /// Whether a menu of this window's (or a menu of that one's) is open.
@@ -3271,4 +3442,45 @@ fn inset_across(b: Bounds<Pixels>, (left, right): (f32, f32)) -> Bounds<Pixels> 
     }
     let width = (b.size.width - px(left + right)).max(px(0.0));
     Bounds { origin: point(b.origin.x + px(left), b.origin.y), size: size(width, b.size.height) }
+}
+
+#[test]
+fn the_owner_can_close_before_a_tip_opens_even_if_its_looper_ends() {
+    use std::sync::mpsc;
+    const HANG_GUARD: Duration = Duration::from_secs(75);
+    struct Owner;
+    impl View for Owner {
+        type Message = ();
+        fn body(&mut self, _: &mut Cx<Self>) -> crate::Element {
+            crate::div()
+        }
+    }
+    crate::clock_tests::program();
+    for gone in [false, true] {
+        let mut looper = Looper::new("Shelf");
+        let parent = display().next_window_id();
+        open(&mut looper, parent, crate::WindowSpec::new("Shelf", 200., 100.).params(), "Shelf".into(), |_| Owner).unwrap();
+        let (release, wait) = mpsc::channel();
+        display().post(move |_| {
+            wait.recv_timeout(HANG_GUARD).expect("the owner can take input while the display is busy");
+        });
+        let tip = with_window(&mut looper, parent, |cx| {
+            let tip = cx.open_text_tip::<Owner>(Default::default(), crate::TipPlace::Below, (80., 36.), |_, tip| {
+                assert!(tip.is_none(), "a tip opened after its owner closed");
+                None
+            });
+            cx.close_window();
+            tip.unwrap()
+        })
+        .unwrap();
+        let mut owner = (!gone).then_some(looper);
+        release.send(()).unwrap();
+        // Drain creation, its reply (if the owner still has a looper),
+        // and the disposal of any surface the display made.
+        display().ask(|_| ()).unwrap();
+        if let Some(looper) = &mut owner {
+            looper.run_until_dry();
+        }
+        assert_eq!(display().ask(move |on| on.stage(tip).is_none()), Some(true));
+    }
 }

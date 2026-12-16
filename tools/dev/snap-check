@@ -45,13 +45,15 @@ NAME = f"snapc{random.randrange(10000)}"
 HOME = os.path.join(os.environ.get("TMPDIR", "/var/tmp"), f"olo-snap-check-{NAME}")
 PROFILE = "release" if "--release" in sys.argv else "debug"
 FAILED = []
+SETTLING_HANG_GUARD = 60
+TSESSION_HANG_GUARD = 90
 
 
 def ts(*args, env=None):
     e = dict(os.environ, TSESSION_PROFILE=PROFILE)
     for k in ("WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID"):
         e.pop(k, None)
-    return subprocess.run(TSESSION + [str(a) for a in args], capture_output=True, text=True, env=e).stdout
+    return subprocess.run(TSESSION + [str(a) for a in args], capture_output=True, text=True, env=e, timeout=TSESSION_HANG_GUARD).stdout
 
 
 def ipc(req):
@@ -83,17 +85,23 @@ def arranged(i):
             return (tuple(w["part"]) if w.get("tiled") else None, bool(w.get("zoomed")))
 
 
-def settled(i, want=None, within=3.0):
-    """The window's frame once it has stopped changing (or is `want`)."""
-    end, last, same = time.time() + within, None, 0
-    while time.time() < end:
-        f = frame(i)
-        same = same + 1 if f == last else 0
-        last = f
-        if f == want or (want is None and same >= 3):
-            return f
-        time.sleep(0.05)
-    return last
+def frames_until_settled(i, pause=0.05):
+    """The compositor's frames through the first one it reports settled."""
+    end = time.monotonic() + SETTLING_HANG_GUARD
+    while time.monotonic() < end:
+        window = wins().get(i, {})
+        if f := window.get("frame"):
+            still_moving = window.get("settling", False)
+            yield (f["x"], f["y"], f["width"], f["height"]), still_moving
+            if not still_moving:
+                return
+        if pause:
+            time.sleep(pause)
+    raise TimeoutError(f"settling hang guard expired for window {i}")
+
+
+def settled(i):
+    return next(f for f, still_moving in frames_until_settled(i) if not still_moving)
 
 
 def snap_info():
@@ -149,7 +157,10 @@ def main():
         w, other = ids["olo.weather"], ids["olo.kache"]
         # Each at a size of its own, apart, the dragged one in front.
         for i, (x, y, cw, ch) in ((other, (60, 60, 560, 420)), (w, (520, 300, 640, 440))):
-            ipc({"type": "place", "id": i, "frame": {"x": x, "y": y, "width": cw, "height": ch}})
+            settled(i)
+            placed = ipc({"type": "place", "id": i, "frame": {"x": x, "y": y, "width": cw, "height": ch}})
+            if placed.get("type") != "ok":
+                raise RuntimeError(f"app_server could not place window {i}: {placed}")
         ipc({"type": "activate", "id": w})
         start, theirs = settled(w), settled(other)
         area = ipc({"type": "arrangement"})["area"]
@@ -195,7 +206,7 @@ def main():
         take(w)
         move(700, 400)
         key(18)
-        check("E pressed: tiled to top right", (settled(w, right_top), arranged(w)) == (right_top, ((0.5, 0.0, 0.5, 0.5), False)), (frame(w), arranged(w)))
+        check("E pressed: tiled to top right", (settled(w), arranged(w)) == (right_top, ((0.5, 0.0, 0.5, 0.5), False)), (frame(w), arranged(w)))
         check("the move is over, the button still down", pads() == {}, pads())
         up()
         check("and it stays after button release", settled(w) == right_top, frame(w))
@@ -218,7 +229,7 @@ def main():
         take(w)
         move(120, ay + ah // 2)
         key(1)
-        check("Escape: where it was, as big", (settled(w, free), arranged(w)) == (free, (None, False)), (frame(w), arranged(w)))
+        check("Escape: where it was, as big", (settled(w), arranged(w)) == (free, (None, False)), (frame(w), arranged(w)))
         up()
         check("and still after the button is let up", settled(w) == free and pads() == {}, frame(w))
 
@@ -226,26 +237,26 @@ def main():
         take(w)
         move(700, 400)
         key(45)
-        check("X pressed: bottom half", (settled(w, bottom), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
+        check("X pressed: bottom half", (settled(w), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
         up()
         take(w)
         move(700, 300)
         settled(w)
         key(1)
-        check("Escape out of a tile: back in it", (settled(w, bottom), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
+        check("Escape out of a tile: back in it", (settled(w), arranged(w)) == (bottom, ((0.0, 0.5, 1.0, 0.5), False)), (frame(w), arranged(w)))
         up()
 
         # S pressed: whole screen (zoomed); Escape restores zoom; dragging away restores own size.
         take(w)
         move(700, 400)
         key(31)
-        check("S pressed: zoomed", (settled(w, whole), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
+        check("S pressed: zoomed", (settled(w), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
         up()
         take(w)
         move(700, 400)
         check("dragged away it's its own size again", settled(w)[2:] == start[2:], frame(w))
         key(1)
-        check("Escape: zoomed again", (settled(w, whole), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
+        check("Escape: zoomed again", (settled(w), arranged(w)) == (whole, (None, True)), (frame(w), arranged(w)))
         up()
         take(w)
         move(700, 400)
@@ -258,60 +269,59 @@ def main():
         move(900, 700)
         key(36)
         up()
-        check("J pressed: the two have swapped", (settled(w, theirs), settled(other, free), arranged(w), arranged(other)) == (theirs, free, (None, False), (None, False)), (frame(w), frame(other)))
+        check("J pressed: the two have swapped", (settled(w), settled(other), arranged(w), arranged(other)) == (theirs, free, (None, False), (None, False)), (frame(w), frame(other)))
 
         # Out of a tile onto the other via J: that one takes the tile.
         take(w)
         move(700, 400)
         key(30)
         up()
-        settled(w, left)
+        settled(w)
         there = settled(other)
         take(w)
         settled(w)
         key(36)
         up()
-        check("swapped out of a tile: the other is in the tile, this one where that was", (settled(w, there), settled(other, left), arranged(w), arranged(other)) == (there, left, (None, False), ((0.0, 0.0, 0.5, 1.0), False)), (frame(w), frame(other), arranged(w), arranged(other)))
+        check("swapped out of a tile: the other is in the tile, this one where that was", (settled(w), settled(other), arranged(w), arranged(other)) == (there, left, (None, False), ((0.0, 0.0, 0.5, 1.0), False)), (frame(w), frame(other), arranged(w), arranged(other)))
 
         # The shortcuts glide too: a tile, a zoom, Restore; one given
         # while the last still glides ends where the last one said.
         def cut(sc):
             ipc({"type": "run_shortcut", "id": sc, "window": w})
 
-        def on_the_way(want):
-            seen, end = [frame(w)], time.time() + 1.5
-            while time.time() < end and seen[-1] != want:
-                f = frame(w)
-                if seen[-1] != f:
+        def on_the_way():
+            seen = []
+            for f, _ in frames_until_settled(w, pause=0):
+                if not seen or seen[-1] != f:
                     seen.append(f)
             return seen
 
         own = settled(w)
         cut("tile-right")
         right = (ax + (aw + gap) // 2, ay, (aw - gap) // 2, ah)
-        seen = on_the_way(right)
+        seen = on_the_way()
         check("Right half, by its shortcut: glides there and is tiled", seen[-1] == right and len(seen) >= 4 and arranged(w) == ((0.5, 0.0, 0.5, 1.0), False), (seen, arranged(w)))
         cut("zoom")
-        seen = on_the_way(whole)
-        check("Zoom glides to the whole screen", (seen[-1], len(seen) >= 4, settled(w, whole), arranged(w)[1]) == (whole, True, whole, True), (seen, arranged(w)))
+        seen = on_the_way()
+        check("Zoom glides to the whole screen", (seen[-1], len(seen) >= 4, arranged(w)[1]) == (whole, True, True), (seen, arranged(w)))
         cut("zoom")
-        check("Zoom again: back in its tile", (settled(w, right), arranged(w)) == (right, ((0.5, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
+        check("Zoom again: back in its tile", (settled(w), arranged(w)) == (right, ((0.5, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
         cut("restore")
-        check("Restore: its own frame", (settled(w, own), arranged(w)) == (own, (None, False)), (frame(w), arranged(w)))
+        check("Restore: its own frame", (settled(w), arranged(w)) == (own, (None, False)), (frame(w), arranged(w)))
         cut("tile-left")
         cut("zoom")
-        check("Zoom while it glides into a tile: zoomed", (settled(w, whole), arranged(w)[1]) == (whole, True), (frame(w), arranged(w)))
+        check("Zoom while it glides into a tile: zoomed", (settled(w), arranged(w)[1]) == (whole, True), (frame(w), arranged(w)))
         cut("zoom")
         cut("zoom")
         cut("zoom")
-        check("Zoom three times at once: out of the zoom, in its tile", (settled(w, left), arranged(w)) == (left, ((0.0, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
+        check("Zoom three times at once: out of the zoom, in its tile", (settled(w), arranged(w)) == (left, ((0.0, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
         cut("tile-right")
         cut("hide-window")
-        time.sleep(0.5)
+        hidden = wins()[w].get("minimized", False)
         ipc({"type": "activate", "id": w})
-        check("hidden while it glides, shown again: where it was going", (settled(w, right), arranged(w)) == (right, ((0.5, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
+        check("hidden while it glides, shown again: where it was going", hidden and (settled(w), arranged(w)) == (right, ((0.5, 0.0, 0.5, 1.0), False)), (frame(w), arranged(w)))
         cut("restore")
-        there = settled(w, own)
+        there = settled(w)
         check("Restore: its own frame again", there == own, there)
 
         # The setting off: no guide, and keys do nothing during drag.

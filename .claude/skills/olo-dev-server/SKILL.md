@@ -142,9 +142,9 @@ it starts, then every six hours: `crates/session/src/upgrade.rs`).
   subagents' work, and `tools/dev/astra-review` is retired):
   `codex login status`. Not signed in, ask the person to run `codex
   login --device-auth` (a `!` command in their prompt). Never sign in
-  for them, never open a sign-in link. Which models it offers and the
-  efforts each takes are in `~/.codex/models_cache.json` (Astra 6.2 is
-  `gpt-6.2-astra`: low to ultra).
+  for them, never open a sign-in link. Run `codex debug models` to see the
+  models and efforts the account offers. Codex 0.177.1 lists low, medium,
+  high, xhigh, persistent, max and ultra for `gpt-6.3-astra`.
 - **Claude Code** (every other helper: the minder, Fable 5.2 at
   `medium`; builders and `tools/dev/opus-look`, Opus 5.5 at `xhigh`; the
   second investigator, the second code reviewer and the look by the

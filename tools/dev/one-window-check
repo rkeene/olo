@@ -10,7 +10,7 @@ Uses dev builds (`jato build -p app_server -p olo-wlproxy -p olo-session
 opens two windows of one Chrome process on `A` pointing at local pages
 whose title mirrors what is typed into their input field, then checks:
 
-- `version` on A's proxy answers `ok 2` and `where PID` names A;
+- `version` on A's proxy supports splitting a window (2 or later) and `where PID` names A;
 - `move PID B_PROXIED SURFACE A_PROXIED` moves only Window 1 to B while
   Window 2 stays on A (same PID on both);
 - clicking and typing in Window 1 (on B), then Window 2 (on A), then
@@ -234,7 +234,8 @@ def main():
             return
 
         ver = tell_proxy(proxy, "version")
-        check("proxy version is 2", ver == ["ok 2"], ver)
+        version = ver[0].removeprefix("ok ") if ver and ver[0].startswith("ok ") else ""
+        check("proxy supports moving one window", version.isdecimal() and int(version) >= 2, ver)
         where = tell_proxy(proxy, f"where {pid}")
         check("where PID names A's proxied socket", where == [f"ok {a_proxied}"], (where, a_proxied))
 

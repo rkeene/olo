@@ -9,6 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The M1 pad supported by Olo's SPI touch filter.
+pub const APPLE_SPI_TRACKPAD: &str = "Apple SPI Trackpad";
+
 /// What app_server knows about a pointing device (`Request::InputDevices`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InputDeviceInfo {
@@ -143,6 +146,10 @@ pub struct TouchFilter {
     /// `palm_size`). Only a trained one is used: Olo's own
     /// (`olo_palm::baseline`) is where training starts.
     pub palm_model: Option<PalmModel>,
+    /// An M1 model goes in its own field. Older builds ignore it and
+    /// keep using their usual MacBook model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spi_palm_model: Option<PalmModel>,
     pub use_palm_model: bool,
 }
 
@@ -154,8 +161,8 @@ pub struct TouchFilter {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PalmModel {
-    /// The kind of touchpad it is for (`olo_palm::Kind`'s id: "macbook",
-    /// "thinkpad"), whose features it reads; "" is a MacBook's (a model
+    /// The touchpad kind ("macbook", "macbook-spi", "thinkpad"), which
+    /// determines its features. "" is a MacBook's (a model
     /// from before there were kinds). Its size is its own: as many
     /// features as `mean` has, as many hidden units as `b1`.
     pub kind: String,
@@ -276,6 +283,7 @@ impl Default for TouchFilter {
             click_press: 120,
             click_release: 75,
             palm_model: None,
+            spi_palm_model: None,
             // On: until the person trains, Olo's own model, made from real
             // hands (Ben, 2026-11-03: "make this one that you're improving
             // from my data the new default/untrained model"; on 2026-11-02
@@ -299,9 +307,13 @@ impl super::TouchpadSettings {
             return;
         }
         self.profile = profile.into();
-        // (The person's trained palm model is theirs, not the profile's.)
-        let (palm_model, use_palm_model) = (self.filter.palm_model.take(), self.filter.use_palm_model);
-        self.filter = TouchFilter { enabled: matches!(profile, "macbook" | "thinkpad"), palm_model, use_palm_model, ..TouchFilter::default() };
+        self.filter = TouchFilter {
+            enabled: matches!(profile, "macbook" | "thinkpad"),
+            palm_model: self.filter.palm_model.take(),
+            spi_palm_model: self.filter.spi_palm_model.take(),
+            use_palm_model: self.filter.use_palm_model,
+            ..TouchFilter::default()
+        };
         self.accel_profile = "adaptive".into();
         self.scroll_speed = 1.0;
         self.momentum = mac;
@@ -343,10 +355,11 @@ mod tests {
 
     #[test]
     fn profiles_keep_personal_choices() {
-        let mut t = TouchpadSettings { tap_to_click: false, natural_scroll: true, speed: 0.4, ..Default::default() };
+        let mut t = TouchpadSettings { tap_to_click: false, natural_scroll: true, speed: 0.4, workspace_swipe: Some(3), natural_swipe: Some(false), ..Default::default() };
         t.apply_profile("standard");
         assert!(!t.filter.enabled && !t.momentum);
         assert!(!t.tap_to_click && t.natural_scroll && t.speed == 0.4);
+        assert!(t.workspace_fingers() == 3 && !t.natural_swiping(), "the swipes are the person's");
         assert!(t.matches_profile("standard") && !t.matches_profile("macbook"));
         t.apply_profile("macbook");
         assert!(t.filter.enabled && t.momentum && t.matches_profile("macbook"));

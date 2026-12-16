@@ -115,7 +115,13 @@ pub fn run(kind: &str, session: &str, args: &[String], out: Box<dyn std::io::Wri
         }
         "mode" if args.iter().any(|a| a == "--matrix") => mode::matrix(&mut f, args.iter().any(|a| a == "--chrome")),
         "mode" => f.run(steps, "mode-fuzz", &trails, mode::step),
-        _ => f.run(steps, "wm-fuzz", &trails, wm::step),
+        _ => {
+            if let Err(e) = wm::start(&mut f) {
+                eprintln!("olo-fuzz: {}", e.0);
+                return 2;
+            }
+            f.run(steps, "wm-fuzz", &trails, wm::step)
+        }
     }
 }
 

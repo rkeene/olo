@@ -112,6 +112,84 @@ Each note: what to do, then why (what happened), then how to apply it.
   scales, changing scale without restarting Preferences.
   Adding the weight selector raised the design height to 564 points,
   also a multiple of four.
+- **Use `Sidebar::sections()` for a list of pages.** In Olo Doctor
+  Preferences the tree gave the whole Russian name for Performance even
+  when the row ended in an ellipsis. The kit allows that for a list of
+  items. With `.sections()` the layout review reports a cut name as
+  `text-cut`. Measure the translated rows with `sidebar::width`.
+
+- **Use a short private path for the layout lint's self-test.** With
+  `TSESSION_DIR="$TMPDIR/u"`, the nested sound sockets fit here. Four
+  more bytes put one past the 107-byte limit. Read the daemon's socket
+  path from `.armada-lint/sock` and match an agent against its full
+  command. The home alone can fill the 100 characters shown in reports.
+  To test a failed first connection, give the app a missing socket
+  before it starts. If it reaches the daemon before the fixture stops
+  it, Armada reconnects automatically and the test sees a different page.
+- **Check the fallback in the Style menu.** When a saved style is
+  missing, Preferences checks the style Terminal uses in its place.
+  Choosing that checked item must save it. Use `notify_reselect(true)`
+  here and give Reset the original saved name.
+- **Give test fonts a private home.** Put the files under
+  `.local/share/fonts` in the test HOME before launching Terminal and
+  Preferences. A loader can miss a font placed only in
+  `XDG_DATA_HOME/fonts`.
+- **Measure the glyphs for each style.** Olo's Noto Sans Mono leaves
+  `post.isFixedPitch` unset. Its printable ASCII glyphs have equal
+  advances. A different font can set the flag and still have unequal
+  advances, or include a proportional face in a fixed-width family.
+- **Check the Appearance pane at quarter scales.** At 1.25× a
+  530-point window spans 662.5 pixels. Rounding once for the window
+  and once for the menu can put the popup and its tree one point apart.
+  Check that Agent Screens can still find and click its items by name.
+
+**Measure right-aligned text in a scrolling table.** When the Status
+column in Token Pool was too narrow, it cut the first letter off
+“Fehlgeschlagen · 502”. The layout review skips `text-cut` inside a
+scroll view, so test the width in the agent tree against the full
+label's `style::text_width`.
+
+**Keep zbus on the masked worker in pam_olo_face.** On Debian 13 and
+Fedora 44, sudo sometimes waited forever with a dead child after face
+unlock fell back to the password. In sudo's path without a pty,
+`exec_nopty.c` blocks SIGCHLD on the calling thread while it forks
+and sets up the event loop. The Unix socket connect in zbus 5.19 left
+a pool thread (`blocking-1`) able to take SIGCHLD in that interval.
+The first handler in sudo's `signal.c` only sets a flag. The later
+event handler writes to the pipe that wakes sudo.
+
+In a disposable guest, trace signal delivery and changes to the
+SIGCHLD handler together. Tracing only the parent with strace made
+the race easier to see. Following the child delayed its exit and hid
+the fault. The standalone `signals` test checks every thread during a
+bus handshake and after the worker returns. It starts and joins an
+empty thread first because glibc sets up signal 33 on its first
+pthread.
+
+For Armada’s elevation check in a Fedora 44 guest, build the two files
+the app carries with `jato build --manifest-path tools/armada-elevation/Cargo.toml
+--release --locked --target-dir target/elevation`. The dev build of the
+group plugin left `rust_eh_personality` undefined. The helper confirmed
+the grant, but sudo could not load the plugin. Check that the selected
+run can use sudo in the guest, then end the grant.
+
+To check the atomic Fedora layout in a disposable Fedora 44 guest, move
+`/usr/local` to `/var/usrlocal` and give `/usr/local` the root-owned link
+`../var/usrlocal` before installing Armada. After an update the kernel
+shows the old init as `/var/usrlocal/bin/olo-armadad (deleted)`. Check
+the link’s parent too. It does not appear in the resolved path.
+
+For Calendar RSVP tests, give the test desktop its own bus and set
+`OLO_CALENDAR_ACCOUNTS` and `OLO_CALENDAR_SECRETS` to fixture paths.
+Use different loopback URLs in the CalDAV account records to exercise
+several accounts. `OLO_CALENDAR_SERVER` sends all accounts to one URL.
+Use the calendar resource's href and the displayed start time with
+`olo-calendar --show HREF START` to select an occurrence deterministically.
+The wire check can then compare the original recurrence ID with the
+`DTSTART` of a moved occurrence. A server that rewrites a PUT can return
+a weak ETag. Comparing PARTSTAT before and after Refresh exposed the
+old time between showing the submitted text and reading the stored copy.
+
 - **Run test programs with `tsession run`, never `eval "$(tsession env
   …)"`.** A failed start left Ben's display set in the shell, and what
   ran next opened on his screen. Start what you test with `tsession run
@@ -152,6 +230,11 @@ Each note: what to do, then why (what happened), then how to apply it.
 - **`olo-screen stop` leaves processes behind.** After stopping a
   screen, end what had that screen's `OLO_SCREEN` by PID. A screen's
   Terminal once overwrote Ben's `windows.json`.
+- Default action screenshots and `olo-screen look NAME` pictures are in
+  the screen's state folder under `pictures/`. `history NAME --look N`
+  without an output path writes a PNG in the runtime folder. Stop the
+  screen before clearing its history. Clear History removes both kinds
+  of Olo-kept picture.
 - **An `olo-screen` older than 2026-11-16's, given an
   `XDG_RUNTIME_DIR` of its own, ends every other Agent Screen on the
   computer.** Its `start` and `stop` end "strays", the screen sessions
@@ -414,9 +497,13 @@ Each note: what to do, then why (what happened), then how to apply it.
   outline (`class="o"`) there is uneven: outline a form in screen
   coordinates (`rounded`, `slab`) and draw only its faces in the plane.
   A shape `extrude`d and then mirrored needs its points reversed.
-- **Anything cargo runs keeps its rendered icons in
-  `/var/tmp/olo-test-cache/icons`**, not the person's cache
-  (`svg::kept_dir`): safe to delete.
+- **Cargo runs keep rendered icons in private scratch.** When Cargo
+  sets `CARGO_MANIFEST_DIR`, `olo_xdg::svg` makes a cache under
+  `TMPDIR` and removes it when the process exits. With no absolute
+  scratch path outside `/tmp` and `/var/tmp`, it draws from the SVG
+  without writing a cache. Under Cargo, one process renders icons one
+  at a time because it holds the cache lock through each render. Don't
+  use those timings to judge icon speed in a shipped app.
 - **This computer's built-in display is usually in HDR**, where its
   backlight (`/sys/class/backlight/intel_backlight`) does nothing: a
   brightness that "doesn't change" there is SDR's white not moving, not
@@ -637,10 +724,12 @@ Each note: what to do, then why (what happened), then how to apply it.
   process of its own (`engine::tests::alone`), and put it back after:
   a run's `open` binds its sockets before the watch, so the refusal has
   to come where no other descriptor is made (`adopt`, a hand-over).
-- **A kit program's tree lists what was painted, not only what shows**:
-  a scrolled drawing's nodes outside the view are there too, with a
-  `y` above or below it (the scroll view's band). Filter by the
-  window's height before saying what's on screen.
+- **Count whole rows in the kit's tree** (2026-12-12). Skip rows marked
+  `offscreen` and check the height of each visible row against its full
+  height. A row outside the list can still be inside the window. In
+  Armada's Settings Unread case the layout review passed with only
+  18 pt of the second 20 pt Status row showing. The list can scroll,
+  so only the app's test knows how many whole rows it needs.
 - **A band row's clip comes out the wrong way up** (2026-12-08): a
   node of a row wholly past a scroll view's edge has its clip cut by
   the view's, and `Bounds::intersect` doesn't clamp, so its top is
@@ -708,6 +797,18 @@ compiled, both packages together) did not take it away again, so what
 did is not known. Look that a tool's programs are built before it
 starts (`shot-card-check` does), and read a session's log before
 believing a timeout.
+
+### A headless app_server that locks starts a real `olo-lock` (2026-12-14)
+
+`lock_screen` starts the lock screen with `spawn_private("olo-lock")`,
+and `olo_xdg::find_program` looks beside the running program first and
+then on PATH. An integration test (`crates/app_server/tests/*.rs`) runs
+`target/debug/olo-app-server` with the shell's PATH, so a test there
+that locks starts `target/debug/olo-lock` when it is built, or the one
+installed on the computer. A test that needs the lock belongs in the
+in-process rig (`test_panels::isolated`): it clears the environment,
+PATH with it, and no `olo-lock` sits beside the test binary
+(`swipe_input_tests` locks mid-swipe there).
 
 ### DiskBackup's window in a state of your choosing
 
@@ -896,6 +997,15 @@ Learned making shortcuts of two parts (2026-11-20):
   item's place; it opens with the current item over the field, so the
   item wanted is at the field's centre plus its offset from the current
   one, in points (`tsession click` takes points).
+
+### Geometry in a Wayland commit
+
+Smithay applies the cached surface state, runs the post-commit hooks,
+and then calls `CompositorHandler::commit` (`transaction.rs`). app_server
+refreshes `Window` geometry with `Window::on_commit` in `commit_inner`.
+Reading the window's geometry in a post-commit hook gives the previous
+buffer's size. That made top and left resizes place a window one commit
+behind (pull request #19, 2026-12-11).
 
 ### A program with no network, without root
 
@@ -1280,6 +1390,26 @@ longer needed?"):
   file system's (Linux allows a clone across mounts of one btrfs since
   5.18), so a cache and a target there share their blocks.
 
+### A carried program missing from OUT_DIR (2026-12-12, release-cache)
+
+On a partial restore, Jato left out a build script's copy in `OUT_DIR`
+when its bytes matched a compiler output due for a rebuild. Cargo still
+treated the script as fresh, so `include_bytes!` failed with ENOENT.
+
+Jato's lead reproduced this on 0.22.41. Keep the `cargo:rerun-if-changed`
+line in `tools/carried.rs` until a Jato with the fix is installed. It
+makes Cargo run the script again if either host program is missing.
+Cargo dates its result from the start of the script. Give the outputs
+the same date (`run/invoked.timestamp`), or Cargo runs the script on
+every build. `tools/dev/carried-build-check` checks both cases.
+
+A nested Cargo error used to leave an empty file and a warning. That
+explains the two aws-lc-sys warnings for Armada in the second build of
+v2026.12.12. The same six files went missing in the fifth build with
+both caches well below their budgets. The release log now records
+Jato's `stored_bytes` and `limit_bytes` before and after both builds.
+The disk usage from `du` includes the index too.
+
 ### Jato's record of a build doesn't hold after a build script's nested Cargo (2026-12-10, release-fast)
 
 A build script that runs Cargo itself (`crates/armadad-carried`,
@@ -1537,6 +1667,38 @@ given it after (`the_status_line_at`); a connection it never answers on is to
 `test_dir::nowhere()`, a socket in a test's folder never made (the guard refused eight
 sockets at `/nonexistent/…`, in six tests and a helper, and two tests' folders of their own;
 two more in Armada's German test went there with them).
+
+In the German Out of Quota fixture at 2×, six new decisions took the Status
+badge from 4 to 10 and added an Activity badge. The 618 × 357-content quarter
+folded its tabs into Bereich while Agent Screens was selected. The old Activity
+point (565, 83) fell outside that field. The old Agent point (74, 83) opened its
+menu. To reproduce the two lint errors, send the decisions between the Screens
+and Activity steps and wait for the tree to report Bereich at the same size.
+The synthetic input reply confirms what app_server sent. The lint's
+`tree_after_input` asks the app for the state after its Wayland queue has taken
+that input. A plain tree request can reach the window looper earlier.
+
+In Armada's Settings Unread at 2560 × 1600 and 1×, the lint restored
+Agent at (324, 204) before tiling. In a vertical third, Section came up
+at (326.5, 205). The window moved across the screen, but the kit checks
+for a second click in window coordinates. Both points fell inside its
+4 pt guard. A screenshot sometimes took long enough to hide the problem.
+Run `tools/dev/ui-lint --dev --no-cache --tiles --screen 2560x1600
+--scales 1 --layouts 'a vertical third' "Armada's Settings Unread"`
+without `--shots` to check the first click.
+
+To check `window_picture` with an idle pointer, park it over the Section
+arrow in a vertical third of Armada's Remove Agent entry and send
+another move to the same point.
+Ask for `tree_after_input`, then the picture, before requesting a review.
+A review can force a redraw and hide a stale input count. The window
+records the input number even if the move changes no pixels. The stage
+can still have the number from the previous commit.
+
+`list_windows` can report a window before its first buffer, when `place`
+still refuses it. `chord-check` waits for both fixture windows' frames and
+checks the placement replies before testing Zoom.
+
 Still run builds and tests from a script that unsets `OLO_ARMADA_SOCK`, `OLO_ARMADA_AGENT`,
 `OLO_ARMADA_TREE` and `OLO_ARMADA_SESSION`: the release build has no guard.
 `oa slot exec build -- CMD` is itself a client of the host's daemon, found by
@@ -1798,6 +1960,14 @@ each costing a run of the build:
 - Where a wait for a window's words gives up, print what it does show
   (`olo_kit::lint::nodes`, role and name): the first such failure here
   said in one line what two guesses had not.
+
+### Drops on a folder view embedded in another app (2026-12-11)
+
+The kit asks the window's main view for `takes_drops`, `drop_over` and
+`dropped` (`crates/interface/src/dispatch.rs`). Armada forwards them to
+its embedded folder view when its host supports uploads. Calling
+`FolderWin::drop_over` in isolation can pass even if a real drag from
+Tracker never reaches it.
 
 ### `libc` lacks a syscall's number on one target, and a build that is allowed to fail says so only in a warning (2026-12-01)
 
@@ -2241,7 +2411,7 @@ real clock with a bound under 5 s, and what became of each (bounds of
 | activity `a_list_costs_what_it_lists_not_what_the_tree_has_done` | 200 ms, 50 ms | a list's cost (the wrong one 0.9 s) | counted, not timed (cost-tests, 2026-12-09): SQLite's steps on the test's thread (`progress_handler`, rusqlite's `hooks` in armada-core's dev-dependencies alone), the list and the reach within twice those of a tree of the 200 alone: 9,541 and 5,624 against 9,515 and 5,623; its index dropped, "the list cost 9011159 steps, the 200 alone 11130". Times printed, not judged. Before: 207 ms to 1.18 s, 5 suites in 84 at a load of 152 to 189 |
 | kit-base store `written_whole_and_private` | 1 s (`flush`) | flush wrote what was saved | the code's: `flush` writes on its own thread |
 | kit-base `clock::due_at_its_time_or_woken` | 0.2, 4, 2 s | at once, at its time, woken | left: the bound tells a poll's second from at once; not seen |
-| kit-base `instance::a_launch_is_taken_or_refused`, `the_running_copy_is_waited_for` | 1 s, 0.1 s | at once | left; the 150 ms is a lower bound (a slow run passes it) |
+| kit-base `instance::a_launch_is_taken_or_refused`, `the_running_copy_is_waited_for` | 1 s, 150 ms, 100 ms | a dropped launch gets a refusal, the waiter returns after exit | the launcher reads the listener's `no` reply. A pipe holds the copy open until the waiter has its pidfd. The test checks the exit status when the waiter returns. |
 | kit-base `notify::a_put_away_given_up_on_keeps_nothing`, `sync_is_answered_in_its_turn` | 2 s, 1 s | at once | left; `only_the_services_signals_are_heard`'s 200 ms is an absence (a slow run passes it) |
 | kit-base `commands::a_served_socket_stops_when_told` | 2 s | stopped | gives up at 30 s (not stopped, it is answered for good) |
 | kit-base `files::…::sniff_text_and_kind_for_never_block_on_extensionless_fifo`, folder-view `fs::…_roundtrip` | 3 s | a FIFO never blocks | gives up at 30 s (blocked, it never answers) |
@@ -3723,6 +3893,17 @@ its token address a made-up code to see how it reads a request.
   challenge and the redirect it was given). A real one needs the
   person's browser.
 
+### Restoring a source file after a failing test (2026-12-12)
+
+Restore the bytes with `cp` and check them with `cmp`. Leave the new
+modification time on the source. After a test with the old layout
+review, `cp -p` put back the fix with a date older than the library
+the test had built. The next Armada build reused that library. Its
+binary lacked the new diagnostic and its review missed the German
+screenshot button covering the monitor. A later `touch` alone could
+still give a whole-build hit in Jato 0.22.43. Check the running app
+against the original fault too.
+
 ### Jato's instant checker and a file this session has open (2026-12-01)
 
 `jato diag FILE` once answered for the copy of FILE that this Claude
@@ -4079,6 +4260,71 @@ and push"). Building beside the checks only slows them now.
   upgrade. A program's behaviour with a service away is worth a run of
   its own.
 
+### Codex's update picker on a short terminal (2026-12-12)
+
+In the Codex 0.177.1 fixtures the title and "esc skip" survive a resize
+that hides "2. Skip". That screen still blocks delivery. Armada needs
+the row as well before it can press Escape. The narrow fixture wraps
+the title and footer but keeps that row. The PTY test in
+`codex_wait_tests.rs` uses a handwritten picker and a stand-in program.
+Never try an update choice on the shared installation.
+
+### Codex 0.177.1 on GPT 6.3 Astra (2026-12-11)
+
+- A Codex agent gets the context window in Codex’s own model catalog.
+  On 2026-12-11 `codex debug models` listed 272,000 tokens by default
+  and at most 872,000 for GPT 6.3 Astra and GPT 6.2 Astra alike. The
+  [API model page](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+  lists 1,050,000 for the API. Don’t use that number for a Codex session.
+- Run long commands with `oa job run TREE NAME --slot build -- COMMAND`
+  when they need the build slot. Two `oa job wait` commands in separate
+  tool calls exited 143 together during a turn. Linux `sigwaitinfo`
+  identified the parent Codex process as the sender of SIGTERM. The
+  daemon job continued. Check `oa job show JOB_ID` and wait again. We
+  couldn't establish what triggered Codex to end both commands. In
+  Codex 0.177.1, `thread/backgroundTerminals/clean` reaches
+  `terminate_all_processes(true)` in `core/src/unified_exec/process_manager.rs`.
+  The pipe code in `utils/pty/src/pipe.rs` sends SIGTERM to each process
+  group. The session record showed no turn end or interruption.
+- Wait for the selected effort to appear after a key. Codex sometimes
+  repaints the previous effort first. Its footer can end with a folder,
+  “Ready” or the conversation title. Ultra draws `»` at the prompt.
+  The live screen fixtures in `crates/agent-screen/tests/fixtures` use
+  `~/work/demo` in place of the working folder.
+- Shift-Up stops at Max. For Ultra, open `/model`, choose the current
+  model, then More reasoning and Ultra. Use `s` for this session. Enter
+  can write the account default. F2 showed one startup warning for
+  Armada’s `--dangerously-bypass-hook-trust` flag.
+- The rate-limit fixture comes from Codex’s
+  [0.177.1 popup snapshot](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__rate_limit_switch_prompt_popup.snap).
+  Its first and last descriptions wrap under their own columns. The
+  second choice still keeps the current model.
+
+### Codex's faster-model picker (2026-12-11)
+
+- Codex 0.177.1 draws "Giving this request a little extra thought",
+  followed by "If you'd rather not wait, retry with a faster model.
+  It may be less capable of handling complex requests." The choices
+  are "Retry with a faster model", "Dismiss and keep waiting" and
+  "Learn more". The footer says "No action is required. Codex will
+  keep waiting, and this menu will close when the response is ready."
+  The PTY fixture comes from Codex's
+  `codex_tui__chatwidget__tests__safety_buffering_retry_prompt.snap`.
+  [Picker snapshot](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/tui/src/chatwidget/snapshots/codex_tui__chatwidget__tests__safety_buffering_retry_prompt.snap)
+- The default `2` shortcut selects and accepts row 2 in one keypress.
+  After the picker closes, the same key puts a digit in the
+  composer. Escape at the composer can interrupt the turn. Custom
+  list bindings run before Codex's digit shortcuts, so a setting
+  that binds `2` to Accept can choose the highlighted row.
+  [Digit and list key handling](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/tui/src/bottom_pane/list_selection_view.rs#L1444-L1511)
+  [Composer Escape handling](https://github.com/openai/codex/blob/68bee04c62461278e97c4b88a9b04770aaa8539b/codex-rs/tui/src/bottom_pane/mod.rs#L1085-L1104)
+- Codex can redraw the empty composer before it reads Armada's `2`.
+  The PTY test holds the read until the watcher sees that redraw.
+  Check `FIONREAD` on the program's end of the PTY. The master reports
+  output waiting for Armada. If the digit is queued or the check
+  fails, wait for another redraw. Counting that empty frame as a
+  dismissal left `2` in the draft.
+
 ### Codex's hooks and our agents (2026-11-21)
 
 - **A new or changed hook in `~/.codex/hooks.json` stops an
@@ -4297,6 +4543,20 @@ Learned on the second pass (2026-11-20):
   test binaries): a warning there may be a dev build's (the kit's
   "menu keys not in …" is said only with debug assertions). Check the
   pid against the person's session before calling it theirs.
+- **A laptop's own GPU may have no `boot_vga`.** The kernel writes
+  `boot_vga` only for a PCI device of class VGA (`0x0300`). AMD's
+  Radeon 890M (Strix) is a "Display controller" (`0x0380`) and has
+  none, while the RTX 4060 beside it says `0`: with nothing saying
+  `1`, every kit app on that laptop drew with lavapipe (22
+  `llvmpipe-N` and 24 `display` threads each, about a core for
+  Terminal showing a spinner), the fallback meant for a computer
+  whose GPU isn't known. Read `boot_display` on the DRM card where
+  the kernel provides it. On older kernels, `olo_boot_gpu` can choose
+  the renderer from the panel's connection or the remaining GPU.
+  Doctor uses only positive boot evidence. To see what a running
+  app draws with: `cat /proc/PID/task/*/comm | grep -c llvmpipe`, or
+  `LD_DEBUG=files` on a kit test (`libvulkan_radeon.so` against
+  `libvulkan_lvp.so`).
 - **Who wakes a sleeping GPU**: watch its `power/runtime_status` (a
   sysfs attribute: reading it doesn't wake it) every 50 ms and, the
   moment it leaves `suspended`, list the processes that have
@@ -4408,6 +4668,15 @@ Learned on the second pass (2026-11-20):
   `olo-debug-help` skill (`tools/dev/agy-help BRIEF.md`: a Claude Opus
   5.5 at `xhigh` in a child tab, an agy until 2026-11-29, read with
   `tools/dev/agents peek help-FOLDER`).
+- **Stopping separate test desktops**: Calendar QA's two rigs shared a
+  name and each used `wayland-0` in a separate runtime. Stopping one
+  ended the other's app because `tsession` matched the test label.
+  It now checks the client's config or runtime folder as well as its
+  display. If the sockets have gone or changed owners, only the config
+  folder identifies clients beyond the recorded groups.
+  `tools/dev/test-tsession-stop` checks the two-desktop case.
+  `tools/dev/test-tsession-egl` checks the Mesa manifest search order
+  and which entries Olo skips in a private folder tree.
 - **Notifications in a test session**: `tsession start NAME --session`
   has no notification service; run `olo-notifications --bus
   "$DBUS_SESSION_BUS_ADDRESS"` in it (`tsession run`). They show at the
@@ -4691,6 +4960,125 @@ Learned on the second pass (2026-11-20):
 - systemd-oomd here watches `system.slice` and each slice of the
   person's manager for pressure (80%, 20 s); not the manager's own
   group, nor the login session's scope. Swap: nothing watched.
+
+## What polkit tells the session agent (2026-12-12)
+
+In a Fedora 44 guest with polkit 127, a test action declared
+`auth_self` for all three defaults. A local rule required
+`auth_admin` for that same action. With the session user as the only
+administrator, `BeginAuthentication` was identical apart from the
+cookie. Even the caller and subject PIDs matched. `EnumerateActions`
+still returned the three original defaults. Changing the administrator
+to root in the guest changed the identity to uid 0, confirming that
+polkit had applied the rule. The declaration and the identity list
+alone cannot distinguish those first two requests.
+
+The same guest installed `polkit-1` in `/usr/lib/pam.d`. Its
+`auth include system-auth` referred to `/etc/pam.d/system-auth`.
+Checking only one of those folders misses part of the stack.
+
+## Fedora 44's polkit helper socket (2026-12-11)
+
+In a Fedora 44 cloud guest, `polkit-127-2.fc44.2` shipped a setuid-root
+helper and left its systemd socket off. The setuid helper verified a
+test account's password. With the socket started, its service prompted
+but failed to verify the same password under
+`selinux-policy-targeted-43.3-1.fc44`. These lines wrap the audit fields
+for the two denied transitions:
+
+```text
+avc: denied { nnp_transition } comm="(polkit-agent-)"
+scontext=system_u:system_r:init_t:s0
+tcontext=system_u:system_r:policykit_auth_t:s0 tclass=process2
+
+avc: denied { nnp_transition } comm="polkit-agent-he"
+scontext=system_u:system_r:init_t:s0
+tcontext=system_u:system_r:chkpwd_t:s0 tclass=process2
+
+avc: denied { execute_no_trans } comm="polkit-agent-he"
+path="/usr/bin/unix_chkpwd" scontext=system_u:system_r:init_t:s0
+tcontext=system_u:object_r:chkpwd_exec_t:s0 tclass=file
+```
+
+Allowing the first transition in the guest moved the second denial to
+the helper's own domain, `policykit_auth_t`. Olo prefers the setuid
+helper when installed, so Fedora's socket setting leaves that working
+path available. Use a disposable guest for socket-path tests.
+
+## A MacBook Pro 14" (M1 Pro) under Fedora Asahi Remix (2026-12-11)
+
+What its hardware is and what Olo does with it: HACKING, "A MacBook
+Pro 14" (M1 Pro, 2021: J314s)". What met an agent working on it:
+
+- The Installer on that Mac did not include Jato. Its 75 GB root was
+  97% full. A dev build of app_server and Preferences used 4.6 GB, and
+  `target/debug/incremental` had grown to 8.5 GB.
+  `CARGO_INCREMENTAL=0` prevents Cargo from writing incremental caches.
+  The machine's owner clears space when the build needs more.
+- Headless Preferences reads the machine's `/sys` for its governor,
+  turbo state and graphics cards. `tsession click` takes points.
+- The recording in `crates/palm/data` read the trackpad through the
+  logged-in person's device ACL and left it available to the session.
+  Make a new recording only when the person at the machine asks.
+- The SMC power sensors report microwatts and the temperature sensors
+  report millidegrees. `macsmc_hwmon`'s `power1_input` (Total System
+  Power) read 49.24 W during a build at load 9.5.
+- The pre-commit hook runs rustfmt on each staged Rust file. Rustfmt
+  follows `mod` declarations and can leave another file changed and
+  unstaged. Formatting `crates/protocol/src/lib.rs` also formatted
+  `updates.rs` on this Mac.
+- **The trackpad's y runs from its top edge (−7363) to its bottom
+  (163)**, the M2 pads' way round: palms resting while typing (the
+  pad's top corners) sat near −6900, a heel on the bottom edge near
+  −650. A palm can rest with no pressure for hundreds of milliseconds
+  before it presses: the filter and the trainer judge a contact from
+  its first press, so a replay must too.
+- **Test clicks at the fractional screen edge** (2026-12-12).
+  On a screen 500 points tall, `clamp_to_screens` stops a mouse pushed
+  past the bottom at y = 499.999. Rounding to 500 in `surface_under`
+  used to lose the click. A synthetic `MoveBy` stops at 499 because
+  `kept_on_screens` leaves a whole point. Use `Move` at 499.999 to
+  exercise the same hit test as the mouse.
+- **A reused test binary can read data from the checkout that built
+  it.** The olo-xdg icon test finds the `data/` folder beside its binary
+  and compares it with the files in the current checkout. A binary
+  reused from another checkout may compare the two checkouts' icons.
+
+## An ASUS ProArt PX13 under CachyOS (2026-12-11)
+
+- What a key sends depends on how long the person holds Fn. The display
+  key's Super stays down until Fn is let go, so every key pressed in the
+  same Fn hold arrives with Super held. A recording of the Fn keys needs
+  each key on its own, with Fn let go between keys, or the keys mix.
+- F7 and a typed Super+P can't be told apart except by the time between
+  Super and P (recorded 2026-12-15, 20 presses of Fn+F7 and 22 Super+P
+  chords as fast as a person could press them, from the typing node
+  `event5`). F7: 0.8 to 1.0 ms, in every press. Chords: 2, 4, 9, 11, 18
+  ms and up. The vendor node (`event4`) and the ASUS interface (`hidraw1`)
+  send nothing for F7, and both keys carry the ordinary scancodes
+  (0x700e3 for Left Meta, 0x70013 for P). A recorder only needs read
+  access to those nodes, which the `input` group has; it grabs nothing.
+  Keep only the keys of interest from `event5`, since it carries
+  everything typed.
+
+- The camera key's reports on the keyboard's ASUS interface are
+  `5a 85 10 …` and `5a 85 01 …`, one a press. The camera service's test
+  (`apps/camera-key`, `only_the_keyboards_own_presses_switch_the_cameras`)
+  stands in for that interface and the keyboard's input device with
+  socket pairs and a sysfs tree of its own; a change to how the service
+  reads the key is tested there, not on the keyboard.
+- Recorded on the PX13 (2026-12-15, five presses a second or two
+  apart): the interface sent `5a 85 10 00 00 00`, then `01`, `10`,
+  `01`, `10`, one report a press, alternating. The keyboard's input node
+  sent `KEY_CAMERA` (press and release, 80 µs apart) for the first press
+  only and nothing for the other four, so the service takes the interface
+  report as the press and never the input event.
+- `/sys/class/leds/asus::kbd_backlight/brightness_hw_changed` can't be
+  read (ENODATA) until the light key has been pressed once since boot.
+- The kernel's ring buffer here fills with overlayfs lines from rootless
+  containers, so the boot's own messages (firmware, the amplifiers) were
+  gone by the evening: read `journalctl -k -b` early, or grep for the
+  driver by name.
 
 ## Working with the repository
 
@@ -5463,9 +5851,11 @@ their host's"):
   mark on "Yes, I trust this folder"; Codex 0.172 asked nothing in a
   folder that is no repository. Killed with `tmux -L NAME kill-server`,
   nothing answered, so no agent's settings are touched.
-- **A test session's app runs in the person's own home** (`tsession`
-  without `--home`: only what apps keep between runs is the session's).
-  Rex, started there for a picture, repointed `~/.local/bin/olo` at the
+- **A test desktop now has a private home by default.** Before this,
+  Armada's local Providers probe could run the login account's
+  `olo-pool-host`. Even with `--home`, an inherited `XDG_STATE_HOME`
+  could point at its control socket. Rex, started for a picture in
+  the login home, once repointed `~/.local/bin/olo` at the
   session's own folder under `/var/tmp/olo-dev` (`bridge::
   ensure_local_bin_dir` took any Olo link for its own to replace), on a
   host where thirty agents were using `olo`; stopping the session would
@@ -5598,6 +5988,124 @@ their host's"):
   `tools/build-ghostty-vt.sh` (Zig 0.15+, `ghostty` commit
   `6d244209978e599277904ff3ced7b8a2ebcc528d`, MIT), tracked in Git LFS.
 
+### Olo on CachyOS: what was found trying it there (2026-12-11)
+
+- **CachyOS package architectures.** PackageKit 1.4.1 could resolve
+  `x86_64_v4` packages but refused to install them. Its alpm backend
+  read `Architecture = auto` as `x86_64` alone. Listing several
+  architectures by hand put the whole value in the mirrors' `$arch`.
+  Olo now reads the lists directly on Arch. Doctor, the Installer and
+  OS Updates use the same libalpm configuration, with the processor's
+  supported levels added separately. An installed package can also
+  provide a name that Olo needs, as `zlib-ng-compat` does for `zlib`.
+- **The release built on Fedora runs here unchanged** (v2026.12.10.2:
+  `ldd` of every binary, and a whole desktop in a test session from
+  its `bin`). For a test session from an unpacked release, link its
+  `bin` as `debug` in a folder of your own and give that as
+  `CARGO_TARGET_DIR`, with `TSESSION_TREE_ONLY=1`.
+- **The lock screen's PAM service** is `password-auth` on Fedora;
+  Arch has none, so `auth::service` takes `login`, the stack swaylock
+  and gtklock use there too.
+- **Helpers are in `/usr/lib`, not `/usr/libexec`** (bluetoothd,
+  xdg-desktop-portal, polkit's agent helper); `/usr/lib64` is a link
+  to `/usr/lib`, so paths there still resolve.
+- **CachyOS sets `vm.swappiness` to 150 from a udev rule**
+  (`/usr/lib/udev/rules.d/30-zram.rules`, cachyos-settings), as its
+  zram swap starts, which is after systemd-sysctl has read
+  `/etc/sysctl.d`: a sysctl file alone is undone at every start. Its
+  own `70-cachyos-settings.conf` says 100; what runs is 150. A later
+  udev rule (Olo's `99-olo-swappiness.rules`) sets it last.
+- **`/boot` is mode 700** there, so nothing run as the person can see
+  the start-up images or boot entries (`ls /boot`: permission denied);
+  read the boot loader's settings in `/etc/default` instead (GRUB's on
+  this computer, `GRUB_CMDLINE_LINUX_DEFAULT` holding Arch's arguments
+  and `GRUB_CMDLINE_LINUX` empty), and its kernel's package from
+  `/usr/lib/modules/$(uname -r)/pkgbase` (`linux-zen`). Its mkinitcpio
+  has Plymouth's hook already; its command line has `quiet` but no
+  `splash`.
+- **libalpm plans without root, and without the lock.** A
+  transaction begun with `ALPM_TRANS_FLAG_NOLOCK` (what `pacman -Sup`
+  uses) prepares as the person against a database folder whose `local`
+  is a link to pacman's and whose `sync` holds the lists (OS Updates'
+  copy, `~/.cache/olo/pacman`), and `alpm_trans_commit` refuses it, so
+  a preview can't change anything (`arch::preview`). libalpm also does a
+  whole update as the person against a root the person owns: a test's
+  made-up Arch with `SigLevel = Never`, a `file://` server and plain
+  `.pkg.tar` files (no compression needed) holding `.PKGINFO` and the
+  files (`olo_pacman::fake`).
+- **cachy-update is arch-update** (`/usr/share/arch-update/lib`): a
+  user timer, `arch-update.timer`, and a tray started from
+  `/etc/xdg/autostart` with no `OnlyShowIn` (Olo's session doesn't run
+  autostart files). OS Updates' Maintenance offers to turn the timer
+  off; Olo's own check (`olo-updates --check`, every 12 hours from the
+  session) tells of updates then.
+- **Arch's security tracker and packaging histories** (2026-12-11):
+  `https://security.archlinux.org/issues/all.json` is every group
+  (2,444, 900 KB): `packages`, `status`, `severity` (Critical, High,
+  Medium, Low, Unknown), `type`, `affected`, `fixed` (null while
+  Vulnerable), `issues` (CVEs), `advisories` (ASAs). Arch's GitLab
+  answers a package base's commits with no account
+  (`api/v4/projects/archlinux%2Fpackaging%2Fpackages%2FBASE/repository/commits`).
+  CachyOS's packaging is `CachyOS/CachyOS-PKGBUILDS` (branch `master`,
+  a folder a base) only for what it packages itself (`bash` in
+  `cachyos-znver4`, `5.3.20-3`); its rebuilds of Arch's (`apache`
+  `2.4.72-1.1` in `cachyos-extra-znver4`) aren't there and are Arch's.
+  GitHub gives 60 requests an hour without an account.
+- **Read libalpm's numbers from its header, not by counting.**
+  `alpm.h` (pacman 7.1, libalpm 16.0.1) numbers its errors and events
+  with gaps a count from the top gets wrong (`ALPM_ERR_UNSATISFIED_DEPS`
+  is 45, `ALPM_ERR_RETRIEVE` 49). Print them and the structures'
+  offsets with a small C program (`#include <alpm.h>`, `offsetof`,
+  `cc … -lalpm`) before writing them into `olo_pacman::alpm`.
+- **To try OS Updates' Arch side headless**, give it a made-up root:
+  `OLO_PACMAN_ROOT=DIR` (an `etc/pacman.conf` with `SigLevel = Never`
+  and `file://` servers, a `var/lib/pacman/local`, the lists,
+  `etc/os-release`) and `OLO_UPDATES_HELPER=direct`, which runs
+  libalpm in OS Updates' own process against it (`olo_pacman::fake`
+  makes the packages and the repository). `olo-xdg`'s
+  `what_olos_apps_open` fails on this computer whatever the change: WPS
+  Office claims .docx here.
+- **When libalpm asks, and what it owns** (pacman 7.1's source,
+  2026-12-12). It asks whether to replace a package in
+  `alpm_sync_sysupgrade`, before `alpm_trans_prepare`; about conflicts,
+  held-back packages, packages to leave out and providers in prepare;
+  about a key to import and a damaged download in `alpm_trans_commit`.
+  A question callback with nobody to hear must answer no, and a
+  provider question -1: 0 there chooses the first provider. A package
+  `alpm_add_pkg` takes is the transaction's, freed by
+  `alpm_trans_release`; free only one it refuses. `alpm_trans_interrupt`
+  works only once the transaction is committing (just before
+  `ALPM_EVENT_TRANSACTION_START`), and the downloads before that run in
+  a forked process (with `DownloadUser`) that only a signal ends, which
+  libalpm then sends to its own process too. OS Updates doesn't stop a
+  commit at all.
+- **What a transaction takes away is in its plan, not pacman's print.**
+  `pacman -Sp --print-format` prints only what a transaction adds; a
+  package it removes (another's `replaces`, a conflict) never appears,
+  and pacman 7.1 under `--noconfirm` doesn't print a "Replace" line
+  either. libalpm's `alpm_trans_get_remove` after `alpm_trans_prepare`
+  lists them, and OS Updates' review reads it.
+- **`olo_kit::store::save` writes on a thread of its own.** A program
+  that returns from `main` without going through `olo_kit::run`
+  (a `--check` or `--list` subcommand) loses what it saved unless it
+  calls `olo_kit::store::flush()` first. `olo-updates --check` never
+  wrote its state, so it notified the same updates every hour.
+- **A minimal Arch lacks libraries a Workstation always has.**
+  libxkbcommon isn't there. Every kit program linked it, so the
+  Installer exited 127 before `main`, even for `--check`, until
+  `vendor/xkbcommon` began opening it on first use. `readelf -d BINARY | grep NEEDED`
+  shows what a program needs before it starts. To check a missing
+  symbol in a guest, give Installer a private library with that symbol
+  missing and focus the window. Wayland sends modifiers even without
+  a keymap. Check app_server separately. Smithay links libxkbcommon
+  directly, so an empty library stops the loader before Olo can report
+  an error. Omit a symbol that only the kit looks up, such as
+  `xkb_context_set_user_data`. A nonexistent `XKB_DEFAULT_LAYOUT`
+  exercises the compositor's own keyboard setup error.
+  `vulkan-icd-loader` comes
+  with no driver, and `pipewire` without its ALSA plugin
+  (`pipewire-audio`).
+
 ## Rex over a slow link, tried here (2026-11-22)
 
 - **The rig** is `tools/dev/rex-slow`: `rig.py` starts a scratch Rex
@@ -5633,6 +6141,12 @@ their host's"):
   app's lock inside the hub's state lock in one arm that runs only
   while a host is connecting, which a slow link makes long; found the
   first time the rig ran.
+- **Native Wayland touch needs both lock paths in a test** (2026-12-11).
+  A client must bind `wl_touch` and then receive a finger down on a
+  drawn surface. That run caught Smithay taking its protocol object
+  list before its contact state in `new_touch` and in reverse during
+  delivery. Keep the contact state first. With an isolated fixture,
+  pass `RUST_LIB_BACKTRACE=1` into the child to get the two call stacks.
 - **A typed letter is "drawn" where app_server says so**: its `timings`
   list `felt` (`to_draw_us` of the last key), which the rig's
   `Rig.felt()` reads. With nothing drawn ahead that is the echo's
@@ -6533,6 +7047,27 @@ their host's"):
   loopback. A change to `extension/tree.js` can be tried without
   installing anything: a page that fetches the script and runs it on
   itself (`apps/chrome/tests/tree-text.html`).
+- **Chrome's screen tree and guarded fill use different readers**
+  (2026-12-11). Chrome's extension can find and click an email field
+  on a daemon-started screen even if the screen has no AT-SPI bus.
+  Guarded fill reads Chrome's AT-SPI frame and editor. Chrome 159
+  reports the exact Wayland title on a SHOWING frame and reports a
+  focused editable email input as `entry`. It serves those objects
+  on the screen's own `olo-bus` even without `at-spi2-registryd` on
+  that bus. An email field in a label containing only an icon
+  (2026-12-12) had an empty AT-SPI Name with an untitled SVG or
+  an empty-alt image. With a titled SVG it had the icon's title
+  and a LABELLED_BY relation to the wrapping label. Even a label
+  with visible text had an empty Name on the label itself. Its
+  static children carried the text. All three icon cases exposed
+  the field's placeholder in `GetAttributes`. A datalist changed
+  the role to `combo box` while keeping `tag=input` and
+  `text-input-type=email`. Without a type, Chrome reported
+  `text-input-type=text`. Only an explicit ARIA combo box had
+  `xml-roles=combobox`. Set `OLO_TEST_SCREEN_BUNDLE` to the Agent Screens
+  bundle's `bin` directory and `OLO_TEST_CHROME` to the Google
+  Chrome executable to run
+  `jato test -p olo-screen --test screens_state_isolation -- --ignored`.
 - **The dev server has no Google Chrome, but `tree.js`'s test pages run
   in any headless Chromium** (2026-11-24, a browser-testing tool's
   build in `~/.cache/ms-playwright/chromium-*/`, where there is one):
@@ -7121,6 +7656,12 @@ above is of the days before). What met:
   each catalog has every word, `the_catalogs` fails when one doesn't, and
   a new word is put in with `words merge` for each language in the same
   commit as the code that says it.
+- **Count translations need a named form.** The runtime can read a bare
+  translation under a `{n}` key, so OS Updates’ history once passed
+  `the_catalogs` while `words merge` refused its catalogs. Use
+  `other: …` when the wording is the same for every count. The Rust
+  catalog test requires a named form, and `words self-test` validates
+  the checked-in translations through the merge command.
 - **A catalog's key is the English byte for byte, no-break spaces too**
   (2026-12-08): en.txt has "Claude\u00a0Code" and "{}\u00a0seconds"
   where a script of yours writes a plain space, and the entry you meant
@@ -7225,6 +7766,12 @@ above is of the days before). What met:
   the frame's middle height of a short window is in the content, but at
   `frame.y + a little` it is the close box ("close box clicked" in
   app_server's log). Click inside `content`.
+- For OS Updates review pictures (2026-12-11), wait until
+  `check:firefox` succeeds before invoking `update-chosen`.
+  The fake DNF service owns its bus name before the app has read its
+  packages. Use `focus_in` on the review's Cancel button, verify that
+  it has focus in the app's tree, then press Space. The package list
+  may change the bounds of the buttons as the review resolves.
 - A plain `tsession` (no `--session`) has a bus of its own and no
   notifications: `tsession run NAME olo-notifications --bus
   $DBUS_SESSION_BUS_ADDRESS` (from `tsession env`). Without `--bus` it
@@ -7451,6 +7998,35 @@ above is of the days before). What met:
   cleanly on a side that binds no `wl_output` (using
   `wp_fractional_scale_v1`), and handles keymap re-sends cleanly as
   typing alternates between the two desktops.
+- **A second launch on Wayland (2026-12-12).** In a Fedora guest,
+  1Password 8.12.48 received the exact token from app_server in its
+  second process. The running process asked for two tokens of its own
+  without a serial and used those on its existing Welcome window. To
+  tell which path an app takes, compare the launch token inside the
+  guest with the strings in `xdg_activation_token_v1.done` and
+  `xdg_activation_v1.activate`. Keep the tokens out of reports.
+  The guest denied app_server access to `/proc/PID/exe` for the running
+  app even under the same user. The launcher can still identify its
+  child to app_server before it lets the child be reaped.
+  For a restart test, check the session log as well as the windows.
+  During `tsession reload`, calling `with_all_clients` in the handover
+  with wayland-backend 0.3.17 left app_server stuck after saving the
+  layout. The session stopped it and the proxy still restored both
+  windows. Keeping weak references to the proxy connections let the
+  handover finish. Replace the test's copy of `olo-wlproxy` before
+  reloading too. Existing clients keep the old process, whose
+  `/proc/PID/exe` link then ends in ` (deleted)`.
+- **Chrome's singleton and the place of a new window (request 150):**
+  on stock `3d8871fb2` a two-window split left `where PID` on the
+  desktop. Launching the same profile from the screen opened on the
+  desktop. With one visible window, `olo-screen take` moved both
+  Chrome connections and `where PID` named the screen. The same
+  desktop launch then opened there. Chrome 159 on Wayland acknowledged
+  configure, sent `xdg_activation_v1.activate(token, surface)`, then
+  attached its first buffer. The singleton passes the token as an argument.
+  The running process keeps its original Wayland environment. To check the
+  other output, start app_server’s headless `Record` IPC before launching
+  Chrome and inspect the recorded frames.
 - **Fedora `PackageKit` DNF5 backend empty-sack wedge (2026-12-03):**
   when `packagekitd` has idled out (5 min `ShutdownTimeout`) and a
   `dnf` transaction finishes, RPM's `notify_packagekit.so` (`tsm_post`)
@@ -7651,6 +8227,27 @@ above is of the days before). What met:
   already made, signal it: it hands its terminals over and re-executes
   the new build, agents kept (`oa daemon status` says `uptime 2s`). Only
   the seeded daemon: never the host's own service.
+- **Check titles in the drawing too (2026-12-12).** The layout lint
+  never reports the shortening that `StringView::cut(true)` does.
+  The ellipsis already fits when the review sees the text. Armada's
+  German Vault sheet lost the end of its title in a quarter tile.
+  Use `StringView::lines_at` to make room for a title people need to
+  read in full. If a screen name can outgrow even that space, test
+  that the tip and the agent tree still give the whole title.
+- **Checking the tabs beside Armada's Vault sheet (2026-12-12).**
+  Build `olo-armada` with its Rex helper and build `olo-screen` too.
+  With `OLO_REX_LINK_SKIP=1`, the “Armada's Screens” lint can report
+  zero errors while the window shows only a missing-helper alert.
+  The normal fixture has two stopped screens. In a quarter of 1280 × 800
+  the list fills the page. To check the tabs beside Fill Password…,
+  open the sheet on a selected screen and keep it open when the screen
+  stops. Choosing another section dismisses the sheet. Check that the
+  tree shows History, Stats and Vault Passwords beside the sheet.
+- **Armada's lint uses the carried daemon when it is built (2026-12-11).**
+  A standalone build of `olo-armadad` passed while Remove Agent's lint
+  still showed the old working-folder line. `tools/dev/armada-lint`
+  prefers the carried `olo-armadad` and `oa` under `target/armadad`.
+  Build `olo-armada` with Jato to refresh that copy before running the lint.
 - **Armada's lint seed has no Agent Screens (2026-12-09), and a
   stand-in gives it some (2026-12-10).** The host `tools/dev/armada-lint
   seed` makes isn't set up for them: its Screens tab says "Agent Screens
@@ -7732,7 +8329,12 @@ above is of the days before). What met:
   `OLO_ARMADA_TEST_VM=fedora44|debian13` runs `host_setup`'s live tests
   on them (`OLO_ARMADA_RELEASED_DAEMON` names a release's static daemon
   for the update test: any release, and it says which by the file's
-  SHA-256, every daemon saying its version is 0.1.0). Each test's VM goes down with the
+  SHA-256, every daemon saying its version is 0.1.0). Without a VM,
+  `test-changed` lists tests that need one as `not tried`. Two repeat
+  Set Up tests also need container root to raise a lowered hard limit
+  on open files. The daemon handover test needs root to read another
+  account's `/proc/PID/exe`. The tests check those permissions in
+  their own containers before running Set Up. Each test's VM goes down with the
   test's process however it ends (`up --while-alive PID`, a watcher
   waiting on its pidfd): a test takes its VM down as it ends, which a
   killed run never did, and four VMs of a run stopped on 2026-12-07
@@ -7772,6 +8374,19 @@ above is of the days before). What met:
   sandbox (`~/.local/share/olo/desktop/bin/olo-screen`, where Set Up
   Agent Screens puts it), not with Olo's helper: a test host without
   it lists none, so a test of screens puts a stand-in there.
+- **Set Up can find an active service before its socket is ready (2026-12-11).**
+  During a Fedora guest's reinstall, systemd showed `active (running)`
+  with zero restarts while `oa status --json` still found no socket.
+  The verifier waits for `oa status` to answer. It reports failed and
+  inactive units with their journal and uses host uptime for the 75-second
+  hang guard. Its SSH command has extra time to start the service and
+  collect the diagnostics.
+- **Check Armada's source without rebuilding the carried release binaries.**
+  Run `OLO_ARMADAD_SKIP=1 OLO_REX_LINK_SKIP=1 OLO_POOL_HOST_SKIP=1 jato check -p olo-armada --tests`
+  through the build slot. The three build scripts would otherwise start
+  nested release builds for the two musl targets. `jato diag` can fall
+  back to that same check. Run the Fedora Set Up tests with the ordinary
+  build environment so the app carries the daemon, Rex Link and Token Pool.
 - **Pictures of Set Up's own pages, on a machine (2026-12-09, ARMADA-HOST-9
   R).** The layout lint opens the wizard at its first page alone, and
   nothing in a test desktop presses through to Confirm, Working or Done
@@ -8114,6 +8729,15 @@ above is of the days before). What met:
   inet_addr("127.0.0.1")}, 16) = -1 EINPROGRESS (…)`, and an AF_UNIX one
   carries its socket's path in quotes: a reader of the trace for files
   changed must skip `connect`, or a socket under HOME reads as a write.
+- **A Token Pool update can leave an old connection on the client's
+  own sign-in (2026-12-12).** Earlier builds tunnelled a CONNECT that
+  arrived before the successor opened its accounts. The successor
+  inherits the listeners, so it cannot reroute an existing tunnel
+  in the old process. After updating, stop and start any Claude Code
+  or Codex agent that still shows a limit menu. The loopback tests in
+  `crates/pool/tests/routing.rs` hand a listener to a child and open
+  the store only after a request arrives. `OLO_POOL_NO_TUNNEL=1`
+  makes an attempted tunnel return 403 without going to the network.
 - **Claude Code 2.1.339's own roads for words that aren't a prompt
   (ARMADA-HOST-1 D's probes, 2026-12-08, the real program on a scratch
   daemon; `/var/tmp/olo-builder/probes/prove-d.py`).** Each of these
@@ -8276,8 +8900,10 @@ above is of the days before). What met:
   `codex features list` shows what a start's `-c` makes of them
   (give it a `CODEX_HOME` of your own: it writes there).
 - **Codex 0.174 on the mock: what the C2 proofs found (2026-12-08).**
-  Any `-c`, or the hidden `--no-daemon`, runs it without the account's
-  shared background server; a plain start leaves that server running
+  Any `-c`, or `--no-daemon`, runs it without the account's shared
+  background server. Codex CLI 0.177.4 lists `--no-daemon` in both
+  `codex --help` and `codex resume --help` (checked on 2026-12-13).
+  On 0.174 a plain start leaves that server running
   (two processes under `CODEX_HOME/packages/app-server-daemon`), and it
   holds a conversation 30 to 60 s after its screen ends, so a resume
   then meets "🔒 This conversation is open in another app". A folder is
@@ -8461,9 +9087,10 @@ above is of the days before). What met:
   that isn't the account's own has no Token Pool");
   `OLO_ARMADA_POOL_SOCK` names one for it.
 - **Host piece lockstep and release stamping (2026-12-10, host-sync).**
-  Release builds pass `OLO_RELEASE_TAG` and `OLO_RELEASE_VERSION` into
+  Release builds pass `OLO_RELEASE_TAG`, `OLO_RELEASE_VERSION` and
+  `OLO_RELEASE_REPO` (the repository the release is published to) into
   Cargo so `olo-armadad`, `olo-armada`, `olo-rex-link`, and
-  `olo-pool-host` know their exact release `X` (dev builds leave both
+  `olo-pool-host` know their exact release `X` (dev builds leave them
   unset and set `DaemonStatus::is_release = false`, so dev/test daemons
   never download release archives or mark release-mismatch updates
   pending). `tools/dev/host-upgrade` now also upgrades the host's
@@ -8480,6 +9107,11 @@ above is of the days before). What met:
   enable the worker on a non-default `OLO_ARMADA_STATE_DIR` via
   `OLO_ARMADA_TEST_HOST_SYNC=1` + `OLO_ARMADA_TEST_RELEASE_TAG` against
   stand-in helpers and never touch the live account, pool, or screens.
+  A stand-in for a daemon given `OLO_ARMADA_TEST_RELEASE_REPO` must
+  list `install-repo` in its `screen --protocol` capabilities and write
+  that `repo` into the prefix's `release.json`. Otherwise the daemon
+  reports `NeedsHelper`, or reports the install `Failed` because the
+  record doesn't name the repository it asked for.
 - **A host's installed `~/.local/share/olo/desktop` bundle can lag
   `olo-armadad` and break per-agent screen isolation (2026-12-10,
   screens-shared).** `olo-armadad` isolates each agent's screens by
@@ -8520,3 +9152,53 @@ above is of the days before). What met:
   package puts `ZIG_GLOBAL_CACHE_DIR` in its build directory and checks
   that both architectures' helpers were embedded. The development shell
   keeps Zig's cache in the shared Git directory.
+
+## Tracker drag modifiers (2026-12-11)
+
+A drag from one Tracker window to another can leave the keyboard in the
+source window while Wayland sends the offer to the target. Reading
+`WindowCx::modifiers()` at the target used the keys from the last time it
+had keyboard or pointer input. On v2026.12.11 this could move a file
+with Option held, then copy the next file with Option released.
+`tools/dev/test-tracker-dnd` exercises both paths in a headless desktop.
+
+A separate short-drag failure had `wl_data_device.enter` at the right
+spot on the destination, followed by an offer refused at the window's
+last pointer position. The kit now sends the enter position with the
+offer. The same test covers releasing over the destination after its
+enter reply, with no further motion.
+
+At 1.5× the drag could start without an image even when the file icon
+was already drawn. Tracker warmed the icon cache with size zero on
+press, and the drag then asked for a whole-scale bitmap absent from the
+cache. At 1× and 2× the displayed icon already used that size. Tracker
+now queues the bitmap at the drag size as each draggable item is drawn.
+
+## Pi handover during startup (2026-12-11)
+
+Pi’s PTY can take writes and echo them while the program starts. In the
+118 fixture, the daemon marked the handover as given before Pi drew its
+editor. Pi exited with an empty transcript, and the next Start had
+nothing to deliver. The handover now waits for the two rules around Pi’s
+empty editor and the context footer below them. The fixture lets the
+first run exit before drawing those rows and checks the next run’s
+first prompt. [Pi 0.76’s editor](https://github.com/badlogic/pi-mono/blob/v0.76.0/packages/tui/src/components/editor.ts)
+
+## Olo on NixOS with a root wiped at boot (2026-12-13, a ThinkPad T460s)
+
+Olo Doctor's root fixes write `/etc` and `/usr/local`. On NixOS with
+impermanence, both are erased at every boot, and `/etc/systemd/system`
+is a link into the read-only Nix store. A fix there either fails or
+lasts until the next boot. The fan profile's helper copies `olo-fans` to
+`/usr/local/libexec/olo` and writes `olo-fans.service`, so on that host
+the unit, `/etc/olo/fans` and `options thinkpad_acpi fan_control=1`
+are declared in the NixOS configuration instead. UPower isn't on by
+default there, and Preferences offers no charge limit without it.
+
+Where Jato isn't installed (as on that NixOS machine), Olo's crates
+build with Cargo, as CLAUDE.md allows: `nix-shell` with the pinned
+nightly from rust-overlay (`rust-bin.nightly."2026-11-14"`), `mold`,
+`clang` with `LIBCLANG_PATH`, `cmake`, `nasm` (rav1d's assembly), and
+the libraries app_server links. nixpkgs names libseat's package `seatd`.
+libdisplay-info-sys 0.3 takes libdisplay-info below 0.4, and nixpkgs
+26.11 has 0.4.0, so the shell needs 0.3.0 built from its tarball.

@@ -1,0 +1,5 @@
+› /model  choose what model and reasoning effort to use
+
+› /model
+
+  GPT-6.3-Astra persistent · ~/work/demo

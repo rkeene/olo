@@ -819,7 +819,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     olo_kit::run(APP_ID, move |app| {
-        olo_kit::stay_resident();
+        olo_kit::background_app();
         instance::listen(APP_ID, olo_kit::proxy());
         ecwatch::start();
         let settings = Arc::new(Mutex::new(PerformanceSettings::load()));
@@ -896,6 +896,38 @@ fn same_session(p: &sample::Proc) -> Option<bool> {
     }
     let env = std::fs::read(format!("/proc/{}/environ", p.pid)).ok()?;
     Some(env.split(|&b| b == 0).any(|e| e.strip_prefix(b"WAYLAND_DISPLAY=").is_some_and(|v| v == mine.as_encoded_bytes())))
+}
+
+#[cfg(test)]
+mod fixtures {
+    use std::process::{Child, Command, Stdio};
+
+    pub const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+
+    pub fn scratch(prefix: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(prefix).tempdir_in(std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into())).unwrap()
+    }
+
+    /// A child for the priority and group tests. It waits on its input
+    /// pipe for as long as the test needs it, even under load.
+    pub struct WaitingChild(Child);
+
+    impl WaitingChild {
+        pub fn start(program: impl AsRef<std::ffi::OsStr>) -> Self {
+            Self(Command::new(program).stdin(Stdio::piped()).spawn().unwrap())
+        }
+
+        pub fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for WaitingChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
 }
 
 #[cfg(test)]

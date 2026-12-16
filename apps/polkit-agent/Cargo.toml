@@ -16,3 +16,6 @@ olo-system.workspace = true
 olo-fido.workspace = true
 zeroize = "1"
 tracing.workspace = true
+
+[dev-dependencies]
+olo-kit = { workspace = true, features = ["lint"] }

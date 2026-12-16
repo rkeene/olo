@@ -2,6 +2,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use super::{BladeAtlas, BladeContext, blade_context::PipelineCache};
+use super::pictures::{Pictures, Target};
 use crate::{
     Background, Bounds, DevicePixels, GpuSpecs, ImageTriangle, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Sector, Segment, Shadow, Size, Underline,
 };
@@ -136,6 +137,21 @@ struct ShaderPolySpritesData {
     t_sprite: gpu::TextureView,
     s_sprite: gpu::Sampler,
     b_poly_sprites: gpu::BufferPiece,
+}
+
+fn shaded_sprite(
+    target: &Target,
+    surface: &crate::PaintSurface,
+    opacity: f32,
+    globals: GlobalParams,
+    s_sprite: gpu::Sampler,
+    belt: &mut BufferBelt,
+    gpu: &gpu::Context,
+) -> ShaderPolySpritesData {
+    let (t_sprite, sprite) = target.sprite(surface, opacity);
+    // SAFETY: the same packed sprite as in an ordinary picture batch.
+    let b_poly_sprites = unsafe { belt.alloc_typed(&[sprite], gpu) };
+    ShaderPolySpritesData { globals, s_sprite, t_sprite, b_poly_sprites }
 }
 
 #[derive(blade_macros::ShaderData)]
@@ -396,6 +412,8 @@ pub struct BladeSurfaceConfig {
 // so that they are shared between windows. E.g. `pipelines`.
 // But that is complicated by the fact that pipelines depend on
 // the format and alpha mode.
+type Acquired = (gpu::Frame, Option<Vec<[i32; 4]>>, Option<Vec<[i32; 4]>>);
+
 /// What one of a swapchain's images holds, for drawing only what a
 /// frame needs.
 #[derive(Clone, Debug, PartialEq)]
@@ -487,13 +505,14 @@ pub struct BladeRenderer {
     /// Olo: the swapchain was let go while the window rested
     /// (`rest`): made again as its next frame begins.
     resting: bool,
+    recovery: super::recovery::Recovery,
     /// Olo: when it was made again and how long that took, until that
     /// frame is drawn (said in the log: what a rest costs).
     woke: Option<(std::time::Instant, std::time::Duration)>,
     /// A frame begun (`begin_frame`) and not drawn yet: its image, the
     /// parts of it to draw (None: all), and what changed in it for the
     /// compositor.
-    begun: Option<(gpu::Frame, Option<Vec<[i32; 4]>>, Option<Vec<[i32; 4]>>)>,
+    begun: Option<Acquired>,
     /// Olo: the part of the swapchain drawn in: all of it, or less while
     /// it has room to grow (`update_drawable_size_within`).
     drawn: gpu::Extent,
@@ -516,9 +535,9 @@ pub struct BladeRenderer {
     /// HDR10, as the surface took it.
     gamut: crate::Gamut,
     /// Olo: the window drawn into, to make its surface again when it's
-    /// lost (`remake_surface`), and when that was last tried.
+    /// lost (`remake_surface`).
     window: Option<RawHandles>,
-    remade: Option<std::time::Instant>,
+    pictures: Pictures,
     /// Olo: each video stream's textures, and the uploads' staging.
     yuv: std::collections::HashMap<u64, YuvTextures>,
     yuv_belt: BufferBelt,
@@ -580,26 +599,10 @@ impl BladeRenderer {
             crate::Gamut::Srgb => gpu::ColorSpace::Srgb,
         };
         if space != self.surface_config.color_space {
-            self.wait_for_gpu();
             self.surface_config.color_space = space;
-            let format = self.surface.info().format;
-            // (Made now, resting or not: the pipelines go by its format.)
             self.resting = false;
-            self.gpu.reconfigure_surface(&mut self.surface, self.surface_config);
-            self.images.clear();
-            // (P3's swapchain is ten bits a channel where offered: the
-            // pipelines made again for it, as for a change of alpha.)
-            if self.surface.info().format != format {
-                self.pipelines = shared_pipelines(&self.gpu, &self.pipeline_cache, self.surface.info(), self.rendering_parameters.path_sample_count);
-                self.subpixel_sprites = None;
-                self.destroy_path_targets();
-            }
+            self.reconfigure_swapchain();
         }
-        self.gamut = match self.surface.color_space() {
-            gpu::ColorSpace::DisplayP3 => crate::Gamut::DisplayP3,
-            gpu::ColorSpace::Hdr10 => crate::Gamut::Hdr10,
-            _ => crate::Gamut::Srgb,
-        };
         if gamut != crate::Gamut::Srgb {
             log::info!("asked to draw in {gamut:?}: {}", if self.gamut == gamut { "drawing in it" } else { "the surface doesn't offer it, sRGB" });
         }
@@ -638,6 +641,7 @@ impl BladeRenderer {
             last_sync_point: None,
             images: Vec::new(),
             resting: false,
+            recovery: Default::default(),
             woke: None,
             begun: None,
             drawn: surface_config.size,
@@ -651,7 +655,7 @@ impl BladeRenderer {
             rendering_parameters,
             gamut: crate::Gamut::Srgb,
             window: handles,
-            remade: None,
+            pictures: Pictures::default(),
             yuv: std::collections::HashMap::new(),
             yuv_belt: BufferBelt::new(BufferBeltDescriptor { memory: gpu::Memory::Upload, min_chunk_size: 0x100000, alignment: 0x40 }),
             yuv_retired: Vec::new(),
@@ -687,7 +691,7 @@ impl BladeRenderer {
         };
         let mut uploads: Vec<(gpu::BufferPiece, u32, gpu::Texture, (u32, u32))> = Vec::new();
         for surface in &scene.surfaces {
-            let f = &surface.frame;
+            let crate::SurfaceFrame::Video(f) = &surface.frame else { continue };
             let at = std::sync::Arc::as_ptr(f) as usize;
             let t = self.yuv.entry(f.stream).or_default();
             t.used = true;
@@ -770,37 +774,41 @@ impl BladeRenderer {
     /// one on the same window, at most every 2 s; the lost one kept if
     /// none can be made.
     fn remake_surface(&mut self) {
-        let Some(window) = &self.window else { return };
-        if self.remade.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+        if !self.recovery.remake(std::time::Instant::now()) {
             return;
         }
-        self.remade = Some(std::time::Instant::now());
+        let Some(window) = &self.window else { return };
         let mut surface = match self.gpu.create_surface(window) {
             Ok(s) => s,
             Err(e) => {
+                self.recovery.presented(gpu::PresentStatus::SurfaceLost);
                 log::warn!("the window's surface is lost and can't be made again ({e:?})");
                 return;
             }
         };
         self.wait_for_gpu();
-        let format = self.surface.info().format;
+        let before = self.surface.info();
         self.gpu.destroy_surface(&mut self.surface);
         self.resting = false;
         self.gpu.reconfigure_surface(&mut surface, self.surface_config);
-        self.images.clear();
-        let other = surface.info().format != format;
         self.surface = surface;
-        // Olo: a new surface of another format (the compositor that came
-        // back offers its formats in another order: Tracker's came back
-        // Rgba8Unorm for Bgra8Unorm, 2026-11-17) is drawn with pipelines
-        // made for it; the old ones would draw red for blue, or not at all.
-        if other {
-            log::info!("the window's new surface is {:?} where it was {format:?}: its pipelines too", self.surface.info().format);
-            self.pipelines = shared_pipelines(&self.gpu, &self.pipeline_cache, self.surface.info(), self.rendering_parameters.path_sample_count);
+        self.surface_changed(before);
+    }
+
+    fn surface_changed(&mut self, before: gpu::SurfaceInfo) {
+        self.images.clear();
+        self.recovery.reconfigure = self.surface.invalid_extent();
+        let info = self.surface.info();
+        if info != before {
+            self.pipelines = shared_pipelines(&self.gpu, &self.pipeline_cache, info, self.rendering_parameters.path_sample_count);
             self.subpixel_sprites = None;
             self.destroy_path_targets();
         }
-        log::info!("the window's surface was lost: made again");
+        self.gamut = match self.surface.color_space() {
+            gpu::ColorSpace::DisplayP3 => crate::Gamut::DisplayP3,
+            gpu::ColorSpace::Hdr10 => crate::Gamut::Hdr10,
+            _ => crate::Gamut::Srgb,
+        };
     }
 
     fn wait_for_gpu(&mut self) {
@@ -828,7 +836,7 @@ impl BladeRenderer {
     /// 10 ms and more for a big one on Apple's GPU, every frame of a
     /// resize). It shows only its part (`drawn`, the viewport's source).
     pub fn update_drawable_size_within(&mut self, size: Size<DevicePixels>, room: Size<DevicePixels>) {
-        let (w, h) = (size.width.0.max(1) as u32, size.height.0.max(1) as u32);
+        let (w, h) = (size.width.0.max(0) as u32, size.height.0.max(0) as u32);
         let fits = self.surface_config.size.width >= w && self.surface_config.size.height >= h;
         let roomy = self.surface_config.size.width >= room.width.0 as u32 && self.surface_config.size.height >= room.height.0 as u32;
         if !(fits && roomy) {
@@ -857,6 +865,7 @@ impl BladeRenderer {
         self.wait_for_gpu();
         self.gpu.release_surface(&mut self.surface);
         self.images.clear();
+        self.recovery.reconfigure = false;
         self.resting = true;
     }
 
@@ -877,8 +886,7 @@ impl BladeRenderer {
             return;
         }
         let t = std::time::Instant::now();
-        self.gpu.reconfigure_surface(&mut self.surface, self.surface_config);
-        self.images.clear();
+        self.reconfigure_swapchain();
         self.woke = Some((t, t.elapsed()));
     }
 
@@ -902,14 +910,16 @@ impl BladeRenderer {
     }
 
     fn update_drawable_size_impl(&mut self, size: Size<DevicePixels>, always_resize: bool) {
-        let gpu_size = gpu::Extent { width: size.width.0 as u32, height: size.height.0 as u32, depth: 1 };
+        let gpu_size = gpu::Extent { width: size.width.0.max(0) as u32, height: size.height.0.max(0) as u32, depth: 1 };
 
         if always_resize || gpu_size != self.surface_config.size {
             self.wait_for_gpu();
             self.surface_config.size = gpu_size;
             // (A resting one stays so, at its new size: made as it wakes.)
             if !self.resting {
+                let before = self.surface.info();
                 self.gpu.reconfigure_surface(&mut self.surface, self.surface_config);
+                self.surface_changed(before);
             }
             self.images.clear();
             self.destroy_path_targets();
@@ -957,6 +967,7 @@ impl BladeRenderer {
 
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
+        self.pictures.destroy(&self.gpu);
         {
             let pairs: Vec<YuvPair> = self.yuv.drain().flat_map(|(_, mut t)| t.pairs.iter_mut().filter_map(Option::take).collect::<Vec<_>>()).chain(self.yuv_retired.drain(..)).collect();
             for pair in pairs {
@@ -1046,17 +1057,49 @@ impl BladeRenderer {
         }
     }
 
-    /// Takes the next of the swapchain's images and works out how much
-    /// of it a frame showing `damage` (what changed since the last
-    /// frame, in device pixels; None: everything) has to draw: an image
-    /// keeps what was drawn into it, so only what changed since it was
-    /// last drawn is missing from it.
-    fn acquire(&mut self, damage: Option<&[Bounds<ScaledPixels>]>) -> (gpu::Frame, Option<Vec<[i32; 4]>>, Option<Vec<[i32; 4]>>) {
+    /// Olo: recreates the swapchain in place on the existing `VkSurfaceKHR`
+    /// when the compositor invalidates it without changing the window's size.
+    fn reconfigure_swapchain(&mut self) {
+        self.wait_for_gpu();
+        let before = self.surface.info();
+        self.gpu.reconfigure_surface(&mut self.surface, self.surface_config);
+        self.surface_changed(before);
+    }
+
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        (!gpu::device_lost() && !self.surface.invalid_extent()).then(|| self.recovery.wait(std::time::Instant::now()))
+    }
+
+    // Each image keeps its last contents. Paint just what changed since
+    // we last used that image, or everything after a replacement.
+    fn acquire(&mut self, damage: Option<&[Bounds<ScaledPixels>]>) -> Option<Acquired> {
         self.wake();
-        let frame = {
-            profiling::scope!("acquire frame");
-            self.surface.acquire_frame()
-        };
+        if self.recovery.waiting_for_remake() {
+            self.remake_surface();
+            if self.recovery.waiting_for_remake() {
+                return None;
+            }
+        }
+        let frame = super::recovery::acquire(|again| {
+            if again || self.recovery.reconfigure {
+                self.reconfigure_swapchain();
+            }
+            let frame = self.surface.acquire_frame();
+            self.recovery.reconfigure = frame.is_out_of_date() || self.surface.invalid_extent();
+            (!frame.is_out_of_date()).then_some(frame)
+        })?;
+        if gpu::device_lost() || self.surface.invalid_extent() {
+            return None;
+        }
+        if frame.is_lost() {
+            self.images.clear();
+            self.recovery.presented(gpu::PresentStatus::SurfaceLost);
+            self.remake_surface();
+            return None;
+        }
+        if frame.is_suboptimal() {
+            self.recovery.reconfigure = true;
+        }
         let (width, height) = (self.surface_config.size.width as i32, self.surface_config.size.height as i32);
         // (Whole pixels first: two apart can meet once rounded out.)
         let changed = damage.filter(|_| damage_enabled()).map(|rects| {
@@ -1071,9 +1114,9 @@ impl BladeRenderer {
                     .collect(),
             )
         });
-        let Some(index) = frame.image_index().filter(|_| !frame.is_lost()) else {
+        let Some(index) = frame.image_index() else {
             self.images.clear();
-            return (frame, None, None);
+            return Some((frame, None, None));
         };
         let index = index as usize;
         if self.images.len() <= index {
@@ -1095,7 +1138,7 @@ impl BladeRenderer {
             Held::Nothing => None,
         };
         let shown = changed.filter(|_| part.is_some());
-        (frame, part, shown)
+        Some((frame, part, shown))
     }
 
     /// Begins a frame that shows `damage` (what changed since the last
@@ -1106,10 +1149,10 @@ impl BladeRenderer {
             return FrameRegion::None;
         }
         if self.begun.is_none() {
-            self.begun = Some(self.acquire(damage));
+            self.begun = self.acquire(damage);
         }
         match &self.begun {
-            Some((frame, _, _)) if frame.is_lost() => FrameRegion::All,
+            None => FrameRegion::None,
             Some((_, Some(parts), _)) => FrameRegion::Part(
                 parts
                     .iter()
@@ -1120,17 +1163,16 @@ impl BladeRenderer {
         }
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    /// Draws `scene` and presents it; returns `false` when no image was
+    /// presented (device lost, surface lost, or swapchain out of date).
+    pub fn draw(&mut self, scene: &Scene) -> bool {
         // Olo: nothing to draw with (a driver reset); the program starts
         // anew at the end of this turn of its loop.
         if gpu::device_lost() {
             self.begun = None;
-            return;
+            return false;
         }
-        let (frame, part, shown) = match self.begun.take() {
-            Some(begun) => begun,
-            None => self.acquire(None),
-        };
+        let Some((frame, part, shown)) = self.begun.take().or_else(|| self.acquire(None)) else { return false };
         self.prepare_subpixel_sprites(scene);
         self.command_encoder.start();
         if super::gpu_timings() {
@@ -1178,22 +1220,10 @@ impl BladeRenderer {
         }
         self.atlas.before_frame(&mut self.command_encoder);
         self.upload_yuv(scene);
+        self.pictures.prepare(scene, &self.gpu, &mut self.command_encoder, &mut self.instance_belt);
 
-        // Olo: no image to draw into (the surface is lost): what's
-        // recorded (the atlas's uploads) goes, nothing is drawn, and the
-        // surface is made again for the next frame.
-        if frame.is_lost() {
-            let sync_point = self.gpu.submit(&mut self.command_encoder);
-            self.instance_belt.flush(&sync_point);
-            self.atlas.after_frame(&sync_point);
-            self.wait_for_gpu();
-            self.after_yuv(&sync_point);
-            self.last_sync_point = Some(sync_point);
-            self.remake_surface();
-            return;
-        }
-        // Each part apart, its own scissor, every draw made for each (they
-        // don't overlap, so nothing is blended twice).
+        // Each part has its own scissor. They don't overlap, so nothing
+        // is blended twice.
         let scissor: Option<Vec<gpu::ScissorRect>> = part.map(|parts| parts.iter().map(|&[x, y, w, h]| gpu::ScissorRect { x, y, w: w.max(0) as u32, h: h.max(0) as u32 }).collect());
         macro_rules! each_part {
             ($encoder:ident, $draw:expr) => {
@@ -1250,6 +1280,7 @@ impl BladeRenderer {
         }
 
         profiling::scope!("render pass");
+        let mut next_picture = 0;
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Quads(quads) => {
@@ -1370,25 +1401,33 @@ impl BladeRenderer {
                     each_part!(encoder, encoder.draw(0, 3, 0, triangles.len() as u32));
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
-                    let mut _encoder = pass.with(&self.pipelines.surfaces);
-
                     for surface in surfaces {
-                        // Olo: a video's picture, its textures uploaded
-                        // this frame or kept from one before.
-                        let Some(pair) = self.yuv.get(&surface.frame.stream).and_then(|t| t.pairs[t.current].as_ref()) else {
-                            continue;
-                        };
-                        _encoder.bind(
-                            0,
-                            &ShaderSurfacesData {
-                                globals,
-                                surface_locals: SurfaceParams { bounds: surface.bounds.into(), content_mask: surface.content_mask.bounds.into(), rgb_from_yuv: surface.frame.rgb_matrix() },
-                                t_y: pair.y_view,
-                                t_cb_cr: pair.uv_view,
-                                s_surface: self.atlas_sampler,
-                            },
-                        );
-                        each_part!(_encoder, _encoder.draw(0, 4, 0, 1));
+                        match &surface.frame {
+                            crate::SurfaceFrame::Paint(_, opacity) => {
+                                let target = &self.pictures.targets[next_picture];
+                                next_picture += 1;
+                                let mut draw = pass.with(&self.pipelines.poly_sprites);
+                                draw.bind(0, &shaded_sprite(target, surface, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &self.gpu));
+                                each_part!(draw, draw.draw(0, 4, 0, 1));
+                            }
+                            crate::SurfaceFrame::Video(frame) => {
+                                let Some(pair) = self.yuv.get(&frame.stream).and_then(|t| t.pairs[t.current].as_ref()) else {
+                                    continue;
+                                };
+                                let mut draw = pass.with(&self.pipelines.surfaces);
+                                draw.bind(
+                                    0,
+                                    &ShaderSurfacesData {
+                                        globals,
+                                        surface_locals: SurfaceParams { bounds: surface.bounds.into(), content_mask: surface.content_mask.bounds.into(), rgb_from_yuv: frame.rgb_matrix() },
+                                        t_y: pair.y_view,
+                                        t_cb_cr: pair.uv_view,
+                                        s_surface: self.atlas_sampler,
+                                    },
+                                );
+                                each_part!(draw, draw.draw(0, 4, 0, 1));
+                            }
+                        }
                     }
                 }
             }
@@ -1407,7 +1446,9 @@ impl BladeRenderer {
 
         self.wait_for_gpu();
         self.after_yuv(&sync_point);
+        self.pictures.release(&self.gpu);
         self.last_sync_point = Some(sync_point);
+        let present_status = self.command_encoder.take_present_status();
         // Olo: the first frame after a rest, from its swapchain's making
         // to its last GPU work done.
         if let Some((at, made)) = self.woke.take() {
@@ -1419,6 +1460,15 @@ impl BladeRenderer {
                 at.elapsed().as_secs_f64() * 1e3
             );
         }
+        if gpu::device_lost() {
+            return false;
+        }
+        if self.recovery.presented(present_status) {
+            return true;
+        }
+        self.images.clear();
+        self.remake_surface();
+        false
     }
 }
 
@@ -1556,6 +1606,64 @@ mod tests {
         }
     }
 
+    /// An overlay in front of a saver, an opaque surface in the middle,
+    /// and a light that only shows where the surface is behind it.
+    #[test]
+    #[ignore = "live: rendering, a Vulkan device (lavapipe will do)"]
+    fn a_shaded_picture_keeps_its_own_depth_and_its_place_in_the_window() {
+        use crate::{ContentMask, PaintSurface, ShadeBlend, ShadeDraw, ShadePicture, SurfaceFrame, point, size};
+
+        let Ok(context) = BladeContext::new() else { return };
+        let mut renderer = OffscreenRenderer::new(&context);
+        const SHADER: &str = r#"
+            var<storage, read> b_scene: array<vec4f>;
+            @vertex fn surface(@builtin(vertex_index) n: u32) -> @builtin(position) vec4f {
+                return vec4f(4.0 * vec2f(f32(n & 1u), f32(n >> 1u)) - 1.0, 0.5, 1.0);
+            }
+            @fragment fn paint() -> @location(0) vec4f { return b_scene[0]; }
+            struct Light { @builtin(frag_depth) z: f32, @location(0) ink: vec4f }
+            @fragment fn lamp(@builtin(position) p: vec4f) -> Light {
+                return Light(select(0.8, 0.2, p.x < 3.0), b_scene[1]);
+            }
+        "#;
+        let rect = |x: f32, w: f32| Bounds { origin: point(ScaledPixels(x), ScaledPixels(0.0)), size: size(ScaledPixels(w), ScaledPixels(6.0)) };
+        let scene = |width, red| {
+            let mut scene = Scene::default();
+            let bounds = rect(0.0, 12.0);
+            let paper = |bounds, hex| Quad { bounds, content_mask: ContentMask { bounds }, background: crate::solid_background(crate::rgb(hex)), ..Default::default() };
+            scene.insert_primitive(paper(bounds, 0));
+            let picture = ShadePicture {
+                shader: SHADER,
+                data: Box::new([[red, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]),
+                draws: Box::new([
+                    ShadeDraw { vertex: "surface", fragment: "paint", count: 3, blend: ShadeBlend::Opaque },
+                    ShadeDraw { vertex: "surface", fragment: "lamp", count: 3, blend: ShadeBlend::Additive },
+                ]),
+            };
+            scene.insert_primitive(PaintSurface { order: 0, bounds: rect(2.0, width), content_mask: ContentMask { bounds: rect(3.0, 7.0) }, frame: SurfaceFrame::Paint(Arc::new(picture), 1.0) });
+            scene.insert_primitive(paper(rect(5.0, 1.0), 0x0000ff));
+            scene.finish();
+            scene
+        };
+        let mut was = scene(7.0, 0.0);
+        for (width, red) in [(7.0, 1.0), (9.0, 0.0)] {
+            let next = scene(width, red);
+            let mut damage = Vec::new();
+            assert!(next.changed_since(&was, &mut damage));
+            assert_eq!(damage, [rect(3.0, (width - 1.0).min(7.0))]);
+            let frame = renderer.record(&next, 12, 6);
+            let picture = read_back(&context.gpu, frame).unwrap();
+            let image = image::load_from_memory(&picture.png).unwrap().to_rgba8();
+            let pixel = |x| image.get_pixel(x, 3).0;
+            let r = (red * 255.0) as u8;
+            assert_eq!(pixel(2), [0, 0, 0, 255]);
+            assert_eq!(pixel(3), [r, 255, 0, 255]);
+            assert_eq!(pixel(5), [0, 0, 255, 255]);
+            assert_eq!(pixel(6), [r, 0, 0, 255]);
+            was = next;
+        }
+    }
+
     /// What is drawn offscreen comes back in its PNG as the colours it was given, as a
     /// window shows them: a light panel's and a dark ink's. (Fault: drawn into an sRGB
     /// texture, every colour came back lighter, the ink (19, 26, 38) as (77, 90, 108), so
@@ -1605,6 +1713,7 @@ const OFFSCREEN_GPU_WAIT_MS: u32 = 1500;
 /// the GPU (never the display thread), makes the PNG and lets the frame's
 /// textures go. A video's picture (`Surfaces`) isn't drawn.
 pub struct OffscreenRenderer {
+    pictures: Pictures,
     gpu: Arc<gpu::Context>,
     pipelines: Arc<BladePipelines>,
     instance_belt: BufferBelt,
@@ -1617,6 +1726,7 @@ pub struct OffscreenRenderer {
 
 /// A frame recorded and submitted, for a worker to read back.
 struct OffscreenFrame {
+    retired: Vec<Target>,
     sync: gpu::SyncPoint,
     encoder: gpu::CommandEncoder,
     target: (gpu::Texture, gpu::TextureView),
@@ -1634,6 +1744,7 @@ impl OffscreenRenderer {
         let pipelines = shared_pipelines(&context.gpu, &context.pipelines, info, rendering_parameters.path_sample_count);
         let atlas_sampler = context.gpu.create_sampler(gpu::SamplerDesc { name: "offscreen sampler", mag_filter: gpu::FilterMode::Linear, min_filter: gpu::FilterMode::Linear, ..Default::default() });
         OffscreenRenderer {
+            pictures: Pictures::default(),
             gpu: Arc::clone(&context.gpu),
             pipelines,
             instance_belt: BufferBelt::new(BufferBeltDescriptor { memory: gpu::Memory::Shared, min_chunk_size: 0x1000, alignment: 0x40 }),
@@ -1699,6 +1810,7 @@ impl OffscreenRenderer {
         encoder.start();
         self.atlas.before_frame(&mut encoder);
         encoder.init_texture(texture);
+        self.pictures.prepare(scene, &gpu, &mut encoder, &mut self.instance_belt);
         if let Some(paths) = paths {
             encoder.init_texture(paths.texture);
             if let Some((msaa, _)) = paths.msaa {
@@ -1710,6 +1822,7 @@ impl OffscreenRenderer {
             "offscreen",
             gpu::RenderTargetSet { colors: &[gpu::RenderTarget { view, init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack), finish_op: gpu::FinishOp::Store }], depth_stencil: None },
         );
+        let mut next_picture = 0;
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Quads(quads) => {
@@ -1810,7 +1923,17 @@ impl OffscreenRenderer {
                     draw.bind(0, &ShaderImageTrianglesData { globals, t_sprite: tex_info.raw_view, s_sprite: self.atlas_sampler, b_image_triangles: instance_buf });
                     draw.draw(0, 3, 0, triangles.len() as u32);
                 }
-                PrimitiveBatch::Surfaces(_) => {}
+                PrimitiveBatch::Surfaces(surfaces) => {
+                    for surface in surfaces {
+                        if let crate::SurfaceFrame::Paint(_, opacity) = &surface.frame {
+                            let target = &self.pictures.targets[next_picture];
+                            next_picture += 1;
+                            let mut draw = pass.with(&self.pipelines.poly_sprites);
+                            draw.bind(0, &shaded_sprite(target, surface, *opacity, globals, self.atlas_sampler, &mut self.instance_belt, &gpu));
+                            draw.draw(0, 4, 0, 1);
+                        }
+                    }
+                }
             }
         }
         drop(pass);
@@ -1820,7 +1943,7 @@ impl OffscreenRenderer {
         let sync = gpu.submit(&mut encoder);
         self.instance_belt.flush(&sync);
         self.atlas.after_frame(&sync);
-        OffscreenFrame { sync, encoder, target: (texture, view), paths, buffer, width, height, row }
+        OffscreenFrame { retired: std::mem::take(&mut self.pictures.retired), sync, encoder, target: (texture, view), paths, buffer, width, height, row }
     }
 }
 
@@ -1870,6 +1993,9 @@ fn read_back(gpu: &gpu::Context, mut frame: OffscreenFrame) -> Result<crate::Off
         rgba.extend_from_slice(&line[..width * 4]);
     }
     gpu.destroy_buffer(frame.buffer);
+    for target in frame.retired {
+        target.destroy(gpu);
+    }
     gpu.destroy_texture_view(frame.target.1);
     gpu.destroy_texture(frame.target.0);
     if let Some(paths) = frame.paths {
@@ -1894,6 +2020,7 @@ impl Drop for OffscreenRenderer {
         if let Some(sync) = self.last.take() {
             let _ = self.gpu.wait_for(&sync, OFFSCREEN_GPU_WAIT_MS);
         }
+        self.pictures.destroy(&self.gpu);
         self.instance_belt.destroy(&self.gpu);
         self.gpu.destroy_sampler(self.atlas_sampler);
     }

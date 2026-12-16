@@ -75,9 +75,8 @@ fn link() -> &'static Link {
     })
 }
 
-/// The session's list, followed: told each change while connected; when
-/// the connection ends (the session re-executing for an upgrade), again
-/// as soon as its socket is made again, its folder watched meanwhile.
+/// The session keeps this watch through an upgrade. If an older build
+/// closes it, watch the folder and reconnect as soon as the socket returns.
 fn follow(shared: &Arc<Mutex<Shared>>, out: &olo_kit::Proxy) {
     let path = socket();
     loop {
@@ -145,6 +144,7 @@ fn test_services() -> Vec<Service> {
         since: if state == Standing::Running { hours_ago } else { 0 },
         restarts: 0,
         state,
+        retry_pending: false,
         window_server: program == "olo-app-server",
     };
     vec![
@@ -191,16 +191,9 @@ fn behind(pid: i32) -> bool {
 /// an age: a session's services all start together, and an age said
 /// nothing a row's neighbours didn't; nor does it change as it's shown.)
 fn started(since: u64, clock: &olo_protocol::ClockSettings) -> String {
-    // SAFETY: localtime_r fills the zeroed tm we own.
-    let at = |secs: u64| unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let t = secs as libc::time_t;
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    let (tm, today) = (at(since), at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())));
-    let plain = olo_protocol::ClockSettings { show_seconds: false, show_day: (tm.tm_yday, tm.tm_year) != (today.tm_yday, today.tm_year), ..clock.clone() };
-    plain.format(tm.tm_hour as u32, tm.tm_min as u32, 0, tm.tm_wday as u32)
+    let day = olo_kit::when::local_day(since as i64);
+    let time = olo_kit::when::time(since as i64, clock.twenty_four_hour);
+    if day == olo_kit::when::local_day(olo_kit::when::now()) { time } else { format!("{} {time}", day.weekday_name(true)) }
 }
 
 fn row(s: &Service, clock: &olo_protocol::ClockSettings) -> Row {
@@ -214,6 +207,7 @@ fn row(s: &Service, clock: &olo_protocol::ClockSettings) -> Row {
         Standing::Running => (Light::On, words::tr("Running").into()),
         Standing::Stopped => (Light::Off, words::tr("Stopped").into()),
         Standing::NotWanted => (Light::Off, words::tr("Turned off").into()),
+        Standing::GaveUp if s.retry_pending => (Light::Waiting, words::tr("Starting…").into()),
         Standing::GaveUp => (Light::Down, words::tr("Stopped after ending too often").into()),
     };
     // (A dash where there's nothing to say: a blank read as a fault.)
@@ -280,10 +274,13 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         Some((Some(Light::Waiting), olo_kit::tr!("A newer version was installed after {} started. Restart it to use the new one.", r.name).into()))
     } else if s.window_server {
         Some((None, words::tr("The Window Server can’t be stopped, only restarted.").into()))
+    } else if (s.state == Standing::GaveUp && !s.retry_pending) || (s.state == Standing::Running && s.restarts > 0) {
+        // The Status column can cut off the reason or the restart count.
+        Some((None, r.said.clone()))
     } else {
         None
     };
-    let note = div().min_h(px(m::LABEL_ROW)).flex().flex_row().items_center().children(note.map(|(light, said)| {
+    let note = div().min_h(px(style::line_row(style::PLAIN_SIZE))).flex().flex_row().items_center().children(note.map(|(light, said)| {
         let lit = light.is_some();
         div().flex().flex_row().items_center().gap(px(m::TIGHT)).children(light.map(olo_kit::widgets::light)).child(if lit {
             StringView::new(said).wrap(true)
@@ -331,9 +328,10 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
     });
     let program = s.program.clone();
     let running = s.state == Standing::Running;
+    let can_stop = running || s.retry_pending;
     let stop_start = ui.on_click_view(move |_, _| {
         let program = program.clone();
-        ask(if running { Ask::Stop { program } } else { Ask::Start { program } });
+        ask(if can_stop { Ask::Stop { program } } else { Ask::Start { program } });
     });
     // (Show Log only shows; the two after it change what runs: set
     // apart from them.)
@@ -343,7 +341,7 @@ pub fn ui(ui: &mut Ui, st: &mut State) {
         .flex_shrink_0()
         .gap(px(m::SPACING))
         .child(div().mr(px(m::SPACING)).child(Button::new("Show Log").id("services-log").on_click(show_log)))
-        .child(Button::new(if running { "Stop" } else { "Start" }).id("services-stop").enabled(!window_server).min_width(m::BUTTON_MIN_WIDTH).on_click(stop_start))
+        .child(Button::new(if can_stop { "Stop" } else { "Start" }).id("services-stop").enabled(!window_server).min_width(m::BUTTON_MIN_WIDTH).on_click(stop_start))
         // (A stopped one is started, not restarted.)
         .child(Button::new("Restart").id("services-restart").enabled(running).min_width(m::BUTTON_MIN_WIDTH).on_click(restart));
     ui.add(div().flex().flex_row().items_start().gap(px(m::SECTION)).child(about).child(buttons));

@@ -1,5 +1,6 @@
 //! Spelling, natively: the system's Hunspell dictionaries
-//! (`/usr/share/hunspell`, or `~/.local/share/hunspell`) read by
+//! (`/usr/share/hunspell`, `~/.local/share/hunspell`, or `hunspell` in
+//! any of `XDG_DATA_DIRS`, as NixOS keeps them) read by
 //! spellbook, in the person's language (`LANG`, else American English);
 //! words learnt (Learn Spelling) are kept in `~/.config/olo/words`, one a
 //! line, for every app. The kit loads the dictionary on a worker the
@@ -29,37 +30,41 @@ fn language() -> String {
         .unwrap_or_else(|| "en_US".into())
 }
 
-fn dirs() -> Vec<PathBuf> {
-    let mut d = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        d.push(PathBuf::from(home).join(".local/share/hunspell"));
-    }
-    d.extend(["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts"].map(PathBuf::from));
-    d
+/// Prefer an exact locale anywhere over a related language in an earlier
+/// directory. Try each pair in place so a lone .dic cannot hide a complete
+/// dictionary or pick up another installation's affix rules.
+pub fn load() -> Option<Checker> {
+    load_in(&language(), &olo_xdg::reference::directories(), &words_file())
 }
 
-/// The dictionary for the language (exactly, else another of its
-/// language, else American English).
-pub fn load() -> Option<Checker> {
-    let want = language();
-    let base = want.split('_').next().unwrap_or("en").to_owned();
-    let found: Vec<(PathBuf, String)> = dirs()
-        .into_iter()
-        .filter_map(|d| std::fs::read_dir(&d).ok().map(|r| (d, r)))
-        .flat_map(|(d, r)| r.flatten().filter_map(move |e| Some((d.clone(), e.file_name().to_str()?.strip_suffix(".dic")?.to_owned()))))
-        .collect();
-    let pick = |f: &dyn Fn(&str) -> bool| found.iter().find(|(_, n)| f(n)).cloned();
-    let (dir, name) = pick(&|n| n == want).or_else(|| pick(&|n| n == base || n.starts_with(&format!("{base}_")))).or_else(|| pick(&|n| n == "en_US"))?;
-    let aff = std::fs::read_to_string(dir.join(format!("{name}.aff"))).ok()?;
-    let dic = std::fs::read_to_string(dir.join(format!("{name}.dic"))).ok()?;
-    let dict = match spellbook::Dictionary::new(&aff, &dic) {
-        Ok(d) => d,
-        Err(e) => {
-            tracing::warn!(dictionary = name, "can't read the dictionary: {e}");
-            return None;
+fn load_in(want: &str, roots: &[PathBuf], learnt_file: &std::path::Path) -> Option<Checker> {
+    let base = want.split('_').next()?;
+    let mut found = Vec::new();
+    for root in roots {
+        for sub in ["hunspell", "myspell", "myspell/dicts"] {
+            let Ok(files) = std::fs::read_dir(root.join(sub)) else { continue };
+            for file in files.flatten() {
+                let Some(name) = file.file_name().to_str().and_then(|s| s.strip_suffix(".dic")).map(str::to_owned) else { continue };
+                let rank = if name == want {
+                    0
+                } else if name.split('_').next() == Some(base) {
+                    1
+                } else if name == "en_US" {
+                    2
+                } else {
+                    continue;
+                };
+                found.push((rank, file.path(), name));
+            }
         }
-    };
-    let learnt = std::fs::read_to_string(words_file()).unwrap_or_default().lines().map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    }
+    found.sort_by_key(|(rank, ..)| *rank);
+    let (name, dict) = found.into_iter().find_map(|(_, path, name)| {
+        let aff = olo_xdg::reference::read_text(&path.with_extension("aff"), 8 * 1024 * 1024)?;
+        let dic = olo_xdg::reference::read_text(&path, 64 * 1024 * 1024)?;
+        spellbook::Dictionary::new(&aff, &dic).ok().map(|dict| (name, dict))
+    })?;
+    let learnt = std::fs::read_to_string(learnt_file).unwrap_or_default().lines().map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned).collect();
     tracing::info!(dictionary = name, "spelling ready");
     Some(Checker { dict, learnt: RwLock::new(learnt), ignored: RwLock::new(HashSet::new()), language: name })
 }
@@ -224,6 +229,36 @@ mod tests {
         assert_eq!(found("see https://example.com or a@b.c and src/main.rs"), ["see", "or", "and"]);
         assert_eq!(found("NASA uses camelCase and v2 x"), ["uses", "and"]);
         assert_eq!(found("‘quoted’ words"), ["quoted", "words"]);
+    }
+
+    #[test]
+    fn dictionaries_in_every_data_directory() {
+        use std::fs;
+        let tmp = crate::test_dir::new("spell-");
+        let roots = ["user", "profile"].map(|p| tmp.path().join(p));
+        let home = roots[0].join("hunspell");
+        let profile = roots[1].join("myspell/dicts");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let install = |dir: &std::path::Path, locale: &str, word: &str| {
+            fs::write(dir.join(format!("{locale}.aff")), "SET UTF-8\n").unwrap();
+            fs::write(dir.join(format!("{locale}.dic")), format!("1\n{word}\n")).unwrap();
+        };
+        install(&home, "en_US", "garden");
+        install(&home, "fr_CA", "bleuet");
+        fs::write(home.join("fr_FR.dic"), "1\nsoleil\n").unwrap();
+        install(&profile, "fr_FR", "jardin");
+        let learnt = tmp.path().join("words");
+        let french = || load_in("fr_FR", &roots, &learnt).unwrap();
+        assert!(french().check("jardin"));
+        fs::write(home.join("fr_FR.aff"), [0xff]).unwrap();
+        assert!(french().check("jardin"));
+        install(&home, "fr_FR", "soleil");
+        assert!(french().check("soleil"));
+        fs::remove_file(home.join("fr_FR.dic")).unwrap();
+        fs::remove_file(profile.join("fr_FR.dic")).unwrap();
+        assert!(load_in("fr_BE", &roots, &learnt).unwrap().check("bleuet"));
+        assert!(load_in("it_IT", &roots, &learnt).unwrap().check("garden"));
     }
 
     #[test]

@@ -1,0 +1,31 @@
+  >_ OpenAI Codex (v0.177.1)
+     ~/work/demo
+
+
+› Do not use tools. Count the vowels in the sentence “The quiet meadow follows the river.” Check each word, then reply
+  with the total.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+◦ Working (2s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  GPT-6.3-Astra persistent · ~/work/demo · Count sentence vowels
+  ← for agents · ? for shortcuts

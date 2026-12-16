@@ -12,10 +12,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use jiff::{Zoned, tz::TimeZone};
@@ -65,7 +62,7 @@ pub struct Reminder {
 
 /// The reminders of the calendars shown that fall due from `from` for
 /// `AHEAD_DAYS` days, soonest first.
-pub fn reminders(book: &Book, choices: &Choices, from: &Zoned, zone: &TimeZone) -> Vec<Reminder> {
+pub fn reminders(book: &Book, choices: &Choices, me: &[(String, String)], from: &Zoned, zone: &TimeZone) -> Vec<Reminder> {
     let Ok(to) = from.checked_add(jiff::Span::new().days(AHEAD_DAYS)) else { return Vec::new() };
     let (first, last) = (from.timestamp().as_second(), to.timestamp().as_second());
     let mut out = Vec::new();
@@ -73,6 +70,7 @@ pub fn reminders(book: &Book, choices: &Choices, from: &Zoned, zone: &TimeZone) 
         if choices.hidden.contains(&cal.kept.href) {
             continue;
         }
+        let address = me.iter().find(|(account, _)| account == &cal.kept.account).map(|(_, address)| address.as_str());
         for stored in &cal.events {
             // (A reminder can be days before its event: looked for that much further on.)
             let longest = stored.event.alarms.iter().chain(stored.overrides.iter().flat_map(|o| &o.alarms)).copied().max().unwrap_or(-1);
@@ -82,7 +80,16 @@ pub fn reminders(book: &Book, choices: &Choices, from: &Zoned, zone: &TimeZone) 
             let Ok(until) = to.checked_add(jiff::Span::new().seconds(longest.max(0))) else { continue };
             for o in event::occurrences(&stored.event, &stored.overrides, from, &until, zone) {
                 let e = o.changed.and_then(|i| stored.overrides.get(i)).unwrap_or(&stored.event);
-                if e.status == event::Status::Cancelled {
+                let answer = address.and_then(|address| {
+                    let organizer = e.organizer.as_ref().or(stored.event.organizer.as_ref());
+                    if organizer.is_some_and(|person| person.address.eq_ignore_ascii_case(address)) {
+                        return None;
+                    }
+                    e.attendees.iter().find(|person| person.address.eq_ignore_ascii_case(address))
+                        .or_else(|| stored.event.attendees.iter().find(|person| person.address.eq_ignore_ascii_case(address)))
+                        .map(|person| person.answer)
+                });
+                if e.status == event::Status::Cancelled || answer == Some(event::Answer::No) {
                     continue;
                 }
                 let (start, end) = (o.start.timestamp().as_second(), o.end.timestamp().as_second());
@@ -123,7 +130,7 @@ pub fn reminders(book: &Book, choices: &Choices, from: &Zoned, zone: &TimeZone) 
 /// declined left out. With when each is reminded of here (`reminders`,
 /// the list just worked out), for whoever else would remind of it too
 /// (the phone's calendar, relayed here).
-pub fn coming(book: &Book, choices: &Choices, me: &[String], now: &Zoned, zone: &TimeZone, set_up: bool, reminders: &[Reminder]) -> olo_protocol::calendar::Coming {
+pub fn coming(book: &Book, choices: &Choices, me: &[(String, String)], now: &Zoned, zone: &TimeZone, set_up: bool, reminders: &[Reminder]) -> olo_protocol::calendar::Coming {
     use olo_protocol::calendar::{Coming, DAYS, Event, MOST};
     let at = now.datetime();
     let today = at.date();
@@ -217,15 +224,6 @@ pub fn run() -> std::process::ExitCode {
     followed.push(crate::settings_path());
     followed.extend(sync::store_dir());
     let _watch = olo_kit::watch::watch(followed, move |_| waker.wake());
-    let h24 = Arc::new(AtomicBool::new(true));
-    {
-        let (h24, waker) = (h24.clone(), alarm.waker());
-        olo_kit::settings::watch(move |s| {
-            if h24.swap(s.clock.twenty_four_hour, Ordering::Relaxed) != s.clock.twenty_four_hour {
-                waker.wake();
-            }
-        });
-    }
     // Which reminder each notification is of (to open Calendar on it).
     let showing: Arc<Mutex<HashMap<NoteId, Vec<String>>>> = Arc::default();
     let notes = {
@@ -280,11 +278,11 @@ pub fn run() -> std::process::ExitCode {
             }
         }
         let settings: Settings = if demo { Settings::default() } else { olo_kit::store::load(&crate::settings_path()).unwrap_or_default() };
-        // (The reminders in the person's language, as it is now.)
+        // Read the language and clock together before showing any reminders.
         olo_kit::words::choose();
-        let list = reminders(&book, &settings.choices, &now, &zone);
+        let me: Vec<_> = sources.iter().map(|s| (s.account.id(), s.account.address.clone())).collect();
+        let list = reminders(&book, &settings.choices, &me, &now, &zone);
         // What's to come, for the clock's menu (written when it changes).
-        let me: Vec<String> = sources.iter().map(|s| s.account.address.clone()).collect();
         keep_coming(&coming(&book, &settings.choices, &me, &now, &zone, !sources.is_empty(), &list));
         let before = fired.len();
         for r in list.iter().filter(|r| r.at <= unix && unix < r.end) {
@@ -295,7 +293,7 @@ pub fn run() -> std::process::ExitCode {
             let fill = olo_kit::theme::palette().hue(r.hue);
             let which = vec!["--show".to_owned(), r.href.clone(), r.starts.to_string()];
             let mut note = Note::new(r.title.clone())
-                .body(said(r, unix, h24.load(Ordering::Relaxed)))
+                .body(said(r, unix, olo_kit::when::twenty_four_hour()))
                 .icon("calendar")
                 .kind(NoteKind::Important)
                 .accent([fill[0], fill[1], fill[2]])
@@ -363,13 +361,13 @@ mod tests {
             &format!("DTSTART;VALUE=DATE:20261120\nDTEND;VALUE=DATE:20261121\nSUMMARY:Release\n{}", alarm("P1D")),
         ]);
         let choices = Choices::default();
-        let list = reminders(&book, &choices, &now, &zone);
+        let list = reminders(&book, &choices, &[], &now, &zone);
         let said_: Vec<String> = list.iter().map(|r| format!("{} at {}", r.title, jiff::Timestamp::from_second(r.at).unwrap().to_zoned(zone.clone()).strftime("%d %H:%M"))).collect();
         assert_eq!(said_, ["Under way at 18 09:50", "Design review at 18 13:00", "Design review at 18 13:45", "Release at 19 00:00", "Standup at 19 09:25", "Standup at 20 09:25"]);
         // Each its own, the same from one look to the next.
         let keys: std::collections::BTreeSet<&str> = list.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(keys.len(), list.len());
-        assert_eq!(reminders(&book, &choices, &now, &zone), list);
+        assert_eq!(reminders(&book, &choices, &[], &now, &zone), list);
         // What they say, at the time they show.
         let review = &list[2];
         assert_eq!(plain(said(review, review.at, true)), "In 15 minutes · 14:00 – 15:30 · Room 2");
@@ -377,12 +375,29 @@ mod tests {
         assert_eq!(plain(said(&list[0], now.timestamp().as_second(), true)), "Started 30 minutes ago · 10:00 – 11:00");
         // Long under way (a week away, begun days ago): not brought up again.
         let away = book_of(&[&format!("DTSTART;VALUE=DATE:20261116\nDTEND;VALUE=DATE:20261123\nSUMMARY:Away\n{}", alarm("P1D"))]);
-        assert!(reminders(&away, &choices, &now, &zone).is_empty());
+        assert!(reminders(&away, &choices, &[], &now, &zone).is_empty());
         assert_eq!(plain(said(&list[3], list[3].at, true)), "Tomorrow · Fri Nov 20, all day");
         // A hidden calendar reminds of nothing.
         let mut hidden = Choices::default();
         hidden.hidden.insert("https://x/work/".into());
-        assert!(reminders(&book, &hidden, &now, &zone).is_empty());
+        assert!(reminders(&book, &hidden, &[], &now, &zone).is_empty());
+    }
+
+    #[test]
+    fn only_the_calendar_accounts_decline_suppresses_a_reminder() {
+        let zone = TimeZone::UTC;
+        let now = jiff::civil::date(2026, 11, 18).at(10, 30, 0, 0).to_zoned(zone.clone()).unwrap();
+        let invited = |title, ana, dana| format!(
+            "DTSTART:20261118T110000Z\nDTEND:20261118T120000Z\nSUMMARY:{title}\nORGANIZER:mailto:sam@example.org\n\
+             ATTENDEE;PARTSTAT={dana}:mailto:dana@example.org\nATTENDEE;PARTSTAT={ana}:mailto:ana@example.org\n{}", alarm("PT30M")
+        );
+        let book = book_of(&[
+            &invited("Ana declined", "DECLINED", "ACCEPTED"),
+            &invited("Dana declined", "ACCEPTED", "DECLINED"),
+        ]);
+        let me = [("elsewhere".into(), "dana@example.org".into()), ("a".into(), "ana@example.org".into())];
+        let reminders = reminders(&book, &Choices::default(), &me, &now, &zone);
+        assert_eq!(reminders.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Dana declined"]);
     }
 
     /// What's to come, as the clock's menu reads it: not what's over or
@@ -402,8 +417,8 @@ mod tests {
             "DTSTART;TZID=Europe/Amsterdam:20261118T160000\nDTEND;TZID=Europe/Amsterdam:20261118T170000\nSUMMARY:Declined\nATTENDEE;PARTSTAT=DECLINED:mailto:me@example.org",
             "DTSTART;TZID=Europe/Amsterdam:20261218T160000\nDTEND;TZID=Europe/Amsterdam:20261218T170000\nSUMMARY:A month on",
         ]);
-        let me = ["me@example.org".to_owned()];
-        let list = reminders(&book, &Choices::default(), &now, &zone);
+        let me = [("a".to_owned(), "me@example.org".to_owned())];
+        let list = reminders(&book, &Choices::default(), &me, &now, &zone);
         let c = coming(&book, &Choices::default(), &me, &now, &zone, true, &list);
         let unix = now.timestamp().as_second();
         let said: Vec<String> = c.events.iter().map(|e| format!("{} {}", &e.starts[5..16], e.title)).collect();

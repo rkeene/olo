@@ -1241,6 +1241,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_link_preview_measures_and_hits_only_the_visible_rows() {
+        let url = "https://example.org/garden";
+        let hidden = "https://example.org/directions";
+        let description = format!("{} Directions and hours: {hidden}", "North gate and gardens. ".repeat(12));
+        let message = Message {
+            media: Some(Media::WebPage { url: url.into(), site: None, title: None, description: Some(description.clone()), photo: false }),
+            ..Message::default()
+        };
+        let look = Look::of(&olo_kit::theme::palette());
+        let laid = lay(&message, Place { first: true, last: true, many: false }, &look, 240.0, "8:35 PM", None, true);
+        let (_, parts) = laid.page.as_ref().expect("a link preview");
+        let text = &parts[0].0;
+        assert_eq!(text.h, text.lh * 4.0);
+        let width = f32::from(text.lines[0].wrap_width.expect("the preview wraps"));
+        assert!(text.w <= width.ceil(), "preview takes {} points in {width} points of room", text.w);
+        let visible = description.find("North gate").unwrap();
+        assert!(!text.rects_of(visible..visible + "North".len()).is_empty());
+        let start = description.find(hidden).unwrap();
+        assert!(text.rects_of(start..start + hidden.len()).is_empty(), "the omitted link has no hit region");
+
+        let hits = areas(point(px(0.0), px(0.0)), &message, &laid);
+        let (bounds, _) = hits.iter().find(|(_, hit)| matches!(hit, Hit::Link(target) if target == url)).expect("the preview is still clickable");
+        assert!(bounds.right() <= px(laid.bubble.right()));
+    }
+
+    #[test]
     fn names_to_initials() {
         assert_eq!(short_count(18_204), "18K");
         assert_eq!(short_count(9_311), "9.3K");

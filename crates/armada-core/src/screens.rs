@@ -23,6 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use olo_armada_proto::{RemoteScreenInfo, now_ms};
+use olo_armada_pty::SuperviseAnswer;
+use olo_screen_fill_wire::{Find, MAX_INPUT_BYTES, REFUSED_EXIT, Refusal, Report, Target};
 use olo_sync::Mutex;
 
 use crate::db::Db;
@@ -32,10 +34,8 @@ use crate::endpoints::Supervisor;
 /// (a vault's sync of each) runs the host's program once.
 const LISTED_FOR: Duration = Duration::from_millis(800);
 
-/// What `olo-screen` says of itself where it takes typed text from its input (`type NAME
-/// --stdin`): looked for in the program before a password is given to it, since one from
-/// before would type the words "--stdin".
-const TYPES_FROM_INPUT: &[u8] = b"type NAME --stdin";
+/// An older helper never sees a secret pipe or a guarded command.
+const GUARDED_FILL: &[u8] = olo_screen_fill_wire::CAPABILITY.as_bytes();
 
 /// What `olo-screen` carries since commit `5fcf3ed2f` (2026-12-08) when it reads per-agent
 /// screen state from `OLO_SCREENS_STATE` (`olo_xdg::screens_state_dir`): looked for before
@@ -46,7 +46,7 @@ const ISOLATES_AGENT_SCREENS: &[u8] = b"OLO_SCREENS_STATE";
 /// What the host's installed `olo-screen` binary supports, read in one pass over the file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ToolCaps {
-    types_from_input: bool,
+    guarded_fill: bool,
     isolates_agent_screens: bool,
 }
 
@@ -54,20 +54,90 @@ struct ToolCaps {
 fn inspect_program(program: &Path) -> ToolCaps {
     let Ok(bytes) = std::fs::read(program) else { return ToolCaps::default() };
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
-    ToolCaps { types_from_input: has(TYPES_FROM_INPUT), isolates_agent_screens: has(ISOLATES_AGENT_SCREENS) }
+    ToolCaps { guarded_fill: has(GUARDED_FILL), isolates_agent_screens: has(ISOLATES_AGENT_SCREENS) }
 }
 
 /// Installed `(tag, version)` metadata under `prefix/share/olo` (`release.json` + `version`).
 pub fn installed_tag_and_version(prefix: &Path) -> (Option<String>, Option<String>) {
+    let release = installed_release(prefix);
+    (release.tag, release.version)
+}
+
+/// Keep any usable version for the downgrade check, even when the two
+/// files disagree. Only an intact record can confirm a new installation.
+#[derive(Default)]
+pub(crate) struct InstalledRelease {
+    pub tag: Option<String>,
+    pub version: Option<String>,
+    pub repo: Option<String>,
+    pub problem: Option<&'static str>,
+}
+
+fn metadata_file(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        opened => opened?,
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(Some(bytes))
+}
+
+fn installed_release(prefix: &Path) -> InstalledRelease {
+    let mut release = InstalledRelease::default();
     if !prefix.join("bin/olo-screen").is_file() {
-        return (None, None);
+        return release;
     }
     let share = prefix.join("share/olo");
-    let file_version = std::fs::read_to_string(share.join("version")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    let record: Option<serde_json::Value> = std::fs::read(share.join("release.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let tag = record.as_ref().and_then(|v| v["tag"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let rec_version = record.as_ref().and_then(|v| v["version"].as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    (tag, file_version.or(rec_version))
+    let clean = |s: &str| (!s.trim().is_empty() && !s.trim().contains(char::is_control)).then(|| s.trim().to_owned());
+    match metadata_file(&share.join("version"), 1024) {
+        Ok(None) => {}
+        other => {
+            release.version = other.ok().flatten().and_then(|bytes| clean(std::str::from_utf8(&bytes).ok()?));
+            if release.version.is_none() {
+                release.problem = Some("cannot read the Agent Screens version");
+            }
+        }
+    }
+    let invalid = "cannot read the Agent Screens release.json";
+    let record = match metadata_file(&share.join("release.json"), 64 * 1024) {
+        Ok(None) => return release,
+        other => other.ok().flatten().and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()),
+    };
+    let Some(record) = record else {
+        release.problem = Some(invalid);
+        return release;
+    };
+    let mut field = |key: &str| {
+        let value = record.get(key)?;
+        if value.is_null() {
+            return None;
+        }
+        let text = value.as_str().and_then(clean);
+        if text.is_none() {
+            release.problem = Some(invalid);
+        }
+        text
+    };
+    release.tag = field("tag");
+    release.repo = field("repo");
+    if let Some(version) = field("version") {
+        if release.version.as_ref().is_some_and(|v| *v != version) {
+            release.problem = Some("the Agent Screens versions disagree in version and release.json");
+        } else {
+            release.version = Some(version);
+        }
+    }
+    release
 }
 
 /// Human-readable installed release name under `prefix` (`v2026.12.07`, never a raw commit hash).
@@ -285,9 +355,8 @@ impl ScreenManager {
         self.program().is_file()
     }
 
-    /// Installed `(tag, version)` metadata under [`Self::prefix`].
-    pub fn installed_meta(&self) -> (Option<String>, Option<String>) {
-        installed_tag_and_version(&self.prefix)
+    pub(crate) fn installed_meta(&self) -> InstalledRelease {
+        installed_release(&self.prefix)
     }
 
     /// Drop cached listings and capability probes (for example after an Agent Screens update).
@@ -409,6 +478,15 @@ impl ScreenManager {
     /// kept in the agent's runtime folder and state environment (`ctx`); given `stdin`
     /// on its input.
     fn run_for(&self, ctx: &AgentRunScreens<'_>, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        let said = self.call_for(ctx, args, stdin)?;
+        if said.code == 0 {
+            return Ok(said.stdout);
+        }
+        let why = said.stderr.trim().to_owned();
+        Err(if why.is_empty() { format!("olo-screen {} failed", args.first().copied().unwrap_or("")) } else { why })
+    }
+
+    fn call_for(&self, ctx: &AgentRunScreens<'_>, args: &[&str], stdin: Option<&str>) -> Result<SuperviseAnswer, String> {
         self.require_agent_screens()?;
         let program = self.program();
         let mut argv = vec![program.to_string_lossy().into_owned()];
@@ -416,12 +494,7 @@ impl ScreenManager {
         let path = format!("{}:/usr/local/bin:/usr/bin:/bin", self.prefix.join("bin").display());
         let mut env = vec![("XDG_RUNTIME_DIR".to_owned(), ctx.run.to_string_lossy().into_owned()), ("PATH".to_owned(), path)];
         env.extend(ctx.screens_env.iter().cloned());
-        let said = ctx.supervisor.run(&argv, &env, stdin, Duration::from_secs(60))?;
-        if said.code == 0 {
-            return Ok(said.stdout);
-        }
-        let why = said.stderr.trim().to_owned();
-        Err(if why.is_empty() { format!("olo-screen {} failed", args.first().copied().unwrap_or("")) } else { why })
+        ctx.supervisor.run(&argv, &env, stdin, Duration::from_secs(60))
     }
 
     /// What runs Olo's helper for hosts (`olo-rex-link-ID-ARCH`, as the app put it under
@@ -488,20 +561,6 @@ impl ScreenManager {
         self.run_for(ctx, &["stop", name], None).map(|_| ())
     }
 
-    /// [`paste_secret`](Self::paste_secret), on an agent's screen, in its run (`ctx`).
-    pub fn paste_secret_for(&self, ctx: &AgentRunScreens<'_>, name: &str, secret_value: &str) -> Result<(), String> {
-        if secret_value.is_empty() {
-            return Err("empty secret".into());
-        }
-        if !self.isolates_agent_screens() {
-            return Err(self.stale_agent_screens_refusal());
-        }
-        if !self.types_from_input() {
-            return Err("not supported: the Olo on this host is from before passwords could be typed into a screen. Set up Agent Screens again from Olo Agent Armada’s Agent Screens tab.".into());
-        }
-        self.run_for(ctx, &["type", name, "--stdin"], Some(secret_value)).map(|_| ())
-    }
-
     pub fn get(&self, screen_id: &str) -> Option<RemoteScreenInfo> {
         self.list().into_iter().find(|s| s.screen_id == screen_id)
     }
@@ -562,43 +621,73 @@ impl ScreenManager {
         caps
     }
 
-    /// Whether the host's `olo-screen` takes what it types from its input.
-    fn types_from_input(&self) -> bool {
-        self.tool_caps().types_from_input
-    }
-
     /// Whether the host's `olo-screen` honours `OLO_SCREENS_STATE` to keep each agent's
     /// screens in its own folder.
     pub fn isolates_agent_screens(&self) -> bool {
         self.tool_caps().isolates_agent_screens
     }
 
-    /// Type a secret into what has the keyboard on a screen, as a person's keys. It goes
-    /// to the host's program by its input: on no command line, in no environment, in no
-    /// history of the screen's, and never back to whoever asked. What it was typed into,
-    /// in words.
-    pub fn paste_secret(&self, screen_id: &str, secret_value: &str) -> Result<String, String> {
-        if secret_value.is_empty() {
-            return Err("empty secret".into());
+    pub(crate) fn fill_target(&self, ctx: Option<&AgentRunScreens<'_>>, name: &str, find: Option<&Find>, actor: Option<&str>) -> Result<Target, Report> {
+        let probe = serde_json::json!({ "find": find, "actor": actor }).to_string();
+        self.call_guarded_fill(ctx, &["fill-target", name, &probe], None)
+    }
+
+    pub(crate) fn fill_ready(&self, ctx: Option<&AgentRunScreens<'_>>, name: &str, guard: &str, actor: &str) -> Result<(), Report> {
+        let pin = serde_json::json!({ "guard": guard, "actor": actor }).to_string();
+        self.call_guarded_fill::<Report>(ctx, &["fill-ready", name, &pin], None).map(|_| ())
+    }
+
+    pub(crate) fn fill_end(&self, ctx: Option<&AgentRunScreens<'_>>, name: &str, guard: &str) {
+        let _ = self.call_guarded_fill::<Report>(ctx, &["fill-end", name, guard], None);
+    }
+
+    pub(crate) fn fill_guarded(&self, ctx: Option<&AgentRunScreens<'_>>, name: &str, guard: &str, actor: &str, secret: &str) -> Report {
+        if secret.is_empty() || secret.len() > MAX_INPUT_BYTES || secret.chars().any(char::is_control) {
+            self.fill_end(ctx, name, guard);
+            return Report::refused(Refusal::InvalidInput);
         }
-        let info = self.get(screen_id).ok_or_else(|| format!("screen `{screen_id}` not found"))?;
-        if !info.running {
-            return Err(format!("screen `{screen_id}` is stopped"));
+        let pin = serde_json::json!({ "guard": guard, "actor": actor }).to_string();
+        let mut report = match self.call_guarded_fill(ctx, &["fill-guarded", name, &pin], Some(secret)) {
+            Ok(report) => report,
+            Err(report) => {
+                self.fill_end(ctx, name, guard);
+                report
+            }
+        };
+        // Only the probe may return a field name. After the helper has
+        // read a secret, relay only the reason and the count.
+        report.focused_name = None;
+        report
+    }
+
+    /// Only known exit codes and typed replies cross the daemon boundary.
+    /// Never relay stderr from a process that has handled a secret.
+    fn call_guarded_fill<T: serde::de::DeserializeOwned>(&self, ctx: Option<&AgentRunScreens<'_>>, args: &[&str], secret: Option<&str>) -> Result<T, Report> {
+        let unsupported = || Report::refused(Refusal::Unsupported);
+        if !self.tool_caps().guarded_fill || ctx.is_some() && self.require_agent_screens().is_err() {
+            return Err(unsupported());
         }
-        if !self.types_from_input() {
-            return Err("not supported: the Olo on this host is from before passwords could be typed into a screen. Set up Agent Screens again from Olo Agent Armada’s Agent Screens tab.".into());
+        let lost = || if secret.is_some() { Report::refused(Refusal::DeliveryUnknown) } else { unsupported() };
+        let (code, stdout) = if let Some(ctx) = ctx {
+            let said = self.call_for(ctx, args, secret).map_err(|_| lost())?;
+            (said.code, said.stdout.into_bytes())
+        } else {
+            let mut cmd = self.tool(args).map_err(|_| unsupported())?;
+            if secret.is_some() {
+                cmd.stdin(Stdio::piped());
+            }
+            let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| unsupported())?;
+            if let (Some(secret), Some(mut input)) = (secret, child.stdin.take()) {
+                let _ = input.write_all(secret.as_bytes());
+            }
+            let said = child.wait_with_output().map_err(|_| lost())?;
+            (said.status.code().unwrap_or(-1), said.stdout)
+        };
+        match code {
+            0 => serde_json::from_slice(&stdout).map_err(|_| lost()),
+            REFUSED_EXIT => Err(serde_json::from_slice::<Report>(&stdout).ok().filter(|r| r.reason.is_some()).unwrap_or_else(lost)),
+            _ => Err(lost()),
         }
-        let mut child = self.tool(&["type", screen_id, "--stdin"])?.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("olo-screen: {e}"))?;
-        if let Some(mut input) = child.stdin.take() {
-            let _ = input.write_all(secret_value.as_bytes());
-        }
-        let out = child.wait_with_output().map_err(|e| format!("olo-screen: {e}"))?;
-        if !out.status.success() {
-            // (Its own words: they name the screen and why, never what was to be typed.)
-            let said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return Err(if said.is_empty() { "the screen didn’t take it".to_owned() } else { said });
-        }
-        Ok(format!("the focused field of {}", info.name))
     }
 }
 
@@ -614,16 +703,7 @@ pub(crate) mod tests {
     #[test]
     fn no_new_run_is_put_in_a_logins_folder() {
         use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        let dir = PathBuf::from(format!("/var/tmp/olo-armada-roots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        // (Removed as the test ends, a failing one's too.)
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _gone = Gone(dir.clone());
+        let dir = crate::engine::tests::TestDir::make("olo-roots-", "", usize::MAX, None);
         let (logins, service, state) = (dir.join("user"), dir.join("service"), dir.join("state"));
         let login = logins.join("1002");
         for d in [&login.join("olo-armada"), &service.join("olo-armada"), &state] {

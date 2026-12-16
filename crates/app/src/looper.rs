@@ -55,6 +55,9 @@ struct Shared {
     /// Messages posted and not yet taken, for whoever asks how far
     /// behind a looper is.
     waiting: AtomicU64,
+    /// What to run once the looper has ended (a window's Deskbar Quit
+    /// fallback when its looper goes without taking the message).
+    ended: olo_sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A looper as other threads know it: somewhere to post to.
@@ -112,6 +115,34 @@ impl LooperHandle {
     pub fn waiting(&self) -> u64 {
         self.shared.waiting.load(Ordering::Relaxed)
     }
+
+    /// Runs `f` once as the loop ends or the looper drops. After that,
+    /// this call runs `f` immediately on the calling thread. Callbacks run
+    /// outside the lock and may register another callback. Keep them short.
+    pub fn on_end(&self, f: impl FnOnce() + Send + 'static) {
+        if self.shared.gone.load(Ordering::Acquire) {
+            f();
+            return;
+        }
+        let mut ended = self.shared.ended.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shared.gone.load(Ordering::Acquire) {
+            drop(ended);
+            f();
+            return;
+        }
+        ended.push(Box::new(f));
+    }
+
+    fn fire_end(&self) {
+        self.shared.gone.store(true, Ordering::Release);
+        let callbacks: Vec<_> = {
+            let mut ended = self.shared.ended.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *ended)
+        };
+        for f in callbacks {
+            f();
+        }
+    }
 }
 
 impl std::fmt::Debug for LooperHandle {
@@ -149,9 +180,30 @@ struct Slot {
 pub struct TimerId(u64);
 
 struct Timer {
+    site: TimerSite,
     due: Instant,
     id: u64,
     every: Option<Duration>,
+}
+
+/// Keep the call site cheap to record. Only a slow turn needs the
+/// source file, and the build machine's directories stay out of the log.
+#[derive(Clone, Copy)]
+struct TimerSite(&'static std::panic::Location<'static>);
+
+impl std::fmt::Display for TimerSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let file = self.0.file();
+        fn name(s: &str) -> &str {
+            s.rsplit('/').next().unwrap_or(s)
+        }
+        if let Some((package, source)) = file.rsplit_once("/src/") {
+            write!(f, "{}/src/{}", name(package), source)?;
+        } else {
+            f.write_str(name(file))?;
+        }
+        write!(f, ":{}:{}", self.0.line(), self.0.column())
+    }
 }
 
 impl PartialEq for Timer {
@@ -199,7 +251,7 @@ impl Looper {
     /// [`Self::run`] runs it.
     pub fn new(name: impl Into<String>) -> Looper {
         let (tx, rx) = mpsc::channel();
-        let shared = Shared { name: name.into(), tx, thread: thread::current().id(), gone: AtomicBool::new(false), waiting: AtomicU64::new(0) };
+        let shared = Shared { name: name.into(), tx, thread: thread::current().id(), gone: AtomicBool::new(false), waiting: AtomicU64::new(0), ended: olo_sync::Mutex::new(Vec::new()) };
         Looper {
             handle: LooperHandle { shared: Arc::new(shared) },
             rx,
@@ -351,7 +403,7 @@ impl Looper {
         slot.handler.as_mut()?.downcast_mut()
     }
 
-    fn note_slow(&self, started: Instant, what: &str) {
+    fn note_slow(&self, started: Instant, what: impl std::fmt::Display) {
         if let Some(limit) = slow() {
             let took = started.elapsed();
             if took > limit {
@@ -392,6 +444,7 @@ impl Looper {
 
     /// Runs `f` once, `delay` from now: BeOS's `BMessageRunner` with a
     /// count of one.
+    #[track_caller]
     pub fn after(&mut self, delay: Duration, f: impl FnOnce(&mut Looper) + 'static) -> TimerId {
         let mut f = Some(f);
         self.timer(delay, None, move |looper| {
@@ -403,14 +456,16 @@ impl Looper {
 
     /// Runs `f` every `interval` until [`Self::cancel`]led. A turn that
     /// comes late isn't made up for: the next is `interval` after it.
+    #[track_caller]
     pub fn every(&mut self, interval: Duration, f: impl FnMut(&mut Looper) + 'static) -> TimerId {
         self.timer(interval, Some(interval), f)
     }
 
+    #[track_caller]
     fn timer(&mut self, delay: Duration, every: Option<Duration>, f: impl FnMut(&mut Looper) + 'static) -> TimerId {
         let id = self.next_timer;
         self.next_timer += 1;
-        self.timers.push(Timer { due: Instant::now() + delay, id, every });
+        self.timers.push(Timer { site: TimerSite(std::panic::Location::caller()), due: Instant::now() + delay, id, every });
         self.timer_fns.insert(id, Box::new(f));
         TimerId(id)
     }
@@ -443,12 +498,12 @@ impl Looper {
             self.running_timer = Some((timer.id, false));
             f(self);
             let cancelled = self.running_timer.take().is_some_and(|(_, cancelled)| cancelled);
-            self.note_slow(started, "a timer");
+            self.note_slow(started, format_args!("a timer set at {}", timer.site));
             if let Some(every) = timer.every
                 && !cancelled
             {
                 self.timer_fns.insert(timer.id, f);
-                self.timers.push(Timer { due: Instant::now() + every, id: timer.id, every: Some(every) });
+                self.timers.push(Timer { due: Instant::now() + every, ..timer });
             }
             return true;
         }
@@ -494,8 +549,8 @@ impl Looper {
                 break;
             }
         }
-        self.handle.shared.gone.store(true, Ordering::Release);
         CURRENT.with(|c| c.set(None));
+        self.handle.fire_end();
     }
 
     /// Takes everything that's ready and returns without sleeping: for
@@ -581,6 +636,20 @@ impl Looper {
 
 impl Drop for Looper {
     fn drop(&mut self) {
-        self.handle.shared.gone.store(true, Ordering::Release);
+        self.handle.fire_end();
     }
+}
+
+#[test]
+fn end_callbacks_run_before_the_owner_drops_the_looper() {
+    let mut looper = Looper::new("retained");
+    let handle = looper.handle();
+    let again = handle.clone();
+    let (sent, received) = std::sync::mpsc::channel();
+    handle.on_end(move || {
+        again.on_end(move || sent.send(()).unwrap());
+    });
+    looper.quit();
+    looper.run();
+    received.try_recv().expect("the owner still holds the stopped looper");
 }

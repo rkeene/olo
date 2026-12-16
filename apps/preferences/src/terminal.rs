@@ -7,7 +7,8 @@
 //!   a repository's worktrees; brush's suggestions from Olo's model
 //!   (complete.rs); sudo's password asked for in a window.
 //! - **Appearance**: the text and its colours, where a window's tabs
-//!   are (`term_look`; Terminal's Settings menu, until then).
+//!   are and whether the chosen one takes its group's colour
+//!   (`term_look`; Terminal's Settings menu, until then).
 //! - **Coding Agents**: whether they are told about the repositories in
 //!   their tab's group, keep their tab's title current, are told to use
 //!   Agent Screens, and what Keep It Going types to one that has stopped.
@@ -31,7 +32,7 @@ pub enum Page {
 /// Every page of the pane, one size (nothing moves from one section to
 /// the next): as wide as Coding Agents' notes read well at, as tall as
 /// its tallest (Appearance, including the installed font selector).
-pub const SIZE: (u32, u32) = (600, 564);
+pub const SIZE: (u32, u32) = (600, 614);
 
 pub fn ui(ui: &mut Ui, page: Page) {
     // (What they say of each setting in the small size, on its 15-point
@@ -49,7 +50,7 @@ pub fn ui(ui: &mut Ui, page: Page) {
             });
             crate::complete::ui(ui);
         }
-        Page::Appearance => crate::term_look::ui_with_text(ui, olo_protocol::TERMINAL_TEXT_SIZE, &olo_protocol::TERMINAL_TEXT_SIZES, |s| &mut s.terminal.look, Some(font)),
+        Page::Appearance => crate::term_look::ui_with_text(ui, olo_protocol::TERMINAL_TEXT_SIZE, &olo_protocol::TERMINAL_TEXT_SIZES, |s| &mut s.terminal.look, Some(font), Some(tint_chosen_tab)),
         Page::Agents => coding_agents(ui),
     }
 }
@@ -68,6 +69,7 @@ pub fn reset(page: Page, settings: &mut Settings, from: &Settings) {
             t.font_family.clone_from(&f.font_family);
             t.font_weight = f.font_weight;
             t.font_style.clone_from(&f.font_style);
+            t.tint_chosen_tab = f.tint_chosen_tab;
         }
         Page::Agents => {
             (t.agent_context, t.agent_titles, t.agent_screens) = (f.agent_context, f.agent_titles, f.agent_screens);
@@ -85,7 +87,7 @@ fn font(ui: &mut Ui, divider: f32) {
             let fonts_proxy = proxy.clone();
             if let Err(error) = std::thread::Builder::new().name("font-families".into()).spawn(move || {
                 let names = olo_kit::text_system().monospaced_font_names();
-                fonts_proxy.send(crate::FontFamilies(Ok(names.into())));
+                fonts_proxy.send(crate::FontFamilies(Ok(names.into_iter().map(olo_kit::SharedString::new).collect())));
             }) {
                 tracing::warn!("couldn't load installed fonts: {error}");
                 proxy.send(crate::FontFamilies(Err(error.to_string())));
@@ -94,34 +96,30 @@ fn font(ui: &mut Ui, divider: f32) {
         p.fonts.clone()
     };
     let family = ui.s.terminal.font_family.clone();
-    let mut families = vec![String::new()];
-    if let Some(Ok(names)) = &fonts {
-        families.extend(names.iter().cloned());
-    }
-    let at = families.iter().position(|f| f == &family).unwrap_or(usize::MAX);
-    let mut names: Vec<olo_kit::SharedString> = families.iter().map(|s| s.clone().into()).collect();
-    names[0] = olo_kit::tr!("{} (as it comes)", olo_kit::style::MONO_FONT).to_string().into();
+    let families = fonts.as_ref().and_then(|result| result.as_ref().ok()).cloned().unwrap_or_default();
+    let at = if family.is_empty() { 0 } else { families.iter().position(|name| name == &family).map_or(usize::MAX, |i| i + 1) };
+    let mut names = Vec::with_capacity(families.len() + 1);
+    names.push(olo_kit::tr!("{} (as it comes)", olo_kit::style::MONO_FONT).to_string().into());
+    names.extend_from_slice(&families);
     let current = family.clone();
-    ui.menu(
+    ui.menu_with_probe(
         "terminal-font-family",
-        names,
-        at,
+        (names, at),
         |f| f.label("Font:").divider(divider).width(480.0).empty(family.clone()),
+        move |s| s.terminal.font_family.clone_from(&current),
         move |s, i| {
-            if i == usize::MAX {
-                // The form probes the saved value to find what Reset
-                // changes, including a selection absent from the menu.
-                s.terminal.font_family.clone_from(&current);
-            } else if let Some(family) = families.get(i) {
-                s.terminal.font_family.clone_from(family);
+            if i == 0 {
+                s.terminal.font_family.clear();
+            } else if let Some(name) = families.get(i - 1) {
+                s.terminal.font_family = name.to_string();
             }
         },
     );
-    font_style(ui, divider, &family, fonts.is_some());
+    font_style(ui, divider, &family, matches!(fonts, Some(Ok(_))) && at != usize::MAX);
     match fonts {
         None => ui.note("Loading installed fonts…"),
         Some(Err(error)) => ui.note(olo_kit::tr!("Couldn’t load installed fonts: {}", error)),
-        Some(Ok(names)) if !family.is_empty() && !names.contains(&family) => ui.note("This font is missing or not monospaced. Choose another font."),
+        Some(Ok(_)) if at == usize::MAX => ui.note("This font is missing or not monospaced. Choose another font."),
         Some(Ok(_)) => ui.note("Choose a monospaced font. All open terminals follow this setting."),
     }
 }
@@ -136,7 +134,7 @@ fn font_style(ui: &mut Ui, divider: f32, family: &str, fonts_loaded: bool) {
             let worker_proxy = proxy.clone();
             let worker_family = family.clone();
             if let Err(error) = std::thread::Builder::new().name("font-styles".into()).spawn(move || {
-                let styles = olo_kit::text_system().font_styles(&worker_family).map(std::sync::Arc::new).map_err(|error| {
+                let styles = olo_kit::text_system().monospaced_font_styles(&worker_family).map(std::sync::Arc::new).map_err(|error| {
                     tracing::warn!("couldn't load font styles: {error}");
                     error.to_string()
                 });
@@ -159,7 +157,6 @@ fn font_style(ui: &mut Ui, divider: f32, family: &str, fonts_loaded: bool) {
         _ => selection.as_ref().filter(|s| s.missing).map(|s| (olo_kit::tr!("Style missing; using {}.", s.normal.name).to_string(), false)),
     };
     let options: Vec<olo_kit::SharedString> = catalog.as_ref().map(|c| c.styles.iter().map(|s| s.name.clone().into()).collect()).unwrap_or_default();
-    let verbatim = options.clone();
     let available = selection.is_some();
     ui.row(|ui| {
         let current = saved.clone();
@@ -167,7 +164,7 @@ fn font_style(ui: &mut Ui, divider: f32, family: &str, fonts_loaded: bool) {
             ui.menu_with_probe(
                 "terminal-font-style",
                 (options, at),
-                |f| f.label("Style:").divider(divider).empty(saved).notify_reselect(true).verbatim_options(verbatim),
+                |f| f.label("Style:").divider(divider).empty(saved).notify_reselect(true),
                 move |s| {
                     s.terminal.font_style.clone_from(&current);
                     s.terminal.font_weight = weight;
@@ -188,6 +185,12 @@ fn font_style(ui: &mut Ui, divider: f32, family: &str, fonts_loaded: bool) {
             ui.add(div().flex_1().min_w_0().child(text));
         }
     });
+}
+
+/// Under where the tabs go: the chosen tab in its group's colour.
+fn tint_chosen_tab(ui: &mut Ui) {
+    ui.check("Fill the chosen tab with its group’s colour", ui.s.terminal.tint_chosen_tab(), |s, v| s.terminal.tint_chosen_tab = Some(v));
+    ui.note("In a dimmed shade, so the chosen tab stands out in dark colours. A tab in no group keeps the terminal’s colours.");
 }
 
 fn worktrees(ui: &mut Ui) {
@@ -292,12 +295,14 @@ mod tests {
         settings.terminal.font_family = "DejaVu Sans Mono".into();
         settings.terminal.font_weight = olo_protocol::TermFontWeight::Medium;
         settings.terminal.font_style = "Medium".into();
+        settings.terminal.tint_chosen_tab = Some(false);
         settings.terminal.look.text_size = 18.0;
         settings.terminal.worktrees = "/work/trees".into();
         super::reset(super::Page::Appearance, &mut settings, &defaults);
         assert_eq!(settings.terminal.font_family, defaults.terminal.font_family);
         assert_eq!(settings.terminal.font_weight, defaults.terminal.font_weight);
         assert_eq!(settings.terminal.font_style, defaults.terminal.font_style);
+        assert_eq!(settings.terminal.tint_chosen_tab, Some(true));
         assert_eq!(settings.terminal.look, defaults.terminal.look);
         assert_eq!(settings.terminal.worktrees, "/work/trees");
     }

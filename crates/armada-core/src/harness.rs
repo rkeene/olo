@@ -10,6 +10,8 @@ use rusqlite::Connection;
 
 use crate::conversations::Store;
 
+pub(crate) mod codex_last;
+
 /// Snapshot of a harness conversation inspected directly from its on-disk store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConversationProbe {
@@ -243,6 +245,12 @@ fn codex_trust_words(screen: &str) -> Option<String> {
 pub struct TurnRecord {
     pub path: PathBuf,
     agy: bool,
+    last: codex_last::Last,
+    file_id: Option<(u64, u64)>,
+    missing: bool,
+    // One bounded read can include both our message and a later user
+    // steer. Hand all the fingerprints from that read to the watcher.
+    pub(crate) accepted: Vec<([u8; 32], i64)>,
     /// Antigravity's turns, counted (it names none).
     begun: u64,
     read_to: u64,
@@ -250,8 +258,7 @@ pub struct TurnRecord {
     passing: bool,
     /// The turn under way: begun, not ended.
     pub under_way: Option<String>,
-    /// It was seen to begin after the first read: one the history ends in may be a run's
-    /// before, ended mid-turn.
+    /// The watcher saw it start in this run, outside resumed history.
     begun_seen: bool,
     /// The last turn ended: its id, and its last message where it said one, whole (up to
     /// [`olo_armada_proto::WORDS_MAX`]).
@@ -260,10 +267,72 @@ pub struct TurnRecord {
     told: Option<String>,
     /// What one look reads at most ([`RECORD_LOOK_BYTES`]).
     pub(crate) look_bytes: u64,
-    /// What its first read finds is news, not history: a conversation this run made, found
-    /// before any turn's end of the run was told (its first turn may have begun and ended
-    /// before it was found: Antigravity's first answer, within one look, 2026-12-08).
+    /// This run made the record. Its first read can already hold an open turn.
     pub first_is_news: bool,
+    /// A screen end already woke a caller. Skip completed turns on the
+    /// first read, but keep a task_started that still has no matching end.
+    pub(crate) first_end_told: bool,
+    /// End of the first snapshot if the screen already reported it.
+    /// A later task_complete can arrive while we read that snapshot.
+    told_through: u64,
+    /// Another chunk of the rollout is already on disk. Its events
+    /// can supersede a question or a completed turn in this chunk.
+    catching_up: bool,
+    /// Read with the turn, outside the engine lock. The screen alone
+    /// decides whether a question is still pending.
+    questions: Vec<CodexQuestion>,
+    // A new completed question can have the same words and queue length.
+    // Keep this identity in the reader, including for legacy events without IDs.
+    question_batch: Option<String>,
+    pub(crate) asked: quick_record::Questions,
+    question_file: Option<quick_record::Stamp>,
+}
+
+#[path = "quick_record.rs"]
+pub(crate) mod quick_record;
+
+/// Only Codex's structured async items describe questions. A tool call
+/// can be rejected, and a transcript can quote a complete question.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct CodexQuestion {
+    pub title: String,
+    #[serde(default, deserialize_with = "optional_labels")]
+    pub options: Vec<String>,
+}
+
+fn optional_labels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    use serde::Deserialize;
+    Ok(Option::<Vec<_>>::deserialize(d)?.unwrap_or_default())
+}
+
+impl CodexQuestion {
+    fn from_event(payload: &serde_json::Value) -> Option<Vec<Self>> {
+        // Legacy rollouts save an agent_message. Paginated rollouts
+        // save the completed AgentMessage item itself.
+        let message = match payload["type"].as_str()? {
+            "agent_message" => payload,
+            "item_completed" if payload["item"]["type"] == "AgentMessage" => &payload["item"],
+            _ => return None,
+        };
+        if message["delivery"] != "async" {
+            return None;
+        }
+        let mut questions: Vec<Self> = serde_json::from_value(message.get("questions")?.clone()).ok()?;
+        for q in &mut questions {
+            // The same limits as Codex's question editor.
+            q.options.truncate(32);
+            q.options.retain(|label| label.len() <= 512);
+            // The wait command prints these in a terminal. Never
+            // copy control sequences or a forged sender line into it.
+            for text in std::iter::once(&mut q.title).chain(&mut q.options) {
+                *text = text.replace(char::is_control, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return None;
+                }
+            }
+        }
+        Some(questions)
+    }
 }
 
 /// What one look reads of a harness's record at most, its first look too: a resumed
@@ -271,40 +340,157 @@ pub struct TurnRecord {
 /// into memory and parsed every line, at every start.
 pub const RECORD_LOOK_BYTES: u64 = 4 << 20;
 
+/// Where the watcher left an open turn at exec. No transcript
+/// text is needed. A long line may still be passing under the reader.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct OpenTurn {
+    path: PathBuf,
+    turn: String,
+    read_to: u64,
+    passing: bool,
+    /// The screen already reported ends up to this byte.
+    #[serde(default, skip_serializing_if = "nothing_reported")]
+    told_through: u64,
+}
+
+fn nothing_reported(bytes: &u64) -> bool {
+    *bytes == 0
+}
+
+impl OpenTurn {
+    /// The saved path is a check. Read only the current conversation's file.
+    pub(crate) fn resume(self, cli: CliKind, path: PathBuf) -> Option<TurnRecord> {
+        if path != self.path {
+            return None;
+        }
+        let mut record = TurnRecord::of(cli, path)?;
+        if record.agy {
+            // Antigravity names no turns. Its next answer needs a new
+            // number or the watcher can mistake it for one already told.
+            record.begun = self.turn.parse().ok()?;
+            if record.begun > self.read_to {
+                return None;
+            }
+        }
+        record.under_way = Some(self.turn);
+        record.begun_seen = true;
+        record.read_to = self.read_to;
+        record.passing = self.passing;
+        record.told_through = self.told_through;
+        Some(record)
+    }
+}
+
 impl TurnRecord {
     /// `cli`'s record at `path`; none for a harness whose record isn't read so.
     pub fn of(cli: CliKind, path: PathBuf) -> Option<TurnRecord> {
         matches!(cli, CliKind::Codex | CliKind::Antigravity).then(|| TurnRecord { path, agy: cli == CliKind::Antigravity, look_bytes: RECORD_LOOK_BYTES, ..TurnRecord::default() })
     }
 
-    /// Reads on from where the last look ended, at most [`Self::look_bytes`] of it: how
-    /// much it read. What was there at the first look is history, of which only its end is
-    /// read (whether its last turn ended), and its last turn's end counts as told, unless
-    /// it is news ([`Self::first_is_news`]). A line
-    /// still being written waits for the next look; one longer than a look reads is known
-    /// by its head alone, the rest of it passed over. Only lines that name an event read
-    /// here are parsed.
+    /// An unfinished turn from the history of an earlier run stays history.
+    pub(crate) fn open_turn(&self) -> Option<(CliKind, OpenTurn)> {
+        if !self.begun_seen {
+            return None;
+        }
+        let cli = if self.agy { CliKind::Antigravity } else { CliKind::Codex };
+        Some((cli, OpenTurn { turn: self.under_way.clone()?, path: self.path.clone(), read_to: self.read_to, passing: self.passing, told_through: self.told_through }))
+    }
+
+    /// Read at most [`Self::look_bytes`] and return the byte count.
+    /// On the first read, take the tail as history unless this run
+    /// made the record ([`Self::first_is_news`]). Even then, skip an
+    /// end the screen already reported. Wait for a partial line to
+    /// finish. For a longer line than one read can hold, read its
+    /// head and skip the rest. Parse only lines naming events we use.
     pub fn read_on(&mut self) -> u64 {
+        self.read_observed(fs::metadata(&self.path))
+    }
+
+    fn unavailable(&mut self) -> u64 {
+        if self.question_file.is_some() {
+            self.asked.invalidate();
+        }
+        // Keep the file identity with the cursor, and the task ID
+        // until its end. Neither vouches for the cached words.
+        if !self.agy && self.file_id.is_some() && !self.missing {
+            self.missing = true;
+            self.boundary(true);
+            self.catching_up = false;
+        }
+        0
+    }
+
+    pub(crate) fn read_observed(&mut self, observed: std::io::Result<fs::Metadata>) -> u64 {
         use std::io::{Read as _, Seek as _};
-        let Ok(len) = fs::metadata(&self.path).map(|m| m.len()) else { return 0 };
-        if len < self.read_to {
+        use std::os::unix::fs::MetadataExt;
+        self.accepted.clear();
+        let Ok(mut file) = observed else { return self.unavailable() };
+        let id = |m: &fs::Metadata| (m.dev(), m.ino());
+        let mut replaced = !self.agy && self.file_id.is_some_and(|old| old != id(&file));
+        // A quiet pass only needs the path's metadata. Before using
+        // the cursor, check the file we actually opened.
+        let mut input = None;
+        if file.len() != self.read_to || replaced {
+            let Ok(opened) = crate::conversations::open_quietly(&self.path) else { return self.unavailable() };
+            if !self.agy {
+                let Ok(actual) = opened.metadata() else { return self.unavailable() };
+                replaced |= id(&actual) != id(&file);
+                file = actual;
+            }
+            input = Some(opened);
+        }
+        let len = file.len();
+        let stamp = quick_record::Stamp::of(&file);
+        if let Some(old) = &self.question_file
+            && !old.can_append(&stamp)
+        {
+            if old.same_file_and_size(&stamp) && self.read_to == len && !self.catching_up && !self.passing {
+                self.asked.changed_in_place();
+            } else {
+                self.asked.invalidate();
+            }
+            if !self.agy {
+                self.boundary(true);
+            }
+        }
+        if len < self.read_to || replaced {
+            self.asked.invalidate();
             *self = TurnRecord { path: std::mem::take(&mut self.path), agy: self.agy, look_bytes: self.look_bytes, ..TurnRecord::default() };
         }
+        self.missing = false;
+        self.file_id = Some(id(&file));
+        self.question_file = Some(stamp);
+        // A truncated rollout no longer contains the original snapshot.
+        if len < self.told_through {
+            self.told_through = 0;
+        }
         if len == self.read_to {
+            self.catching_up = false;
             return 0;
         }
         let first = self.read_to == 0;
         let history = first && !self.first_is_news;
         let bound = self.look_bytes.max(1);
-        // (History, from its tail: a line cut there is passed over to its end.)
-        let from = if first { len.saturating_sub(bound) } else { self.read_to };
-        let upto = len.min(from + bound);
-        let Ok(mut file) = crate::conversations::open_quietly(&self.path) else { return 0 };
+        // A fresh rollout can already hold megabytes of tool output
+        // after task_started. Read from the start, one chunk per look.
+        // Keep the single tail read for history and Antigravity.
+        let from = if history || (first && self.agy) { len.saturating_sub(bound) } else { self.read_to };
+        if first && self.first_end_told {
+            self.told_through = len;
+        }
+        let already_told = from < self.told_through;
+        let end = if already_told { self.told_through } else { len };
+        let upto = end.min(from + bound);
+        let Some(mut file) = input else { return 0 };
         let mut added = Vec::new();
         if file.seek(std::io::SeekFrom::Start(from)).is_err() || file.take(upto - from).read_to_end(&mut added).is_err() {
-            return 0;
+            return self.unavailable();
         }
         let read = added.len() as u64;
+        self.catching_up = !self.agy && upto < len;
+        if upto == end {
+            self.told_through = 0;
+        }
         let mut start = 0;
         if self.passing || (first && from > 0) {
             let Some(nl) = added.iter().position(|&b| b == b'\n') else {
@@ -334,25 +520,62 @@ impl TurnRecord {
             // and lost: the lead's review of C2.)
             None => self.read_to = from + start as u64,
         }
-        if history {
+        if history || already_told {
             self.told = self.ended.as_ref().map(|(turn, _)| turn.clone());
+            if !self.agy {
+                self.boundary(false);
+            }
         }
         read
     }
 
+    pub(crate) fn input_id(text: &str) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(text.trim().as_bytes()).into()
+    }
+
     /// The words a line of this record must hold to be one of its events read here.
     fn events(&self) -> &'static [&'static [u8]] {
-        if self.agy { &[b"USER_INPUT", b"PLANNER_RESPONSE"] } else { &[b"task_started", b"task_complete", b"turn_aborted"] }
+        if self.agy {
+            &[b"USER_INPUT", b"PLANNER_RESPONSE"]
+        } else {
+            &[b"task_started", b"task_complete", b"turn_aborted", br#""assistant""#, br#""user""#, br#""user_message""#, br#""agent_message""#, br#""UserMessage""#, br#""AgentMessage""#, br#""questions""#]
+        }
     }
 
     fn line(&mut self, line: &[u8], first: bool) {
-        if !self.events().iter().any(|event| holds(line, event)) {
+        let interesting = self.events().iter().any(|event| holds(line, event));
+        let interesting = interesting || (!self.agy && (holds(line, b"request_user_input_async") || holds(line, b"\"compacted\"")));
+        if !interesting {
             return;
         }
-        let Ok(entry) = serde_json::from_slice::<serde_json::Value>(line) else { return };
+        let Ok(entry) = serde_json::from_slice::<serde_json::Value>(line) else {
+            self.asked.invalidate();
+            return;
+        };
         if self.agy {
             self.agy_step(&entry, first);
             return;
+        }
+        if !first && self.under_way_now() {
+            if entry["type"] == "compacted" {
+                self.asked.invalidate();
+            } else if entry["type"] == "response_item" {
+                self.asked.request(self.under_way.as_deref().unwrap_or_default(), &entry["payload"]);
+            }
+        }
+        self.codex_line(&entry, first, false);
+    }
+
+    fn codex_line(&mut self, entry: &serde_json::Value, first: bool, prefix: bool) {
+        if self.under_way_now() && codex_last::foreign(entry, self.under_way.as_deref().unwrap_or_default()) {
+            return;
+        }
+        if prefix {
+            self.asked.invalidate();
+        }
+        if let Some(line) = codex_last::line(entry, prefix) {
+            self.observe(line);
         }
         if entry.get("type").and_then(|t| t.as_str()) != Some("event_msg") {
             return;
@@ -361,15 +584,40 @@ impl TurnRecord {
         let turn = payload.get("turn_id").and_then(|t| t.as_str()).unwrap_or_default().to_owned();
         match payload.get("type").and_then(|t| t.as_str()) {
             Some("task_started") => {
+                if !prefix {
+                    self.asked.invalidate();
+                    self.asked = Default::default();
+                }
+                self.questions.clear();
                 self.under_way = Some(turn);
                 self.begun_seen = !first;
             }
-            Some("task_complete") => {
-                self.under_way = None;
-                let said = payload.get("last_agent_message").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty()).map(|m| truncate_chars(m, olo_armada_proto::WORDS_MAX));
-                self.ended = Some((turn, said));
+            Some("item_completed") if !first && !prefix && !turn.is_empty() && self.under_way.as_ref() == Some(&turn) && payload["item"]["type"] == "UserMessage" => {
+                if let Some([part]) = payload["item"]["content"].as_array().map(Vec::as_slice)
+                    && part["type"] == "text"
+                    && let Some(text) = part["text"].as_str()
+                {
+                    let at = entry["timestamp"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok()).map_or(0, |t| t.as_millisecond());
+                    self.asked.message(&turn, text);
+                    self.accepted.push((Self::input_id(text), at));
+                } else {
+                    self.asked.invalidate();
+                }
             }
-            Some("turn_aborted") => self.under_way = None,
+            Some("task_complete" | "turn_aborted") => {
+                self.asked.invalidate();
+                self.questions.clear();
+                self.under_way = None;
+            }
+            _ if !prefix && self.under_way.as_ref().is_some_and(|current| turn.is_empty() || current == &turn) => {
+                if payload["item"]["questions"].is_array() || payload["questions"].is_array() {
+                    self.asked.completed(payload);
+                }
+                if let Some(batch) = CodexQuestion::from_event(payload) {
+                    self.question_batch = Some(olo_armada_proto::new_id());
+                    self.questions = batch;
+                }
+            }
             _ => {}
         }
     }
@@ -389,16 +637,12 @@ impl TurnRecord {
             }
             return;
         }
-        let head = &head[..head.len().min(512)];
-        if !holds(head, b"\"event_msg\"") {
-            return;
-        }
-        if holds(head, b"\"task_complete\"") {
-            if let Some(turn) = self.under_way.take() {
-                self.ended = Some((turn, None));
-            }
-        } else if holds(head, b"\"turn_aborted\"") {
-            self.under_way = None;
+        // A prefix can identify a turn, but cannot prove a choice,
+        // a submitted message or the words of an answer.
+        if let Some(entry) = codex_last::envelope(head) {
+            self.codex_line(&entry, first, true);
+        } else {
+            self.asked.invalidate();
         }
     }
 
@@ -422,15 +666,48 @@ impl TurnRecord {
         }
     }
 
-    /// A turn under way that this run's looks saw begin. (One the record held at the first
-    /// read is left to its screen: a run before may have ended in the middle of it, and its
-    /// end will never come.)
+    /// A turn this run saw begin. A previous run might have stopped
+    /// midway through a turn whose end will never arrive.
     pub fn under_way_now(&self) -> bool {
         self.under_way.is_some() && self.begun_seen
     }
 
+    pub(crate) fn catching_up(&self) -> bool {
+        self.catching_up
+    }
+
+    /// A missing transcript still allows the old terminal-only check.
+    /// A reader partway through a transcript cannot vouch for a page.
+    pub(crate) fn question_read_complete(&self) -> bool {
+        if self.catching_up || self.passing {
+            return false;
+        }
+        match fs::metadata(&self.path) {
+            Ok(file) => file.len() == self.read_to,
+            Err(e) => self.read_to == 0 && e.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    pub(crate) fn quick_record_is_current(&self) -> bool {
+        if !self.under_way_now() || self.catching_up || self.passing || self.read_to == 0 {
+            return false;
+        }
+        self.question_file.as_ref().is_some_and(|stamp| fs::metadata(&self.path).is_ok_and(|m| m.len() == self.read_to && quick_record::Stamp::of(&m) == *stamp))
+    }
+
+    pub(crate) fn question_batch(&self) -> Option<&str> {
+        if self.current_questions().is_empty() { None } else { self.question_batch.as_deref() }
+    }
+
+    pub(crate) fn current_questions(&self) -> &[CodexQuestion] {
+        if self.catching_up { &[] } else { &self.questions }
+    }
+
     /// The last turn's end, where it hasn't been told: told now.
     pub fn untold_end(&mut self) -> Option<Option<String>> {
+        if self.catching_up {
+            return None;
+        }
         let (turn, said) = self.ended.as_ref()?;
         if self.told.as_ref() == Some(turn) {
             return None;
@@ -459,13 +736,13 @@ pub fn agy_run_settings(flags: &[String], cwd: &str) -> Option<String> {
 /// Codex's last message where it is an error ("■ …", its rows wrapped under it joined),
 /// while nothing newer stands under it above its field: a prompt (`›`), an answer or a
 /// tool's call (`•`, `└`), a turn's line (`─`). One a later turn left above is history.
-fn codex_last_error(lines: &[&str]) -> Option<String> {
+pub(crate) fn codex_last_error(lines: &[&str]) -> Option<String> {
     let rule = |l: &&str| l.trim_start().starts_with("────");
     let bottom = lines.iter().rposition(&rule)?;
     let top = lines[..bottom].iter().rposition(rule)?;
     let at = lines[..top].iter().rposition(|l| l.starts_with('■'))?;
     let after = &lines[at + 1..top];
-    if after.iter().any(|l| l.trim_start().starts_with(['›', '•', '└', '─', '▸', '■'])) {
+    if after.iter().any(|l| l.trim_start().starts_with(['›', '»', '•', '└', '─', '▸', '■'])) {
         return None;
     }
     let words: Vec<&str> = std::iter::once(lines[at].trim_start_matches('■')).chain(after.iter().copied().take_while(|l| !l.trim().is_empty())).map(str::trim).collect();
@@ -476,7 +753,7 @@ fn codex_last_error(lines: &[&str]) -> Option<String> {
 /// `now_ms` in this host's zone, the one its harness reads its clock in; none where it
 /// names none. (Codex says the hour alone. Where an agent's own environment names another
 /// zone, its daemon gives none: see the engine's look.)
-fn try_again_at(words: &str, now_ms: i64) -> Option<i64> {
+pub(crate) fn try_again_at(words: &str, now_ms: i64) -> Option<i64> {
     let rest = &words[words.find("try again at ")? + "try again at ".len()..];
     let (clock, after) = rest.split_once(' ')?;
     let (h, m) = clock.split_once(':')?;
@@ -505,7 +782,7 @@ fn try_again_at(words: &str, now_ms: i64) -> Option<i64> {
 /// The moment Antigravity's "Resets in 148h13m48s." names (`words`), counted from
 /// `now_ms`: its days, hours, minutes and seconds. None where it names none. (Counted from
 /// when its line was drawn, which is the first look's moment within a look's time.)
-fn resets_in(words: &str, now_ms: i64) -> Option<i64> {
+pub(crate) fn resets_in(words: &str, now_ms: i64) -> Option<i64> {
     let lower = words.to_ascii_lowercase();
     let rest = &lower[lower.find("resets in ")? + "resets in ".len()..];
     let (mut secs, mut n, mut any) = (0i64, None::<i64>, false);
@@ -643,7 +920,11 @@ pub enum CodexAccount {
 impl CodexAccount {
     /// The account's Codex `config.toml` in `codex_home`.
     pub fn of(codex_home: &Path) -> CodexAccount {
-        match std::fs::read_to_string(codex_home.join("config.toml")) {
+        Self::from_file(std::fs::read_to_string(codex_home.join("config.toml")))
+    }
+
+    fn from_file(contents: std::io::Result<String>) -> Self {
+        match contents {
             Ok(text) => text.parse::<toml::Table>().map_or(CodexAccount::Unreadable("couldn’t be read as TOML"), CodexAccount::Read),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => CodexAccount::NoFile,
             Err(_) => CodexAccount::Unreadable("couldn’t be read"),
@@ -656,6 +937,60 @@ impl CodexAccount {
             _ => None,
         }
     }
+}
+
+/// A custom keymap can bind `2` to Accept before the picker sees the digit.
+pub(crate) fn codex_has_default_picker_keys(manifest: &AgentManifest, codex_home: &Path, account: Option<&CodexAccount>) -> bool {
+    codex_picker_keys_in(manifest, codex_home, account, Path::new("/etc/codex/config.toml"), |p| std::fs::read_to_string(p))
+}
+
+fn codex_picker_keys_in(
+    manifest: &AgentManifest,
+    codex_home: &Path,
+    account: Option<&CodexAccount>,
+    system_config: &Path,
+    mut read_config: impl FnMut(&Path) -> std::io::Result<String>,
+) -> bool {
+    fn rebinds(table: &toml::Table) -> bool {
+        table.get("tui").is_some_and(|tui| tui.get("keymap").is_some())
+            || table.contains_key("project_root_markers")
+            || table.get("profiles").and_then(toml::Value::as_table).is_some_and(|profiles| profiles.values().filter_map(toml::Value::as_table).any(rebinds))
+    }
+    let loaded;
+    let account = match account {
+        Some(account) => account,
+        None => {
+            loaded = CodexAccount::from_file(read_config(&codex_home.join("config.toml")));
+            &loaded
+        }
+    };
+    let mut file_allows = |path: &Path| {
+        match read_config(path) {
+            Ok(text) => text.parse::<toml::Table>().is_ok_and(|table| !rebinds(&table)),
+            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+        }
+    };
+
+    let profile_keys_are_default = codex_profile_name(&manifest.flags, account.table())
+        .is_none_or(|name| name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) && file_allows(&codex_home.join(format!("{name}.config.toml"))));
+    if matches!(account, CodexAccount::Unreadable(_))
+        || account.table().is_some_and(rebinds)
+        || !profile_keys_are_default
+        || codex_own_keys(&manifest.flags).iter().map(String::as_str)
+            .chain(manifest.flags.iter().take_while(|flag| *flag != "--").filter_map(|flag| flag.strip_prefix("-c=")?.split_once('=').map(|(name, _)| name.trim())))
+            .any(|key| key.starts_with("profiles") || key.starts_with("tui") || key == "project_root_markers")
+        || manifest.flags.iter().take_while(|flag| *flag != "--").any(|flag| flag.starts_with("-C") || flag == "--cd" || flag.starts_with("--cd=") || flag == "--remote" || flag.starts_with("--remote="))
+        || !file_allows(system_config)
+    {
+        return false;
+    }
+    // Codex loads project settings from its nearest project root through its cwd.
+    let cwd = Path::new(&manifest.cwd);
+    let root = cwd.ancestors().find(|dir| {
+        let git = dir.join(".git");
+        git.is_file() || git.join("HEAD").is_file()
+    }).unwrap_or(cwd);
+    cwd.ancestors().take_while(|dir| dir.starts_with(root)).all(|dir| file_allows(&dir.join(".codex/config.toml")))
 }
 
 /// Codex's own approval policy where nothing says otherwise, outside its auto mode.
@@ -765,6 +1100,9 @@ pub struct CodexStart<'a> {
 /// 105 s, seen, 0.174), the rest are reports.
 pub const CODEX_HOOK_EVENTS: &[(&str, u32)] = &[("SessionStart", 5), ("UserPromptSubmit", 5), ("PermissionRequest", 600), ("Stop", 5), ("PostCompact", 5)];
 
+/// Key Codex reads for its startup update check.
+const CODEX_UPDATE_CHECK: &str = "check_for_update_on_startup";
+
 /// Codex's `-c` settings for a start, each a `KEY=VALUE` to follow a `-c`, to go after its
 /// manifest's flags (`own`): the one list of what the daemon gives Codex by `-c`. A key its
 /// manifest's flags set themselves (`-c KEY=…`, or `--sandbox`, `--ask-for-approval` and
@@ -826,7 +1164,19 @@ pub fn codex_settings(start: &CodexStart<'_>, own: &[String]) -> Vec<String> {
             out.push(format!("mcp_servers={{{}}}", off.join(",")));
         }
     }
+    // An update would replace the program every project uses. Put this
+    // last even when the manifest asks Codex to check for updates.
+    out.push(format!("{CODEX_UPDATE_CHECK}=false"));
     out
+}
+
+pub fn codex_flags_set_update_check(flags: &[String]) -> bool {
+    // Codex also accepts an equals sign after the short option. Recognize
+    // that spelling here without changing which permission flags win.
+    codex_own_keys(flags).iter().any(|key| key == CODEX_UPDATE_CHECK)
+        || flags.iter().take_while(|f| *f != "--").any(|f| {
+            f.strip_prefix("-c=").and_then(|s| s.split_once('=')).is_some_and(|(key, _)| key.trim() == CODEX_UPDATE_CHECK)
+        })
 }
 
 /// The keys a Codex manifest's own flags set by `-c` (`-c KEY=…`, `-cKEY=…`, `--config
@@ -1062,7 +1412,7 @@ pub fn build_spawn_argv_given(manifest: &AgentManifest, resume_id: Option<&str>,
             if manifest.policy.full_permissions {
                 argv.push("--approve".into());
             }
-            if let Some(id) = resume_id {
+            if let Some(id) = resume_id.or(fresh_session_id) {
                 argv.extend(["--session-id".into(), id.to_owned()]);
             }
             if let Some(m) = given_model(manifest) {
@@ -1099,7 +1449,6 @@ pub fn claude_project_key(cwd: &str) -> String {
 /// 485 MB was read whole two or three times at each start and turn's end to count its
 /// lines, 2026-12-08).
 pub fn probe_conversation(cli: CliKind, store: &Store, cwd: &str, conversation_id: &str) -> ConversationProbe {
-    let home = store.home.as_path();
     let mut probe = ConversationProbe { conversation_id: conversation_id.to_owned(), ..Default::default() };
     let take = |probe: &mut ConversationProbe, p: PathBuf| {
         probe.found = true;
@@ -1109,7 +1458,7 @@ pub fn probe_conversation(cli: CliKind, store: &Store, cwd: &str, conversation_i
     };
     match cli {
         CliKind::Claude => {
-            let p = claude_transcript(home, cwd, conversation_id);
+            let p = store.claude_transcript(cwd, conversation_id);
             if p.is_file() {
                 take(&mut probe, p);
             }
@@ -1138,19 +1487,8 @@ pub fn probe_conversation(cli: CliKind, store: &Store, cwd: &str, conversation_i
             }
         }
         CliKind::Pi => {
-            // Pi stores sessions as JSONL files under `$PI_CODING_AGENT_SESSION_DIR`,
-            // `$PI_CODING_AGENT_DIR/sessions`, or `~/.pi/agent/sessions`.
-            let candidates = [
-                std::env::var_os("PI_CODING_AGENT_SESSION_DIR").map(PathBuf::from),
-                std::env::var_os("PI_CODING_AGENT_DIR").map(|d| PathBuf::from(d).join("sessions")),
-                Some(home.join(".pi/agent/sessions")),
-                Some(home.join(".pi/sessions")),
-            ];
-            for root in candidates.into_iter().flatten() {
-                if let Some(p) = find_file_containing(&root, conversation_id, "jsonl") {
-                    take(&mut probe, p);
-                    break;
-                }
+            if let Some(path) = crate::conversations::pi_record(store, conversation_id) {
+                take(&mut probe, path);
             }
         }
         CliKind::Command => {}
@@ -1300,7 +1638,7 @@ pub fn import_session(cli: CliKind, source_home: &Path, target: &Store, conversa
             if !src_file.is_file() {
                 return Err(format!("source Claude transcript not found: {}", src_file.display()));
             }
-            let dst_file = claude_transcript(&target.home, target_cwd, conversation_id);
+            let dst_file = target.claude_transcript(target_cwd, conversation_id);
             if same_file(&src_file, &dst_file) {
                 return if moved { Err(same_file_moved(&src_file)) } else { Ok(imported(dst_file, true)) };
             }
@@ -1492,6 +1830,29 @@ pub fn preview(words: &str) -> String {
 const WORDS_LOOK_MAX: u64 = 64 << 20;
 const WORDS_LOOK_FIRST: u64 = 1 << 20;
 
+/// The latest model named by the harness in the conversation’s own record.
+/// The launcher’s requested model and synthetic messages are not proof.
+pub(crate) fn reported_model(cli: CliKind, path: &Path) -> Option<String> {
+    let mut model = None;
+    let _ = lines_from_end(path, RECORD_LOOK_BYTES, |line| {
+        if !line.contains("\"model\"") {
+            return false;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else { return false };
+        let named = match (cli, record["type"].as_str()) {
+            (CliKind::Claude, Some("assistant")) if record["isApiErrorMessage"].as_bool() != Some(true) => record.pointer("/message/model"),
+            (CliKind::Codex, Some("turn_context")) => record.pointer("/payload/model"),
+            (CliKind::Pi, Some("message")) if record.pointer("/message/role").and_then(serde_json::Value::as_str) == Some("assistant") => record.pointer("/message/model"),
+            _ => None,
+        };
+        model = named.and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':')))
+            .map(str::to_owned);
+        model.is_some()
+    });
+    model
+}
+
 /// `path`'s lines from its end, the last first, as far back as `max` bytes, to `take` until
 /// it says it has what it wants. Only whole lines: one cut where the reading stopped is
 /// passed over (the last, unended, is given as it is, as a reading of the whole gave it).
@@ -1543,6 +1904,8 @@ pub fn extract_last_assistant_message_detail(transcript_path: Option<&Path>, fal
         // step's or turn's, never its final ones. A turn whose only step before its answer was
         // a tool with no words (a Read) was told with the turn before's last words, and kept
         // them: the live `long-by-wake`, 2026-12-08.)
+        let mut codex_boundary = false;
+        let mut tail = codex_last::Tail::default();
         let mut given_since = false;
         let mut found = None;
         let _ = lines_from_end(path, WORDS_LOOK_MAX, |line| {
@@ -1551,6 +1914,16 @@ pub fn extract_last_assistant_message_detail(transcript_path: Option<&Path>, fal
                 return false;
             }
             let Ok(v) = serde_json::from_str::<serde_json::Value>(t) else { return false };
+            if v["payload"]["type"] == "item_completed" && tail.turn.as_deref().is_some_and(|turn| codex_last::foreign(&v, turn)) {
+                return false;
+            }
+            if let Some(line) = codex_last::line(&v, false) {
+                codex_boundary = true;
+                return tail.take(line);
+            }
+            if codex_boundary {
+                return false;
+            }
             if let Some((text, is_final_turn)) = extract_assistant_text_from_json(&v) {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {
@@ -1562,6 +1935,9 @@ pub fn extract_last_assistant_message_detail(transcript_path: Option<&Path>, fal
             }
             false
         });
+        if codex_boundary {
+            return tail.words().map(|text| ExtractedMessage { text, is_final_turn: true, from_record: true });
+        }
         if found.is_some() {
             return found;
         }
@@ -1709,6 +2085,32 @@ fn extract_percent(s: &str) -> Option<f32> {
     None
 }
 
+// Codex replaces the composer with this menu. A prompt or work line below
+// the choices puts them in the transcript, even if the reply quotes all three rows.
+fn codex_slow_menu<'a>(lines: &[&'a str]) -> Option<[&'a str; 2]> {
+    let mut rows = lines.iter().rev().map(|line| line.trim()).filter(|line| !line.is_empty());
+    let second = rows.next()?;
+    let first = rows.next()?;
+    if !matches!(rows.next()?, "Taking longer than expected..." | "Taking longer than expected…") {
+        return None;
+    }
+    if first.starts_with('›') && second.starts_with('›') {
+        return None;
+    }
+    let first = first.strip_prefix("› ").unwrap_or(first).strip_prefix("1. ")?;
+    let second = second.strip_prefix("› ").unwrap_or(second).strip_prefix("2. ")?;
+    match [first, second] {
+        ["Keep waiting", "Switch to a faster model" | "Switch to faster model"]
+        | ["Switch to a faster model" | "Switch to faster model", "Keep waiting"] => Some([first, second]),
+        _ => None,
+    }
+}
+
+pub(crate) fn slow_menu_wait_first(screen: &str) -> Option<bool> {
+    let lines = olo_agent_screen::foreground_rows(olo_agent_screen::Agent::Codex, screen);
+    codex_slow_menu(&lines).map(|options| options[0] == "Keep waiting")
+}
+
 /// Resolve the 1-based menu option index for a slow-response menu strictly by its on-screen label.
 /// Refuses (`Err`) if the screen labels cannot be matched unambiguously — NEVER guesses a digit!
 pub fn find_slow_menu_choice(options: &[String], keep_waiting: bool) -> Result<usize, String> {
@@ -1759,13 +2161,17 @@ pub fn named_key_bytes(key: &str) -> Result<Vec<u8>, String> {
         "ctrl-w" => vec![0x17],
         "ctrl-z" => vec![0x1a],
         _ if trimmed.len() == 1 && trimmed.is_ascii() => trimmed.as_bytes().to_vec(),
-        _ => return Err(format!("unsupported key name `{trimmed}` (use enter, esc, tab, up/down/left/right, shift-left, ctrl-c, a key with ctrl-, shift- or alt- before it such as ctrl-enter, or single ASCII char)")),
+        _ => {
+            return Err(format!(
+                "Unsupported key name `{trimmed}`. Use enter, esc, tab, an arrow key, f1 through f12 or a single ASCII character. Add ctrl-, shift- or alt- before a key to send it with a modifier."
+            ));
+        }
     };
     Ok(bytes)
 }
 
-/// A named key with modifiers that [`named_key_bytes`]'s table hasn't (`ctrl-enter`,
-/// `shift-enter`, `alt-enter`, `ctrl-shift-tab`): its modifiers, then a key by Olo's
+/// A function key or a key with modifiers that [`named_key_bytes`]'s table hasn't
+/// (`ctrl-enter`, `shift-enter`, `alt-enter`, `ctrl-shift-tab`): a key by Olo's
 /// terminals' names (`enter`, `tab`, `escape`, `up`, `f5`, `a`, …; `esc`, `return` and
 /// `bs` as the table takes them), for the terminal's own encoder to put as its program
 /// asked (`PtySession::pressed`). None for anything else.
@@ -1782,7 +2188,7 @@ pub fn modified_key(key: &str) -> Option<olo_armada_proto::PtyKey> {
         other => other,
     };
     let mut pressed = olo_armada_proto::PtyKey { at: 0, len: 0, key: name.to_owned(), shift: false, ctrl: false, alt: false, repeat: false, text: String::new() };
-    if parts.is_empty() {
+    if parts.is_empty() && !matches!(name, "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12") {
         return None;
     }
     for part in parts {
@@ -1813,8 +2219,8 @@ const COMPACTED_LINES: usize = 20;
 /// Code 2.1.339 writes "∷ Conversation compacted (ctrl+o to see the summary)", and
 /// "⎿  Compacted (ctrl+o …)" under the `/compact` that asked: neither was read, so its
 /// reminders were never given again, 2026-12-08.)
-fn shows_compaction(text: &str) -> bool {
-    text.lines().rev().filter(|l| !l.trim().is_empty()).take(COMPACTED_LINES).any(|l| {
+fn shows_compaction(lines: &[&str]) -> bool {
+    lines.iter().rev().filter(|l| !l.trim().is_empty()).take(COMPACTED_LINES).any(|l| {
         let raw = l.trim();
         let t = raw.trim_start_matches(['✻', '✓', '•', 'ℹ', '⚡', '∷', ' ']).to_ascii_lowercase();
         t.starts_with("conversation compacted")
@@ -1829,12 +2235,21 @@ fn shows_compaction(text: &str) -> bool {
 /// Classify live terminal screen text into a rich typed [`AgentState`], plus whether
 /// a harness compaction status line was just observed on screen.
 pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState) -> (AgentState, bool) {
-    let all_lines: Vec<&str> = screen_text.lines().collect();
+    classify_screen_with_clock(cli, screen_text, prev_state, &now_ms)
+}
+
+/// Read the clock only when a warning gives a relative reset.
+pub(crate) fn classify_screen_with_clock(cli: CliKind, screen_text: &str, prev_state: &AgentState, reset_clock: &dyn Fn() -> i64) -> (AgentState, bool) {
+    if cli == CliKind::Codex && olo_agent_screen::codex_rate_limit_switch(screen_text).is_some() {
+        return (AgentState::Working, false);
+    }
+    let agent = screen_agent(cli);
+    let all_lines = agent.map_or_else(|| screen_text.lines().collect(), |kind| olo_agent_screen::foreground_rows(kind, screen_text));
     let tail_start = all_lines.len().saturating_sub(10);
 
     // (A harness's own line that it compacted, never prose; never a command's: what a
     // command shows is its program's, and any program may print those words.)
-    let compacted = cli != CliKind::Command && shows_compaction(screen_text);
+    let compacted = cli != CliKind::Command && shows_compaction(&all_lines);
 
     // Error states strictly scoped to harness error/status lines (bottom 10 lines or explicit error prefixes)
     // so builder output or log greps 25 rows up NEVER trip false Quota/Capacity/Auth states!
@@ -1863,7 +2278,6 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
     // limit", seen, 0.174.)
     let err_lower = error_surface.to_ascii_lowercase().replace(['’', '‘'], "'");
     let says = |phrases: &[&str]| phrases.iter().any(|p| err_lower.contains(p));
-    let lower = screen_text.to_ascii_lowercase();
 
     // 0. Claude Code's menu at its account's usage limit: out of quota, the menu a person's
     // to answer (its 3 spends the account's usage credits), before anything else is read of
@@ -1881,21 +2295,14 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
         }
     }
 
-    // 0b. Antigravity's line at its account's limit, the last thing it said over its empty
-    // field (`olo_agent_screen::agy_quota_line`: never the model's words, a tool's output, a
-    // line from history, or its header's plan): out of quota till its reset, counted from
-    // when the line is first read (the same words keep that reset: the engine's look). A
-    // chooser of its under the line, in place of its field, is a person's dialog.
+    // A live mode hint below the warning makes it history, even on the first
+    // screen after a resume. A quota chooser still needs a person's answer.
     if cli == CliKind::Antigravity {
         if let Some(quota) = olo_agent_screen::agy_quota_line(screen_text) {
             let dialog = quota.chooser.then(|| olo_armada_proto::AGY_QUOTA_CHOOSER_DIALOG.to_owned());
-            return (AgentState::QuotaExhausted { provider: cli.provider_name().into(), account: None, reset_at: resets_in(&quota.words, now_ms()), detail: quota.words, dialog }, compacted);
+            return (AgentState::QuotaExhausted { provider: cli.provider_name().into(), account: None, reset_at: resets_in(&quota.words, reset_clock()), detail: quota.words, dialog }, compacted);
         }
-        // (Held, once read, over a frame redrawn in part or reflowed by a resize (a person's
-        // view in the app makes one: a narrower terminal folds its field's rules and footer
-        // onto two rows each), as Claude Code's menu is held: its line still stands with
-        // nothing begun under it (`agy_quota_stands`). A message under it, its work, a
-        // chooser, or its reset passing (the engine's look) moves it on.)
+        // A partial repaint can hide the prompt or split its borders.
         if matches!(prev_state, AgentState::QuotaExhausted { dialog: None, .. }) && olo_agent_screen::agy_quota_stands(screen_text) {
             return (prev_state.clone(), compacted);
         }
@@ -1938,27 +2345,20 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
     }
 
     // 5. Codex slow-response model-switch menu (never auto-switch to faster model!).
-    if cli == CliKind::Codex && (lower.contains("taking longer than expected") || lower.contains("switch to a faster model")) {
-        let options = extract_numbered_options(screen_text);
+    if cli == CliKind::Codex && let Some(choices) = codex_slow_menu(&all_lines) {
+        let options = choices.into_iter().map(str::to_owned).collect();
         return (AgentState::SlowResponseMenu { options, raised_at: now_ms() }, compacted);
     }
 
-    // 6. Codex mid-turn queued question (matches real Codex TUI chrome: "Queued follow-up inputs",
-    // "1 question", "shift+← to answer", etc.).
-    if cli == CliKind::Codex
-        && (lower.contains("queued follow-up inputs")
-            || lower.contains("shift+← to answer")
-            || lower.contains("shift+left to answer")
-            || lower.contains("queued question")
-            || (lower.contains("question") && lower.contains("shift+←"))
-            || (lower.contains("queued:") && lower.contains('?')))
-    {
-        let prompt = tail_summary(screen_text, 6);
+    // The queue also shows messages. Only Codex's count and key above
+    // the composer or its open question editor establish a question.
+    if cli == CliKind::Codex && let Some(asked) = olo_agent_screen::codex_questions(screen_text) {
+        let prompt = asked.describe();
         let qid = match prev_state {
-            AgentState::QueuedQuestion(prev) => prev.question_id.clone(),
+            AgentState::QueuedQuestion(prev) if prev.prompt == prompt => prev.question_id.clone(),
             _ => new_id(),
         };
-        return (AgentState::QueuedQuestion(QuestionBox { question_id: qid, prompt, options: extract_numbered_options(screen_text), queued: true, raised_at: now_ms(), dialog: None }), compacted);
+        return (AgentState::QueuedQuestion(QuestionBox { question_id: qid, prompt, options: Vec::new(), queued: true, raised_at: now_ms(), dialog: None }), compacted);
     }
 
     // 6b. Claude Code's warning before it runs with no permission checks (an agent given
@@ -1982,11 +2382,7 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
         );
     }
 
-    // (Codex's four screens that are a person's: a conversation its shared server still
-    // holds; its review of new or changed hooks; its Command Center, whose list has the
-    // keyboard; and its offer, at the account's rate limits, to switch the conversation's
-    // model. Each a question in its own words, `dialog` naming it: no agent's key reaches
-    // it, nothing is typed into it, and nothing answers it by itself. Seen, 0.174.)
+    // Each of these Codex screens needs a person at the terminal.
     if cli == CliKind::Codex {
         let named = olo_agent_screen::codex_open_elsewhere(screen_text)
             .map(|said| (olo_armada_proto::CODEX_OPEN_ELSEWHERE_DIALOG, format!("Codex says: “{said}” Its conversation is still held by Codex’s shared background server from a run before. A person presses R in its terminal once that has let it go; an agent may stop it (`oa stop`), never answer it.")))
@@ -1996,12 +2392,16 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
                 })
             })
             .or_else(|| {
-                olo_agent_screen::codex_rate_limit_switch(screen_text).map(|said| {
-                    (
-                        olo_armada_proto::CODEX_RATE_LIMIT_SWITCH_DIALOG,
-                        format!("Codex says: “{said}” Its account is at its usage limit, and Codex offers to run this conversation on another model; keeping the current model for good is kept in the account’s Codex settings. A person answers it in its terminal; an agent may stop it (`oa stop`), never answer it."),
-                    )
-                })
+                olo_agent_screen::codex_update_offer(screen_text).then(|| (
+                    olo_armada_proto::CODEX_UPDATE_OFFER_DIALOG,
+                    "Codex offers to update the program shared by all projects. A person can press Escape in the agent’s terminal to skip it.".to_owned(),
+                ))
+            })
+            .or_else(|| {
+                olo_agent_screen::codex_daemon_menu(screen_text).then(|| (
+                    olo_armada_proto::CODEX_DAEMON_MENU_DIALOG,
+                    "Codex asks whether to update or restart the background server shared by all projects. A person can choose in the agent’s terminal.".to_owned(),
+                ))
             })
             .or_else(|| {
                 olo_agent_screen::codex_command_center(screen_text).then(|| {
@@ -2027,7 +2427,7 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
     // a person's draft under it, for one. Pi's alone, which the shared reader doesn't
     // know, is read by the old chrome, its choices only those it shows.
     let read = match screen_agent(cli) {
-        Some(agent) => olo_agent_screen::parse_folder_trust(screen_text)
+        Some(agent) => olo_agent_screen::parse_folder_trust_for(agent, screen_text)
             .map(|trust| trust_box(&trust, screen_text))
             .or_else(|| olo_agent_screen::parse_approval(agent, screen_text).map(|asked| approval_box(&asked, screen_text))),
         None => extract_approval_box(screen_text),
@@ -2041,7 +2441,7 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
             && prev.tool.as_deref() == Some(TRUST_TOOL)
             && approval.command.is_none()
             && prev.command.is_some()
-            && choices_shown(prev, screen_text).is_some()
+            && choices_shown_in(prev, &all_lines).is_some()
         {
             return (AgentState::WaitingApproval(prev.clone()), compacted);
         }
@@ -2072,13 +2472,14 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
     // choices, and a later one is never taken for an earlier.)
     if let AgentState::WaitingApproval(prev) = prev_state
         && prev.tool.as_deref() == Some(TRUST_TOOL)
-        && (choices_shown(prev, screen_text).is_some() || stands_in_part(&prev.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), screen_text))
+        && (choices_shown_in(prev, &all_lines).is_some() || stands_in_part(&prev.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), &all_lines.join("\n")))
     {
         return (AgentState::WaitingApproval(prev.clone()), compacted);
     }
 
     // 8. Delegate standard Working/Blocked/Idle detection to `olo-agent-screen`.
-    let persons_dialog_stood = warning_stood || matches!(prev_state, AgentState::WaitingApproval(prev) if prev.tool.as_deref() == Some(TRUST_TOOL));
+    // A slow menu holds messages only while both choices are visible.
+    let keep_box = prev_state.on_box() && !matches!(prev_state, AgentState::SlowResponseMenu { .. });
     if let Some(agent_kind) = screen_agent(cli) {
         match olo_agent_screen::classify(agent_kind, screen_text) {
             olo_agent_screen::State::Working => (AgentState::Working, compacted),
@@ -2089,14 +2490,15 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
                 };
                 // (Its answers as it shows them; where it shows none that can be read, it
                 // says so, and where to answer: never answers made up for it.)
-                let options = extract_numbered_options(screen_text);
+                let foreground = all_lines.join("\n");
+                let options = extract_numbered_options(&foreground);
                 let prompt = if options.is_empty() {
                     format!(
                         "{} is asking something with no answers to choose from: a person answers in its terminal; an agent reads its screen with `oa read TREE HANDLE` and answers with `oa answer`",
                         agent_kind.name()
                     )
                 } else {
-                    tail_summary(screen_text, 8)
+                    tail_summary(&foreground, 8)
                 };
                 (AgentState::WaitingQuestion(QuestionBox { question_id: qid, prompt, options, queued: false, raised_at: now_ms(), dialog: None }), compacted)
             }
@@ -2112,7 +2514,7 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
             // lead's review of C, 2026-12-08.)
             // (So is a tool's box or a question, for a moment: the watch lets it go after
             // `BOX_KEPT_BLANK` of such looks, item 41.)
-            olo_agent_screen::State::Idle if (persons_dialog_stood || prev_state.on_box()) && !olo_agent_screen::at_prompt(agent_kind, screen_text) => (prev_state.clone(), compacted),
+            olo_agent_screen::State::Idle if keep_box && !olo_agent_screen::at_prompt(agent_kind, screen_text) => (prev_state.clone(), compacted),
             olo_agent_screen::State::Idle => (AgentState::Idle, compacted),
         }
     } else if cli == CliKind::Pi {
@@ -2131,7 +2533,7 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
                 || t.contains("⠴")
         });
         // (A marked choice is no prompt: a chooser at its foot reads as at work, never idle.)
-        let at_prompt = tail_lines.iter().any(|l| pi_prompt_row(l));
+        let at_prompt = tail_lines.iter().any(|l| pi_prompt_row(l)) || pi_empty_editor(screen_text);
         if active_spinner {
             (AgentState::Working, compacted)
         } else if at_prompt {
@@ -2142,6 +2544,19 @@ pub fn classify_screen(cli: CliKind, screen_text: &str, prev_state: &AgentState)
     } else {
         (AgentState::Working, compacted)
     }
+}
+
+/// Pi's default editor draws one empty row between two rules. The working
+/// folder and context count follow the editor.
+pub(crate) fn pi_empty_editor(screen: &str) -> bool {
+    let foot: Vec<_> = screen.lines().rev().map(str::trim).skip_while(|line| line.is_empty()).take(6).collect();
+    let rule = |line: &str| line.chars().count() >= 12 && line.chars().all(|c| c == '─');
+    foot.windows(5).any(|rows| {
+        let [stats, folder, bottom, field, top] = rows else { return false };
+        let context = stats.split_whitespace().any(|word| word.contains("%/") || word.starts_with("?/"));
+        let model_missing = stats.split_whitespace().any(|word| word == "no-model");
+        context && !model_missing && folder.starts_with(['/', '~']) && bottom == top && rule(bottom) && field.is_empty()
+    })
 }
 
 /// Whether `row` is Pi's own prompt, as Pi's screen is read here: `>` or `❯` alone or with
@@ -2375,13 +2790,15 @@ pub fn approval_box(asked: &olo_agent_screen::ApprovalPrompt, screen: &str) -> A
 /// dialog at the top of a tall terminal (Claude Code's first screen) has blank rows under
 /// it, and its choices were "no longer on its screen" (2026-12-08).
 pub fn choices_shown(box_: &ApprovalBox, screen: &str) -> Option<usize> {
+    choices_shown_in(box_, &screen.lines().collect::<Vec<_>>())
+}
+
+pub(crate) fn choices_shown_in(box_: &ApprovalBox, lines: &[&str]) -> Option<usize> {
     if box_.choices.is_empty() {
         return None;
     }
-    let mut lines: Vec<&str> = screen.lines().collect();
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
-        lines.pop();
-    }
+    let end = lines.iter().rposition(|l| !l.trim().is_empty())? + 1;
+    let lines = &lines[..end];
     let foot = &lines[lines.len().saturating_sub(box_.choices.len() * 3 + 8)..];
     let mut from = 0;
     let mut marked = Vec::new();
@@ -2544,7 +2961,7 @@ pub fn compact_command(cli: CliKind) -> Option<&'static str> {
 pub fn set_effort_command(cli: CliKind, effort: Effort) -> Option<String> {
     match cli {
         CliKind::Claude => Some(format!("/effort {}\r", effort.as_str())),
-        CliKind::Codex => None, // Codex requires restart flag `-c model_reasoning_effort=...` rather than live slash command
+        CliKind::Codex => None, // The daemon checks each redraw as it steps through Codex’s effort levels.
         CliKind::Copilot => None,
         CliKind::Antigravity => Some(format!("/effort {}\r", effort.as_str())),
         CliKind::Pi => Some(format!("/thinking {}\r", effort.as_str())),
@@ -2552,7 +2969,7 @@ pub fn set_effort_command(cli: CliKind, effort: Effort) -> Option<String> {
     }
 }
 
-fn extract_numbered_options(text: &str) -> Vec<String> {
+pub(crate) fn extract_numbered_options(text: &str) -> Vec<String> {
     numbered_rows(text).into_iter().map(|(_, option)| option).collect()
 }
 
@@ -2703,6 +3120,45 @@ mod tests {
         assert!(copilot_mcp_flags(true, ["workspace".into()]).is_empty());
     }
 
+    #[test]
+    fn codex_faster_model_guard_opens_only_its_config() {
+        let id = new_id();
+        let dir = crate::engine::tests::TestDir(std::env::temp_dir().join(format!("codex-keys-{}", &id[id.len() - 8..])));
+        let home = dir.join("dana");
+        let cwd = home.join("projects/studio");
+        let local = cwd.join(".codex/config.toml");
+        let fallback = home.join(".codex");
+        let explicit = dir.join("codex");
+        let system = dir.join("etc/codex/config.toml");
+        let write = |path: &Path, text| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(&system, "");
+        write(&local, "");
+        write(&fallback.join("config.toml"), "model = \"test\"");
+        write(&explicit.join("config.toml"), "model = \"test\"");
+        let mut manifest = AgentManifest::minimal("site", "builder", CliKind::Codex, cwd.to_string_lossy());
+        for codex_home in [&fallback, &explicit] {
+            if codex_home == &explicit {
+                manifest.env.insert("CODEX_HOME".into(), explicit.to_string_lossy().into_owned());
+                write(&fallback.join("config.toml"), "[tui.keymap.list]\naccept = [\"2\"]\n");
+            }
+            let store = Store::of(&home, &manifest.cwd, &manifest.env, &dir.join("reads"));
+            assert_eq!(&store.codex, codex_home);
+            let mut opened = Vec::new();
+            assert!(codex_picker_keys_in(&manifest, &store.codex, None, &system, |path| {
+                assert!(path.starts_with(dir.as_path()), "attempted to open {}", path.display());
+                opened.push(path.to_owned());
+                fs::read_to_string(path)
+            }));
+            assert_eq!(opened, [codex_home.join("config.toml"), system.clone(), local.clone()]);
+            manifest.flags.push(r#"-c=tui.keymap.list.accept=["2"]"#.into());
+            assert!(!codex_picker_keys_in(&manifest, &store.codex, None, &system, |path| fs::read_to_string(path)));
+            manifest.flags.clear();
+        }
+    }
+
     /// Every agent starts in its harness's auto mode, so that what the harness flags is refused
     /// or put to its lead (Ben, 2026-12-08), save where a person chose otherwise: Full
     /// Permissions, or a mode the manifest's own flags (or Codex's sandbox) name, which stands as
@@ -2749,6 +3205,22 @@ mod tests {
         assert!(too_old_for_auto(CliKind::Claude, claude).is_some_and(|said| said.starts_with("Claude Code on this host is too old for its auto mode") && said.contains("claude update")));
         assert!(too_old_for_auto(CliKind::Codex, codex).is_some_and(|said| said.contains("Full Permissions")));
         assert_eq!(too_old_for_auto(CliKind::Claude, "error: option '--model <model>' argument 'x' is invalid."), None);
+    }
+
+    #[test]
+    fn codex_slow_menu_leaves_on_the_first_read_without_its_choices() {
+        let menu = "Taking longer than expected...\n1. Keep waiting\n2. Switch to a faster model";
+        let (open, _) = classify_screen(CliKind::Codex, menu, &AgentState::Working);
+        assert!(matches!(open, AgentState::SlowResponseMenu { .. }));
+        for screen in [
+            "",
+            "• We can SWITCH TO A FASTER MODEL.",
+            "Taking longer than expected...\n1. Keep waiting",
+            &format!("{menu}\n\n› Ask Codex to do anything\n  GPT-5.5 default · ~/work"),
+        ] {
+            let (state, _) = classify_screen(CliKind::Codex, screen, &open);
+            assert!(!matches!(state, AgentState::SlowResponseMenu { .. }), "{screen:?} kept the menu open");
+        }
     }
 
     #[test]
@@ -3268,9 +3740,53 @@ mod tests {
         assert!(!same_standing(&first, &again), "the same asked again after an answer is another box");
     }
 
+    #[test]
+    fn a_queued_key_in_a_command_and_the_shortcuts_hint_are_not_a_codex_question() {
+        let screen = "› [Message from orchard/lea]
+  Please count the parcels for today.
+
+• Ran jq '{queued: .parcels}' manifest.json
+  └ 17
+• Edited list.txt (+2 -0)
+    21 +six boxes
+    22 +five baskets
+  + Show details
+◦ Working (7h 32m 19s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close
+  Tip: Try /voice to dictate a message.
+
+──────────────────────────────────────────────────
+› Ask Codex to do anything
+──────────────────────────────────────────────────
+  GPT-6.3-Astra high · ~/orchard · Count parcels
+  ← for agents · ? for shortcuts               Pursuing goal (12h 16m)   ⚠ 2 warnings · f2 to view";
+        assert_eq!(classify_screen(CliKind::Codex, screen, &AgentState::Working).0, AgentState::Working);
+    }
+
+    #[test]
+    fn codexs_queue_edit_hint_never_asks_for_an_answer() {
+        let rule = "─".repeat(64);
+        let screen = format!(
+            "• Working (12s • esc to interrupt)
+• Queued follow-up inputs
+  ↳ Check Amber for sam
+    shift+← edit last queued message
+{rule}
+› Show ana Blue
+{rule}
+  model high · Amber · 62% left
+  ← back · ? for shortcuts"
+        );
+        // The status, heading and queued message scroll away in that order.
+        for skipped in 0..=3 {
+            let visible = screen.lines().skip(skipped).collect::<Vec<_>>().join("\n");
+            let (state, _) = classify_screen(CliKind::Codex, &visible, &AgentState::Working);
+            assert!(matches!(state, AgentState::Idle | AgentState::Working), "{visible}\n{state:?}");
+        }
+    }
+
     /// Codex 0.174 out of quota, as its screens were seen on the mock: its last message,
     /// read with its curly apostrophe, the time it names given in this host's zone; and its
-    /// four screens that are a person's each a question named so, in its own words, never
+    /// screens that are a person's each a question named so, in its own words, never
     /// quota or an ordinary question.
     #[test]
     fn codex_0174_quota_and_its_persons_screens_are_read_as_codex_shows_them() {
@@ -3294,7 +3810,6 @@ mod tests {
             ("hooks-review", olo_armada_proto::CODEX_HOOKS_REVIEW_DIALOG, "5 hooks are new or changed"),
             ("hooks-review-page", olo_armada_proto::CODEX_HOOKS_REVIEW_DIALOG, "5 hooks need review before they can run"),
             ("command-center", olo_armada_proto::CODEX_COMMAND_CENTER_DIALOG, "Command Center"),
-            ("rate-limit-switch", olo_armada_proto::CODEX_RATE_LIMIT_SWITCH_DIALOG, "You’ve hit your usage limit. Try again later. Approaching rate limits Switch to gpt-6-luna for lower credit usage?"),
         ] {
             let (state, _) = classify_screen(CliKind::Codex, &fixture(name), &AgentState::Idle);
             let AgentState::WaitingQuestion(q) = &state else { panic!("{name}: {state:?}") };
@@ -3344,6 +3859,33 @@ mod tests {
         for words in ["… · resets Dec 14, 12am (../../etc/passwd)", "… · resets Dec 14, 12am (/etc/localtime)", "… · resets Dec 14, 12am (Mars/Base)", "… · resets soon", "… · resets 13pm (UTC)"] {
             assert_eq!(claude_resets_at(words, dec8), None, "{words}");
         }
+    }
+
+    #[test]
+    fn a_quota_redraw_counts_only_while_the_warning_is_current() {
+        let rule = "─".repeat(80);
+        let words = "Individual quota reached. Resets in 42h32m42s.";
+        let warning = format!("⚠ {words}\nError ID: 00000000-0000-4000-8000-000000000042\n\n");
+        let survey = " How's the CLI experience so far? Help us improve:\n [1] Good  [2] Fine  [3] Bad  [0] Skip";
+        let footer = "? for shortcuts     auto · Gemini 4 Neon · low";
+        let read = |text: &str, prev: &AgentState| classify_screen(CliKind::Antigravity, &format!("{text}\n{footer}\n"), prev).0;
+        let stopped = read(&format!("{warning}{survey}"), &AgentState::Working);
+        assert!(matches!(&stopped, AgentState::QuotaExhausted { detail, dialog: None, .. } if detail == words), "{stopped:?}");
+
+        // A partial redraw can show the warning before the prompt arrives.
+        for tail in [
+            format!("{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n{rule}"),
+            format!("{rule}\n> Accept-edits mode: file edits auto-approved (shift+tab to cycle)\n{rule}"),
+            format!("● Done.\n{rule}\n>\n{rule}"),
+            format!("● Done.\n{survey}"),
+            format!("{rule}\n>\n{rule}\n● Done."),
+        ] {
+            for prev in [&AgentState::Starting, &stopped] {
+                assert!(!matches!(read(&format!("{warning}{tail}"), prev), AgentState::QuotaExhausted { .. }), "{tail}");
+            }
+        }
+        let later = format!("⚠ {words}\n● Done.\n{rule}\n>\n{rule}");
+        assert_eq!(read(&later, &stopped), AgentState::Idle);
     }
 
     /// Antigravity out of quota as 1.5.26 drew it at 20:33 (run 1208-203322, the account
@@ -3487,9 +4029,18 @@ mod tests {
         add(&transcript, &step(serde_json::json!({ "type": "GENERIC", "content": "a.txt" })));
         agy.read_on();
         assert!(agy.under_way_now(), "a tool's call ended its turn");
+        let (cli, open) = agy.open_turn().unwrap();
+        assert!(open.resume(cli, rollout).is_none(), "carried the turn into a different file");
+        let (_, open) = agy.open_turn().unwrap();
         add(&transcript, &step(serde_json::json!({ "type": "PLANNER_RESPONSE", "status": "DONE", "content": "done" })));
         agy.read_on();
         assert_eq!((agy.under_way.clone(), agy.untold_end()), (None, Some(Some("done".to_owned()))));
+        // A shorter transcript after exec belongs to the history the new
+        // watcher finds. Its unfinished turn may belong to an earlier run.
+        fs::write(&transcript, step(serde_json::json!({ "type": "USER_INPUT", "content": "Old" }))).unwrap();
+        let mut resumed = open.resume(cli, transcript.clone()).unwrap();
+        resumed.read_on();
+        assert!(!resumed.under_way_now());
         assert!(TurnRecord::of(CliKind::Claude, transcript).is_none());
     }
 
@@ -3563,5 +4114,73 @@ mod tests {
         fs::OpenOptions::new().append(true).open(&straddled).unwrap().write_all(format!("{long}{started}").as_bytes()).unwrap();
         drain(&mut record);
         assert!(record.under_way_now(), "a turn's start across a look's end, after a line passed over, was lost");
+
+        // A late first read of a fresh run can span several looks.
+        // Its previous answer was on screen. A later turn is still open.
+        let path = dir.join("fresh.jsonl");
+        let first = codex("task_started", "one", None);
+        let question = r#"{"type":"event_msg","payload":{"type":"agent_message","delivery":"async","turn_id":"one","questions":[{"title":"Old question?"}]}}"#;
+        let output = said_and_done(1000).repeat(6);
+        let old = codex("task_complete", "one", Some("already shown"));
+        let start = codex("task_started", "two", None);
+        fs::write(&path, format!("{first}{question}\n{output}{old}{start}{output}")).unwrap();
+        let mut fresh = TurnRecord::of(CliKind::Codex, path.clone()).unwrap();
+        fresh.first_is_news = true;
+        fresh.first_end_told = true;
+        fresh.look_bytes = look;
+        assert!(fresh.read_on() <= look);
+        assert!(fresh.under_way_now(), "the first look missed a turn before long output");
+        assert!(fresh.current_questions().is_empty(), "an earlier question surfaced while catching up");
+        let mut behind = fresh.clone();
+        let (_, reported) = drain(&mut fresh);
+        assert!(reported.is_empty(), "repeated the screen end");
+        assert!(fresh.under_way_now(), "tool output ended the new turn");
+        let finish = codex("task_complete", "two", Some("four"));
+        let (head, tail) = finish.split_at(finish.len() - 5);
+        let mut append = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        append.write_all(head.as_bytes()).unwrap();
+        for _ in 0..10 {
+            assert!(behind.read_on() <= look);
+            assert_eq!(behind.untold_end(), None, "partial end reported");
+            if !behind.catching_up() {
+                break;
+            }
+        }
+        assert!(!behind.catching_up());
+        assert!(behind.under_way_now());
+        append.write_all(tail.as_bytes()).unwrap();
+        assert_eq!(drain(&mut fresh).1, [Some("four".to_owned())]);
+        assert_eq!(drain(&mut behind).1, [Some("four".to_owned())], "lost a split end appended while catching up");
+
+        // The screen already announced turn one. Adopt the reader in
+        // the middle of the tool output, before it reaches that end.
+        let snapshot = dir.join("snapshot.jsonl");
+        fs::write(&snapshot, format!("{first}{output}{old}")).unwrap();
+        let mut reader = TurnRecord::of(CliKind::Codex, snapshot.clone()).unwrap();
+        reader.first_is_news = true;
+        reader.first_end_told = true;
+        reader.look_bytes = look;
+        assert!(reader.read_on() <= look);
+        let (cli, open) = reader.open_turn().unwrap();
+        let mut saved = serde_json::to_value(&open).unwrap();
+        let adopt = |value| {
+            let mut record = serde_json::from_value::<OpenTurn>(value).unwrap().resume(cli, snapshot.clone()).unwrap();
+            record.look_bytes = look;
+            record
+        };
+        assert!(drain(&mut adopt(saved.clone())).1.is_empty(), "handoff replayed an end the screen already reported");
+
+        // The file now ends where the previous reader stopped. The
+        // next answer belongs to the new contents, even if it fits
+        // inside the old snapshot. Older daemons saved no cutoff.
+        fs::OpenOptions::new().write(true).open(&snapshot).unwrap().set_len(open.read_to).unwrap();
+        let mut shorter = adopt(saved.clone());
+        shorter.read_on();
+        saved.as_object_mut().unwrap().remove("told_through");
+        let older = adopt(saved);
+        fs::OpenOptions::new().append(true).open(&snapshot).unwrap().write_all(codex("task_complete", "one", Some("new")).as_bytes()).unwrap();
+        for mut record in [shorter, older] {
+            assert_eq!(drain(&mut record).1, [Some("new".to_owned())]);
+        }
     }
 }

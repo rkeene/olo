@@ -59,6 +59,8 @@ pub(crate) fn colour_tab(st: &mut State) {
 /// A change waiting to be kept: the screen, how to undo it, when it's
 /// undone by itself, and the alert asking.
 struct Confirm {
+    preview: Arc<()>,
+    changes: usize,
     name: String,
     undo: Undo,
     until: Rc<Cell<Instant>>,
@@ -86,6 +88,7 @@ fn ask_gpus(st: &State, proxy: olo_kit::Proxy, hold: Option<olo_kit::FirstShowHo
             boot,
             rendering: boot,
             connectors: connectors.iter().map(|c| c.to_string()).collect(),
+            scanout_only: false,
             queue_priority: None,
         };
         *st.gpus.lock().unwrap() = Some(vec![
@@ -174,8 +177,6 @@ pub(crate) fn logical(o: &OutputInfo) -> (f64, f64) {
     (w as f64 / o.scale.max(0.1), h as f64 / o.scale.max(0.1))
 }
 
-const ROTATION_NAMES: [&str; 4] = ["Standard", "90°", "180°", "270°"];
-
 /// The name shown for `o`, with its connector when another screen would
 /// have the same name.
 /// A display's name, with the number it goes by among several ("D1
@@ -207,9 +208,9 @@ pub fn ui(ui: &mut Ui, outputs: &[OutputInfo], power: Option<&PowerStatus>, serv
 /// A pop-up menu that does something other than change the settings;
 /// its field `field` wide, if given (`popup_width`).
 #[allow(clippy::too_many_arguments)]
-fn menu(ui: &mut Ui, id: String, names: Vec<String>, selected: usize, label: &str, divider: f32, field: Option<f32>, on: impl Fn(usize) + 'static) {
+fn menu(ui: &mut Ui, id: String, names: Vec<String>, selected: usize, label: &'static str, divider: f32, field: Option<f32>, on: impl Fn(usize) + 'static) {
     let names = names.into_iter().map(SharedString::from).collect();
-    let mut f = MenuField::new(id, names, selected).label(SharedString::from(label.to_owned())).divider(divider).enabled(ui.enabled()).on_change(move |i, _| on(*i));
+    let mut f = MenuField::new(id, names, selected).label(label).divider(divider).enabled(ui.enabled()).on_change(move |i, _| on(*i));
     if let Some(field) = field {
         f = f.width(popup_width(label, divider, field));
     }
@@ -276,11 +277,29 @@ fn panel(ui: &mut Ui, outputs: &[OutputInfo], power: Option<&PowerStatus>, serve
             }
         });
     }
+    // Displays switched off: out of the arrangement, each with a way to
+    // its settings (Use as: to switch it on again).
+    for off in all.iter().filter(|o| o.off) {
+        let shown = st.selected.as_deref() == Some(&off.name);
+        let name = off.name.clone();
+        let pick = ui.on_click_view(move |v, cx| {
+            if let Some(st) = state_of(v) {
+                st.selected = Some(name.clone());
+                cx.notify();
+            }
+        });
+        ui.row(|ui| {
+            ui.note(olo_kit::tr!("{} is switched off.", shown_name(off, all)));
+            if !shown {
+                ui.button("Settings", pick);
+            }
+        });
+    }
 
     let Some(o) = outputs.iter().find(|o| st.selected.as_deref() == Some(&o.name)).cloned() else {
         return;
     };
-    let label_w = 90.0;
+    let label_w = olo_kit::widgets::divider_for(&["Resolution:", "Refresh rate:", "Scale:", "Rotation:", "Use as:", "Technology:", "Stripes:", "Text:", "Show sRGB:"]).max(90.0);
     let title = shown_name(&o, outputs);
     // The display's settings, and beside them its panel: what it is and
     // how Olo draws for it (side by side, so a laptop's short screen has
@@ -305,10 +324,10 @@ fn panel(ui: &mut Ui, outputs: &[OutputInfo], power: Option<&PowerStatus>, serve
             }
             cx.notify();
         });
-        let tabs: Vec<SharedString> = ["Panel", "Colour"].into_iter().map(SharedString::from).collect();
+        let tabs: Vec<SharedString> = ["Display Panel", "Colour"].into_iter().map(SharedString::from).collect();
         vec![TabView::new(format!("display-side-{}", o.name), tabs, tab).grows().on_select(pick).child(div().flex_1().flex().flex_col().gap(px(m::SPACING)).children(items)).into_element()]
     } else {
-        ui.collect(|ui| ui.bbox("Panel", |ui| panel_box(ui, &o, label_w, server, field)))
+        ui.collect(|ui| ui.bbox("Display Panel", |ui| panel_box(ui, &o, label_w, server, field)))
     };
     // (Narrower than the two need, beside Deskbar at 2×: the panel's box
     // under the display's, scrolled only down; side by side, scrolled
@@ -328,7 +347,7 @@ fn panel(ui: &mut Ui, outputs: &[OutputInfo], power: Option<&PowerStatus>, serve
 /// picks one, a drag moves it (snapped against the others when let go).
 fn map(ui: &mut Ui, all: &[OutputInfo], server: &Server, st: &State) {
     // Mirrors show another screen's picture: they aren't in the arrangement.
-    let placed: Vec<OutputInfo> = all.iter().filter(|o| o.mirror_of.is_none()).cloned().collect();
+    let placed: Vec<OutputInfo> = all.iter().filter(|o| o.mirror_of.is_none() && !o.off).cloned().collect();
     let names: Vec<String> = placed.iter().map(|o| shown_name(o, all)).collect();
     let selected = st.selected.clone();
     let drag = st.drag.clone();
@@ -436,7 +455,11 @@ fn map(ui: &mut Ui, all: &[OutputInfo], server: &Server, st: &State) {
         }
     });
     // (The press on the map; the drag wherever the pointer goes.)
-    ui.add(canvas(paint).w_full().h(px(150.0)).flex_shrink_0().on_mouse_down(MouseButton::Left, down).on_drag_move(moved).on_window_mouse_up(up));
+    // Leave space for the sensor controls on a short screen. Keep the
+    // map still when the user selects a different display.
+    let sensors = all.iter().any(|o| o.auto_rotate.is_some() || o.auto_brightness.is_some());
+    let height = if sensors { 150.0 - m::CONTROL_HEIGHT - m::SPACING } else { 150.0 };
+    ui.add(canvas(paint).w_full().h(px(height)).flex_shrink_0().on_mouse_down(MouseButton::Left, down).on_drag_move(moved).on_window_mouse_up(up));
 }
 
 /// The chosen display's resolution, refresh rate, scale, rotation, use,
@@ -460,18 +483,32 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
     rates.dedup();
     let rate_texts: Vec<String> = rates.iter().map(|&r| hz_text(r)).collect();
     let scale_texts: Vec<String> = SCALES.iter().map(|&s| scale_text(s)).collect();
-    let rotation_texts: Vec<String> = ROTATION_NAMES.iter().map(|s| s.to_string()).collect();
+    let rotation_texts = vec![olo_kit::tr!("Standard").to_owned(), "90°".into(), "180°".into(), "270°".into()];
     // With other displays: extend the desktop, or show another display's
     // picture.
-    let sources: Vec<OutputInfo> = outputs.iter().filter(|x| x.name != o.name && x.mirror_of.is_none()).cloned().collect();
+    let sources: Vec<OutputInfo> = outputs.iter().filter(|x| x.name != o.name && x.mirror_of.is_none() && !x.off).cloned().collect();
     let mut uses: Vec<String> = vec![olo_kit::words::tr("Extended desktop").into()];
     uses.extend(sources.iter().map(|x| olo_kit::tr!("Mirror of {}", shown_name(x, outputs))));
+    // Last, switched off: out of the desktop, its windows on the others
+    // (offered only while another display is on to take them).
+    let others_on = outputs.iter().any(|x| x.name != o.name && !x.off);
+    if others_on {
+        uses.push(olo_kit::words::tr("Off").into());
+    }
     let uses = if outputs.len() > 1 { uses } else { Vec::new() };
     // (Every pop-up of the window one width, this box's and the panel's,
     // as wide as the widest of their choices, a mirror's too: two widths
     // side by side, 112 beside 240, read as a mistake, and a mirror's name
     // was cut short: both looks and Opus's review, 2026-11-29.)
-    let field = field_width(names.iter().chain(&rate_texts).chain(&scale_texts).chain(&rotation_texts).chain(&uses)).max(panel_field);
+    // Line up Identify with the right edge of Use as. Leave room for the
+    // main display note or checkbox beside the button.
+    let mut field = field_width(names.iter().chain(&rate_texts).chain(&scale_texts).chain(&rotation_texts).chain(&uses)).max(panel_field);
+    if !uses.is_empty() && o.mirror_of.is_none() && !o.off {
+        let note = style::text_width(olo_kit::tr!("Main display: the desktop is here."), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL));
+        let left = olo_kit::widgets::check_box_width("Make this the main display").max(m::TEXT_INSET + f32::from(note).ceil());
+        let row = left + m::SPACING + olo_kit::widgets::button_width("Identify", false);
+        field = field.max((row / 2.0).ceil() * 2.0);
+    }
     // A new mode, to be kept or reverted (to what worked before, even
     // after several changes).
     let change = {
@@ -480,8 +517,8 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
             if chosen == current {
                 return;
             }
-            ask_to_keep(v, cx, &name, &shown, Undo::Mode(current.clone()), &server);
-            server.configure_output(&name, OutputConfig { mode: Some(chosen), ..Default::default() });
+            let preview = ask_to_keep(v, cx, &name, &shown, Undo::Mode(current.clone()), &server);
+            server.preview_output(&name, OutputConfig { mode: Some(chosen), ..Default::default() }, preview);
         }
     };
     let change = std::rc::Rc::new(change);
@@ -512,13 +549,13 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
     // it comes, within its range.
     if let Some(vrr) = o.vrr {
         let (name, to) = (o.name.clone(), server.clone());
-        let check = CheckBox::new("Variable refresh rate", vrr).id(format!("vrr-{}", o.name)).on_toggle(move |on, _| to.configure_output(&name, OutputConfig { vrr: Some(*on), ..Default::default() }));
+        let check = CheckBox::new("Variable refresh rate", vrr).wrap().id(format!("vrr-{}", o.name)).on_toggle(move |on, _| to.configure_output(&name, OutputConfig { vrr: Some(*on), ..Default::default() }));
         ui.add(div().pl(px(label_w)).child(check));
     }
 
     // A mirror shows its source as it is: no scale or rotation of its own.
     let si = SCALES.iter().position(|&s| (s - o.scale).abs() < 0.01).unwrap_or(4);
-    if o.mirror_of.is_none() {
+    if o.mirror_of.is_none() && !o.off {
         let (name, to) = (o.name.clone(), server.clone());
         menu(ui, format!("scale-{}", o.name), scale_texts, si, "Scale:", label_w, Some(field), move |i| {
             to.configure_output(&name, OutputConfig { scale: Some(SCALES[i]), ..Default::default() });
@@ -528,6 +565,16 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
         menu(ui, format!("rotation-{}", o.name), rotation_texts, ri, "Rotation:", label_w, Some(field), move |i| {
             to.configure_output(&name, OutputConfig { rotation: Some(olo_protocol::ROTATIONS[i]), ..Default::default() });
         });
+        // A computer that folds into a tablet (an accelerometer and a
+        // tablet switch): its picture turned as it's held, in tablet mode.
+        if let Some(turns) = o.auto_rotate {
+            let (name, to) = (o.name.clone(), server.clone());
+            let check = CheckBox::new("Rotate automatically in tablet mode", turns)
+                .wrap()
+                .id(format!("auto-rotate-{}", o.name))
+                .on_toggle(move |on, _| to.configure_output(&name, OutputConfig { auto_rotate: Some(*on), ..Default::default() }));
+            ui.add(div().pl(px(label_w)).child(check));
+        }
     }
     // A touch screen on it (Ben, 2026-11-06): its touches taken, or not
     // (on by default; a pen goes on working).
@@ -538,28 +585,33 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
     }
     // Extend the desktop, or show another display's picture.
     if !uses.is_empty() {
-        let now = o.mirror_of.as_ref().and_then(|m| sources.iter().position(|x| &x.name == m)).map_or(0, |i| i + 1);
+        let now = if o.off { uses.len() - 1 } else { o.mirror_of.as_ref().and_then(|m| sources.iter().position(|x| &x.name == m)).map_or(0, |i| i + 1) };
+        let off_at = others_on.then_some(uses.len() - 1);
         // A display others mirror can't mirror in turn.
         let mirrored = outputs.iter().any(|x| x.mirror_of.as_ref() == Some(&o.name));
         let (name, server) = (o.name.clone(), server.clone());
         ui.enabled_if(!mirrored, |ui| {
-            menu(ui, format!("use-{}", o.name), uses, now, "Use as:", label_w, Some(field), move |i| {
+            menu(ui, format!("use-{}", o.name), uses, now, olo_kit::en!("Use as:"), label_w, Some(field), move |i| {
+                if Some(i) == off_at {
+                    server.configure_output(&name, OutputConfig { enabled: Some(false), mirror: Some(String::new()), ..Default::default() });
+                    return;
+                }
                 let mirror = match i.checked_sub(1).and_then(|i| sources.get(i)) {
                     None => String::new(),
                     Some(x) if x.key.is_empty() => x.name.clone(),
                     Some(x) => x.key.clone(),
                 };
-                server.configure_output(&name, OutputConfig { mirror: Some(mirror), ..Default::default() });
+                server.configure_output(&name, OutputConfig { mirror: Some(mirror), enabled: Some(true), ..Default::default() });
             });
         });
     }
-    if o.mirror_of.is_none() {
+    if o.mirror_of.is_none() && !o.off {
         let (cw, ch) = if o.rotation % 180 == 90 { (current.height, current.width) } else { (current.width, current.height) };
         let (lw, lh) = (cw as f64 / SCALES[si], ch as f64 / SCALES[si]);
         // Under the fields' text.
         ui.add(div().pl(px(label_w + m::TEXT_INSET)).child(StringView::new(olo_kit::tr!("Looks like {} × {}", format!("{:.0}", lw), format!("{:.0}", lh))).dim(true)));
     }
-    if outputs.len() > 1 && o.mirror_of.is_none() {
+    if outputs.len() > 1 && o.mirror_of.is_none() && !o.off {
         let key = if o.key.is_empty() { o.name.clone() } else { o.key.clone() };
         let make_main = ui.edit(move |s, on: bool| {
             if on {
@@ -569,31 +621,51 @@ fn display_box(ui: &mut Ui, o: &OutputInfo, outputs: &[OutputInfo], power: Optio
         let server = server.clone();
         // The note under the fields' text, the check box under the fields.
         let left = if o.main {
-            div().pl(px(m::TEXT_INSET)).child(StringView::new("Main display: the desktop is here.").dim(true)).into_element()
+            div().pl(px(m::TEXT_INSET)).child(StringView::new("Main display: the desktop is here.").dim(true).wrap(true)).into_element()
         } else {
-            CheckBox::new("Make this the main display", false).on_toggle(make_main).into_element()
+            CheckBox::new("Make this the main display", false).wrap().on_toggle(make_main).into_element()
         };
-        ui.add(div().flex().flex_row().items_center().pl(px(label_w)).child(div().flex_1().child(left)).child(Button::new("Identify").on_click(move |_, _| server.identify_outputs())));
+        ui.add(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(m::SPACING))
+                .max_w(px(label_w + field))
+                .pl(px(label_w))
+                .child(div().flex_1().min_w_0().child(left))
+                .child(Button::new("Identify").on_click(move |_, _| server.identify_outputs())),
+        );
     }
 
     // Each display whose brightness app_server can set (the built-in
     // one's backlight, monitors controlled over USB).
     let builtin = power.and_then(|p| p.brightness).filter(|_| display_name(o) == "Built-in Display" || outputs.len() == 1);
-    if let Some(level) = o.brightness.or(builtin) {
+    if let Some(level) = o.brightness.or(builtin).filter(|_| !o.off) {
         if st.brightness.as_ref().is_some_and(|(_, _, at)| at.elapsed() > crate::form::HELD) {
             st.brightness = None;
         }
         let v = st.brightness.as_ref().filter(|(n, ..)| *n == o.name).map_or(level, |(_, l, _)| *l);
-        let (name, server) = (o.name.clone(), server.clone());
+        let (name, slid) = (o.name.clone(), server.clone());
         let on = ui.on_view(move |view, v: &f32, cx| {
             if let Some(st) = state_of(view) {
                 st.brightness = Some((name.clone(), *v, Instant::now()));
             }
-            server.set_output_brightness(&name, *v);
+            slid.set_output_brightness(&name, *v);
             crate::form::again_once_let_go(cx);
             cx.notify();
         });
         ui.add(Slider::new(format!("brightness-{}", o.name), v, 0.0..=1.0).step(1.0 / 64.0).label("Brightness").value_text(format!("{:.0}%", v * 100.0)).on_change(on));
+        // A light sensor: the brightness follows the room's light, and the
+        // slider and keys move it above or below what the light gives.
+        if let Some(follows) = o.auto_brightness {
+            let (name, to) = (o.name.clone(), server.clone());
+            let check = CheckBox::new("Adjust brightness automatically", follows)
+                .wrap()
+                .id(format!("auto-brightness-{}", o.name))
+                .on_toggle(move |on, _| to.configure_output(&name, OutputConfig { auto_brightness: Some(*on), ..Default::default() }));
+            ui.add(div().pl(px(label_w)).child(check));
+        }
     }
     field
 }
@@ -661,7 +733,7 @@ fn panel_box(ui: &mut Ui, o: &OutputInfo, label_w: f32, server: &Server, field: 
             server2.configure_output(&name, OutputConfig { text, ..Default::default() });
         });
         // Why, under the fields' text.
-        ui.add(div().pl(px(label_w + m::TEXT_INSET)).child(StringView::new(panel.text_why.clone()).dim(true).wrap(true)));
+        ui.add(div().pl(px(label_w + m::TEXT_INSET)).child(StringView::new(olo_kit::words::of_said(&panel.text_why)).dim(true).wrap(true)));
     })(ui);
 }
 
@@ -685,24 +757,26 @@ const MODES: [olo_protocol::panels::TextMode; 4] = {
 /// it takes it to be and why) and then each choice.
 fn panel_choices(panel: &olo_protocol::panels::Panel) -> [Vec<String>; 3] {
     use olo_protocol::panels::{Source, Subpixel, TextMode};
+    use olo_kit::words::tr;
     let from = |source: Source| match source {
-        Source::Display => "the display says",
-        Source::Guess => "Olo's guess",
-        Source::Setting => "your choice",
+        Source::Display => tr("the display says"),
+        Source::Guess => tr("Olo's guess"),
+        Source::Setting => tr("your choice"),
     };
-    let auto = |what: &str, why: &str| format!("Automatic: {what} ({why})");
-    let mut techs = vec![if panel.technology_from == Source::Setting { "Automatic".to_string() } else { auto(panel.technology.label(), from(panel.technology_from)) }];
-    techs.extend(TECHS.iter().map(|t| t.label().to_string()));
-    let mut stripes = vec![if panel.subpixel_from == Source::Setting { "Automatic".to_string() } else { auto(panel.subpixel.label(), from(panel.subpixel_from)) }];
-    stripes.extend(STRIPES.iter().map(|s| s.label().to_string()));
+    let automatic = || tr("Automatic").to_owned();
+    let auto = |what, source| olo_kit::tr!("Automatic: {} ({})", tr(what), from(source));
+    let mut techs = vec![if panel.technology_from == Source::Setting { automatic() } else { auto(panel.technology.label(), panel.technology_from) }];
+    techs.extend(TECHS.iter().map(|t| tr(t.label()).to_owned()));
+    let mut stripes = vec![if panel.subpixel_from == Source::Setting { automatic() } else { auto(panel.subpixel.label(), panel.subpixel_from) }];
+    stripes.extend(STRIPES.iter().map(|s| tr(s.label()).to_owned()));
     let label = |t: TextMode| match t {
-        TextMode::Subpixel(Subpixel::Bgr) => olo_kit::words::tr("Subpixel, BGR order").to_string(),
-        TextMode::Subpixel(_) => olo_kit::words::tr("Subpixel, RGB order").to_string(),
-        t => t.label().to_string(),
+        TextMode::Subpixel(Subpixel::Bgr) => tr("Subpixel, BGR order"),
+        TextMode::Subpixel(_) => tr("Subpixel, RGB order"),
+        t => tr(t.label()),
     };
     let current = panel.text.unwrap_or(TextMode::Hinted);
-    let mut texts = vec![if panel.text_from == Source::Setting { "Automatic".to_string() } else { format!("Automatic: {}", label(current)) }];
-    texts.extend(MODES.iter().map(|t| label(*t)));
+    let mut texts = vec![if panel.text_from == Source::Setting { automatic() } else { olo_kit::tr!("Automatic: {}", label(current)) }];
+    texts.extend(MODES.iter().map(|t| label(*t).to_owned()));
     [techs, stripes, texts]
 }
 
@@ -763,10 +837,13 @@ fn color_box(ui: &mut Ui, o: &OutputInfo, shown: &str, label_w: f32, server: &Se
         if let Some(hdr) = o.hdr {
             let (name, shown, to) = (o.name.clone(), shown.to_owned(), server.clone());
             let on = ui.on_view(move |v, on: &bool, cx| {
+                let config = OutputConfig { hdr: Some(*on), ..Default::default() };
                 if *on {
-                    ask_to_keep(v, cx, &name, &shown, Undo::Hdr, &to);
+                    let preview = ask_to_keep(v, cx, &name, &shown, Undo::Hdr, &to);
+                    to.preview_output(&name, config, preview);
+                } else {
+                    to.configure_output(&name, config);
                 }
-                to.configure_output(&name, OutputConfig { hdr: Some(*on), ..Default::default() });
                 cx.notify();
             });
             ui.add(div().pl(px(label_w)).child(CheckBox::new("High dynamic range (HDR)", hdr).id(format!("hdr-{}", o.name)).on_toggle(on)));
@@ -829,15 +906,16 @@ fn rearrange(outputs: &[OutputInfo], name: &str, delta: (f32, f32), k: f32, serv
 /// while it asks (another resolution), it asks on with the time renewed,
 /// undone to what worked before the first change; another change (another
 /// display, HDR) keeps the first and asks about the new one.
-fn ask_to_keep(v: &mut PanelView, cx: &mut Cx<PanelView>, name: &str, shown: &str, undo: Undo, server: &Server) {
-    let Some(st) = state_of(v) else { return };
+fn ask_to_keep(v: &mut PanelView, cx: &mut Cx<PanelView>, name: &str, shown: &str, undo: Undo, server: &Server) -> Arc<()> {
+    let Some(st) = state_of(v) else { return Arc::new(()) };
     let until = Instant::now() + Duration::from_secs(KEEP_SECS);
-    if let Some(c) = &st.confirm
+    if let Some(c) = &mut st.confirm
         && c.name == name
         && matches!((&c.undo, &undo), (Undo::Mode(_), Undo::Mode(_)) | (Undo::Hdr, Undo::Hdr))
     {
         c.until.set(until);
-        return;
+        c.changes += 1;
+        return c.preview.clone();
     }
     if let Some(alert) = st.confirm.take().and_then(|c| c.alert) {
         alert.close(cx);
@@ -872,8 +950,26 @@ fn ask_to_keep(v: &mut PanelView, cx: &mut Cx<PanelView>, name: &str, shown: &st
         }
     };
     let alert = open_timed_alert(cx, "Display", "display", &question, &["Revert", "Keep"], Timeout { at: until.clone(), choice: 0, says }, answered);
+    let preview = Arc::new(());
     if let Some(st) = state_of(v) {
-        st.confirm = Some(Confirm { name: name.to_owned(), undo, until, alert });
+        st.confirm = Some(Confirm { preview: preview.clone(), changes: 1, name: name.to_owned(), undo, until, alert });
+    }
+    preview
+}
+
+/// Several changes can share a countdown. Leave it running if any
+/// change could still need reverting, including one awaiting a reply.
+pub fn refused(v: &mut PanelView, cx: &mut Cx<PanelView>, preview: &Arc<()>) {
+    if let Some(st) = state_of(v)
+        && let Some(c) = &mut st.confirm
+        && Arc::ptr_eq(&c.preview, preview)
+    {
+        c.changes -= 1;
+        if c.changes == 0
+            && let Some(alert) = st.confirm.take().and_then(|c| c.alert)
+        {
+            alert.close(cx);
+        }
     }
 }
 
@@ -895,30 +991,43 @@ fn graphics(ui: &mut Ui, outputs: &[OutputInfo], st: &mut State) {
         ask_gpus(st, olo_kit::proxy(), hold);
     }
     let Some(gpus) = st.gpus.lock().unwrap().clone() else { return };
+    // GPUs that draw: an Apple silicon Mac's display controller shows what
+    // its one GPU draws, and is no second GPU.
+    let gpus: Vec<GpuInfo> = gpus.into_iter().filter(|g| !g.scanout_only).collect();
     if gpus.len() < 2 {
         return;
     }
     let label_w = 90.0;
+    let boot_known = gpus.iter().any(|g| g.boot);
     ui.bbox("Graphics", |ui| {
         for g in &gpus {
             // The displays connected to it now, by name; else its ports.
             // (Label and value laid out alike, as paragraphs: their first
             // lines level however the value wraps.)
             let shown: Vec<String> = outputs.iter().filter(|o| g.connectors.contains(&o.name)).map(|o| shown_name(o, outputs)).collect();
-            let what = if shown.is_empty() { olo_kit::tr!("nothing now (its ports: {})", if g.connectors.is_empty() { "none".into() } else { g.connectors.join(", ") }) } else { shown.join(", ") };
+            let what = if shown.is_empty() { olo_kit::tr!("nothing now (its ports: {})", if g.connectors.is_empty() { olo_kit::words::tr("none").into() } else { g.connectors.join(", ") }) } else { shown.join(", ") };
+            let label = if g.boot {
+                "Built in:"
+            } else if boot_known {
+                "Second:"
+            } else {
+                "GPU:"
+            };
             ui.add(
                 div()
                     .flex()
                     .flex_row()
-                    .child(div().w(px(label_w + m::TEXT_INSET)).flex_shrink_0().child(StringView::new(format!("{}:", if g.boot { "Built in" } else { "Second" })).wrap(true)))
-                    .child(div().flex_1().min_w_0().child(StringView::new(format!("{} ({} driver) draws {what}", g.name, g.driver)).wrap(true))),
+                    .child(div().w(px(label_w + m::TEXT_INSET)).flex_shrink_0().child(StringView::new(label).wrap(true)))
+                    .child(div().flex_1().min_w_0().child(StringView::new(olo_kit::tr!("{} ({} driver) draws {}", g.name, g.driver, what)).wrap(true))),
             );
         }
-        ui.add(
-            div()
-                .pl(px(label_w + m::TEXT_INSET))
-                .child(StringView::new("Each display is drawn by the graphics it's wired to, so no frame crosses between them; the second sleeps while nothing uses it.").dim(true).wrap(true)),
-        );
+        if boot_known {
+            ui.add(
+                div()
+                    .pl(px(label_w + m::TEXT_INSET))
+                    .child(StringView::new("Each display is drawn by the graphics it's wired to, so no frame crosses between them; the second sleeps while nothing uses it.").dim(true).wrap(true)),
+            );
+        }
     });
 }
 

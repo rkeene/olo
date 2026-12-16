@@ -38,20 +38,16 @@ fn read(p: impl AsRef<Path>) -> String {
     std::fs::read_to_string(p).unwrap_or_default()
 }
 
-/// The GPUs, the one the computer started on first.
+/// The GPUs, with the preferred renderer first.
 pub fn find() -> Vec<Probe> {
+    find_in(Path::new("/sys"))
+}
+
+fn find_in(sys: &Path) -> Vec<Probe> {
+    let inventory = olo_boot_gpu::Inventory::read(sys);
     let mut found: Vec<(bool, Probe)> = Vec::new();
-    let mut cards: Vec<PathBuf> = std::fs::read_dir("/sys/class/drm")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("card") && !n.contains('-')))
-        .collect();
-    cards.sort();
-    for card in cards {
-        let device = card.join("device");
-        let Ok(device) = device.canonicalize() else { continue };
+    for card in inventory.cards {
+        let device = card.device;
         if found.iter().any(|(_, p)| p.device == device) {
             continue;
         }
@@ -70,11 +66,11 @@ pub fn find() -> Vec<Probe> {
         } else {
             continue;
         };
-        let boot = read(device.join("boot_vga")).trim() == "1";
+        let preferred = inventory.choice.as_ref().is_some_and(|c| c.gpu.device == device);
         let name = name_of(&device, &kind, &driver);
-        found.push((boot, Probe { device, kind, prefix: String::new(), name, driver }));
+        found.push((preferred, Probe { device, kind, prefix: String::new(), name, driver }));
     }
-    found.sort_by_key(|(boot, _)| !*boot);
+    found.sort_by_key(|(preferred, _)| !*preferred);
     found
         .into_iter()
         .enumerate()
@@ -268,6 +264,33 @@ pub fn xe_gt_name(gt: &Path) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_preferred_gpu_keeps_the_first_meter() {
+        let scratch = crate::test_dir::new("gpu-");
+        let sys = scratch.path();
+        let drm = sys.join("class/drm");
+        for (name, pci, vendor, driver) in [("card0", "0000:01:00.0", "0x10de", "nvidia"), ("card1", "0000:02:00.0", "0x1002", "amdgpu")] {
+            let card = drm.join(name);
+            let device = sys.join("bus/pci/devices").join(pci);
+            std::fs::create_dir_all(&card).unwrap();
+            std::fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(&device, card.join("device")).unwrap();
+            std::os::unix::fs::symlink(sys.join("bus/pci/drivers").join(driver), device.join("driver")).unwrap();
+            std::fs::write(device.join("class"), "0x030000").unwrap();
+            std::fs::write(device.join("vendor"), vendor).unwrap();
+            if driver == "nvidia" {
+                std::fs::write(device.join("boot_vga"), "0").unwrap();
+            } else {
+                std::fs::write(device.join("gpu_busy_percent"), "0").unwrap();
+            }
+        }
+        let probes = super::find_in(sys);
+        assert_eq!(probes.iter().map(|p| (p.driver.as_str(), p.prefix.as_str())).collect::<Vec<_>>(), [("amdgpu", "gpu"), ("nvidia", "gpu1")]);
+        std::fs::write(drm.join("card0/boot_display"), "1").unwrap();
+        let probes = super::find_in(sys);
+        assert_eq!(probes.iter().map(|p| (p.driver.as_str(), p.prefix.as_str())).collect::<Vec<_>>(), [("nvidia", "gpu"), ("amdgpu", "gpu1")]);
+    }
+
     /// A GPU is as busy as its busiest engine: one encoding with its 3D
     /// engine idle is busy, and what an engine doesn't say isn't counted.
     #[test]
@@ -286,21 +309,22 @@ mod tests {
     /// (before NVIDIA's library is touched: a made-up card has none).
     #[test]
     fn a_card_whose_power_management_failed_isnt_asked() {
-        let dir = std::env::temp_dir().join(format!("olo-gpu-failed-{}", std::process::id()));
+        let scratch = crate::test_dir::new("gpu-failed-");
+        let dir = scratch.path();
         std::fs::create_dir_all(dir.join("power")).unwrap();
         let status = dir.join("power/runtime_status");
         for (said, asleep, failed) in [("active", false, false), ("suspended", true, false), ("error", false, true), ("suspending", false, false), ("resuming", false, false)] {
             std::fs::write(&status, format!("{said}\n")).unwrap();
-            assert_eq!((super::asleep(&dir), super::failed(&dir)), (asleep, failed), "{said}");
+            assert_eq!((super::asleep(dir), super::failed(dir)), (asleep, failed), "{said}");
             // (Only "active" is asked; a made-up card has no library to
             // ask, so none of these may get as far as asking.)
             if said != "active" {
-                assert!(super::nvidia_now(&dir, "00000000:ff:1f.7").is_none(), "{said}");
+                assert!(super::nvidia_now(dir, "00000000:ff:1f.7").is_none(), "{said}");
             }
         }
         // Its status unreadable: not asked.
         std::fs::remove_file(&status).unwrap();
-        assert!(super::nvidia_now(&dir, "00000000:ff:1f.7").is_none());
+        assert!(super::nvidia_now(dir, "00000000:ff:1f.7").is_none());
         // A module of NVIDIA's on its way out, in a made-up /sys.
         let sys = dir.join("sys");
         std::fs::create_dir_all(sys.join("module/nvidia_uvm")).unwrap();
@@ -308,7 +332,6 @@ mod tests {
         assert!(!super::unloading(&sys));
         std::fs::write(sys.join("module/nvidia_uvm/initstate"), "going\n").unwrap();
         assert!(super::unloading(&sys));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// This computer's GPUs (`cargo test -- --ignored`).

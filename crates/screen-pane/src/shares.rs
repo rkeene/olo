@@ -18,26 +18,14 @@ use std::{
 
 use olo_keychain::{Request, Response, ScreenShares, Shareable};
 use olo_kit::{
-    Child, Cx, Element, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, View, agent, canvas, div, metrics as m, px,
+    Child, Cx, Element, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, View, div, metrics as m, px,
     search::{Facet, FilterBar, Query, SearchEvent, SearchField, search_field},
-    style, theme,
-    widgets::{Button, Column, ColumnListView, EmptyState, ListModel},
+    style,
+    widgets::{Button, Column, ColumnListView, EmptyState, ListModel, StringView, button_width},
 };
 
 /// The filters the search knows.
 const KEYS: &[&str] = &["vault", "kind", "shared"];
-
-/// Plain explanation shown in the Passwords tab when password sharing isn't
-/// available for a screen (e.g. a remote host screen before Step 8):
-/// `compact` (no icon) in a short pane, where the icon, its line and two of
-/// detail filled the tab to its edges.
-pub(crate) fn unavailable_view(reason: impl Into<SharedString>, detail: Option<String>, compact: bool) -> Element {
-    let mut empty = EmptyState::new(reason.into()).icon("passwords").compact(compact);
-    if let Some(detail) = detail {
-        empty = empty.detail(detail);
-    }
-    div().size_full().child(empty).into_any_element()
-}
 
 /// What Passwords said, or why it couldn't.
 enum State {
@@ -73,13 +61,13 @@ impl Standing {
 
     /// As the list's first column says it.
     fn said(self, screen: bool) -> &'static str {
-        match (self, screen) {
+        olo_kit::words::tr(match (self, screen) {
             (Standing::Everywhere, true) => "Every screen",
             (Standing::Everywhere, false) => "Shared",
             (Standing::Here, _) => "This screen",
             (Standing::NotHere, _) => "Not here",
             (Standing::No, _) => "",
-        }
+        })
     }
 }
 
@@ -112,6 +100,8 @@ pub(crate) struct Shares {
     saving: bool,
     /// How wide it's laid out (its window or tab says).
     pub(crate) width: f32,
+    /// The screen pane needs its controls to fit on one line.
+    pub(crate) short: bool,
 }
 
 impl Shares {
@@ -124,7 +114,7 @@ impl Shares {
             }
         });
         let list = ListModel::new(true);
-        let mut s = Shares { screen, state: State::Asking, search, query: String::new(), list, shown: Vec::new(), saving: false, width: 600.0 };
+        let mut s = Shares { screen, state: State::Asking, search, query: String::new(), list, shown: Vec::new(), saving: false, width: 600.0, short: false };
         s.ask(cx);
         s
     }
@@ -142,7 +132,7 @@ impl Shares {
         self.state = match &answer {
             Ok(Response::Shares { items, everywhere, screens }) => State::Ready(Data { items: items.clone(), everywhere: everywhere.iter().cloned().collect(), screens: screens.clone() }),
             Ok(Response::Shared) => return self.ask(cx),
-            Ok(Response::NotSetUp) => State::Problem("Passwords isn’t set up yet: open it to set it up, then share from it here.".into()),
+            Ok(Response::NotSetUp) => State::Problem(olo_kit::words::tr("Passwords isn’t set up yet: open it to set it up, then share from it here.").into()),
             Ok(Response::Error { message }) => State::Problem(message.clone()),
             Ok(_) => State::Problem("Passwords gave an answer Agent Screens doesn’t know.".into()),
             Err(olo_keychain::CallError::NotRunning) => State::NotRunning,
@@ -240,7 +230,7 @@ impl Shares {
 
     fn open_passwords(&mut self, cx: &mut Cx<Shares>) {
         let started =
-            olo_xdg::find_program("olo-passwords").ok_or_else(|| "Passwords isn’t installed.".to_owned()).and_then(|p| olo_xdg::open::spawn(&[p.into_os_string()]).map_err(|e| e.to_string()));
+            olo_xdg::find_program("olo-passwords").ok_or_else(|| olo_kit::words::tr("Passwords isn’t installed.").to_owned()).and_then(|p| olo_xdg::open::spawn(&[p.into_os_string()]).map_err(|e| e.to_string()));
         match started {
             Ok(()) => self.ask(cx),
             Err(e) => {
@@ -259,7 +249,7 @@ impl View for Shares {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
-        let empty = |text: &str| div().size_full().child(EmptyState::new(text.to_owned()).icon("passwords")).into_any_element();
+        let empty = |text: &'static str| div().size_full().child(EmptyState::new(text).icon("passwords")).into_any_element();
         let d = match &self.state {
             State::Asking => return empty("Asking Passwords… (unlock it if it asks)."),
             State::NotRunning => {
@@ -282,7 +272,13 @@ impl View for Shares {
                 })
                 .collect(),
         );
-        let columns = vec![Column::new("Shared", 92.0), Column::new("Item", 200.0), Column::new("Username or Site", 180.0), Column::new("Vault", 110.0), Column::new("Kind", 100.0)];
+        let status_width = [Standing::Everywhere, Standing::Here, Standing::NotHere].into_iter().map(|status| {
+            let text = style::text_width(status.said(screen.is_some()), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL));
+            (f32::from(text) + 2.0 * m::CELL_INSET).ceil() + 1.0
+        }).fold(92.0, f32::max);
+        let mut shared = Column::new("Shared", status_width).fits_title();
+        shared.min_width = shared.width;
+        let columns = vec![shared, Column::new("Item", 200.0), Column::new("Username or Site", 180.0), Column::new("Vault", 110.0), Column::new("Kind", 100.0)];
         let names = cells.clone();
         let empty_text = if d.items.is_empty() { "Passwords has no items." } else { "No items match." };
         let list = ColumnListView::new(cx, format!("shares-{}", screen.as_deref().unwrap_or("every-screen")), &self.list, columns, cells.len(), {
@@ -297,11 +293,27 @@ impl View for Shares {
         .empty_text(empty_text)
         // (Share and Stop Sharing follow what's chosen.)
         .on_select(cx.listener(|_: &mut Shares, _: &(), cx| cx.invalidate()));
-        // How many are shared, said beside the search.
+        let list = div().flex_1().min_h_0().child(list);
+        let chosen = !self.list.state().selected.is_empty() && !self.saving;
+        let buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .flex_shrink_0()
+            .gap(px(m::SPACING))
+            .child(Button::new("Stop Sharing").enabled(chosen).on_click(cx.listener(|s: &mut Shares, _, cx| s.share(false, cx))))
+            .child(Button::new("Share").enabled(chosen).on_click(cx.listener(|s: &mut Shares, _, cx| s.share(true, cx))));
+
+        if self.short {
+            let controls = div().flex().items_center().justify_between().gap(px(m::SPACING)).child(div().flex_1().min_w_0().max_w(px(260.0)).child(&self.search)).child(buttons);
+            return div().size_full().flex().flex_col().gap(px(m::TIGHT)).child(controls).child(list).into_any_element();
+        }
+        // How many are shared, below the list.
         let on = d.items.iter().filter(|i| d.standing(&i.id, screen.as_deref()).shared()).count();
         let summary = match &screen {
-            None => format!("{on} of {} shared with every screen", d.items.len()),
-            Some(_) => format!("{on} of {} shared with this screen", d.items.len()),
+            None => olo_kit::tr!("{} of {} shared with every screen", on, d.items.len()),
+            Some(_) => olo_kit::tr!("{} of {} shared with this screen", on, d.items.len()),
         };
         let facets = self.facets();
         let bar_w = FilterBar::width(&self.query, &facets);
@@ -312,26 +324,17 @@ impl View for Shares {
                 s.query = text.clone();
                 s.pick(cx);
             }));
-        let label = canvas(move |g, b| {
-            let p = theme::palette();
-            let r = style::label_fit(g, b.left(), b.center().y, style::Align::Left, summary.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL), style::disabled_text(&p), b.size.width);
-            agent::record(g, agent::Node::label(summary.clone(), r));
-        })
-        .flex_1()
-        .min_w_0()
-        .h(px(m::CONTROL_HEIGHT));
-        let chosen = !self.list.state().selected.is_empty() && !self.saving;
-        let buttons = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(m::SPACING))
-            .child(label)
-            .child(Button::new("Stop Sharing").enabled(chosen).on_click(cx.listener(|s: &mut Shares, _, cx| s.share(false, cx))))
-            .child(Button::new("Share").enabled(chosen).on_click(cx.listener(|s: &mut Shares, _, cx| s.share(true, cx))));
+        let summary_width = f32::from(style::text_width(summary.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil();
+        let label = StringView::new(summary).dim(true).wrap(true);
+        let width = self.width;
+        let footer_width = summary_width + button_width("Stop Sharing", false) + button_width("Share", false) + 2.0 * m::SPACING;
+        let footer = if footer_width <= width {
+            div().flex().items_center().gap(px(m::SPACING)).child(div().flex_1().min_w_0().child(label)).child(buttons)
+        } else {
+            div().flex().flex_col().gap(px(m::TIGHT)).child(label).child(buttons)
+        };
         // The search and its filters on one row if they fit, else the
         // filters under it.
-        let width = self.width;
         let field_w = 260.0f32.min(width);
         let top = if field_w + m::SPACING + bar_w <= width {
             div()
@@ -347,7 +350,7 @@ impl View for Shares {
             let indent = olo_kit::search::list_indent(cx);
             div().flex().flex_col().gap(px(m::SPACING)).child(div().w(px(field_w)).child(&self.search)).child(div().pl(px(indent)).child(filters.max_width(width - indent)))
         };
-        div().size_full().flex().flex_col().gap(px(m::SPACING)).child(top).child(div().flex_1().min_h_0().child(list)).child(buttons).into_any_element()
+        div().size_full().flex().flex_col().gap(px(m::SPACING)).child(top).child(list).child(footer).into_any_element()
     }
 }
 

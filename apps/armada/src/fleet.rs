@@ -320,7 +320,7 @@ pub struct Fleet {
     flows: Vec<Flow>,
     tick: Option<olo_kit::TimerId>,
     /// The latest of what passed, the newest first: when, and what.
-    signals: VecDeque<(String, String)>,
+    signals: VecDeque<(chrono::NaiveTime, String)>,
     /// The chart as it was last drawn, for the pointer.
     placed: Rc<RefCell<Vec<Placed>>>,
     /// The tree's jobs and the slots asked for and not yet answered; and asked again
@@ -336,6 +336,11 @@ impl Fleet {
         self.signals.clear();
         self.flows.clear();
         self.hover = None;
+    }
+
+    pub fn new_connection(&mut self) {
+        self.jobs_asking = false;
+        self.jobs_again = false;
     }
 }
 
@@ -698,7 +703,7 @@ impl ArmadaApp {
             _ => return,
         };
         let fleet = &mut self.board_pane.fleet;
-        fleet.signals.push_front((crate::current_hhmm(), said.replace('`', "")));
+        fleet.signals.push_front((chrono::Local::now().time(), said.replace('`', "")));
         fleet.signals.truncate(40);
         let showing = self.tab == MainTab::Board && self.board_pane.view == crate::board::BoardView::Fleet;
         if showing {
@@ -724,6 +729,7 @@ impl ArmadaApp {
             return;
         }
         fleet.jobs_asking = true;
+        let visit = self.connect_generation;
         cx.work(
             move || {
                 // (The archived too: the list leaves them out unless its search names them. A
@@ -742,7 +748,7 @@ impl ArmadaApp {
                 };
                 (tree_id, jobs, slots, locks)
             },
-            |(tree_id, jobs, slots, locks)| Msg::JobsLoaded(tree_id, jobs, slots, locks),
+            move |(tree_id, jobs, slots, locks)| Msg::JobsLoaded(visit, tree_id, jobs, slots, locks),
         );
     }
 
@@ -905,6 +911,7 @@ impl ArmadaApp {
             // (What needs the person is said first: its decision for them, then what auto
             // mode refused it this turn, before what it is doing meanwhile.)
             let under = match (&agent.status_note, doing, &decision) {
+                _ if agent.account_hold.is_some() => agent_subline_in(agent, project_root),
                 (_, _, Some(decision)) => decision.clone(),
                 _ if live && agent.refused.is_some() => agent.refused.as_ref().map(crate::refused_line).unwrap_or_default(),
                 (Some(note), _, _) if !note.trim().is_empty() && live => note.trim().to_owned(),
@@ -1776,16 +1783,16 @@ impl ArmadaApp {
                         .height(m::LABEL_ROW),
                 );
             }
-            // (Its times' column 40 wide, or as the widest shown where wider: "12:05 PM".)
-            let when_w = fleet.signals.iter().take(lines).map(|(when, _)| f32::from(style::text_width(when.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil()).fold(0.0, f32::max);
-            for (when, said) in fleet.signals.iter().take(lines) {
+            let shown: Vec<_> = fleet.signals.iter().take(lines).map(|(at, said)| (crate::hhmm(*at), said)).collect();
+            let when_w = shown.iter().map(|(when, _)| f32::from(style::text_width(when.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil()).fold(40.0, f32::max);
+            for (when, said) in shown {
                 log = log.child(
                     div()
                         .flex()
                         .flex_row()
                         .gap(px(m::TIGHT))
                         .w_full()
-                        .child(div().w(px(when_w.max(40.0))).flex_shrink_0().child(StringView::new(when.clone()).small(true).dim(true).height(m::LABEL_ROW)))
+                        .child(div().w(px(when_w)).flex_shrink_0().child(StringView::new(when).small(true).dim(true).height(m::LABEL_ROW)))
                         .child(div().flex_1().min_w_0().child(StringView::new(said.clone()).small(true).cut(true).height(m::LABEL_ROW))),
                 );
             }

@@ -539,7 +539,10 @@ pub enum FileDropEvent {
     Exited,
     /// Olo: something is dragged over the window (files or anything
     /// else; [`crate::Window::drop_offer`]), or what's dragged changed.
-    Offered(crate::DropOffer),
+    Offered {
+        offer: crate::DropOffer,
+        position: Point<Pixels>,
+    },
     /// Olo: dropped where the window took it ([`crate::Window::accept_drop`]),
     /// its data read.
     Dropped(crate::Dropped),

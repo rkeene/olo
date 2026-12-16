@@ -5,9 +5,9 @@ session.
 
   chord-check [--release] [--keep]
 
-Dev builds (`cargo build -p app_server -p olo-palette -p olo-kache -p
+Dev builds (`jato build -p app_server -p olo-palette -p olo-kache -p
 olo-weather`), or with --release the release ones. In a session of its
-own (a new name each run, a scratch home under /var/tmp, removed after;
+own (a new name each run, a scratch home under $TMPDIR or /var/tmp, removed after;
 --keep leaves both for a look), Kache and Weather with made-up data.
 Keys are made-up key events (evdev codes), and after each step the
 group that's waiting (`{"type":"chord"}`), the windows and the layer
@@ -41,9 +41,11 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TSESSION = ["/usr/bin/python3", os.path.join(ROOT, "tools/dev/tsession")]
 NAME = f"chordc{random.randrange(10000)}"
-HOME = f"/var/tmp/olo-chord-check/{NAME}"
+HOME = os.path.join(os.environ.get("TMPDIR", "/var/tmp"), f"olo-chord-check-{NAME}")
 PROFILE = "release" if "--release" in sys.argv else "debug"
 FAILED = []
+SETTLING_HANG_GUARD = 60
+TSESSION_HANG_GUARD = 90
 
 CTRL, ALT, CMD, ESC = 29, 56, 125, 1
 MODS = [CTRL, ALT, CMD]
@@ -54,7 +56,7 @@ def ts(*args):
     e = dict(os.environ, TSESSION_PROFILE=PROFILE)
     for k in ("WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID"):
         e.pop(k, None)
-    return subprocess.run(TSESSION + [str(a) for a in args], capture_output=True, text=True, env=e).stdout
+    return subprocess.run(TSESSION + [str(a) for a in args], capture_output=True, text=True, env=e, timeout=TSESSION_HANG_GUARD).stdout
 
 
 def ipc(req):
@@ -104,17 +106,15 @@ def frame(i):
     return (f.get("x"), f.get("y"), f.get("width"), f.get("height"))
 
 
-def settled(i, within=3.0):
-    """The window's frame once it has stopped changing (it glides)."""
-    end, last, same = time.time() + within, None, 0
-    while time.time() < end:
-        f = frame(i)
-        same = same + 1 if f == last else 0
-        last = f
-        if same >= 3:
-            return f
+def settled(i):
+    """The first frame app_server reports after its move ends."""
+    end = time.monotonic() + SETTLING_HANG_GUARD
+    while time.monotonic() < end:
+        window = win(i)
+        if (f := window.get("frame")) and not window.get("settling"):
+            return (f["x"], f["y"], f["width"], f["height"])
         time.sleep(0.05)
-    return last
+    raise TimeoutError(f"settling hang guard expired for window {i}")
 
 
 def waiting():
@@ -163,17 +163,21 @@ def main():
             return 2
         w, other = ids["olo.weather"], ids["olo.kache"]
         for i, (x, y, cw, ch) in ((other, (60, 60, 560, 420)), (w, (520, 300, 640, 440))):
-            ipc({"type": "place", "id": i, "frame": {"x": x, "y": y, "width": cw, "height": ch}})
+            settled(i)
+            placed = ipc({"type": "place", "id": i, "frame": {"x": x, "y": y, "width": cw, "height": ch}})
+            if placed.get("type") != "ok":
+                raise RuntimeError(f"app_server could not place window {i}: {placed}")
         ipc({"type": "activate", "id": w})
         own = settled(w)
 
         # What a chord begins, asked without pressing it.
         c = ipc({"type": "chord", "first": "Ctrl+Alt+Cmd+Z"}).get("chord", {})
         got = [(o.get("keys"), o.get("id")) for o in c.get("options", [])]
-        check("⌃⌥⌘Z begins Zoom's four", (c.get("name"), c.get("waiting"), got) == ("Zoom", False, [("Z", "zoom"), ("V", "zoom-vertical"), ("H", "zoom-horizontal"), ("B", "restore")]), (c.get("name"), c.get("waiting"), got))
+        zoom = [("Z", "zoom"), ("V", "zoom-vertical"), ("H", "zoom-horizontal"), ("7", "zoom-75"), ("5", "zoom-50"), ("B", "restore")]
+        check("⌃⌥⌘Z begins Zoom's six", (c.get("name"), c.get("waiting"), got) == ("Zoom", False, zoom), (c.get("name"), c.get("waiting"), got))
         c = ipc({"type": "chord", "first": "Ctrl+Alt+Cmd+F"}).get("chord", {})
         got = [o.get("id") for o in c.get("options", [])]
-        check("⌃⌥⌘F begins Float's three", (c.get("name"), got) == ("Float", ["float-window", "float-alone", "float-app"]), (c.get("name"), got))
+        check("⌃⌥⌘F offers floating this window and the app when ungrouped", (c.get("name"), got) == ("Float", ["float-window", "float-app"]), (c.get("name"), got))
         c = ipc({"type": "chord", "first": "Ctrl+Alt+Cmd+V"}).get("chord", {})
         # (What can be done here: four workspaces, one display.)
         got = [o.get("keys") for o in c.get("options", [])]
@@ -190,11 +194,13 @@ def main():
         check("V zooms it vertically", until(lambda: win(w).get("zoomed_along") == "vertical"), win(w).get("zoomed_along"))
         check("and the group waits no more", waiting() is None, waiting())
         tall = settled(w)
-        check("as tall as its display's room, as wide as it was", tall[2] == own[2] and tall[3] > own[3], tall)
+        area = ipc({"type": "arrangement"})["area"]
+        check("as tall as its display's room, as wide as it was", tall[1] == area["y"] and tall[2] == own[2] and tall[3] == area["height"] and own[3] < tall[3], (own, tall, area))
         # The modifiers still held for the second.
         begin("z", held=True)
         then(KEY["b"], held=True)
-        check("⌃⌥⌘Z then B, the modifiers still held, is its own size again", until(lambda: frame(w) == own), frame(w))
+        restored = settled(w)
+        check("⌃⌥⌘Z then B, the modifiers still held, is its own size again", restored == own, restored)
         begin("z", held=True)
         then(KEY["h"], held=True)
         check("and H zooms it horizontally", until(lambda: win(w).get("zoomed_along") == "horizontal"), win(w).get("zoomed_along"))
@@ -205,7 +211,8 @@ def main():
         settled(w)
         begin("z")
         then(KEY["b"])
-        check("B is back to its own size", until(lambda: frame(w) == own), frame(w))
+        restored = settled(w)
+        check("B is back to its own size", restored == own, restored)
 
         # Let go of: Escape, a key that isn't the group's, the pointer, a wait.
         for what, how in (("Escape", lambda: then(ESC)), ("a key that's none of its own", lambda: then(KEY["x"])), ("a press of the pointer", lambda: (ts("down", NAME, 2000, 1000), ts("up", NAME)))):
@@ -227,7 +234,7 @@ def main():
         check("keys typed straight through show no panel", not panel(0.0, False) and win(w).get("zoomed_along") == "vertical", win(w).get("zoomed_along"))
         begin("z")
         then(KEY["b"])
-        until(lambda: frame(w) == own)
+        settled(w)
         begin("z")
         check("left waiting, the panel is up", panel(4.0, True))
         time.sleep(5.2)

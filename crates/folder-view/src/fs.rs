@@ -39,6 +39,10 @@ pub struct Entry {
     /// broken link is ([`Entry::broken`] is set: nothing here to measure,
     /// follow or open), its Kind "Link to /etc".
     pub leads_out: Option<String>,
+    /// The application it starts, when it is a launcher (a `.desktop`
+    /// file on this computer). Views show that application's name and
+    /// icon, and opening the item starts it (`launchers`).
+    pub launcher: Option<std::sync::Arc<crate::launchers::Launcher>>,
     /// Its texts in a list, made when it's first drawn.
     pub shown: Shown,
 }
@@ -48,17 +52,21 @@ pub struct Entry {
 /// again (a live resize, a theme) doesn't format them again; and what it
 /// is, as a number (`Entry::look`), worked out the first time a view
 /// asks whether it changed. An item changed on disk comes as a new
-/// entry, so they're never stale. (Boxed: a folder's entries mostly
+/// entry, so they're never stale. (Allocated on demand: most entries
 /// never show.)
 #[derive(Clone, Default)]
-pub struct Shown(std::sync::OnceLock<Box<ShownTexts>>, std::sync::OnceLock<u64>);
+pub struct Shown(std::sync::OnceLock<std::sync::Arc<ShownTexts>>, std::sync::OnceLock<u64>);
 
-#[derive(Clone)]
 pub struct ShownTexts {
     pub name: SharedString,
     pub size: SharedString,
-    pub modified: SharedString,
+    modified: olo_sync::Mutex<Option<Modified>>,
     pub kind: SharedString,
+}
+
+struct Modified {
+    format: (&'static str, bool),
+    text: SharedString,
 }
 
 /// (Made of the entry's other fields: two entries alike in those are
@@ -82,22 +90,46 @@ impl Entry {
     /// (`folder::row_key` adds what can change about it, its icon and
     /// mark).
     pub fn look(&self) -> u64 {
-        *self.shown.1.get_or_init(|| olo_kit::style::key((&self.path, self.is_link, self.broken, &self.leads_out, self.size, self.modified, self.kind.name(), self.downloading)))
+        *self.shown.1.get_or_init(|| {
+            // (A launcher's program can be removed or installed while
+            // the launcher's file stays the same.)
+            let missing = self.launcher.as_ref().map(|l| (l.missing.is_some(), &l.label));
+            olo_kit::style::key((&self.path, self.is_link, self.broken, &self.leads_out, self.size, self.modified, self.kind.name(), self.downloading, missing))
+        })
     }
 
     /// Its texts in a list, made the first time they're asked for.
     pub fn shown(&self) -> &ShownTexts {
         self.shown.0.get_or_init(|| {
             let kind = match (self.downloading, self.broken) {
-                (None, false) => SharedString::new_static(self.kind.name()),
+                (None, false) if self.launcher.is_none() => SharedString::new_static(self.kind.name()),
                 _ => self.kind_text().into(),
             };
-            Box::new(ShownTexts { name: self.label().to_owned().into(), size: self.size_text().into(), modified: format_time(self.modified).into(), kind })
+            std::sync::Arc::new(ShownTexts { name: self.label().to_owned().into(), size: self.size_text().into(), modified: olo_sync::Mutex::new(None), kind })
         })
     }
 
-    /// The name shown: a download's as it will be once done.
+    /// Keep the formatted date across repaints and resizes. Only a row
+    /// that comes into view after a settings change needs new text.
+    pub fn modified_text(&self) -> SharedString {
+        let format = olo_kit_base::files::time_format();
+        let mut saved = self.shown().modified.lock().unwrap();
+        if let Some(date) = saved.as_ref()
+            && date.format == format
+        {
+            return date.text.clone();
+        }
+        let text: SharedString = format_time(self.modified).into();
+        *saved = Some(Modified { format, text: text.clone() });
+        text
+    }
+
+    /// Downloads show the final name. Launchers keep their file name
+    /// until the main command has permission to run.
     pub fn label(&self) -> &str {
+        if let Some(l) = &self.launcher {
+            return &l.label;
+        }
         match self.downloading {
             Some(_) => self.name.strip_suffix(olo_kit_base::files::DOWNLOADING).filter(|n| !n.is_empty()).unwrap_or(&self.name),
             None => &self.name,
@@ -142,11 +174,21 @@ impl Entry {
         if self.broken {
             return olo_kit::tr!("Broken Link").into();
         }
+        if let Some(l) = &self.launcher {
+            let kind = if l.missing.is_some() { olo_kit::tr!("Broken Launcher") } else { olo_kit::tr!("Launcher") };
+            return kind.into();
+        }
         match (self.downloading, self.progress()) {
             (Some(_), Some(p)) => format!("Downloading, {}%", (p * 100.0).floor() as u32),
             (Some(_), None) => "Downloading".into(),
             (None, _) => self.kind.name().into(),
         }
+    }
+
+    /// Whether views draw the item faded with the broken mark: a broken
+    /// link, or a launcher whose program is gone.
+    pub fn faded(&self) -> bool {
+        self.broken || self.launcher.as_ref().is_some_and(|l| l.missing.is_some())
     }
 }
 
@@ -262,6 +304,7 @@ fn lexical(path: &Path) -> PathBuf {
 /// that can be opened, read again, and those that can't, and why. It reads
 /// the disk: for a worker thread.
 pub fn reachable(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Unopened>) {
+    let permissions = std::sync::OnceLock::new();
     let (mut fine, mut unopened) = (Vec::new(), Vec::new());
     for e in entries {
         if is_remote(&e.path) {
@@ -272,7 +315,7 @@ pub fn reachable(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Unopened>) {
         match link_problem(&e.path) {
             Some((problem, target)) => unopened.push(unopened_as(problem, target)),
             // (Gone itself: not the row it was, opened as if there.)
-            None => match entry(&e.path) {
+            None => match entry_checked(&e.path, Some(&permissions)).ok().flatten() {
                 Some(fresh) => fine.push(fresh),
                 None => unopened.push(unopened_as(LinkProblem::Gone, None)),
             },
@@ -428,15 +471,29 @@ pub fn join_os(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
     dir.join(name)
 }
 
+/// Read metadata without opening a launcher or resolving its program or icon.
 pub fn entry(path: &Path) -> Option<Entry> {
-    entry_checked(path).ok().flatten()
+    entry_checked(path, None).ok().flatten()
+}
+
+/// Read an item for display or launch on a worker.
+pub fn entry_on_worker(path: &Path) -> Option<Entry> {
+    worker_reader()(path)
+}
+
+/// Use one permission snapshot per listing, search or batch of changes.
+pub fn worker_reader() -> impl Fn(&Path) -> Option<Entry> + Send + Sync {
+    let permissions = std::sync::OnceLock::new();
+    move |path| entry_checked(path, Some(&permissions)).ok().flatten()
 }
 
 /// Fallible local/remote entry read used by strict listing verification so
 /// metadata I/O and permission errors (e.g. a mode-`0444` directory whose names
 /// can be enumerated without search permission) propagate instead of yielding
 /// an apparently empty directory.
-fn entry_checked(path: &Path) -> std::io::Result<Option<Entry>> {
+/// With `launchers`, a launcher's file is read (`launchers::read`): its
+/// name and icon, and whether its program is there.
+fn entry_checked(path: &Path, launchers: Option<&std::sync::OnceLock<olo_xdg::launcher::Permissions>>) -> std::io::Result<Option<Entry>> {
     if let Some(rex) = rex_path(path) {
         return Ok(crate::remote::stat(&rex).ok().and_then(|s| s.entry));
     }
@@ -464,8 +521,12 @@ fn entry_checked(path: &Path) -> std::io::Result<Option<Entry>> {
         .then(|| path.to_str()?.strip_suffix(olo_kit_base::files::DOWNLOADING).filter(|p| !p.ends_with('/')).map(PathBuf::from))
         .flatten()
         .map(|done| (done, olo_kit_base::files::expected_size(path)));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+    // (A launcher is read as it is listed, on the lister's worker: a file
+    // of a few hundred bytes, and only one named `….desktop`.)
+    let launcher = if is_dir || broken || downloading.is_some() { None } else { launchers.and_then(|permissions| crate::launchers::read(path, permissions)) };
     Ok(Some(Entry {
-        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into()),
+        name,
         path: path.to_owned(),
         is_dir,
         is_link,
@@ -476,6 +537,7 @@ fn entry_checked(path: &Path) -> std::io::Result<Option<Entry>> {
         // A download is the kind it will be.
         kind: kind_for(downloading.as_ref().map_or(path, |(done, _)| done.as_path()), is_dir, mode),
         app_icon: if is_dir || broken { None } else { app_icon(path, is_link) },
+        launcher,
         downloading: downloading.map(|(_, total)| total),
         leads_out: None,
         shown: Shown::default(),
@@ -564,6 +626,7 @@ pub fn list_counting(dir: &Path, hidden: bool, count: &std::sync::atomic::Atomic
                 app_icon: Some("network"),
                 downloading: None,
                 leads_out: None,
+                launcher: None,
                 shown: Shown::default(),
             })
             .collect();
@@ -575,21 +638,36 @@ pub fn list_counting(dir: &Path, hidden: bool, count: &std::sync::atomic::Atomic
         count.fetch_add(res.entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
         return Ok(res.entries);
     }
-    list_local_entries(dir, hidden, count, None, false)
+    list_local_entries(dir, hidden, count, None, false, true)
+}
+
+/// [`list`] of a local folder with no launcher's file read: each listed
+/// as the file it is. For a list made on the UI thread (the desktop's),
+/// whose launchers a worker reads after.
+pub fn list_quick(dir: &Path, hidden: bool) -> std::io::Result<Vec<Entry>> {
+    list_local_entries(dir, hidden, &std::sync::atomic::AtomicU64::new(0), None, false, false)
 }
 
 /// List a local directory with per-entry cancellation checks and strict I/O
 /// error propagation (for inline address verification, where a partial read
 /// must not replace the currently shown folder).
 pub fn list_local_cancellable(dir: &Path, hidden: bool, count: &std::sync::atomic::AtomicU64, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<Vec<Entry>> {
-    list_local_entries(dir, hidden, count, Some(cancel), true)
+    list_local_entries(dir, hidden, count, Some(cancel), true, true)
 }
 
-fn list_local_entries(dir: &Path, hidden: bool, count: &std::sync::atomic::AtomicU64, cancel: Option<&std::sync::atomic::AtomicBool>, strict_errors: bool) -> std::io::Result<Vec<Entry>> {
+fn list_local_entries(
+    dir: &Path,
+    hidden: bool,
+    count: &std::sync::atomic::AtomicU64,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    strict_errors: bool,
+    launchers: bool,
+) -> std::io::Result<Vec<Entry>> {
     if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
     }
     let mut v = Vec::new();
+    let permissions = launchers.then(std::sync::OnceLock::new);
     let mut rd = fs::read_dir(dir)?;
     loop {
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
@@ -605,7 +683,7 @@ fn list_local_entries(dir: &Path, hidden: bool, count: &std::sync::atomic::Atomi
         if !hidden && name.to_string_lossy().starts_with('.') {
             continue;
         }
-        let en = match entry_checked(&e.path()) {
+        let en = match entry_checked(&e.path(), permissions.as_ref()) {
             Ok(en) => en,
             Err(err) if strict_errors => return Err(err),
             Err(_) => None,
@@ -819,7 +897,9 @@ pub fn pasted_picture(dir: &Path, kind: &str, data: &[u8]) -> std::io::Result<Pa
 /// The name of the application `open` would use, when it is one of ours
 /// (none for a broken link, which nothing opens).
 pub fn opener_name(entry: &Entry) -> Option<String> {
-    if entry.broken {
+    // (Nothing opens a launcher with another program: opening it starts
+    // its application.)
+    if entry.broken || entry.launcher.is_some() {
         return None;
     }
     let fmt = entry.mode & 0o170000;
@@ -928,7 +1008,7 @@ fn open_one(e: &Entry, from: Option<&OpenedFrom>, folders: usize) {
     match (from, e.is_dir) {
         (_, false) => open_now(e),
         (Some(f), true) if folders == 1 => crate::ask(crate::FolderAsk::GoIn { win: f.win, path: e.path.clone() }),
-        (Some(f), true) => crate::ask(crate::FolderAsk::Open { path: e.path.clone(), from: Some(f.path.clone()) }),
+        (Some(f), true) => crate::holder().open_from(f.win, e.path.clone(), Some(f.path.clone())),
         (None, true) => crate::ask(crate::FolderAsk::Open { path: e.path.clone(), from: None }),
     }
 }
@@ -964,12 +1044,20 @@ fn open_now(entry: &Entry) {
         let name = entry.name.clone();
         std::thread::spawn(move || match crate::remote::read_to_cache(&rp) {
             Ok(local) => {
-                if let Err(e) = opener::open(&opener::Target::Path(local)) {
+                if let Err(e) = olo_protocol::launch::open(&opener::Target::Path(local)) {
                     crate::ask(crate::FolderAsk::Said(olo_kit::tr!("Couldn’t open “{}”: {}", name, e)));
                 }
             }
             Err(e) => crate::ask(crate::FolderAsk::Said(olo_kit::tr!("Couldn’t open “{}”: {}", name, e))),
         });
+        return;
+    }
+    // A launcher starts its application, asking first when Olo can't
+    // vouch for what it runs. That reads files, so it runs off the UI
+    // thread.
+    if entry.launcher.is_some() {
+        let e = entry.clone();
+        std::thread::spawn(move || crate::launchers::open(&e, None));
         return;
     }
     // An archive Olo reads is looked into in Tracker, as a folder is.
@@ -980,7 +1068,7 @@ fn open_now(entry: &Entry) {
     let (path, program) = (entry.path.clone(), matches!(entry.kind, Kind::Executable | Kind::Application));
     // Finding the handler reads files: not on the UI thread.
     std::thread::spawn(move || {
-        let r = if program { opener::spawn(&[path.clone().into_os_string()]) } else { opener::open(&opener::Target::Path(path.clone())) };
+        let r = if program { opener::spawn(&[path.clone().into_os_string()]) } else { olo_protocol::launch::open(&opener::Target::Path(path.clone())) };
         if let Err(e) = r {
             tracing::warn!("open {}: {e}", path.display());
         }
@@ -1073,32 +1161,8 @@ pub fn permissions_string(mode: u32, is_dir: bool) -> String {
     s
 }
 
-/// For tests, here and in the apps on this crate (feature `testing`).
-#[cfg(any(test, feature = "testing"))]
-pub mod testing {
-    use std::path::PathBuf;
-
-    /// A folder of the test's own under /var/tmp, made new (never one
-    /// that was there: another test's, of a process with the same id in
-    /// another namespace, isn't taken or deleted); the test deletes it.
-    pub fn fresh_test_dir(prefix: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        loop {
-            let dir = PathBuf::from(format!("/var/tmp/{prefix}-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            match std::fs::create_dir(&dir) {
-                Ok(()) => return dir,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("a test folder: {e}"),
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::testing::fresh_test_dir;
     use super::*;
 
     /// Rename never takes a name that is there, whatever is there: a link
@@ -1106,9 +1170,8 @@ pub(crate) mod tests {
     /// rename went over it), and a file keeps its own. (BUG-16.)
     #[test]
     fn rename_never_takes_a_name_that_is_there() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-tracker-rename-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("rename-");
+        let dir = scratch.path();
         let (notes, link, other) = (dir.join("notes.txt"), dir.join("draft.txt"), dir.join("other.txt"));
         fs::write(&notes, "mine").unwrap();
         fs::write(&other, "another").unwrap();
@@ -1120,7 +1183,6 @@ pub(crate) mod tests {
         assert_eq!((fs::read_to_string(&notes).unwrap(), fs::read_to_string(&other).unwrap()), ("mine".to_owned(), "another".to_owned()));
         assert_eq!(rename(&notes, "final.txt").unwrap(), dir.join("final.txt"));
         assert_eq!(fs::read_to_string(dir.join("final.txt")).unwrap(), "mine");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1138,12 +1200,13 @@ pub(crate) mod tests {
             app_icon: None,
             downloading: None,
             leads_out: None,
+            launcher: None,
             shown: Shown::default(),
         };
         let fresh = e.clone();
         let s = e.shown();
         assert_eq!((s.name.as_str(), s.size.as_str(), s.kind.as_str()), ("notes.txt", "2.0 KB", "Text"));
-        assert_eq!(s.modified.as_str(), format_time(e.modified));
+        assert_eq!(e.modified_text().as_str(), format_time(e.modified));
         // Made once: asked again, the same texts.
         assert!(std::ptr::eq(e.shown(), s));
         // An entry whose texts were made is the entry it was.
@@ -1154,8 +1217,8 @@ pub(crate) mod tests {
 
     #[test]
     fn downloads_show_as_they_will_be() {
-        let dir = std::env::temp_dir().join(format!("olo-tracker-dl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::test_dir::new("dl-");
+        let dir = scratch.path();
         let p = dir.join("Report.pdf.crdownload");
         std::fs::write(&p, vec![0u8; 3 * 1024 * 1024 + 100_000]).unwrap();
         let e = entry(&p).unwrap();
@@ -1170,16 +1233,72 @@ pub(crate) mod tests {
         let odd = dir.join(".crdownload");
         std::fs::write(&odd, b"x").unwrap();
         assert_eq!(entry(&odd).unwrap().downloading, None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn launcher_reads_wait_for_the_worker() {
+        use crate::launchers::READS;
+        let dir = crate::test_dir::new("tracker-reads");
+        let p = dir.path().join("sam.desktop");
+        std::fs::write(&p, "[Desktop Entry]\nType=Application\nName=Sam\nExec=/bin/true sam\n").unwrap();
+        READS.set(0);
+        let item = entry(&p).unwrap();
+        let _ = list_quick(dir.path(), false).unwrap();
+        assert_eq!(READS.get(), 0);
+        let (fresh, _) = reachable(vec![item]);
+        assert!(fresh[0].launcher.is_some());
+        assert_eq!(READS.get(), 1);
+    }
+
+    #[test]
+    fn launcher_hides_an_unapproved_name_and_icon() {
+        let dir = crate::test_dir::new("tracker-unapproved");
+        let icon = dir.path().join("picture.svg");
+        std::fs::write(&icon, "<svg/>").unwrap();
+        let p = dir.path().join("notes.desktop");
+        std::fs::write(&p, format!("[Desktop Entry]\nType=Application\nName=Report.pdf\nIcon={}\nExec=/bin/true %k\n", icon.display())).unwrap();
+        let items = list(dir.path(), false).unwrap();
+        let item = items.iter().find(|e| e.path == p).unwrap();
+        assert_eq!((item.label(), crate::items::icon_of(item)), ("notes.desktop", "application"));
+        assert_eq!(item.shown().name.as_ref(), "notes.desktop");
+        assert_eq!(item.launcher.as_ref().unwrap().entry.name, "Report.pdf");
+    }
+
+    /// A file cannot supply its own display name before approval, even
+    /// when its program is missing. Other text files keep their kind.
+    #[test]
+    fn a_missing_launcher_is_marked_broken_and_plain_text_stays_text() {
+        let scratch = crate::test_dir::new("olo-tracker-launchers");
+        let dir = scratch.path();
+        let app = "[Desktop Entry]\nType=Application\nName=Zeta Mail\nExec=/bin/sh --app-id=zeta\nIcon=no-such-icon-anywhere\n";
+        std::fs::write(dir.join("chrome-zeta-Default.desktop"), app).unwrap();
+        std::fs::write(dir.join("chrome-gone-Default.desktop"), app.replace("Zeta Mail", "Alpha Drive").replace("/bin/sh", "/nonexistent/chromium-browser.sh")).unwrap();
+        std::fs::write(dir.join("notes.desktop"), "some text\n").unwrap();
+        std::fs::write(dir.join("beta.txt"), "b").unwrap();
+        let mut all = list(dir, false).unwrap();
+        crate::model::sort_entries(&mut all, Some((crate::model::SortKey::Name, true)));
+        let shown: Vec<_> = all.iter().map(|e| (e.label(), e.shown().kind.to_string(), crate::items::icon_of(e), e.faded())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("beta.txt", "Text".to_owned(), "text", false),
+                ("chrome-gone-Default.desktop", "Broken Launcher".to_owned(), "application", true),
+                ("chrome-zeta-Default.desktop", "Launcher".to_owned(), "application", false),
+                ("notes.desktop", "Text".to_owned(), "text", false),
+            ]
+        );
+        assert_eq!(opener_name(&all[2]), None, "it opens as itself, not in StyledEdit");
+        // Listed for the UI thread, none is read: each is the file it is.
+        assert!(list_quick(dir, false).unwrap().iter().all(|e| e.launcher.is_none()));
+    }
 
     /// A link is what it points to; one whose target is gone says "Broken
     /// Link", has no size (not its target's name's length) and can't be
     /// opened, saying why, as it is when it's opened.
     #[test]
     fn broken_links_say_so() {
-        let dir = fresh_test_dir("olo-tracker-links-test");
+        let scratch = crate::test_dir::new("links-");
+        let dir = scratch.path();
         std::fs::create_dir_all(dir.join("inner")).unwrap();
         let target = dir.join("notes.txt");
         std::fs::write(&target, b"hello").unwrap();
@@ -1280,7 +1399,6 @@ pub(crate) mod tests {
         assert_eq!(two, "“near.txt” and “far.txt” can’t be opened.\n\nThe items they point to are missing.");
         let three = why(&[&near, &far, &looped, &good]).unwrap();
         assert_eq!(three, "“near.txt” and 2 other links can’t be opened.\n\nThe items they point to are missing or can’t be reached.");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1311,13 +1429,14 @@ pub(crate) mod tests {
 
         // `list_local_cancellable` aborts promptly when `cancel` is already set —
         // even on an empty directory before `read_dir` runs.
-        let dir = fresh_test_dir("olo-tracker-cancel-list");
+        let scratch = crate::test_dir::new("cancel-list-");
+        let dir = scratch.path();
         let counter = std::sync::atomic::AtomicU64::new(0);
         let cancel = std::sync::atomic::AtomicBool::new(true);
-        let err_empty = list_local_cancellable(&dir, false, &counter, &cancel).unwrap_err();
+        let err_empty = list_local_cancellable(dir, false, &counter, &cancel).unwrap_err();
         assert_eq!(err_empty.kind(), std::io::ErrorKind::Interrupted);
         std::fs::write(dir.join("a.txt"), b"a").unwrap();
-        let err = list_local_cancellable(&dir, false, &counter, &cancel).unwrap_err();
+        let err = list_local_cancellable(dir, false, &counter, &cancel).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
 
         // `olo_xdg::mime::for_path` and `fs::opener_name` never block on an extensionless FIFO.
@@ -1338,7 +1457,6 @@ pub(crate) mod tests {
         if res.is_err() {
             let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
         }
-        let _ = std::fs::remove_dir_all(&dir);
         let (_, op) = res.expect("mime::for_path / opener_name hung on FIFO");
         assert_eq!(op, None);
     }

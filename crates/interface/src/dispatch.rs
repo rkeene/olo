@@ -322,7 +322,9 @@ impl WindowCx<'_> {
         // moved over it) isn't under the pointer.
         match &input {
             PlatformInput::MouseMove(_) | PlatformInput::PointerArrived(_) | PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) | PlatformInput::ScrollWheel(_) => self.core.pointer_in = true,
-            PlatformInput::FileDrop(crate::FileDropEvent::Entered { .. } | crate::FileDropEvent::Pending { .. } | crate::FileDropEvent::Submit { .. }) => self.core.pointer_in = true,
+            PlatformInput::FileDrop(
+                crate::FileDropEvent::Offered { .. } | crate::FileDropEvent::Entered { .. } | crate::FileDropEvent::Pending { .. } | crate::FileDropEvent::Submit { .. },
+            ) => self.core.pointer_in = true,
             PlatformInput::MouseExited(_) | PlatformInput::FileDrop(crate::FileDropEvent::Exited) => self.core.pointer_in = false,
             _ => {}
         }
@@ -426,9 +428,11 @@ impl WindowCx<'_> {
             }
             // What's dragged over it, whatever it is: the window's own
             // view says where it would take it (`View::drop_over`).
-            FileDropEvent::Offered(offer) => {
+            FileDropEvent::Offered { offer, position } => {
                 self.core.drop_offer = Some(offer);
                 self.core.drop_accept_sent = None;
+                self.core.mouse = position;
+                self.update_hover();
                 self.ask_drop();
             }
             // Dropped where the view took it, its data read.

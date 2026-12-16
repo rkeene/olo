@@ -43,10 +43,10 @@
 # nothing mount, and its one id leaves podman none to map), the suite
 # (2, 2b) and the container steps (2 to 5) run in a Fedora 44 machine of the
 # release's own, on a QEMU of this computer (tools/dev/armada-vm, which
-# says what to install where there is none): the work folder (the
-# checkout, Jato), the Git store, the cargo registry and this computer's
-# Rust toolchain shared with it at their own paths, what tools/needs.txt
-# lists installed in it. Everything is built, tested and packed from a
+# says what to install where there is none). The machine shares the work
+# folder (the checkout, Jato), Git store and cargo registry at their own
+# paths. It gets a copy of the pinned toolchain and the packages listed
+# in tools/needs.txt. Everything is built, tested and packed from a
 # copy of the commit on its own disk (cloned from the store, Git LFS's
 # files whole; its HEAD the commit and its git status clean, checked
 # before anything is built), the builds' targets and Jato's caches on its
@@ -115,6 +115,8 @@
 #     agents (tools/dev/rex-carried-check: an installed Olo's own agents
 #     run it).
 #  4. Unpacks them as Setup does (olo-release's a_real_release_unpacks).
+#  4b. The tenth preceding release installs this archive while a document
+#     is open. The settings, running editor and unsaved text must survive.
 #  5. Unpacks Olo in plain Fedora 44 and Fedora 45 containers and asks
 #     every program what it can't find (ldd): none may lack a library.
 #     There olo-armada and olo-armadad from the bundle, and olo-armadad
@@ -170,6 +172,7 @@ else
         exit 1
     fi
     /usr/bin/python3 -I "$(dirname "$0")/release-notes-check" "$NOTES"
+    /usr/bin/python3 -I "$(dirname "$0")/readme-changelog.py" check --readme "$(dirname "$0")/../README.md"
 fi
 # The limits the release's machine is given (request 84): Olo's own, as
 # olo-crash sets them everywhere (crates/crash/src/lib.rs), which a shell
@@ -380,7 +383,6 @@ guest() { "$VM" ssh "$MACHINE" "$(printf '%q ' "$@")"; }
 # step 4, 2026-12-08), Jato a copy in the work folder.)
 TARGET_AT="$WORK/target"
 REGISTRY_AT="$CARGO_AT/registry"
-RUSTUP_AT=${RUSTUP_HOME:-$HOME/.rustup}
 JATO_AT=$(command -v jato)
 JATO_CACHE_AT="$WORK/jato"
 CONTAINER_OPTS=()
@@ -461,6 +463,8 @@ fi
 # (Built from a checkout of its own: the working tree may change meanwhile.)
 ROOT=$(tools/hooks/checkout-at "$SHA" "$WORK/src" 2>> "$LOG") || fail "couldn't check out $SHA (see $LOG)"
 cd "$ROOT"
+# Check the release commit's wallpaper history before building anything.
+problem=$(bash tools/pack-wallpapers.sh --check 2>&1) || fail "$problem"
 # (The release's container has its target mounted over the checkout's
 # target/, and the suite's build here writes to target/ itself: made
 # first, as the caller's. Left for the container to make as its mount
@@ -477,7 +481,7 @@ say "HEAD $SHA, $on, checked out in $ROOT"
 # machine and its suite's runner. For a release they are the commit's own,
 # so that what is published was made as the commit says; a dry run may try
 # them as they are here, against an older commit, and says so.)
-TOOLS=(tools/publish-release.sh tools/dev/armada-vm tools/dev/test-budget)
+TOOLS=(tools/publish-release.sh tools/readme-changelog.py tools/dev/armada-vm tools/dev/test-budget tools/dev/release-rust tools/dev/release-upgrade)
 if ! git -C "$REPO" diff --quiet "$SHA" -- "${TOOLS[@]}"; then
     changed=$(git -C "$REPO" diff --name-only "$SHA" -- "${TOOLS[@]}" | tr '\n' ' ')
     [ "$DRY" = 1 ] || fail "the release's tools here aren't the commit's (${changed% }): commit them first, or try them with --dry-run"
@@ -494,6 +498,16 @@ while gh release view "$TAG" > /dev/null 2>&1 || git ls-remote --exit-code --tag
     n=$((n + 1)); TAG="v$DAY.$n"; TITLE="Olo $DAY (update $n)"
 done
 say "release name: $TAG, \"$TITLE\" ($VERSION)"
+# The repository the release goes to (gh's own choice: `gh release create`
+# below names none), stamped beside the tag as `OLO_RELEASE_REPO`. Armada and
+# the host's daemon install Agent Screens by a build's tag from this
+# repository, since a fork's tags exist only in the fork.
+if ! PUBLISH_REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>> "$LOG" < /dev/null) || [ -z "$PUBLISH_REPO" ]; then
+    [ "$DRY" = 1 ] || fail "gh couldn't say which repository the release goes to (see $LOG)"
+    PUBLISH_REPO=benmyles/olo
+    say "dry run: gh couldn't say which repository the release goes to (see $LOG): built as $PUBLISH_REPO's"
+fi
+PREV_TAG=$(git -C "$REPO" describe --tags --abbrev=0 --match 'v20[0-9][0-9].*' "$SHA^" 2>/dev/null || true)
 lap "commit"
 
 # The release's machine, started before the builds where there is to be
@@ -757,7 +771,7 @@ machine_up() {
             say "the machine's prepared image: $PREPARED, made $(date -u -d "@$made" '+%Y-%m-%d %H:%M') UTC"
         fi
         start_machine "olo-release-$$" "$PREPARED" --attach "release:$KEPT_GB" \
-            --share "$WORK" --share "$GIT_DIR_OF_ALL:ro" --share "$CARGO_AT/registry:ro" --share "$RUSTUP_AT:ro" \
+            --share "$WORK" --share "$GIT_DIR_OF_ALL:ro" --share "$CARGO_AT/registry:ro" \
             || fail "the release's machine didn't start, or its names were taken or no ports were free, six tries (see $LOG)"
         MACHINE=$STARTED
         MACHINE_UP=1
@@ -876,9 +890,8 @@ step "2. the builds, side by side: the suite's test programs, and the release in
 # (Where there is a machine, the suite runs in it as its sam, on a
 # computer as people have it (an agent's session is not one, and 38 of
 # its tests can't run in one): in the commit's copy on the machine's own
-# disk, its target and Jato's cache on the kept disk, this computer's
-# toolchain (the one rust-toolchain.toml pins, shared read-only at its own
-# path: its programs on PATH, no rustup to write in it), Jato the work
+# disk, its target and Jato's cache on the kept disk, a read-only copy of
+# the toolchain rust-toolchain.toml pins on the machine's own disk, Jato the work
 # folder's copy, a cargo home of the kept disk's with the registry's copy.)
 # (Nothing is fetched there, in either of test-budget's halves
 # (CARGO_NET_OFFLINE): a build that fetched is one Jato doesn't keep, and
@@ -888,12 +901,9 @@ step "2. the builds, side by side: the suite's test programs, and the release in
 # own results before the timed phase could take them back, the same day.)
 SUITE_ENV=
 if [ -n "$MACHINE" ]; then
-    toolchain=$(dirname "$(rustup which rustc 2>> "$LOG")")
-    case $toolchain in
-        "$RUSTUP_AT"/*) ;;
-        *) fail "the toolchain the tree pins ($toolchain) isn't in $RUSTUP_AT, which the machine is given" ;;
-    esac
-    SUITE_ENV="PATH=$(printf '%q' "$toolchain"):$OWN/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin CARGO_HOME=$OWN/cargo RUSTUP_HOME=$(printf '%q' "$RUSTUP_AT") CARGO_NET_OFFLINE=true JATO_CACHE_DIR=$OWN/suite-jato JATO_MAX_SIZE=${SUITE_JATO_GB}GiB"
+    rust=$("$REPO/tools/dev/release-rust" "$VM" "$MACHINE" 2>> "$LOG") || fail "couldn't copy and check the pinned Rust toolchain on the machine (see $LOG)"
+    SUITE_ENV="PATH=$(printf '%q' "$rust/toolchains/pinned/bin"):$OWN/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin CARGO_HOME=$OWN/cargo RUSTUP_HOME=$(printf '%q' "$rust") CARGO_NET_OFFLINE=true JATO_CACHE_DIR=$OWN/suite-jato JATO_MAX_SIZE=${SUITE_JATO_GB}GiB"
+    say "the suite's Rust toolchain copied to the machine's own disk at $rust"
 fi
 # (test-budget, this tree's (step 1), with one of its halves or both,
 # where the suite runs; the same words and the same environment each
@@ -936,13 +946,15 @@ suite_failed() {
 counts() {
     /usr/bin/python3 -c 'import json, sys
 try:
-    c = json.load(sys.stdin).get("counters", {})
+    stats = json.load(sys.stdin)
 except ValueError:
     sys.exit(0)
-print(*(c.get(k, 0) for k in ("hit", "miss", "script_hit", "script_miss", "build_hit")))'
+print("Jato", sys.argv[1], "stored_bytes", stats.get("stored_bytes", "?"), "limit_bytes", stats.get("limit_bytes", "?"), file=sys.stderr)
+c = stats.get("counters", {})
+print(*(c.get(k, 0) for k in ("hit", "miss", "script_hit", "script_miss", "build_hit")))' "$1" 2>> "$LOG"
 }
-suite_counts() { [ -z "$MACHINE" ] || "$VM" ssh "$MACHINE" "JATO_CACHE_DIR=$OWN/suite-jato $OWN/bin/jato stats --json" 2>> "$LOG" | counts || true; }
-release_counts() { IN="jato stats --json" in_image 2>> "$LOG" | counts || true; }
+suite_counts() { [ -z "$MACHINE" ] || "$VM" ssh "$MACHINE" "JATO_CACHE_DIR=$OWN/suite-jato JATO_MAX_SIZE=${SUITE_JATO_GB}GiB $OWN/bin/jato stats --json" 2>> "$LOG" | counts "suite $1" || true; }
+release_counts() { IN="jato stats --json" in_image 2>> "$LOG" | counts "release $1" || true; }
 counts_said() {
     local b a
     read -r -a b <<< "$1"
@@ -975,8 +987,8 @@ if [ -n "$MACHINE" ]; then
     say "limits in a container: open files $cfiles; user.max_inotify_instances $cinst, user.max_inotify_watches $cwatches"
 fi
 lap "container image"
-before_suite=$(suite_counts)
-before_release=$(release_counts)
+before_suite=$(suite_counts before)
+before_release=$(release_counts before)
 if [ -n "$MACHINE" ]; then
     rm -f "$WORK/memory.tsv"
     guest sh "$WORK/machine-memory.sh" "$WORK" > /dev/null 2>&1 &
@@ -991,7 +1003,8 @@ began=$(date +%s)
 suite_pid=$!
 (
     t=$(date +%s) rc=0
-    IN="jato build --release --workspace" in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" > "$WORK/release-build.out" 2>&1 || rc=$?
+    IN='jato build --manifest-path tools/armada-elevation/Cargo.toml --release --locked --target-dir target/elevation && OLO_ARMADA_ELEVATION_PAYLOADS="$PWD/target/elevation/release" jato build --release --workspace' \
+        in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" -e "OLO_RELEASE_REPO=$PUBLISH_REPO" > "$WORK/release-build.out" 2>&1 || rc=$?
     echo "$rc $(($(date +%s) - t))" > "$WORK/release-build.rc"
 ) &
 release_pid=$!
@@ -1010,6 +1023,9 @@ if [ -n "$MACHINE" ]; then
     said=$(guest sudo dmesg 2> /dev/null | grep -iE 'out of memory|oom-kill' | tail -3 || true)
     [ -z "$said" ] || say "memory ran out: $(printf '%s\n' "$said" | tr '\n' ' ')"
 fi
+# Keep the cache sizes even when one of the builds failed.
+after_suite=$(suite_counts after)
+after_release=$(release_counts after)
 SUITE=$(cat "$WORK/suite-build.out")
 [ "$suite_rc" = 0 ] || suite_failed "the suite's test programs didn't build$CACHE_SAID (see $LOG)" "$SUITE"
 while IFS= read -r line; do
@@ -1017,11 +1033,11 @@ while IFS= read -r line; do
 done <<< "$SUITE"
 [ "$release_rc" = 0 ] || fail "the release build failed$CACHE_SAID (see $LOG)"
 if [ -n "$MACHINE" ]; then
-    say "the suite's test programs, built in $suite_s s: $(counts_said "$before_suite" "$(suite_counts)")"
+    say "the suite's test programs, built in $suite_s s: $(counts_said "$before_suite" "$after_suite")"
 else
     say "the suite's test programs, built in $suite_s s (in this computer's Jato cache, others' builds in it too: not counted)"
 fi
-say "the release, built in $release_s s: $(counts_said "$before_release" "$(release_counts)")"
+say "the release, built in $release_s s: $(counts_said "$before_release" "$after_release")"
 say "both built in $both s, side by side"
 TIMES+=("suite's build $suite_s s" "release build $release_s s")
 lap "builds"
@@ -1031,7 +1047,7 @@ if [ -n "$MACHINE" ]; then
     # refused, dry run 1w.)
     sizes=()
     read -r -a sizes < <(guest du -sh "$SRC_AT/target" "$OWN/suite-jato" "$OWN/targets/release" "$OWN/jato" 2>> "$LOG" | cut -f1 | tr '\n' ' ') || true
-    say "on the kept disk: ${sizes[0]:-?} of the suite's target, ${sizes[1]:-?} of its Jato cache (budget $SUITE_JATO_GB GiB), ${sizes[2]:-?} of the release's target, ${sizes[3]:-?} of its cache (budget $RELEASE_JATO_GB GiB)"
+    say "on the kept disk: ${sizes[0]:-?} of the suite's target, ${sizes[1]:-?} of its Jato cache including its index, ${sizes[2]:-?} of the release's target, ${sizes[3]:-?} of its cache including its index"
     # (Neither build may write into what it builds: the suite runs that.)
     said=$(guest git -C "$SRC_AT" status --porcelain=v1 --untracked-files=all 2>> "$LOG") || fail "the copy's git status couldn't be read (see $LOG)"
     [ -z "$said" ] || fail "a build wrote into the commit's copy: $(printf '%s\n' "$said" | head -5 | tr '\n' ' ')"
@@ -1061,7 +1077,7 @@ lap "suite"
 
 step "3. the files"
 rm -rf "$WORK/target/dist"
-IN="tools/release.sh target/dist" in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" >> "$LOG" 2>&1 || fail "tools/release.sh failed (see $LOG)"
+IN="tools/release.sh target/dist" in_image -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" -e "OLO_RELEASE_REPO=$PUBLISH_REPO" >> "$LOG" 2>&1 || fail "tools/release.sh failed (see $LOG)"
 if [ -n "$MACHINE" ]; then
     guest cp -a "$TARGET_AT/dist" "$WORK/target/" >> "$LOG" 2>&1 || fail "the files couldn't be copied out of the machine (see $LOG)"
 fi
@@ -1092,6 +1108,32 @@ IN="jato test --release -p olo-release a_real_release -- --ignored --nocapture" 
 grep -q "test tests::a_real_release_unpacks ... ok" "$LOG" || fail "the unpacking test didn't run"
 say "$(grep -E '^version .* unpacked' "$LOG" | tail -1)"
 lap "unpacked"
+
+step "4b. upgrade a running desktop from ten releases back"
+# Tags outlive the download rotation. Build the older programs in a
+# separate target, then let the old updater install this exact archive
+# under a disposable home, as the same user who runs the suite.
+direct_upgrade() (
+    area=$(mktemp -d "$WORK/upgrade.XXXXXXXX") || exit 1
+    trap 'rm -r -- "$area"' EXIT
+    cp "$REPO/tools/dev/release-upgrade" "$area/check" || exit 1
+    selected=$(/usr/bin/python3 -I "$area/check" prepare "$TAG" "$area/source.tar") || exit 1
+    read -r previous commit <<< "$selected" || exit 1
+    echo "Direct upgrade from $previous at $commit to $VERSION"
+    IN='python3 -I -u /upgrade/check build /upgrade/source.tar /upgrade/previous "$OLD_TAG" "$OLD_COMMIT"' \
+        in_image -v "$area:/upgrade" -e "OLD_TAG=$previous" -e "OLD_COMMIT=$commit" \
+            -e "OLO_RELEASE_REPO=$PUBLISH_REPO" -e TMPDIR=/home/builder || exit 1
+    check=(/usr/bin/python3 -I -u "$area/check" run "$area/previous"
+           "$ARCHIVE" "$VERSION" "$previous")
+    if [ -n "$MACHINE" ]; then
+        check=(guest "${check[@]}")
+    fi
+    "${check[@]}" | tee "$area/result" || exit 1
+    grep -Fxq "PASS direct upgrade $previous -> $VERSION" "$area/result"
+)
+direct_upgrade >> "$LOG" 2>&1 || fail "the live upgrade from ten releases back didn't pass (see $LOG)"
+say "$(grep -F 'PASS direct upgrade ' "$LOG" | tail -1)"
+lap "direct upgrade"
 
 step "5. every program's libraries, on Fedora 44 and 45"
 cat > "$WORK/ldd-check.sh" <<'EOF'
@@ -1170,6 +1212,23 @@ say "$TAG, \"$TITLE\""
 lap "name"
 
 if [ "$DRY" = 1 ]; then
+    if [ "${OLO_NO_README_UPDATE:-}" != 1 ]; then
+        rm -rf "$WORK/readme-dryrun"
+        mkdir -p "$WORK/readme-dryrun/assets"
+        readme_args=(
+            add --readme "$REPO/README.md" --repo-root "$REPO"
+            --tag "$TAG" --date "${DAY//./-}"
+            --from-notes "$WORK/notes.md"
+            --dry-run-out "$WORK/readme-dryrun/README.md"
+            --dry-run-assets "$WORK/readme-dryrun/assets"
+        )
+        [ -n "$PREV_TAG" ] && readme_args+=(--from-journal "$PREV_TAG..$SHA")
+        out=$(/usr/bin/python3 -I "$REPO/tools/readme-changelog.py" "${readme_args[@]}" 2>&1) || fail "README visual changelog dry run failed: $out"
+        echo "$out" >> "$LOG"
+        say "dry run: $out"
+        out=$(/usr/bin/python3 -I "$REPO/tools/readme-changelog.py" check --readme "$WORK/readme-dryrun/README.md" --repo-root "$REPO" --extra-root "$WORK/readme-dryrun/assets" --require-tag "$TAG" 2>&1) || fail "README visual changelog check failed: $out"
+        echo "$out" >> "$LOG"
+    fi
     times_said
     say "dry run: $TAG made and checked in $DIST, nothing published"
     exit 0
@@ -1219,6 +1278,37 @@ else
 fi
 echo "$out" >> "$LOG"
 lap "older releases"
+step "9b. README visual changelog"
+if [ "${OLO_NO_README_UPDATE:-}" = 1 ]; then
+    say "left as it is (OLO_NO_README_UPDATE)"
+elif grep -qF "\"tag\": \"$TAG\"" "$REPO/README.md"; then
+    if out=$(/usr/bin/python3 -I "$REPO/tools/readme-changelog.py" check --readme "$REPO/README.md" --repo-root "$REPO" --require-tag "$TAG" 2>&1); then
+        echo "$out" >> "$LOG"
+        say "README.md already lists $TAG ($out)"
+    else
+        echo "$out" >> "$LOG"
+        say "README.md lists $TAG, but check failed: $(echo "$out" | tail -1)"
+    fi
+elif git -C "$REPO" diff --quiet -- README.md docs/readme; then
+    readme_args=(
+        add --readme "$REPO/README.md" --repo-root "$REPO"
+        --tag "$TAG" --date "${DAY//./-}"
+        --from-notes "$WORK/notes.md"
+        --prune-images
+    )
+    [ -n "$PREV_TAG" ] && readme_args+=(--from-journal "$PREV_TAG..$SHA")
+    if out=$(/usr/bin/python3 -I "$REPO/tools/readme-changelog.py" "${readme_args[@]}" 2>&1) &&
+       chk=$(/usr/bin/python3 -I "$REPO/tools/readme-changelog.py" check --readme "$REPO/README.md" --repo-root "$REPO" --require-tag "$TAG" 2>&1); then
+        printf '%s\n%s\n' "$out" "$chk" >> "$LOG"
+        say "$out (review README.md and docs/readme/changelog/, then commit and push)"
+    else
+        printf '%s\n%s\n' "${out:-}" "${chk:-}" >> "$LOG"
+        say "README.md was not updated: $(printf '%s\n' "${out:-}" "${chk:-}" | tail -1)"
+    fi
+else
+    say "README.md or docs/readme/ has uncommitted edits; run tools/readme-changelog.py add --tag $TAG --from-notes $WORK/notes.md --prune-images when clean"
+fi
+lap "readme changelog"
 step "10. this host"
 if [ "${OLO_NO_HOST_UPGRADE:-}" = 1 ]; then
     say "left as it is (OLO_NO_HOST_UPGRADE)"

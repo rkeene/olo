@@ -12,7 +12,9 @@
 use olo_armada_proto::{CallerContext, CliKind, MessageEnvelope, Principal, Request, ResponseData};
 
 use crate::db::StoredAgent;
+use crate::endpoints::Endpoint;
 use crate::engine::ArmadaEngine;
+use std::sync::Arc;
 
 type Refusal = (String, String);
 
@@ -32,12 +34,11 @@ pub(crate) fn refuse_path_limits(acl: &olo_armada_proto::PathAcl, whose: &str) -
 }
 
 /// `manifest`, of an agent that agent `me` makes or changes, given no more than `me` has
-/// itself: no full permissions or Token Pool it hasn't, and every tool it is denied denied
-/// too. Done again once the tree's template for its kind is applied, which may give a whole
-/// policy.
+/// itself: no full permissions it hasn't, and every tool it is denied denied too. Done again
+/// once the tree's template for its kind is applied, which may give a whole policy. Token Pool
+/// eligibility follows each agent's own manifest and the host's provider setting, not `me`'s.
 pub(crate) fn narrow_to_maker(manifest: &mut olo_armada_proto::AgentManifest, me: &StoredAgent) {
     manifest.policy.full_permissions &= me.manifest.policy.full_permissions;
-    manifest.policy.allow_token_pool &= me.manifest.policy.allow_token_pool;
     for tool in &me.manifest.policy.deny_tools {
         if !manifest.policy.deny_tools.contains(tool) {
             manifest.policy.deny_tools.push(tool.clone());
@@ -63,10 +64,6 @@ fn flags_held_to(me: &StoredAgent, existing: Option<&StoredAgent>, cli: CliKind,
         me.manifest.handle
     )))
 }
-
-/// The most messages two projects' leads send each other, both ways, before a person writes
-/// to one of them again ([`ArmadaEngine::leads_talk_left`]): ten exchanges.
-pub const LEADS_TALK_MOST: usize = 20;
 
 fn refuse(why: impl Into<String>) -> Refusal {
     ("forbidden".into(), why.into())
@@ -269,24 +266,119 @@ impl ArmadaEngine {
         }
     }
 
-    /// Whether lead `me` may send one more message to lead `to` of another project: two
-    /// leads answering each other for ever is held at [`LEADS_TALK_MOST`] messages between
-    /// them, both ways, since a person last wrote to either (counted in their inboxes as
-    /// kept, whole: [`crate::db::Db::messages_between_since_a_person`]; nothing else stored).
-    /// Between agents of one project nothing bounds it, as before.
-    pub(crate) fn leads_talk_left(&self, me: &StoredAgent, to: &StoredAgent) -> Result<(), Refusal> {
-        let (a, b) = ((me.manifest.tree_id.as_str(), me.manifest.handle.as_str()), (to.manifest.tree_id.as_str(), to.manifest.handle.as_str()));
-        let sent = self.db.messages_between_since_a_person(a, b).map_err(|e| ("db".to_owned(), e.to_string()))?;
-        if sent < LEADS_TALK_MOST {
+    pub(crate) fn is_project_owner(&self, me: &StoredAgent) -> bool {
+        me.manifest.cli != CliKind::Command
+            && !me.lineage.is_fork
+            && !me.lineage.read_only_fork
+            && self.db.get_tree(&me.manifest.tree_id).is_ok_and(|tree| tree.owner_role_handle.as_ref() == Some(&me.manifest.handle))
+    }
+
+    pub(crate) fn require_project_owner(&self, me: &StoredAgent, tree: &str) -> Result<(), Refusal> {
+        if tree == me.manifest.tree_id && self.is_project_owner(me) {
             return Ok(());
         }
-        Err((
-            "leads_talk_bound".into(),
-            format!(
-                "`{}/{}` and `{}/{}` have sent each other {sent} messages since a person last wrote to either: the next waits for a person’s message to one of you, so two leads can’t answer each other for ever. Tell the person you work for, in words, what you need from `{}`",
-                me.manifest.tree_id, me.manifest.handle, to.manifest.tree_id, to.manifest.handle, to.manifest.tree_id
-            ),
-        ))
+        Err(refuse(format!("Only the named lead of `{tree}` or a person can edit that project. Ask a person to create a project or choose its lead.")))
+    }
+
+    /// Check kinds even if the manifest has no agents using them yet.
+    pub(crate) fn check_lead_kind(&self, me: &StoredAgent, kind: &olo_armada_proto::KindTemplate, old: Option<&olo_armada_proto::KindTemplate>) -> Result<(), Refusal> {
+        let expanded = |kind: &olo_armada_proto::KindTemplate| {
+            let mut entry = olo_armada_proto::AgentManifest::minimal("", "", CliKind::Codex, "");
+            entry.apply_template(kind);
+            entry
+        };
+        let next = expanded(kind);
+        let prior = old.map(expanded).unwrap_or_else(|| olo_armada_proto::AgentManifest::minimal("", "", CliKind::Codex, ""));
+        if next.policy.account_mcp && !prior.policy.account_mcp
+            || (next.policy.kept_prompt == olo_armada_proto::KeptPrompt::Yes && prior.policy.kept_prompt != next.policy.kept_prompt)
+            || next.policy.sandbox != prior.policy.sandbox
+            || crate::harness::codex_sandbox_named(&next) != crate::harness::codex_sandbox_named(&prior)
+            || crate::harness::codex_sandbox_of(&next) != crate::harness::codex_sandbox_of(&prior)
+        {
+            return Err(refuse("Ask a person to change a kind’s sandbox, turn on account connectors or choose Yes for a reserved prompt."));
+        }
+        if next.policy.full_permissions && !me.manifest.policy.full_permissions && !prior.policy.full_permissions {
+            return Err(refuse("Ask a person to give this kind Full Permissions."));
+        }
+        if next.flags != prior.flags {
+            for cli in [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi] {
+                flags_held_to(me, None, cli, &next.flags)?;
+            }
+        }
+        if let Some(why) = kind.env.keys().find_map(|name| crate::harness::env_name_refused(name)) {
+            return Err(refuse(why));
+        }
+        Ok(())
+    }
+
+    /// Check the effective entry after applying its kind. A new agent can inherit
+    /// the sandbox a person chose for the kind, but its maker cannot choose one.
+    pub(crate) fn check_agent_entry(&self, me: &StoredAgent, manifest: &mut olo_armada_proto::AgentManifest, named_sandbox: bool, from_tree: bool) -> Result<(), Refusal> {
+        let tree = &me.manifest.tree_id;
+        let handle = &me.manifest.handle;
+        let existing = match self.db.get_agent(tree, &manifest.handle) {
+            Ok(agent) => Some(agent),
+            Err(crate::db::DbError::NotFound(_)) => None,
+            Err(error) => return Err(error.refusal()),
+        };
+        let before = existing.as_ref().map(|agent| &agent.manifest);
+        if existing.is_some() && self.is_persons_terminal(tree, &manifest.handle) {
+            return Err(refuse(format!("`{}` is a person’s terminal. Ask that person to change it.", manifest.handle)));
+        }
+        if let Some(old) = before {
+            crate::db::check_harness_change(old, manifest).map_err(|error| refuse(error.to_string()))?;
+        }
+        if manifest.handle == *handle {
+            self.require_project_owner(me, tree)?;
+            if manifest.cli == CliKind::Command || manifest.parent_handle != me.manifest.parent_handle {
+                return Err(refuse("Ask a person to change who leads the project. Keep the lead’s parent and agent role."));
+            }
+        } else {
+            if existing.is_some() && !self.may_act_on(me, &manifest.handle) {
+                return Err(refuse(format!("`{handle}` may not change `{}`. Ask a person.", manifest.handle)));
+            }
+            let lead = self.tree_owner(tree).as_ref() == Some(handle);
+            match &manifest.parent_handle {
+                Some(parent) if parent == handle || (lead && self.db.get_agent(tree, parent).is_ok()) || self.is_below(tree, parent, handle) => {}
+                None if lead && before.is_some_and(|old| old.parent_handle.is_none()) => {}
+                _ => return Err(refuse(format!("`{handle}` may make agents only below itself. Give the agent a parent in this project."))),
+            }
+        }
+        if let Some(why) = manifest.env.keys().find_map(|name| crate::harness::env_name_refused(name)) {
+            return Err(refuse(why));
+        }
+        flags_held_to(me, existing.as_ref(), manifest.cli, &manifest.flags)?;
+        if manifest.conversation_id.is_some() && manifest.conversation_id != before.and_then(|old| old.conversation_id.clone()) {
+            return Err(refuse("Ask a person to choose or import a conversation."));
+        }
+        if manifest.policy.allow_token_pool && before.is_some_and(|old| !old.policy.allow_token_pool) {
+            if from_tree {
+                return Err(refuse("Ask a person to turn on the Token Pool. You can turn it off."));
+            }
+            manifest.policy.allow_token_pool = false;
+        }
+        if manifest.policy.account_mcp && !before.is_some_and(|old| old.policy.account_mcp) {
+            if from_tree {
+                return Err(refuse("Ask a person to turn on account connectors. You can leave them off."));
+            }
+            manifest.policy.account_mcp = false;
+        }
+        if manifest.policy.kept_prompt == olo_armada_proto::KeptPrompt::Yes {
+            if from_tree && !before.is_some_and(|old| old.policy.kept_prompt == olo_armada_proto::KeptPrompt::Yes) {
+                return Err(refuse("Ask a person to choose Yes for a command Claude Code reserves for them. You can set No or Leave."));
+            }
+            manifest.policy.kept_prompt = before.map_or_else(Default::default, |old| old.policy.kept_prompt);
+        }
+        narrow_to_maker(manifest, me);
+        let changed = match before {
+            None => named_sandbox,
+            Some(old) => crate::harness::codex_sandbox_named(manifest) != crate::harness::codex_sandbox_named(old)
+                || (crate::harness::codex_sandbox_of(old).is_some() && crate::harness::codex_sandbox_of(manifest).is_none()),
+        };
+        if changed {
+            return Err(a_persons_sandbox(&manifest.handle, before.and_then(crate::harness::codex_sandbox_named).as_deref()));
+        }
+        Ok(())
     }
 
     /// Whether `who` may make request `req`; what it asks may be narrowed to what it may
@@ -309,6 +401,7 @@ impl ArmadaEngine {
             if self.may_act_on(me, h) { Ok(()) } else { Err(refuse(format!("`{handle}` may set a reminder only on itself or an agent below it: send `{h}` a message instead"))) }
         };
         match req {
+            Request::ElevationPrepare { .. } | Request::ElevationFinish { .. } | Request::ElevationEnd { .. } => Err(("elevate_is_a_persons".into(), "Only a person can change an agent’s elevation.".into())),
             Request::DaemonStatus | Request::TempUsage | Request::WhoAmI { .. } | Request::SlotList | Request::LockList | Request::TreeList | Request::ScreenList | Request::PinKinds => Ok(()),
             // (Of itself alone: it names no agent, and is taken as the asker's.)
             Request::AgentHook { .. } | Request::AgentHookWait { .. } => Ok(()),
@@ -318,65 +411,40 @@ impl ArmadaEngine {
             Request::TreeUp { tree_id, .. } => own(tree_id).and(lead_only("start the whole project")),
             Request::TreeDrain { selector, .. } | Request::TreeRestore { selector, .. } => own(&selector.tree_id).and(lead_only("drain or restore the project")),
 
+            Request::Mcp { scope, tree_id, change } => {
+                use olo_armada_proto::integrations::{Mcp, Scope};
+                self.require_project_owner(me, tree_id)?;
+                if *scope == Scope::Host || matches!(change, Mcp::SignIn { .. } | Mcp::Finish { .. } | Mcp::Cancel { .. }) {
+                    return Err(refuse("Only a person can manage host servers or sign in."));
+                }
+                Ok(())
+            }
+            Request::Skill { scope, tree_id, .. } => {
+                self.require_project_owner(me, tree_id)?;
+                if *scope == olo_armada_proto::integrations::Scope::Host {
+                    return Err(refuse("Only a person can manage host skills."));
+                }
+                Ok(())
+            }
+            Request::AgentHarnessPreview { tree_id, .. } | Request::AgentHarnessChange { tree_id, .. } => self.require_project_owner(me, tree_id),
             Request::AgentList { tree_id, .. } => {
                 if tree_id.is_none() {
                     *tree_id = Some(tree.clone());
                 }
                 own(tree_id.as_deref().unwrap_or_default())
             }
+            Request::TreeCreate { manifest } => self.require_project_owner(me, &manifest.tree_id),
+            Request::ProjectEdit { tree_id, .. } => self.require_project_owner(me, tree_id),
             Request::AgentUpsert { manifest, .. } => {
                 own(&manifest.tree_id)?;
-                // (A new agent is always below one: none an agent makes is a lead, or a
-                // tree's owner.)
-                let Some(parent) = manifest.parent_handle.clone() else { return Err(refuse("an agent can’t make an agent with no parent")) };
-                if !(parent == handle || (lead && self.db.get_agent(&tree, &parent).is_ok())) && !self.is_below(&tree, &parent, &handle) {
-                    return Err(refuse(format!("`{handle}` may make agents only below itself")));
-                }
-                // (A variable that is the daemon's to give each run is no entry's: what it
-                // sent, before its kind's, which is a person's.)
-                if let Some(why) = manifest.env.keys().find_map(|name| crate::harness::env_name_refused(name)) {
-                    return Err(refuse(why));
-                }
-                let mut connectors = false;
-                let existing = self.db.get_agent(&tree, &manifest.handle).ok();
-                flags_held_to(me, existing.as_ref(), manifest.cli, &manifest.flags)?;
-                if let Some(existing) = &existing {
-                    on(&existing.manifest.handle)?;
-                    if existing.manifest.handle == handle {
-                        return Err(refuse("an agent can’t change its own manifest"));
-                    }
-                    connectors = existing.manifest.policy.account_mcp;
-                }
-                // (Yes to a command its harness keeps for a person is a person's to choose:
-                // from an agent, what stood before stands, No for a new agent.)
-                if manifest.policy.kept_prompt == olo_armada_proto::KeptPrompt::Yes {
-                    manifest.policy.kept_prompt = existing.as_ref().map_or_else(Default::default, |e| e.manifest.policy.kept_prompt);
-                }
-                // (A Codex agent's sandbox is a person's choice, as having none is
-                // (codex-no-sandbox): an agent's request names none for a child it makes, which
-                // has what its kind gives (a kind is a person's). Of one that stands it changes
-                // nothing a person named (by its policy, its flags or another kind, set aside by
-                // Full Permissions or not), and sets none aside (by Full Permissions or Codex's
-                // bypass flag). Named again as it stands, or given back as a bypass is lifted,
-                // is no change. Judged as it would be stored: its kind applied, narrowed to its
-                // maker.)
-                let names = crate::harness::codex_sandbox_named(manifest);
-                let had = existing.as_ref().map(|e| (crate::harness::codex_sandbox_named(&e.manifest), crate::harness::codex_sandbox_of(&e.manifest)));
-                // (Its kind's whole first, then narrowed: narrowed first, its policy was no
-                // longer the default one, and its kind's was never applied.)
+                let sandbox = crate::harness::codex_sandbox_named(manifest);
+                // A lead can read its own entry. Never copy a kind’s private environment into it.
+                let own_env = (manifest.handle == handle).then(|| manifest.env.clone());
                 self.with_kind(manifest);
-                // (The account's connectors a person's switch alone: an agent may keep them off
-                // or turn them off, never on.)
-                manifest.policy.account_mcp &= connectors;
-                narrow_to_maker(manifest, me);
-                let changed = match &had {
-                    None => names.is_some(),
-                    Some((named, runs)) => crate::harness::codex_sandbox_named(manifest) != *named || (runs.is_some() && crate::harness::codex_sandbox_of(manifest).is_none()),
-                };
-                if changed {
-                    return Err(a_persons_sandbox(&manifest.handle, had.and_then(|(named, _)| named).as_deref()));
+                if let Some(env) = own_env {
+                    manifest.env = env;
                 }
-                Ok(())
+                self.check_agent_entry(me, manifest, sandbox.is_some(), false)
             }
             Request::AgentStart { tree_id, handle: h } | Request::AgentFork { tree_id, handle: h, .. } | Request::AgentRead { tree_id, handle: h, .. } => own(tree_id).and(on(h)),
             Request::AgentStop { tree_id, handle: h, .. } => own(tree_id).and(on(h)),
@@ -385,7 +453,7 @@ impl ArmadaEngine {
             Request::AgentAckDrain { tree_id, handle: h } | Request::AgentSetWaitState { tree_id, handle: h, .. } | Request::AgentSetStatusNote { tree_id, handle: h, .. } => own(tree_id).and(on(h)),
             Request::AgentSetAssist { tree_id, handle: h, full_permissions, account_mcp, .. } => {
                 own(tree_id).and(on(h))?;
-                if *h == handle {
+                if *h == handle && !self.is_project_owner(me) {
                     return Err(refuse("an agent can’t change its own assistance"));
                 }
                 // (Switching them on widens what an agent can do as the account, its Slack and
@@ -393,7 +461,7 @@ impl ArmadaEngine {
                 // included. Off is anyone's above it.)
                 if *account_mcp == Some(true) {
                     return Err(refuse(format!(
-                        "only a person switches on the account’s MCP connectors (Slack, Calendar and the like) for `{h}`: an agent can’t, a lead included. Off is yours to set: `--account-mcp off`"
+                        "Ask a person to switch on the account’s MCP connectors for `{h}`. You can switch them off with `--account-mcp off`."
                     )));
                 }
                 if full_permissions.is_some_and(|v| v && !me.manifest.policy.full_permissions) {
@@ -412,33 +480,42 @@ impl ArmadaEngine {
 
             Request::AgentSetAdvanced { tree_id, handle: h, allow_token_pool, kept_prompt, .. } => {
                 own(tree_id).and(on(h))?;
-                if *h == handle {
+                if *h == handle && !self.is_project_owner(me) {
                     return Err(refuse("an agent can’t change its own settings"));
                 }
                 // (Turned off by whoever may change it; on, by a person alone.)
                 if *allow_token_pool == Some(true) {
-                    return Err(refuse("letting an agent use the Token Pool is a person’s to do, not an agent’s: ask them"));
+                    return Err(refuse("Ask a person to turn on the Token Pool. You can turn it off."));
                 }
                 // (It lets through the one check Claude Code keeps in every mode, and the
                 // command can delete from `/`: a person's, as `--account-mcp on` is.)
                 if *kept_prompt == Some(olo_armada_proto::KeptPrompt::Yes) {
-                    return Err(refuse("answering Yes to a command Claude Code keeps for a person is a person’s to choose, not an agent’s: an agent may set No or Leave"));
+                    return Err(refuse("Ask a person to choose Yes for a command Claude Code reserves for them. You can set No or Leave."));
                 }
                 Ok(())
             }
-            // (What an entry holds for its next start, on one below it: never itself, and no
-            // more than it has. A variable that is the daemon's to give each run is refused for
-            // anyone, by the engine.)
+            // The named lead can edit its own entry. Denied tools stay denied.
             Request::AgentSetEntry { tree_id, handle: h, allow_tools, flags, .. } => {
                 own(tree_id).and(on(h))?;
-                if *h == handle {
+                if *h == handle && !self.is_project_owner(me) {
                     return Err(refuse("an agent can’t change its own entry"));
                 }
                 if let Some(tool) = allow_tools.iter().find(|t| me.manifest.policy.deny_tools.contains(t)) {
                     return Err(refuse(format!("`{handle}` is denied `{tool}` itself, so it can’t give it to `{h}`: a person can")));
                 }
                 match (flags, self.db.get_agent(tree_id, h)) {
-                    (Some(flags), Ok(existing)) => flags_held_to(me, Some(&existing), existing.manifest.cli, flags),
+                    (Some(flags), Ok(existing)) => {
+                        flags_held_to(me, Some(&existing), existing.manifest.cli, flags)?;
+                        let mut next = existing.manifest.clone();
+                        next.flags.clone_from(flags);
+                        let named = crate::harness::codex_sandbox_named(&existing.manifest);
+                        if crate::harness::codex_sandbox_named(&next) != named
+                            || (crate::harness::codex_sandbox_of(&existing.manifest).is_some() && crate::harness::codex_sandbox_of(&next).is_none())
+                        {
+                            return Err(a_persons_sandbox(h, named.as_deref()));
+                        }
+                        Ok(())
+                    }
                     _ => Ok(()),
                 }
             }
@@ -520,6 +597,11 @@ impl ArmadaEngine {
                 }
                 Ok(())
             }
+            Request::Port { tree_id, .. } => {
+                own(tree_id)?;
+                lead_only("manage port forwards")
+            }
+            Request::AppPort { .. } => Err(refuse("Only a connected app can report a local port.")),
             Request::JobList { tree_id, .. } => own(tree_id),
             // (Archived and put back by cancel's rule: its own jobs, those of the agents below
             // it, and, the lead, any of its project's. All or none: one not its own refuses
@@ -560,7 +642,7 @@ impl ArmadaEngine {
                 Ok(())
             }
             Request::JobCancel { job_id } | Request::JobWait { job_id, .. } => {
-                let job = self.db.get_job(job_id).ok().flatten().ok_or_else(|| refuse(format!("no job `{job_id}`")))?;
+                let job = self.db.get_job(job_id).map_err(|e| e.refusal())?.ok_or_else(|| refuse(crate::jobs::no_job(job_id)))?;
                 own(&job.tree_id)?;
                 let mine = job.requested_by.as_deref().is_some_and(|by| by == handle || self.is_below(&tree, by, &handle));
                 if matches!(req, Request::JobCancel { .. }) && !lead && !mine {
@@ -608,6 +690,10 @@ impl ArmadaEngine {
                 on(&whose)
             }
             Request::ScreenStop { screen_id } | Request::ScreenVaultList { screen_id } | Request::ScreenVaultFill { screen_id, .. } => self.screen_is_for(me, screen_id),
+            Request::ScreenGuardedVaultFill { screen_id, destination: olo_armada_proto::ScreenFillDestination::Find(_), .. } => self.screen_is_for(me, screen_id),
+            Request::ScreenFillTarget { .. } | Request::ScreenGuardedVaultFill { .. } | Request::ScreenGuardedPasteSecret { .. } => {
+                Err(refuse("an agent must name the field on its own screen and fill it from its project’s Vault"))
+            }
             Request::ScreenAssign { .. } => Err(refuse("a screen is its agent’s from when it starts: start one for the agent instead")),
             // (A reference is read with the account's own `op`, which reaches whatever the
             // account may: a person's to ask. An agent's screen is filled from its project's
@@ -621,6 +707,7 @@ impl ArmadaEngine {
             // reads it; what one may remove, and what it may say an item came from, the
             // engine says. A share, an older sender's, is answered there in words.)
             Request::VaultList { tree_id, .. }
+            | Request::VaultSign { tree_id, .. }
             | Request::VaultImport { tree_id, .. }
             | Request::VaultRemove { tree_id, .. }
             | Request::VaultGrant { tree_id, .. }
@@ -631,26 +718,30 @@ impl ArmadaEngine {
                 *screen_id = None;
                 Ok(())
             }
+            Request::VaultShare { .. } => Err(("vault_share_is_a_persons".into(), "Only people can change Vault sharing.".into())),
 
             // A person's alone: signing in, the pool, the skills, profiles and presence, the host's
             // folders, terminals' input, colours and what their programs copied, making trees
             // and handing them over, importing sessions from anywhere on the host, choosing the
             // conversation an agent resumes and reading the first words of each
             // (ARMADA-HOST-20), what people pasted into agents.
+            Request::ProjectCreate { .. } => Err(refuse("Ask a person to create a project. The named lead can rename or move its own project.")),
+            Request::TreeAdopt { .. } => Err(refuse("Ask a person to choose a different project lead.")),
+            Request::SessionList { .. } | Request::SessionUse { .. } | Request::SessionImport { .. } => Err(refuse("Ask a person to choose or import a conversation. Updating an agent’s entry keeps its conversation.")),
             Request::Hello { .. }
             | Request::PastedList { .. }
             | Request::PastedRemove { .. }
             | Request::FsList { .. }
-            | Request::TreeCreate { .. }
-            | Request::ProjectCreate { .. }
-            | Request::ProjectEdit { .. }
             | Request::PathLimitsRemove
             | Request::HostSyncRetry
+            | Request::VaultAllowSsh { .. }
+            | Request::VaultSigningGrant { .. }
+            | Request::VaultPublicKey { .. }
+            | Request::VaultReserve { .. }
+            | Request::VaultActivate
+            | Request::VaultImportPrivate(_)
+            | Request::VaultRemoveMany { .. }
             | Request::TempClean { .. }
-            | Request::TreeAdopt { .. }
-            | Request::SessionImport { .. }
-            | Request::SessionUse { .. }
-            | Request::SessionList { .. }
             | Request::MessageHistory { .. }
             | Request::ProfileGet { .. }
             | Request::ProfileSave { .. }
@@ -660,6 +751,7 @@ impl ArmadaEngine {
             // picture of its own making shown as the person's.)
             | Request::PinDrawn { .. }
             | Request::NotificationsDrain { .. }
+            | Request::AnswerCurrent(_)
             | Request::PtyAttach { .. }
             | Request::PtyInput { .. }
             | Request::PtyCopyTake { .. }
@@ -671,6 +763,7 @@ impl ArmadaEngine {
             | Request::PoolAccountSetEnabled { .. }
             | Request::PoolAccountRemove { .. }
             | Request::ProviderList
+            | Request::ProviderAccounts(_)
             | Request::ProviderSetPoolEnabled { .. }
             | Request::ProviderLoginStart { .. }
             | Request::ProviderSkillsInstall { .. }
@@ -739,7 +832,7 @@ impl ArmadaEngine {
     /// An unknown-screen stall event as agent `me` sees it: the screen's last lines (which
     /// may show an account header or prompt context) and the held message's words are for the
     /// stalled agent's lead (or a person) alone, never for siblings or other subagents.
-    fn unknown_screen_event_as_seen(&self, me: &StoredAgent, e: &mut olo_armada_proto::ArmadaEvent) {
+    pub(super) fn unknown_screen_event_as_seen(&self, me: &StoredAgent, e: &mut olo_armada_proto::ArmadaEvent) {
         if e.kind != olo_armada_proto::EventKind::DaemonNotice || e.payload.get("unknown_screen_hold").and_then(|v| v.as_bool()) != Some(true) {
             return;
         }
@@ -748,6 +841,7 @@ impl ArmadaEngine {
             if let Some(map) = e.payload.as_object_mut() {
                 map.remove("screen_tail");
                 map.remove("first_words");
+                map.remove("oldest_sender");
             }
             if let Some(handle) = e.handle.as_deref() {
                 let kept_said = if count == 1 { "1 message".to_owned() } else { format!("{count} messages") };
@@ -773,7 +867,7 @@ impl ArmadaEngine {
         match data {
             // (Its own project; to its lead, every other too with the lead it may write to, its
             // name and how many run there, never its folder or what needs a person there.)
-            ResponseData::Trees(trees) => {
+            ResponseData::Trees(trees) | ResponseData::Project { trees, .. } => {
                 let leads = trees.iter().any(|t| t.tree_id == tree && t.lead.as_deref() == Some(me.manifest.handle.as_str()));
                 trees.retain(|t| t.tree_id == tree || leads);
                 for other in trees.iter_mut().filter(|t| t.tree_id != tree) {
@@ -786,7 +880,7 @@ impl ArmadaEngine {
             ResponseData::TreeManifest(manifest) => {
                 // (Another's environment and brief are theirs, and a kind's environment may
                 // hold a provider's key: the daemon gives each what it is to have as it
-                // starts. An agent never writes a tree back, so nothing is lost by it.)
+                // starts. A lead’s writeback restores the omitted fields.)
                 for agent in &mut manifest.agents {
                     if agent.handle != me.manifest.handle {
                         agent.env.clear();
@@ -876,5 +970,232 @@ impl ArmadaEngine {
 fn holder_as_seen(tree: &str, holder: &mut String) {
     if let Some(rest) = holder.strip_prefix(tree).and_then(|r| r.strip_prefix('/')) {
         *holder = rest.to_owned();
+    }
+}
+
+/// Keep the caller and destination of a stop together. A new run under the
+/// same handle must never inherit a pending request.
+pub(super) struct ScreenStop<'a> {
+    caller: &'a CallerContext,
+    sender: Option<Arc<Endpoint>>,
+    target: Option<Arc<Endpoint>>,
+    id: String,
+}
+
+impl<'a> ScreenStop<'a> {
+    pub(super) fn prepare(engine: &ArmadaEngine, caller: &'a CallerContext, who: &Who, mut id: String) -> Result<Self, Refusal> {
+        let invalid = || refuse("Use the screen name in your current run or the exact screen ID from oa screen list.");
+        let sender = match (&caller.principal, who) {
+            (Principal::Operator, Who::Person) => None,
+            (Principal::Agent { agent_id, spawn }, Who::Agent(me)) => {
+                let ep = engine
+                    .endpoints
+                    .of_principal(agent_id, *spawn)
+                    .filter(|ep| ep.agent_id == me.agent_id && ep.tree_id == me.manifest.tree_id && ep.handle == me.manifest.handle)
+                    .ok_or_else(|| refuse("this run of the agent has ended"))?;
+                Some(ep)
+            }
+            _ => return Err(refuse("who is asking isn’t known")),
+        };
+
+        let target = if let Some((name, run)) = id.split_once('@') {
+            // Older helpers accepted leading underscores and hyphens. Let
+            // the installed helper validate the name in an exact ID.
+            if name.trim().is_empty() || run.is_empty() || run.contains('@') {
+                return Err(invalid());
+            }
+            engine.endpoints.of_run(run)
+        } else if let Some(ep) = &sender {
+            // Match olo-screen's valid_name for the new shorthand. screen_name
+            // would change case and turn spaces into hyphens.
+            if id.len() > 40 || !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+                return Err(invalid());
+            }
+            let run = ep.run.file_name().and_then(|n| n.to_str()).ok_or_else(invalid)?;
+            id.push('@');
+            id.push_str(run);
+            Some(ep.clone())
+        } else {
+            None
+        };
+
+        // An agent gets the same refusal for an absent run as for one it cannot use.
+        let mut request = Request::ScreenStop { screen_id: id };
+        engine.authorize(who, &mut request)?;
+        let Request::ScreenStop { screen_id: id } = request else { unreachable!() };
+        if target.is_none() && id.contains('@') {
+            return Err(("not_found".into(), format!("screen `{id}` not found")));
+        }
+        Ok(Self { caller, sender, target, id })
+    }
+
+    pub(super) fn dispatch<T>(self, engine: &ArmadaEngine, stop: impl FnOnce(Option<&Endpoint>, &str, &str) -> Result<T, Refusal>) -> Result<T, Refusal> {
+        let unavailable = || refuse("This screen ID is unavailable.");
+        engine.check_fork_write_guard(self.caller, &Request::ScreenStop { screen_id: self.id.clone() })?;
+        let who = engine.who(self.caller)?;
+        let current = |ep: &Arc<Endpoint>| {
+            engine.db.get_agent(&ep.tree_id, &ep.handle).is_ok_and(|owner| owner.agent_id == ep.agent_id)
+                && engine.endpoints.get(&ep.tree_id, &ep.handle).is_some_and(|now| Arc::ptr_eq(ep, &now) && !now.is_closed())
+        };
+        if let Who::Agent(me) = &who {
+            let sender = self.sender.as_ref().ok_or_else(unavailable)?;
+            let target = self.target.as_ref().ok_or_else(unavailable)?;
+            if sender.tree_id != me.manifest.tree_id
+                || sender.handle != me.manifest.handle
+                || target.tree_id != sender.tree_id
+                || !engine.may_act_on(me, &target.handle)
+                || (!Arc::ptr_eq(sender, target) && !current(sender))
+            {
+                return Err(unavailable());
+            }
+        }
+        match (&self.target, self.id.split_once('@')) {
+            (Some(ep), Some((name, run))) if ep.run.file_name().and_then(|n| n.to_str()) == Some(run) && current(ep) => stop(Some(ep), name, &self.id),
+            (None, None) if matches!(who, Who::Person) => stop(None, &self.id, &self.id),
+            _ => Err(unavailable()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod screen_stop_tests {
+    use super::*;
+    use crate::engine::tests::{agent_caller, project, test_engine};
+    use olo_armada_proto::AgentManifest;
+
+    fn prepare<'a>(engine: &ArmadaEngine, caller: &'a CallerContext, name: &str) -> Result<ScreenStop<'a>, Refusal> {
+        let who = engine.who(caller)?;
+        engine.check_fork_write_guard(caller, &Request::ScreenStop { screen_id: name.into() })?;
+        ScreenStop::prepare(engine, caller, &who, name.into())
+    }
+
+    fn listed(engine: &ArmadaEngine, tree: &str, handle: &str) -> String {
+        let ep = engine.endpoints.get(tree, handle).unwrap();
+        format!("amber@{}", ep.run.file_name().unwrap().to_str().unwrap())
+    }
+
+    #[test]
+    fn screen_stop_short_name_stays_in_the_callers_run() {
+        let (engine, dir) = test_engine();
+        for handle in ["fern", "iris"] {
+            engine.db.upsert_agent(&AgentManifest::minimal("t", handle, CliKind::Command, dir.to_str().unwrap())).unwrap();
+        }
+        let fern = agent_caller(&engine, "t", "fern");
+        let iris = agent_caller(&engine, "t", "iris");
+        let first = listed(&engine, "t", "fern");
+        let second = listed(&engine, "t", "iris");
+        assert_ne!(first, second);
+        let resolve = |caller: &CallerContext, name: &str| {
+            prepare(&engine, caller, name)?.dispatch(&engine, |ep, base, id| {
+                assert_eq!(base, "amber");
+                assert_eq!(ep.map(Endpoint::principal).unwrap_or(Principal::Operator), caller.principal);
+                Ok(id.to_owned())
+            })
+        };
+        assert_eq!(resolve(&CallerContext::operator(), "amber").unwrap(), "amber");
+        assert_eq!(resolve(&fern, &first).unwrap(), first);
+        assert_eq!(resolve(&fern, "amber").unwrap(), first);
+        assert_eq!(resolve(&iris, "amber").unwrap(), second);
+        let (_, reason) = resolve(&fern, &second).unwrap_err();
+        assert!(!reason.contains("iris"));
+        let (_, missing) = resolve(&fern, "amber@missing").unwrap_err();
+        assert_eq!(reason.replace(&second, "ID"), missing.replace("amber@missing", "ID"));
+
+        for why in ["No running screen named amber in this run.", "A person controls this screen."] {
+            let result: Result<(), _> = prepare(&engine, &fern, "amber").unwrap().dispatch(&engine, |ep, name, id| {
+                assert_eq!(ep.unwrap().principal(), fern.principal);
+                assert_eq!((name, id), ("amber", first.as_str()));
+                Err(("screen_error".to_owned(), why.to_owned()))
+            });
+            assert_eq!(result.unwrap_err(), ("screen_error".to_owned(), why.to_owned()));
+        }
+    }
+
+    #[test]
+    fn screen_stop_rejects_bad_ids_and_preserves_owner_checks() {
+        let (engine, dir) = test_engine();
+        project(&engine, "other");
+        let add = |tree: &str, handle: &str, parent: Option<&str>| {
+            let mut agent = AgentManifest::minimal(tree, handle, CliKind::Command, dir.to_str().unwrap());
+            agent.parent_handle = parent.map(str::to_owned);
+            engine.db.upsert_agent(&agent).unwrap();
+            agent_caller(&engine, tree, handle)
+        };
+        let fern = add("t", "fern", None);
+        let leaf = add("t", "leaf", Some("fern"));
+        let _other = add("other", "fern", None);
+        let leaf_id = listed(&engine, "t", "leaf");
+        let foreign_id = listed(&engine, "other", "fern");
+        let run = leaf_id.split_once('@').unwrap().1;
+        for bad in ["", " ", " amber", "Amber lake", "-h", "_x", "a/b", "amber@", "@", "amber@missing", &"a".repeat(41), &format!("@{run}"), &format!("amber@old@{run}")] {
+            assert!(prepare(&engine, &fern, bad).is_err(), "{bad:?}");
+        }
+        // The old handler looked up the owner after the last @ and sent the name before the first.
+        let reply = engine.handle(olo_armada_proto::RpcEnvelope {
+            id: 7,
+            caller: fern.clone(),
+            request: Request::ScreenStop { screen_id: format!("amber@@{run}") },
+        });
+        assert_eq!(reply.error_code.as_deref(), Some("forbidden"));
+        let Err((code, why)) = prepare(&engine, &fern, &foreign_id) else { panic!("cross-project stop") };
+        assert_eq!(code, "forbidden");
+        assert!(!why.contains("other"));
+        for name in ["amber", "_older", "-older"] {
+            let exact = format!("{name}@{run}");
+            prepare(&engine, &fern, &exact).unwrap().dispatch(&engine, |ep, base, id| {
+                assert_eq!(ep.unwrap().principal(), leaf.principal);
+                assert_eq!((base, id), (name, exact.as_str()));
+                Ok(())
+            }).unwrap();
+        }
+
+        let pending = prepare(&engine, &fern, &leaf_id).unwrap();
+        engine.db.update_agent("t", "leaf", |a| a.manifest.parent_handle = None).unwrap();
+        assert!(pending.dispatch(&engine, never).is_err());
+        engine.db.update_agent("t", "leaf", |a| a.manifest.parent_handle = Some("fern".into())).unwrap();
+        let pending = prepare(&engine, &fern, &leaf_id).unwrap();
+        let missing = prepare(&engine, &fern, &leaf_id).unwrap();
+        let own = prepare(&engine, &leaf, "amber").unwrap();
+        assert!(engine.db.prune_agent("t", "leaf").unwrap());
+        assert!(prepare(&engine, &fern, &leaf_id).is_err());
+        assert!(own.dispatch(&engine, never).is_err());
+        assert!(missing.dispatch(&engine, never).is_err());
+        // Reuse the handle and parent while the old endpoint is still registered.
+        let mut replacement = AgentManifest::minimal("t", "leaf", CliKind::Command, dir.to_str().unwrap());
+        replacement.parent_handle = Some("fern".into());
+        engine.db.upsert_agent(&replacement).unwrap();
+        assert_ne!(engine.db.get_agent("t", "leaf").unwrap().agent_id, engine.endpoints.get("t", "leaf").unwrap().agent_id);
+        assert!(pending.dispatch(&engine, never).is_err());
+        assert!(prepare(&engine, &leaf, "amber").is_err());
+
+        let pending = prepare(&engine, &fern, "amber").unwrap();
+        engine.db.update_agent("t", "fern", |a| {
+            a.lineage.is_fork = true;
+            a.lineage.read_only_fork = true;
+        }).unwrap();
+        assert!(matches!(pending.dispatch(&engine, never), Err((code, _)) if code == "fork_read_only"));
+        assert!(matches!(prepare(&engine, &fern, "amber"), Err((code, _)) if code == "fork_read_only"));
+    }
+
+    fn never(_: Option<&Endpoint>, _: &str, _: &str) -> Result<(), Refusal> {
+        panic!("a refused stop reached the screen helper")
+    }
+
+    #[test]
+    fn screen_stop_never_follows_a_replacement_run() {
+        let (engine, dir) = test_engine();
+        engine.db.upsert_agent(&AgentManifest::minimal("t", "fern", CliKind::Command, dir.to_str().unwrap())).unwrap();
+        let old = agent_caller(&engine, "t", "fern");
+        let operator = CallerContext::operator();
+        let first = listed(&engine, "t", "fern");
+        let pending = prepare(&engine, &old, "amber").unwrap();
+        let explicit = prepare(&engine, &operator, &first).unwrap();
+        engine.endpoints.retire("t", "fern");
+        let new = agent_caller(&engine, "t", "fern");
+        assert_ne!(listed(&engine, "t", "fern"), first);
+        assert!(pending.dispatch(&engine, never).is_err());
+        assert!(explicit.dispatch(&engine, never).is_err());
+        assert!(prepare(&engine, &new, &first).is_err());
+        assert!(prepare(&engine, &old, "amber").is_err());
     }
 }

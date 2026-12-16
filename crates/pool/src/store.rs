@@ -25,6 +25,8 @@ const MAGIC: &[u8; 4] = b"TABP";
 /// The sidecar's ([`LATER`]): never taken for the vault, nor the vault for it.
 const LATER_MAGIC: &[u8; 4] = b"TABL";
 const FORMAT: u8 = 1;
+pub const OWNERS: &str = "pool.accounts";
+const OWNER_MAGIC: &[u8; 4] = b"OAPN";
 // (Kept with every other secret of Olo's, which Backup takes along.)
 #[cfg(feature = "desktop")]
 const KEY_ATTRS: &[(&str, &str)] = olo_system::secrets::POOL_KEY.attributes;
@@ -219,13 +221,26 @@ const MOST: u64 = 64 << 20;
 /// opener) and read no further. `Err(Ok(e))`: couldn't be read now (try
 /// again); `Err(Err(e))`: never a vault's (set aside).
 fn read_file(path: &Path) -> Result<Option<Vec<u8>>, Result<String, String>> {
-    use std::{io::Read as _, os::unix::fs::OpenOptionsExt as _};
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path) {
+    read_checked(path, false)
+}
+
+fn read_checked(path: &Path, private: bool) -> Result<Option<Vec<u8>>, Result<String, String>> {
+    use std::{
+        io::Read as _,
+        os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+    };
+    let flags = libc::O_NONBLOCK | libc::O_CLOEXEC | if private { libc::O_NOFOLLOW } else { 0 };
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(flags).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Ok(format!("Couldn’t read the pool: {e}"))),
     };
     let meta = file.metadata().map_err(|e| Ok(format!("Couldn’t read the pool: {e}")))?;
+    // Check the open file. A rename after a pathname check could swap it.
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    if private && (meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() }) {
+        return Err(Ok("The ownership record is not private.".into()));
+    }
     if !meta.is_file() {
         return Err(Err(format!("{} isn’t a vault (not a plain file)", path.display())));
     }
@@ -473,7 +488,8 @@ impl Store {
         // (Either file there means a key was made: never a new one, which
         // would set the sidecar aside as unreadable and open an empty pool;
         // Astra's and Neon's reviews, 2026-11-28.)
-        let key = key(file, exists_at(&path))?;
+        let sealed = exists_at(&path) || ownership_present(&path) || (path == self::path() && crate::clients::accounts_required().unwrap_or(true));
+        let key = key(file, sealed)?;
         Store::opened(path, key)
     }
 
@@ -701,8 +717,57 @@ pub fn lock_within(path: &Path, wait: Duration) -> Option<std::fs::File> {
             tracing::warn!("pool: the store's lock was held for {:?}: whoever holds it is stuck; going on without it", began.elapsed());
             return None;
         }
+        #[cfg(test)]
+        drop(tests::RELEASE_ON_RETRY.take());
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(40));
+    }
+}
+
+pub(crate) fn ownership_present(vault: &Path) -> bool {
+    !matches!(std::fs::symlink_metadata(vault.with_file_name(OWNERS)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+// Do not open the proxy vault or create a key while checking ownership.
+// A newer record belongs to the program that wrote it. Never set it aside.
+pub(crate) fn ownership() -> Result<Option<Zeroizing<Vec<u8>>>, crate::ownership::Hold> {
+    use crate::ownership::Hold;
+    let vault = path();
+    if !ownership_present(&vault) {
+        return Ok(None);
+    }
+    let _lock = lock_at(&vault.with_extension("lock")).ok_or(Hold::Unreadable)?;
+    let store = Store { path: vault, key: key(keyfile(), true).map_err(|_| Hold::Unreadable)? };
+    store.read_ownership()?.map(Some).ok_or(Hold::Missing)
+}
+
+impl Store {
+    pub(crate) fn read_ownership(&self) -> Result<Option<Zeroizing<Vec<u8>>>, crate::ownership::Hold> {
+        use crate::ownership::Hold;
+        let file = self.path.with_file_name(OWNERS);
+        let Some(bytes) = read_checked(&file, true).map_err(|_| Hold::Unreadable)? else { return Ok(None) };
+        if !bytes.starts_with(OWNER_MAGIC) || bytes.get(4) != Some(&FORMAT) {
+            return Err(Hold::Unknown);
+        }
+        open_as(OWNER_MAGIC, &self.key, &bytes).map(Some).map_err(|_| Hold::Unreadable)
+    }
+
+    pub(crate) fn write_ownership(&self, doc: &[u8]) -> Result<(), String> {
+        self.write_ownership_io(doc).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn write_ownership_io(&self, doc: &[u8]) -> std::io::Result<()> {
+        let file = self.path.with_file_name(OWNERS);
+        #[cfg(test)]
+        if let Some(kind) = tests::WRITE_ERRORS.with(|errors| errors.borrow_mut().pop()) {
+            return Err(kind.into());
+        }
+        let bytes = seal_as(OWNER_MAGIC, &self.key, doc);
+        if bytes.len() as u64 > MOST {
+            return Err(std::io::Error::other("The pool ownership record is too large."));
+        }
+        write_private(&file, &bytes)?;
+        std::fs::File::open(file.parent().unwrap())?.sync_all()
     }
 }
 
@@ -711,9 +776,34 @@ mod tests {
     use super::*;
     use crate::model::Provider;
 
+    const HANG_GUARD: Duration = Duration::from_secs(75);
+
+    // Only the thread testing contention holds a file here. Release
+    // it after the first failed flock, before the waiter retries.
+    thread_local! {
+        pub(super) static WRITE_ERRORS: std::cell::RefCell<Vec<std::io::ErrorKind>> = const { std::cell::RefCell::new(Vec::new()) };
+        pub(super) static RELEASE_ON_RETRY: std::cell::Cell<Option<std::fs::File>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[ignore = "live: the Token Pool, real processes and sockets"]
+    #[test]
+    fn the_stores_lock_is_given_up_on() {
+        let dir = scratch();
+        let at = dir.path().join("pool.lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let held = lock_within(&at, Duration::ZERO).expect("the free lock should be available");
+            assert!(lock_within(&at, Duration::ZERO).is_none(), "an expired wait took a held lock");
+            RELEASE_ON_RETRY.set(Some(held));
+            let got = lock_within(&at, Duration::from_secs(20 * 60));
+            tx.send(got.is_some()).unwrap();
+        });
+        assert!(rx.recv_timeout(HANG_GUARD).expect("the store lock waiter hung"), "the waiter missed the release");
+    }
+
     #[test]
     fn seals_and_opens() {
-        let dir = tempfile::Builder::new().prefix("olo-pool-store-").tempdir_in("/var/tmp").unwrap();
+        let dir = scratch();
         // SAFETY: tests in this crate that touch the environment set the
         // same value.
         unsafe { std::env::set_var("OLO_POOL_KEYFILE", dir.path().join("key")) };
@@ -793,7 +883,7 @@ mod tests {
     /// Antigravity accounts in it, read and moved over at the next save.
     #[test]
     fn antigravity_is_kept_where_an_older_pool_never_reads_it() {
-        let dir = tempfile::Builder::new().prefix("olo-pool-store-").tempdir_in("/var/tmp").unwrap();
+        let dir = scratch();
         let path = dir.path().join("pool.vault");
         let later = dir.path().join(LATER);
         let store = Store::with_key(path.clone(), [9; 32]);
@@ -869,7 +959,7 @@ mod tests {
     }
 
     fn scratch() -> tempfile::TempDir {
-        tempfile::Builder::new().prefix("olo-pool-store-").tempdir_in("/var/tmp").unwrap()
+        crate::test_dir::new("olo-pool-store-")
     }
 
     fn sidecar(at: &Path, key: &[u8; 32], later: &Later) {
@@ -936,7 +1026,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let at = path.clone();
         std::thread::spawn(move || tx.send(Store::opened(at, Zeroizing::new([9; 32])).map(|(_, s)| s.accounts.len())));
-        let opened = rx.recv_timeout(Duration::from_secs(10)).expect("the opener waited on a pipe");
+        let opened = rx.recv_timeout(HANG_GUARD).expect("the opener waited on a pipe");
         assert_eq!(opened, Ok(0));
         assert_eq!(set_aside_here(dir.path()).len(), 1);
         // Another key's, twice in a second: two set aside.
@@ -1125,7 +1215,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let at = fifo.clone();
         std::thread::spawn(move || tx.send(key(Some(at), true).is_err()));
-        assert!(rx.recv_timeout(Duration::from_secs(10)).expect("the key's reader waited on a pipe"));
+        assert!(rx.recv_timeout(HANG_GUARD).expect("the key's reader waited on a pipe"));
         std::fs::remove_file(&fifo).unwrap();
         std::fs::write(&fifo, vec![7u8; 1 << 20]).unwrap();
         assert_eq!(read_key(&fifo).unwrap().len(), 33, "read past a key");
@@ -1183,3 +1273,6 @@ mod tests {
         assert!(!st.restored(), "opened again, still said put back");
     }
 }
+
+#[cfg(test)]
+mod ownership_tests;

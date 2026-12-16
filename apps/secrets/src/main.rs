@@ -33,6 +33,10 @@
 //! `OLO_SECRETS_KEYFILE` keeps the store's key in a file, and
 //! `OLO_SECRETS_STORE` puts the store elsewhere.
 
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 mod activated;
 mod gnome;
 mod kernel;
@@ -299,7 +303,7 @@ fn ask_password_for(why: Why, sealed: Option<&[u8]>, open: &[u8; 32]) -> Result<
             // (Checked by PAM: what seals the key must be the password the
             // next login gives, or that login can't open it.)
             Why::New | Why::Seal | Why::Move => match password_check(&user, password) {
-                Err(olo_system::auth::AuthError::Denied(_)) => None,
+                Err(olo_system::auth::AuthError::Denied(_) | olo_system::auth::AuthError::Told(..)) => None,
                 Err(olo_system::auth::AuthError::Unavailable(e)) => {
                     stuck = Some(format!("the password couldn't be checked: {e}"));
                     return true;

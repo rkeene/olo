@@ -105,7 +105,7 @@ pub fn found_span(v: &Calendar, i: usize) -> Option<(f32, f32)> {
 pub fn view(v: &mut Calendar, cx: &mut Cx<Calendar>) -> Element {
     let all = lines(v);
     if all.is_empty() {
-        return EmptyState::new("Nothing on").icon("calendar").detail(format!("Nothing in the {} weeks from {}.", crate::view::AGENDA_DAYS / 7, words::long_day(v.cursor))).into_element();
+        return EmptyState::new("Nothing on").icon("calendar").detail(olo_kit::tr!("Nothing in the {0} weeks from {1}.", crate::view::AGENDA_DAYS / 7, words::long_day(v.cursor))).into_element();
     }
     list(v, cx, all, false)
 }
@@ -147,11 +147,7 @@ fn list(v: &mut Calendar, cx: &mut Cx<Calendar>, all: Vec<Line>, found: bool) ->
                     Line::Day(day) => {
                         let mid = row.bottom() - px(11.0);
                         // (Another year's says so: a search goes across them.)
-                        let said = if day.year() == v.today.year() {
-                            format!("{}, {} {}", words::weekday_name(day), words::month_name(day), day.day())
-                        } else {
-                            format!("{}, {} {}, {}", words::weekday_name(day), words::month_name(day), day.day(), day.year())
-                        };
+                        let said = words::named_day(day, false, day.year() != v.today.year());
                         let r = style::label(g, x0, mid, style::Align::Left, said.clone(), style::PLAIN_SIZE, bold.clone(), text);
                         g.agent(agent::Node { role: "Heading", name: Some(words::long_day(day).into()), bounds: r, enabled: true, ..Default::default() });
                         let note = match layout::day_number(day) - layout::day_number(v.today) {
@@ -162,7 +158,10 @@ fn list(v: &mut Calendar, cx: &mut Cx<Calendar>, all: Vec<Line>, found: bool) ->
                         };
                         // (At the right, over the calendars' names.)
                         if !note.is_empty() {
-                            style::label_on_baseline(g, right, style::baseline_at(g, mid, style::PLAIN_SIZE), style::Align::Right, note, style::SMALL_SIZE, regular.clone(), quiet);
+                            style::label_on_baseline(
+                                g, right, style::baseline_at(g, mid, style::PLAIN_SIZE), style::Align::Right,
+                                olo_kit::words::tr(note), style::SMALL_SIZE, regular.clone(), quiet,
+                            );
                         }
                         style::hline(g, x0, right, row.bottom() - px(1.0), line);
                     }
@@ -183,9 +182,9 @@ fn list(v: &mut Calendar, cx: &mut Cx<Calendar>, all: Vec<Line>, found: bool) ->
                         } else if first == last {
                             words::when(s.start, s.end, false, v.h24)
                         } else if day == first {
-                            format!("from {}", words::time(s.start.time(), v.h24))
+                            olo_kit::words::fill(olo_kit::words::tr_keyed("Starting at {}", "from {}"), &[&words::time(s.start.time(), v.h24)])
                         } else if day == last {
-                            format!("until {}", words::time(s.end.time(), v.h24))
+                            olo_kit::tr!("until {}", words::time(s.end.time(), v.h24))
                         } else {
                             olo_kit::words::tr("all day").to_owned()
                         };
@@ -204,9 +203,10 @@ fn list(v: &mut Calendar, cx: &mut Cx<Calendar>, all: Vec<Line>, found: bool) ->
                         // far as there's room. (A third of a screen cut the
                         // titles to "Sa…" for names the mark's colour says
                         // already: Opus's and Neon's reviews, 2026-11-28.)
+                        let baseline = style::baseline_at(g, mid, style::PLAIN_SIZE);
                         let calendar = v.book.cals.get(s.cal).map(|c| c.kept.name.clone()).unwrap_or_default();
                         let c = if names_shown(f32::from(right - x)) {
-                            style::label(g, right, mid, style::Align::Right, calendar.clone(), style::SMALL_SIZE, regular.clone(), dim)
+                            style::label_on_baseline(g, right, baseline, style::Align::Right, calendar.clone(), style::SMALL_SIZE, regular.clone(), dim)
                         } else {
                             Bounds { origin: point(right + px(m::SPACING), mid), size: olo_kit::size(px(0.0), px(0.0)) }
                         };
@@ -218,7 +218,7 @@ fn list(v: &mut Calendar, cx: &mut Cx<Calendar>, all: Vec<Line>, found: bool) ->
                             style::label_on_baseline_fit(
                                 g,
                                 after,
-                                style::baseline_at(g, mid, style::PLAIN_SIZE),
+                                baseline,
                                 style::Align::Left,
                                 s.location.to_string(),
                                 style::SMALL_SIZE,

@@ -956,18 +956,16 @@ fn lock(path: &Path) -> Result<Locked, String> {
     Ok(Locked(file))
 }
 
-/// The lock, for one who comes after a holder that didn't let go in
-/// good order (a guard, after its keeper's process was ended): asked
-/// for `tries` times, `pause` apart. That process may have left a child
-/// still being born with its copy of the lock, for a moment; a keeper
-/// that took over holds it for good.
-fn lock_once_free(path: &Path, tries: u32, pause: Duration) -> Option<Locked> {
+/// A child of the old keeper may hold a copy of the lock until it
+/// starts its program. Call `pause` between attempts so the child can
+/// close its copy. Give up after `tries` if a new keeper holds the lock.
+fn lock_once_free(path: &Path, tries: u32, mut pause: impl FnMut()) -> Option<Locked> {
     for n in 0..tries {
         if let Ok(held) = lock(path) {
             return Some(held);
         }
         if n + 1 < tries {
-            std::thread::sleep(pause);
+            pause();
         }
     }
     None
@@ -1135,13 +1133,13 @@ impl Guard {
     /// keeper's once waited two seconds on a guard started in another's
     /// place (2026-11-21, the third review), the allowance standing all
     /// the while.
-    fn look(&mut self) -> Watch {
+    fn look(&mut self, now: impl Fn() -> Instant) -> Watch {
         self.ended.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         if let Some(starting) = &self.starting {
             match starting.try_recv() {
                 Ok(Ok(new)) => {
                     self.ended.push(std::mem::replace(&mut self.child, new));
-                    (self.starting, self.coming) = (None, Some(Instant::now()));
+                    (self.starting, self.coming) = (None, Some(now()));
                 }
                 Ok(Err(e)) => {
                     self.starting = None;
@@ -1162,7 +1160,7 @@ impl Guard {
                         self.coming = None;
                         Watch::There
                     }
-                    None if since.elapsed() < READY_WITHIN => Watch::Coming,
+                    None if now().duration_since(since) < READY_WITHIN => Watch::Coming,
                     _ => {
                         let _ = self.child.kill();
                         Watch::Ended("it didn't say it was there".into())
@@ -1176,8 +1174,8 @@ impl Guard {
     /// Another asked for in the place of one that ended (`how`), on a
     /// thread of its own, unless that has been done too often lately: an
     /// Err says why none is on its way.
-    fn replace(&mut self, how: &str) -> Result<(), String> {
-        self.again.retain(|at| at.elapsed() < Duration::from_secs(60));
+    fn replace(&mut self, how: &str, now: impl Fn() -> Instant) -> Result<(), String> {
+        self.again.retain(|at| now().duration_since(*at) < Duration::from_secs(60));
         if self.again.len() >= GUARD_AGAIN {
             return Err(format!("it keeps ending ({how}): started again {GUARD_AGAIN} times in a minute"));
         }
@@ -1196,7 +1194,7 @@ impl Guard {
             })
             .map_err(|e| format!("it ended ({how}) and another couldn't be started ({e})"))?;
         self.starting = Some(starting);
-        self.again.push(Instant::now());
+        self.again.push(now());
         Ok(())
     }
 }
@@ -1294,11 +1292,11 @@ fn keep(groups: &Groups, told: &Mutex<Told>, wake: &OwnedFd, notes: &mpsc::Sende
         // as that goes, then another started, which no look waits for;
         // until that one says it is there, nothing is set.)
         if let Some(g) = guard.as_mut() {
-            let watch = g.look();
+            let watch = g.look(Instant::now);
             if !matches!(watch, Watch::There) {
                 lift(&mut say);
                 let coming = match watch {
-                    Watch::Ended(how) => g.replace(&how).map_err(|why| say("The background group has no guard", why)).is_ok(),
+                    Watch::Ended(how) => g.replace(&how, Instant::now).map_err(|why| say("The background group has no guard", why)).is_ok(),
                     _ => true,
                 };
                 finish_look();
@@ -1483,7 +1481,7 @@ pub fn guard(bg: &Path, lock_file: &Path) {
     // kernel refused for a moment.)
     // (Asked for over a second: what the keeper's process left being
     // born with a copy of the lock is not a keeper.)
-    if let Some(_held) = lock_once_free(lock_file, 20, Duration::from_millis(50)) {
+    if let Some(_held) = lock_once_free(lock_file, 20, || std::thread::sleep(Duration::from_millis(50))) {
         let desk = bg.with_file_name("desk");
         for _ in 0..20 {
             let _ = allow(bg, None);
@@ -1540,12 +1538,13 @@ fn ready(mut child: std::process::Child) -> std::io::Result<std::process::Child>
 mod tests {
     use super::*;
 
+    const HANG_GUARD: Duration = Duration::from_secs(75);
     const GB: u64 = 1 << 30;
     const MB: u64 = 1 << 20;
 
     #[test]
     fn the_next_look_with_the_same_high_supersedes_queued_work() {
-        let dir = tempfile::Builder::new().prefix("olo-background-revision-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-revision-");
         fs::write(dir.path().join("memory.high"), (64 * MB).to_string()).unwrap();
         let (notes, _) = mpsc::channel();
         let taker = Taker::start(dir.path(), notes).unwrap();
@@ -1649,7 +1648,7 @@ mod tests {
     /// read isn't taken for none.
     #[test]
     fn the_swap_ceiling_is_closed_unless_a_look_opens_it() {
-        let dir = tempfile::Builder::new().prefix("olo-background-swap-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-swap-");
         // (Neither file there: nothing to keep whole with.)
         assert!(SwapCeiling::of(dir.path()).is_none());
         assert!(swap_free(dir.path()), "no file, no ceiling");
@@ -1781,67 +1780,73 @@ mod tests {
         assert_eq!(allowance(&short, &held, 12.0, 1.0, GB), 2 * GB);
     }
 
-    /// A guard that ended is replaced without a look waiting for the new
-    /// one: on its way until it says it is there, none if it never does.
+    /// The keeper can check on a replacement before its process starts
+    /// and again before the process reports that it is ready.
     #[test]
     fn a_guard_on_its_way_isnt_waited_for() {
-        let run = |script: &'static str| std::process::Command::new("/bin/sh").args(["-c", script]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn();
-        let mut ended = run("exit 0").unwrap();
+        use std::process::{Command, Stdio};
+
+        let now = Instant::now();
+        let clock = || now;
+        let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
         ended.wait().unwrap();
-        let mut guard = Guard { child: ended, start: Arc::new(move || run("sleep 0.3; printf r; exec cat")), starting: None, coming: None, ended: Vec::new(), again: Vec::new() };
-        let began = Instant::now();
-        let Watch::Ended(how) = guard.look() else { panic!("an ended guard is no guard") };
-        guard.replace(&how).unwrap();
-        assert!(matches!(guard.look(), Watch::Coming));
-        assert!(began.elapsed() < Duration::from_millis(200), "nothing waited: {:?}", began.elapsed());
-        let t = Instant::now();
-        while !matches!(guard.look(), Watch::There) && t.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(matches!(guard.look(), Watch::There));
-        assert!(guard.coming.is_none());
-        // One that never says it is there is ended, and is none.
-        let _ = guard.child.kill();
-        let _ = guard.child.wait();
-        guard.start = Arc::new(move || run("exec sleep 30"));
-        let Watch::Ended(how) = guard.look() else { panic!("killed, and still there") };
-        guard.replace(&how).unwrap();
-        let t = Instant::now();
-        let ended = loop {
-            match guard.look() {
-                Watch::Ended(how) => break how,
-                _ if t.elapsed() > READY_WITHIN + Duration::from_secs(3) => panic!("still waited for"),
-                _ => std::thread::sleep(Duration::from_millis(50)),
+        // Only the test can release the starter. Only a later write to
+        // the child's stdin can make it echo the ready byte.
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
+        let echo = || Command::new("/usr/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        let start = Arc::new(move || {
+            gate.lock().unwrap().recv_timeout(HANG_GUARD).expect("the keeper waited for the starter");
+            echo()
+        });
+        let mut guard = Guard { child: ended, start, starting: None, coming: None, ended: Vec::new(), again: Vec::new() };
+        let Watch::Ended(how) = guard.look(clock) else { panic!("an ended guard is no guard") };
+        guard.replace(&how, clock).unwrap();
+        assert!(matches!(guard.look(clock), Watch::Coming));
+        release.send(()).unwrap();
+
+        // Allow the real worker and child to run, keeping the keeper's
+        // clock fixed until the test advances it.
+        let until = |guard: &mut Guard, at: Instant, done: fn(&Guard, &Watch) -> bool| {
+            let deadline = Instant::now() + HANG_GUARD;
+            loop {
+                let watch = guard.look(|| at);
+                if done(guard, &watch) {
+                    return watch;
+                }
+                assert!(Instant::now() < deadline, "the guard did not answer");
+                std::thread::sleep(Duration::from_millis(10));
             }
         };
+        let started = |g: &Guard, _: &Watch| g.starting.is_none();
+        assert!(matches!(until(&mut guard, now, started), Watch::Coming));
+        guard.child.stdin.as_mut().unwrap().write_all(READY).unwrap();
+        assert!(matches!(until(&mut guard, now, |_, w| !matches!(w, Watch::Coming)), Watch::There));
+        let now = now + READY_WITHIN;
+        let clock = || now;
+        assert!(matches!(guard.look(clock), Watch::There), "a ready guard expired at its startup deadline");
+        guard.child.kill().unwrap();
+        guard.child.wait().unwrap();
+
+        // A silent replacement lasts until its deadline.
+        guard.start = Arc::new(echo);
+        let Watch::Ended(how) = guard.look(clock) else { panic!("killed, and still there") };
+        guard.replace(&how, clock).unwrap();
+        assert!(matches!(until(&mut guard, now, started), Watch::Coming));
+        let deadline = now + READY_WITHIN;
+        assert!(matches!(guard.look(|| deadline - Duration::from_nanos(1)), Watch::Coming));
+        let Watch::Ended(ended) = guard.look(|| deadline) else { panic!("still waiting for the guard") };
         assert_eq!(ended, "it didn't say it was there");
-        assert!(t.elapsed() >= READY_WITHIN);
-        // Started again too often: given up for now, and said why.
-        guard.replace(&ended).unwrap();
-        let why = guard.replace("killed").unwrap_err();
-        assert!(why.starts_with("it keeps ending (killed)"), "{why}");
-        // (The one still being started is let come, then ended: nothing
-        // of a test's stays behind.)
-        let t = Instant::now();
-        while guard.starting.is_some() && t.elapsed() < Duration::from_secs(5) {
-            let _ = guard.look();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = guard.child.kill();
-        let _ = guard.child.wait();
-        // And one whose program isn't there: said, not waited for.
-        guard.again.clear();
-        guard.start = Arc::new(|| std::process::Command::new("/var/tmp/no-such-guard").spawn());
-        guard.replace("ended").unwrap();
-        let t = Instant::now();
-        let how = loop {
-            match guard.look() {
-                Watch::Ended(how) if guard.starting.is_none() => break how,
-                _ if t.elapsed() > Duration::from_secs(5) => panic!("never said"),
-                _ => std::thread::sleep(Duration::from_millis(10)),
-            }
-        };
+        guard.child.wait().unwrap();
+
+        // The third replacement is the last in a minute. Check the
+        // failure to start too, without leaving a process behind.
+        guard.start = Arc::new(|| Err(std::io::ErrorKind::NotFound.into()));
+        guard.replace(&ended, || deadline).unwrap();
+        let Watch::Ended(how) = until(&mut guard, deadline, started) else { panic!("the missing program started") };
         assert!(how.starts_with("another couldn't be started"), "{how}");
+        let why = guard.replace("killed", || deadline).unwrap_err();
+        assert!(why.starts_with("it keeps ending (killed)"), "{why}");
     }
 
     /// Pages locked in memory aren't cache to give up.
@@ -1932,7 +1937,7 @@ mod tests {
     /// as the kernel's do: the keeper is woken by hand here.)
     #[test]
     fn keeps_while_something_is_in_the_group_and_only_one_does() {
-        let dir = tempfile::Builder::new().prefix("olo-background-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-");
         let (desk, bg) = (dir.path().join("desk"), dir.path().join("bg"));
         for d in [&desk, &bg] {
             fs::create_dir(d).unwrap();
@@ -1954,7 +1959,7 @@ mod tests {
         let keeper = Keeper::start(groups.clone(), 12.0, &lock_file, None, notes.clone()).unwrap();
         let until = |what: &dyn Fn() -> bool| {
             let t = Instant::now();
-            while !what() && t.elapsed() < Duration::from_secs(5) {
+            while !what() && t.elapsed() < HANG_GUARD {
                 std::thread::sleep(Duration::from_millis(10));
             }
             what()
@@ -2015,7 +2020,7 @@ mod tests {
     #[test]
     #[ignore = "a timing, to read"]
     fn what_a_keepers_look_costs() {
-        let dir = tempfile::Builder::new().prefix("olo-background-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-");
         fs::write(dir.path().join("memory.high"), "8589934592\n").unwrap();
         fs::write(dir.path().join("memory.current"), (6 * GB).to_string()).unwrap();
         fs::write(dir.path().join("memory.stat"), "anon 4294967296\nfile 2147483648\nkernel 1\nshmem 0\nfile_mapped 0\ninactive_anon 0\nactive_anon 0\ninactive_file 1073741824\nactive_file 0\n")
@@ -2045,7 +2050,7 @@ mod tests {
     /// straight after a start that failed, it was told another kept.
     #[test]
     fn a_lock_let_go_is_free_though_a_child_is_still_being_born_with_its_copy() {
-        let dir = tempfile::Builder::new().prefix("olo-background-lock-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-lock-");
         let lock_file = dir.path().join("lock");
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Programs started all the while, from other threads.
@@ -2072,19 +2077,14 @@ mod tests {
             t.join().unwrap();
         }
         assert_eq!(still_held, 0, "of 20,000");
-        // One who comes after a holder that ended badly asks more than
-        // once: free a moment later, it is theirs; held for good, not.
-        let held = lock(&lock_file).unwrap();
-        let later = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            drop(held);
-        });
-        assert!(lock_once_free(&lock_file, 20, Duration::from_millis(20)).is_some());
-        later.join().unwrap();
+        // A second attempt can take a lock released after the first.
+        let mut held = Some(lock(&lock_file).unwrap());
+        assert!(lock_once_free(&lock_file, 2, || drop(held.take().unwrap())).is_some());
+        // A lock held throughout three attempts needs only two pauses.
         let _held = lock(&lock_file).unwrap();
-        let began = Instant::now();
-        assert!(lock_once_free(&lock_file, 3, Duration::from_millis(10)).is_none());
-        assert!(began.elapsed() >= Duration::from_millis(20) && began.elapsed() < Duration::from_millis(500), "asked three times, 10 ms apart");
+        let mut pauses = 0;
+        assert!(lock_once_free(&lock_file, 3, || pauses += 1).is_none());
+        assert_eq!(pauses, 2);
     }
 
     /// The lock says who keeps; and what a keeper that was killed left
@@ -2092,7 +2092,7 @@ mod tests {
     /// nobody keeps, and said as it came out.
     #[test]
     fn what_is_left_is_cleared_only_where_nobody_keeps() {
-        let dir = tempfile::Builder::new().prefix("olo-background-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-");
         let (desk, bg) = (dir.path().join("desk"), dir.path().join("bg"));
         for d in [&desk, &bg] {
             fs::create_dir(d).unwrap();
@@ -2144,7 +2144,8 @@ mod tests {
         // A guard that can't be started: no keeping.
         fs::write(bg.join("cgroup.procs"), "").unwrap();
         let (notes, _said) = mpsc::channel();
-        let (none, silent) = (Some((Path::new("/var/tmp/no-such-guard"), &[][..])), Some((Path::new("/usr/bin/true"), &[][..])));
+        let missing = dir.path().join("no-such-guard");
+        let (none, silent) = (Some((missing.as_path(), &[][..])), Some((Path::new("/usr/bin/true"), &[][..])));
         for (guard, says) in [(none, "guard couldn't start"), (silent, "didn't say it was there")] {
             let Err(why) = Keeper::start(groups.clone(), 12.0, &lock_file, guard, notes.clone()) else { panic!("kept without its guard") };
             assert!(why.contains(says), "{why}");
@@ -2162,12 +2163,12 @@ mod tests {
         // ending, and three times on…)
         // …and one that keeps ending is given up: no allowance, and said.
         let t = Instant::now();
-        while allowed(&bg) != Some(None) && t.elapsed() < Duration::from_secs(5) {
+        while allowed(&bg) != Some(None) && t.elapsed() < HANG_GUARD {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(allowed(&bg), Some(None));
         assert!(
-            said.recv_timeout(Duration::from_secs(5)).is_ok_and(|note| note.starts_with("The background group has no guard: it keeps ending")),
+            said.recv_timeout(HANG_GUARD).is_ok_and(|note| note.starts_with("The background group has no guard: it keeps ending")),
             "started again three times, a look apart, then given up"
         );
         assert!(swap_free(&bg), "nothing of the keeper's stands without a guard");
@@ -2178,7 +2179,7 @@ mod tests {
     fn a_process_moved_is_the_one_seen() {
         let me = std::process::id();
         let start = started(me).unwrap();
-        let dir = tempfile::Builder::new().prefix("olo-background-").tempdir_in("/var/tmp").unwrap();
+        let dir = crate::test_dir::new("background-");
         let (to, back) = (dir.path().join("to"), dir.path().join("back"));
         for d in [&to, &back] {
             fs::create_dir(d).unwrap();

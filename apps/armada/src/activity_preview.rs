@@ -1559,7 +1559,11 @@ impl ArmadaApp {
     }
 
     fn preview_agent_event(&mut self, cx: &mut Cx<Self>, item: &ActivityItem, pane_h: f32) -> Element {
-        let detail = self.ensure_activity_detail(item, cx);
+        // The account row already carries the whole translated message.
+        let detail = match item.wording.as_deref() {
+            Some(olo_armada_proto::activity::ActivityWording::Account { .. }) => None,
+            _ => self.ensure_activity_detail(item, cx),
+        };
         let mut parts = Vec::new();
         if let Some(who) = self.activity_who_label(item) {
             parts.push(who);
@@ -1770,7 +1774,7 @@ fn fetch_text_preview(conn: &ArmadaConn, tree_id: &str, item_id: &str, sha256: &
 }
 
 fn fetch_job_log_tail(conn: &ArmadaConn, job_id: &str) -> Result<JobLogTail, String> {
-    let stream = conn.open_job_log(&JobLogAsk { job_id: job_id.to_owned(), tail_lines: Some(JOB_TAIL_LINES), follow: false })?;
+    let stream = conn.open_job_log(&JobLogAsk { job_id: job_id.to_owned(), tail_lines: Some(JOB_TAIL_LINES), follow: false, resume: None })?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let mut reader = BufReader::new(stream);
     let from = crate::jobs_view::first_line(&mut reader)?;

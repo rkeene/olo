@@ -11,7 +11,7 @@
 //! the process becomes the new version (the kit re-executes it) with the
 //! sockets handed over (`hand_over`). A tunnel (a host the pool doesn't
 //! look into) counts as under way while bytes cross it. Waiting has a
-//! limit (`MAX_DRAIN`; `MAX_RETIRED` for a retired copy).
+//! limit (`MAX_DRAIN`, or `MAX_RETIRED` for a retired copy) except while a Codex response is in flight.
 
 use olo_sync::Mutex;
 use std::{
@@ -38,9 +38,10 @@ const MAX_RETIRED: Duration = Duration::from_secs(20 * 60);
 
 pub struct Drain {
     draining: AtomicBool,
-    began: Mutex<Option<Instant>>,
+    began: Mutex<Option<tokio::time::Instant>>,
     clock: Instant,
     requests: AtomicUsize,
+    responses: AtomicUsize,
     tunnels: AtomicUsize,
     /// When a byte last crossed a tunnel (ms after `clock`).
     tunnel_byte: AtomicU64,
@@ -75,6 +76,7 @@ impl Default for Drain {
             began: Mutex::new(None),
             clock: Instant::now(),
             requests: AtomicUsize::new(0),
+            responses: AtomicUsize::new(0),
             tunnels: AtomicUsize::new(0),
             tunnel_byte: AtomicU64::new(0),
             stop: tokio::sync::watch::channel(false).0,
@@ -164,7 +166,7 @@ impl Drain {
         if self.draining.swap(true, Ordering::SeqCst) {
             return;
         }
-        *self.began.lock().unwrap() = Some(Instant::now());
+        *self.began.lock().unwrap() = Some(tokio::time::Instant::now());
         self.stop.send_replace(true);
         tracing::info!("pool: an upgrade is waiting; finishing {} requests and {} tunnels first", self.requests.load(Ordering::SeqCst), self.tunnels.load(Ordering::SeqCst));
     }
@@ -351,8 +353,11 @@ impl Drain {
     /// Whether becoming the new version would cut something short (and
     /// the wait isn't over).
     pub fn busy(&self) -> bool {
-        // (Handed over, nothing waits for it: longer, past the provider's
-        // own read timeout, so only a request that hung is cut.)
+        // A persistent turn may outlast several upgrades. Its guard ends on
+        // completion or disconnect, including while the previous copy drains.
+        if self.responses.load(Ordering::SeqCst) != 0 {
+            return true;
+        }
         let limit = if self.retired() { MAX_RETIRED } else { MAX_DRAIN };
         if self.began.lock().unwrap().is_some_and(|t| t.elapsed() > limit) {
             return false;
@@ -484,18 +489,35 @@ impl Drop for Tunnel<'_> {
 /// A request under way, until dropped (its answer sent, or the client
 /// gone).
 pub struct Underway {
+    work: Option<crate::ownership::Work>,
+    response: bool,
     drain: Arc<crate::gateway::Shared>,
 }
 
 impl Underway {
+    pub(crate) fn admitted(mut self, work: crate::ownership::Work) -> Self {
+        self.work = Some(work);
+        self
+    }
+
     pub fn new(shared: &Arc<crate::gateway::Shared>) -> Underway {
+        Self::request(shared, false)
+    }
+
+    pub(crate) fn request(shared: &Arc<crate::gateway::Shared>, response: bool) -> Underway {
+        if response {
+            shared.drain.responses.fetch_add(1, Ordering::SeqCst);
+        }
         shared.drain.request_began();
-        Underway { drain: shared.clone() }
+        Underway { drain: shared.clone(), response, work: None }
     }
 }
 
 impl Drop for Underway {
     fn drop(&mut self) {
+        if self.response {
+            self.drain.drain.responses.fetch_sub(1, Ordering::SeqCst);
+        }
         if self.drain.drain.request_ended() {
             // The last: the app looks again whether to upgrade.
             self.drain.nudge();

@@ -286,6 +286,7 @@ async fn http_failure(what: &str, r: reqwest::Response) -> Failure {
 /// A fresh sign-in from `c`'s refresh token (providers rotate it: keep
 /// the new one).
 pub async fn refresh(client: &Client, up: &Upstreams, p: Provider, c: &Credential, like: Option<&Like>) -> Result<Credential, Failure> {
+    let _work = crate::ownership::admit(p).map_err(Failure::NotSent)?;
     let Some(token) = c.refresh.as_deref().filter(|t| !t.trim().is_empty()) else {
         return Err(Failure::Refused("No refresh token: sign in again.".into()));
     };
@@ -464,6 +465,12 @@ fn claude_row(row: &Value) -> Option<Window> {
         }
     };
     Some(Window { name, label, used, resets_at, models })
+}
+
+/// Usage reports can give the display name where a request carries the slug.
+pub(crate) fn codex_family(title: &str) -> String {
+    let lower = title.trim().to_ascii_lowercase();
+    if lower.starts_with("gpt-") || lower.starts_with("gpt ") { crate::model::model_family(&lower.replace(' ', "-")) } else { crate::model::model_family(&lower) }
 }
 
 /// Codex's windows of one limit (`rate_limit`, an additional limit's, the
@@ -689,7 +696,8 @@ pub fn parse_usage(p: Provider, d: &Value) -> (Vec<Window>, Option<String>) {
             for (i, extra) in d["additional_rate_limits"].as_array().into_iter().flatten().enumerate() {
                 let title = extra["limit_name"].as_str().filter(|n| !n.trim().is_empty()).map(str::trim).unwrap_or("Other");
                 let under = extra["metered_feature"].as_str().filter(|f| !f.is_empty()).map(str::to_owned).unwrap_or_else(|| format!("additional_{i}"));
-                codex_windows(&mut out, &extra["rate_limit"], &under, title, &[crate::model::model_family(&title.to_lowercase())]);
+                let model = extra["normal_model_slug"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or(title);
+                codex_windows(&mut out, &extra["rate_limit"], &under.replace('-', "_"), title, &[codex_family(model)]);
             }
             // Code review's, which no request here uses.
             codex_windows(&mut out, &d["code_review_rate_limit"], "code_review", "Code review", &["code-review".to_owned()]);
@@ -754,6 +762,7 @@ async fn read_error_snippet(mut r: reqwest::Response, max_bytes: usize) -> Strin
 /// Read an Antigravity account's `cloudaicompanionProject` and tier name via
 /// `POST /v1internal:loadCodeAssist`.
 pub async fn agy_profile(client: &Client, up: &Upstreams, c: &Credential, like: Option<&Like>) -> Result<(Option<String>, Option<String>), Failure> {
+    let _work = crate::ownership::admit(Provider::Antigravity).map_err(Failure::NotSent)?;
     let body = br#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#;
     let d: Value = match as_client(like, What::Profile, up, c, Some("/v1internal:loadCodeAssist"), Some(body.to_vec()), "Reading the profile").await {
         Some(answer) => ok_json("Reading the profile", answer?)?,
@@ -794,6 +803,10 @@ pub struct AgyQuotaRead {
 /// with banked credits + failing fallback commits credits without wiping
 /// existing healthy windows or falsely advancing `synced`.
 pub async fn agy_quota_summary(client: &Client, up: &Upstreams, c: &Credential, like: Option<&Like>) -> AgyQuotaRead {
+    let _work = match crate::ownership::admit(Provider::Antigravity) {
+        Ok(work) => work,
+        Err(e) => return AgyQuotaRead { windows: Err(Failure::NotSent(e.clone())), credits: Err(Failure::NotSent(e)) },
+    };
     let body = match c.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(project) => json!({"project": project}),
         None => json!({}),
@@ -829,6 +842,10 @@ pub async fn agy_quota_summary(client: &Client, up: &Upstreams, c: &Credential, 
         Err((_, f)) => return AgyQuotaRead { windows: Err(f.clone()), credits: Err(f) },
     };
     if fallback {
+        let _retry = match crate::ownership::admit(Provider::Antigravity) {
+            Ok(work) => work,
+            Err(e) => return AgyQuotaRead { windows: Err(Failure::NotSent(e)), credits: credits_res },
+        };
         let url = format!("{}/v1internal:fetchAvailableModels", up.agy);
         let r = with_agy_headers(authorize(client.post(url), Provider::Antigravity, c)).timeout(Duration::from_secs(20)).body(body_bytes).send().await;
         match r {
@@ -852,10 +869,20 @@ pub async fn usage(client: &Client, up: &Upstreams, p: Provider, c: &Credential,
         let windows = agy_quota_summary(client, up, c, like).await.windows?;
         return Ok((windows, None));
     }
+    Ok(parse_usage(p, &usage_report(client, up, p, c, like).await?))
+}
+
+/// Keep the provider's meter format for clients that ask for a report.
+pub(crate) async fn usage_report(client: &Client, up: &Upstreams, p: Provider, c: &Credential, like: Option<&Like>) -> Result<Value, Failure> {
+    let _work = crate::ownership::admit(p).map_err(Failure::NotSent)?;
     // (Claude Code's own read: no query; Codex's as its session sends it.)
     let target = (p == Provider::Claude).then_some("/api/oauth/usage");
     if let Some(answer) = as_client(like, What::Usage, up, c, target, None, "Reading the quota").await {
-        return Ok(parse_usage(p, &ok_json("Reading the quota", answer?)?));
+        let report = ok_json("Reading the quota", answer?)?;
+        if p == Provider::Copilot {
+            crate::copilot::supported_usage(&report).map_err(Failure::Refused)?;
+        }
+        return Ok(report);
     }
     let url = match p {
         Provider::Claude => format!("{}/api/oauth/usage", up.claude),
@@ -874,17 +901,26 @@ pub async fn usage(client: &Client, up: &Upstreams, p: Provider, c: &Credential,
     if !r.status().is_success() {
         return Err(http_failure("Reading the quota", r).await);
     }
-    let d: Value = read_json_bounded(r, "Reading the quota", 2 << 20).await?;
+    const MOST: usize = 2 << 20;
+    let coding = r.headers().get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let report: Value = if coding.is_empty() {
+        read_json_bounded(r, "Reading the quota", MOST).await?
+    } else {
+        let bytes = read_body_bounded(r, MOST).await.map_err(Failure::Other)?;
+        let plain = crate::gateway::decoded_bounded(&coding, &bytes, MOST).ok_or_else(|| Failure::Other("Couldn’t decode the quota report.".into()))?;
+        serde_json::from_slice(&plain).map_err(|e| Failure::Other(format!("Reading the quota: {e}")))?
+    };
     if p == Provider::Copilot {
-        crate::copilot::supported_usage(&d).map_err(Failure::Refused)?;
+        crate::copilot::supported_usage(&report).map_err(Failure::Refused)?;
     }
-    Ok(parse_usage(p, &d))
+    Ok(report)
 }
 
 /// Read a Claude account's organization UUID from `/api/oauth/profile`
 /// (used to heal accounts whose `org` wasn't recorded at import, so reset
 /// claims to `/api/organizations/{org}/reset_rate_limits` can succeed).
 pub async fn profile_org(client: &Client, up: &Upstreams, c: &Credential, like: Option<&Like>) -> Result<Option<String>, Failure> {
+    let _work = crate::ownership::admit(Provider::Claude).map_err(Failure::NotSent)?;
     let d: Value = match as_client(like, What::Profile, up, c, Some("/api/oauth/profile"), None, "Reading the profile").await {
         Some(answer) => ok_json("Reading the profile", answer?)?,
         None => claude_profile(client, up, c).await?,
@@ -895,6 +931,7 @@ pub async fn profile_org(client: &Client, up: &Upstreams, c: &Credential, like: 
 /// A Claude account's `/api/oauth/profile`, asked the pool's own way (no
 /// capture of its client's: a sign-in just made has none yet).
 pub async fn claude_profile(client: &Client, up: &Upstreams, c: &Credential) -> Result<Value, Failure> {
+    let _work = crate::ownership::admit(Provider::Claude).map_err(Failure::NotSent)?;
     let url = format!("{}/api/oauth/profile", up.claude);
     // Match Claude Code 2.1.332's `/api/oauth/profile` call:
     // `User-Agent: claude-code/<ver>`, axios `Accept`,
@@ -931,6 +968,7 @@ pub struct Code<'a> {
 /// request that names no client (HTTP 429, "Rate limited", tried
 /// 2026-12-01), so it is sent as Claude Code's.
 pub async fn exchange(client: &Client, up: &Upstreams, p: Provider, code: &Code<'_>) -> Result<Value, Failure> {
+    let _work = crate::ownership::admit(p).map_err(Failure::NotSent)?;
     const DOING: &str = "Finishing the sign-in";
     let asked = match p {
         Provider::Claude => client
@@ -1100,6 +1138,7 @@ pub struct ClaimSummary {
 
 /// Read an account's reset credits.
 pub async fn credits(client: &Client, up: &Upstreams, p: Provider, c: &Credential, like: Option<&Like>) -> Result<Vec<ResetCredit>, Failure> {
+    let _work = crate::ownership::admit(p).map_err(Failure::NotSent)?;
     if p == Provider::Copilot {
         return Ok(Vec::new());
     }
@@ -1161,6 +1200,7 @@ pub async fn redeem(
     request: &str,
     like: Option<&Like>,
 ) -> Result<Option<ClaimSummary>, Failure> {
+    let _work = crate::ownership::admit(p).map_err(Failure::NotSent)?;
     const DOING: &str = "Redeeming a reset credit";
     if let Some(l) = like
         && let Some(sent) = l.request(What::Claim)
@@ -1519,15 +1559,35 @@ pub fn header_windows(h: &axum::http::HeaderMap, p: Provider, family: &str, stat
             out.sort_by(|a, b| a.name.cmp(&b.name));
         }
         Provider::Codex => {
-            for kind in ["primary", "secondary"] {
-                if let Some(used) = header_num(h, &format!("x-codex-{kind}-used-percent")) {
-                    let resets_at = header_num(h, &format!("x-codex-{kind}-reset-at"))
-                        .map(|v| v as i64)
-                        .or_else(|| header_num(h, &format!("x-codex-{kind}-reset-after-seconds")).and_then(|v| now.checked_add(v as i64)));
-                    let minutes = header_num(h, &format!("x-codex-{kind}-window-minutes")).and_then(|m| (m as i64).checked_mul(60));
-                    // Without the length, keep the name the usage report gave.
-                    let label = if minutes.is_some() { codex_label(kind, minutes) } else { String::new() };
-                    out.push(Window { name: format!("{kind}_window"), label, used, resets_at, models: vec![] });
+            // Codex 0.177.1 uses x-<metered-feature>-... alongside x-codex-....
+            // OpenAI's x-ratelimit-remaining-* counts requests or tokens, not percentages.
+            let mut scopes = std::collections::BTreeSet::new();
+            for key in h.keys() {
+                if let Some(id) = key.as_str().strip_prefix("x-").and_then(|k| k.strip_suffix("-primary-used-percent").or_else(|| k.strip_suffix("-secondary-used-percent"))) {
+                    scopes.insert(id);
+                }
+            }
+            for id in scopes {
+                let title = h.get(format!("x-{id}-limit-name")).and_then(|v| v.to_str().ok()).map(str::trim).filter(|name| !name.is_empty());
+                if id != "codex" && title.is_none() {
+                    continue;
+                }
+                for kind in ["primary", "secondary"] {
+                    let prefix = format!("x-{id}-{kind}");
+                    let Some(used) = header_num(h, &format!("{prefix}-used-percent")) else { continue };
+                    let resets_at =
+                        header_num(h, &format!("{prefix}-reset-at")).map(|v| v as i64).or_else(|| header_num(h, &format!("{prefix}-reset-after-seconds")).and_then(|v| now.checked_add(v as i64)));
+                    let seconds = header_num(h, &format!("{prefix}-window-minutes")).and_then(|m| (m as i64).checked_mul(60));
+                    let length = seconds.map(|_| codex_label(kind, seconds)).unwrap_or_default();
+                    let mut window = Window { name: format!("{kind}_window"), label: length, used, resets_at, models: vec![] };
+                    if let Some(title) = title.filter(|_| id != "codex") {
+                        window.name = format!("{}/{}", id.replace('-', "_"), window.name);
+                        window.models.push(codex_family(title));
+                        if !window.label.is_empty() {
+                            window.label = format!("{title} {}", window.label);
+                        }
+                    }
+                    out.push(window);
                 }
             }
         }
@@ -1546,6 +1606,14 @@ pub fn header_windows(h: &axum::http::HeaderMap, p: Provider, family: &str, stat
     }
     let reset = header_num(h, "anthropic-ratelimit-unified-reset").map(|v| v as i64).filter(|&v| v > now);
     let until = reset.or_else(|| retry_after(h, now)).unwrap_or(now + 60);
+    if p == Provider::Codex
+        && !family.is_empty()
+        && let Some(active) = h.get("x-codex-active-limit").and_then(|v| v.to_str().ok()).map(str::trim)
+        && !active.is_empty()
+        && !active.eq_ignore_ascii_case("codex")
+    {
+        return (out, Some(Rejection { until, model_only: true }));
+    }
     let (model_only, _) = meter_out(h, p, family, until, &mut out);
     (out, Some(Rejection { until, model_only }))
 }
@@ -1727,6 +1795,25 @@ mod tests {
         );
         assert!(w[1].applies_to("gpt-5.3-codex-spark") && !w[1].applies_to("gpt-6-astra"));
         assert!(!w[3].applies_to("gpt-6-astra"));
+    }
+
+    #[test]
+    fn a_codex_meter_blocks_only_the_model_named_in_the_usage_report() {
+        let report = json!({"additional_rate_limits": [{"limit_name": "GPT-6.3 Astra", "metered_feature": "codex_demo",
+            "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 2000}}}]});
+        let (usage, _) = parse_usage(Provider::Codex, &report);
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-codex-active-limit", "codex_demo".parse().unwrap());
+        h.insert("x-codex-demo-limit-name", "gpt-6.3-astra".parse().unwrap());
+        h.insert("x-codex-demo-primary-used-percent", "100".parse().unwrap());
+        h.insert("x-codex-demo-primary-reset-at", "2000".parse().unwrap());
+        let (windows, rejection) = header_windows(&h, Provider::Codex, "gpt-6.3-astra", 429, 1000);
+        assert!(rejection.unwrap().model_only);
+        assert_eq!(windows[0].name, usage[0].name);
+        for w in [&windows[0], &usage[0]] {
+            assert!(w.applies_to("gpt-6.3-astra") && !w.applies_to("gpt-6.2-astra"));
+            assert_eq!(w.resets_at, Some(2000));
+        }
     }
 
     #[test]

@@ -227,9 +227,11 @@ struct Pattern {
     between: Vec<&'static str>,
     /// Its one part is a count's `{n}`.
     counted: bool,
-    /// How many letters its own words have: of two that fit, the one
-    /// that says more.
+    /// Which part must be a number for this pattern to match.
+    number: Option<usize>,
+    /// Prefer more letters, then more fixed text, including quotes.
     letters: usize,
+    fixed: usize,
 }
 
 impl Pattern {
@@ -254,8 +256,30 @@ impl Pattern {
             return None;
         }
         let letters = between.iter().map(|b| b.chars().filter(|c| c.is_alphabetic()).count()).sum();
-        // (Too few words of its own to be told from any other: "{}: {}".)
-        (letters >= 3).then_some(Pattern { key, between, counted, letters })
+        if letters < 3 {
+            return None;
+        }
+
+        // A word like “and” or “stopped” can join two halves of an unrelated
+        // sentence. Look for a phrase together or words at both ends.
+        let has_word = |s: &str| s.chars().any(char::is_alphabetic);
+        let phrase = between.iter().any(|s| s.split_whitespace().filter(|word| has_word(word)).nth(1).is_some());
+        let first = has_word(between[0]);
+        let last = has_word(rest);
+        let quoted = between.len() == 2 && first && between[0].ends_with('“') && rest.starts_with('”');
+        let number = if counted {
+            Some(0)
+        } else if phrase || (first && last) || quoted {
+            None
+        } else if first {
+            Some(0) // Deleting 3 of 12
+        } else if last {
+            Some(between.len() - 2) // tree, git, unzip and 2 more
+        } else {
+            return None;
+        };
+        let fixed = between.iter().map(|s| s.chars().count()).sum();
+        Some(Pattern { key, between, counted, number, letters, fixed })
     }
 
     /// `text`'s parts, if it's this sentence said with them: each part
@@ -270,18 +294,38 @@ impl Pattern {
             parts.push(&rest[..at]);
             rest = &rest[at + words.len()..];
         }
-        if rest.is_empty() || (self.counted && !rest.bytes().all(|b| b.is_ascii_digit())) {
+        if rest.is_empty() {
             return None;
         }
         parts.push(rest);
+        if let Some(i) = self.number {
+            let value = parts[i];
+            let valid = if self.counted { value.bytes().all(|b| b.is_ascii_digit()) } else { figure(value) };
+            if !valid {
+                return None;
+            }
+        }
         Some(parts)
     }
+}
+
+/// A displayed amount, as in “1.2 GB freed”. A short word like “are”
+/// in “2 are running” must not pass for a unit.
+fn figure(text: &str) -> bool {
+    let amount = text.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+    let units = &text[amount.len()..];
+    let digits = match units {
+        "" => amount,
+        "B" | "kB" | "KB" | "MB" | "GB" | "TB" | "KiB" | "MiB" | "GiB" | "TiB" | "ms" | "s" | "min" | "h" | "d" | "%" => amount.strip_suffix([' ', '\u{a0}', '\u{2009}', '\u{202f}']).unwrap_or(amount),
+        _ => return false,
+    };
+    digits.split(['.', ',', ' ', '\u{a0}', '\u{2009}', '\u{202f}']).all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The sentence of `patterns` that `text` is, with its parts: of two
 /// that fit, the one with more words of its own.
 fn best<'p, 't>(patterns: &'p [Pattern], text: &'t str) -> Option<(&'p Pattern, Vec<&'t str>)> {
-    patterns.iter().filter_map(|p| p.parts(text).map(|parts| (p, parts))).max_by_key(|(p, _)| p.letters)
+    patterns.iter().filter_map(|p| p.parts(text).map(|parts| (p, parts))).max_by_key(|(p, _)| (p.letters, p.fixed, std::cmp::Reverse(p.key)))
 }
 
 /// `text` with `\n` made a new line (kept as it is where there's none:
@@ -419,15 +463,94 @@ pub fn finding_unasked() -> bool {
     *ON.get_or_init(|| std::env::var_os("OLO_WORDS_UNSEEN").is_some_and(|p| !p.is_empty()))
 }
 
+/// Whether the headless layout lint is looking at the words in its reviews.
+pub fn auditing() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OLO_LINT_WORDS").is_some_and(|v| !v.is_empty()))
+}
+
 /// Whether anything watches the words (`OLO_WORDS_SEEN`,
 /// `OLO_WORDS_UNSEEN`): one load, as nearly always nothing does.
 #[inline]
 fn watched() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| recording() || finding_unasked())
+    *ON.get_or_init(|| recording() || finding_unasked() || auditing())
 }
 
 static SAID: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static RESOLVED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static MISSING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn remember_resolved(text: &str) {
+    if watched() && auditing() {
+        remember(&RESOLVED, text);
+    }
+}
+
+fn remember(set: &OnceLock<Mutex<HashSet<String>>>, text: &str) {
+    let mut known = set.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if known.len() >= 16_384 {
+        known.clear();
+    }
+    known.insert(text.to_owned());
+}
+
+fn remembered(set: &OnceLock<Mutex<HashSet<String>>>, text: &str) -> bool {
+    set.get().is_some_and(|known| known.lock().unwrap_or_else(|e| e.into_inner()).contains(text))
+}
+
+/// Evidence about visible words in a translated test window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audit {
+    /// The English source has an unused or missing translation.
+    English,
+    /// No lookup accounts for this text. It can be app copy or fixture data.
+    Unchecked,
+}
+
+pub fn audit(text: &str) -> Option<Audit> {
+    if !auditing() || remembered(&RESOLVED, text) {
+        return None;
+    }
+    let catalog = NOW.read().unwrap_or_else(|e| e.into_inner()).clone()?;
+    // Adjacent facts use a middle dot. Look at each clause as well as the
+    // whole so an untranslated forecast can still be found in a line of facts.
+    let starts_with_path = |line: &str| line.starts_with('/') || line.starts_with("~/");
+    let check = |line: &str| {
+        // A template such as "{}% CPU" can take a leading path as part of
+        // its argument and match a status line that is already translated.
+        if starts_with_path(line) || remembered(&RESOLVED, line) {
+            None
+        } else if remembered(&MISSING, line) {
+            Some(Audit::English)
+        } else if let Some(said) = catalog.retell(line) {
+            (said != line).then_some(Audit::English)
+        } else if english().contains(&line) {
+            Some(Audit::English)
+        } else if audit_data(line) {
+            None
+        } else {
+            Some(Audit::Unchecked)
+        }
+    };
+    let whole = check(text);
+    if whole == Some(Audit::Unchecked) || starts_with_path(text) { text.split(" · ").filter_map(check).max_by_key(|audit| *audit == Audit::English) } else { whole }
+}
+
+fn audit_data(text: &str) -> bool {
+    if text.starts_with('~') || text.contains("://") || text.chars().filter(|c| c.is_alphabetic()).take(2).count() < 2 {
+        return true;
+    }
+    // Measurements are data. Leave other suffixes for review, including
+    // count nouns with no catalog entry yet.
+    let mut parts = text.split_whitespace();
+    let number = parts.next().unwrap_or_default();
+    let unit = parts.next().unwrap_or_default();
+    !number.is_empty() && parts.next().is_none()
+        && number.chars().any(|c| c.is_ascii_digit())
+        && number.chars().all(|c| c.is_ascii_digit() || "+-.,:%°/−".contains(c))
+        && matches!(unit, "°C" | "°F" | "hPa" | "in" | "inHg" | "kHz" | "km" | "km/h" | "kPa" | "kW" | "m" | "m/s" | "MiB" | "mm" | "mm/h" | "mph" | "ms" | "GB" | "GiB" | "Hz" | "MB" | "MHz" | "px" | "pt" | "W" | "%")
+}
 
 /// `text`, handed back by the layer (`finding_unasked`).
 #[inline]
@@ -481,16 +604,28 @@ pub fn menu_path(path: &[&'static str]) -> String {
 /// `text` (as the code writes it, in English) in the language chosen:
 /// itself in English, and where the language has no word for it.
 pub fn tr(text: &'static str) -> &'static str {
-    let out = if TRANSLATING.load(Ordering::Acquire) {
+    tr_keyed(text, text)
+}
+
+/// Look up `key` when the same English word needs two translations.
+/// Show `english` in English or if the catalog lacks this key.
+pub fn tr_keyed(key: &'static str, english: &'static str) -> &'static str {
+    let translated = if TRANSLATING.load(Ordering::Acquire) {
         let now = NOW.read().unwrap_or_else(|e| e.into_inner());
-        now.as_ref().and_then(|c| c.words.get(text)).map(|e| e.text).filter(|t| !t.is_empty()).unwrap_or(text)
+        now.as_ref().and_then(|c| c.words.get(key)).map(|e| e.text).filter(|t| !t.is_empty())
     } else {
-        text
+        None
     };
+    let out = translated.unwrap_or(english);
     // (One load when nothing watches, as before it was `seen`'s.)
     if watched() {
-        seen(text);
+        seen(key);
         said(out);
+        if translated.is_some() {
+            remember_resolved(out);
+        } else if auditing() && TRANSLATING.load(Ordering::Acquire) {
+            remember(&MISSING, out);
+        }
     }
     out
 }
@@ -508,6 +643,9 @@ pub fn lookup(text: &str) -> Option<&'static str> {
     if watched() {
         note(text);
         said(out.unwrap_or(text));
+        if let Some(said) = out {
+            remember_resolved(said);
+        }
     }
     out
 }
@@ -518,6 +656,13 @@ pub fn lookup(text: &str) -> Option<&'static str> {
 pub fn fill(pattern: &str, parts: &[&dyn Display]) -> String {
     let out = fill_in(pattern, parts);
     said(&out);
+    if watched() && auditing() {
+        if remembered(&RESOLVED, pattern) {
+            remember(&RESOLVED, &out);
+        } else if remembered(&MISSING, pattern) {
+            remember(&MISSING, &out);
+        }
+    }
     out
 }
 
@@ -595,6 +740,9 @@ pub fn of_said(text: &str) -> String {
             None => {}
         }
     }
+    if let Some(out) = &found {
+        remember_resolved(out);
+    }
     found.unwrap_or_else(|| text.to_owned())
 }
 
@@ -646,7 +794,11 @@ fn count_in(n: u64, one: &'static str, other: &'static str) -> String {
         .filter(|t| !t.is_empty())
         .or(Some(entry.text).filter(|t| !t.is_empty()));
     match pattern {
-        Some(pattern) => said(pattern),
+        Some(pattern) => {
+            let out = said(pattern);
+            remember_resolved(&out);
+            out
+        }
         None => said(if n == 1 { one } else { other }),
     }
 }
@@ -701,6 +853,46 @@ macro_rules! tr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn german_refusals_keep_the_agent_and_the_stop_command() {
+        crate::test_language::in_language("de", || {
+            assert_eq!(of_said("Its provider refused the sign-in."), "Der Anbieter hat die Anmeldung abgelehnt.");
+            assert_eq!(of_said("`sam` is running: stop it first (oa stop garden sam)"), "`sam` läuft noch. Stoppen Sie den Agenten zuerst (oa stop garden sam)");
+        });
+    }
+
+    #[test]
+    fn audit_keeps_paths_and_translated_status_words() {
+        const CASE: &str = "OLO_WORDS_TEST_PATH_STATUS";
+        if std::env::var_os(CASE).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "words::tests::audit_keeps_paths_and_translated_status_words", "--nocapture"])
+                .env(CASE, "1")
+                .env("OLO_LINT_WORDS", "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        set("de");
+        let path = "/Studio/Website";
+        let cpu = crate::tr!("{}% CPU", 0);
+        assert_eq!(cpu, "0 % CPU");
+        let line = format!("{path} · {cpu}");
+        assert_eq!(audit(&line), None, "{line:?} was read as {:?}", of_said(&line));
+        for path in [path, "~/Studio/Website"] {
+            assert_eq!(audit(&format!("{path} · {cpu} · Stopped")), Some(Audit::English));
+        }
+        // A missed lookup still counts when the program has formatted the size or count.
+        let labels = ["0% CPU", "12.5% CPU", "1.2 GB freed", "1,024 bytes", "2 of 3,000 files", "1.25 GB of 2.50 TB free", "1.2\u{a0}MB left", "3\u{2009}000 bytes", "3 min ago"];
+        let missed: Vec<_> = labels.into_iter().filter(|s| audit(s) != Some(Audit::English)).collect();
+        assert!(missed.is_empty(), "missed English labels: {missed:?}");
+        for line in ["2 spare desktops are still running", "2 are running", "12 MB KB left"] {
+            assert!(!english().contains(&line), "{line:?} is now a catalog key. Choose another sentence.");
+            assert_eq!(audit(line), Some(Audit::Unchecked), "{line}");
+        }
+    }
 
     /// What a catalog costs a program that starts in its language
     /// (`cargo test --release -p olo-kit-base --lib what_a_catalog_costs
@@ -764,6 +956,7 @@ mod tests {
         assert_eq!(c.retell("1 backups and the unfinished one").as_deref(), Some("1 Sicherung und die unfertige"));
         assert_eq!(c.retell("4 backups and the unfinished one").as_deref(), Some("4 Sicherungen und die unfertige"));
         assert_eq!(c.retell("some backups and the unfinished one"), None, "a count's part is a number");
+        assert_eq!(c.retell("1,000 backups and the unfinished one"), None, "plural rules need bare digits");
         assert_eq!(c.retell("Disk: full"), None, "too few words of its own");
         assert_eq!(c.retell("ab more"), None, "two parts side by side");
         assert_eq!(c.retell("Started  ago"), None, "a part is something");
@@ -825,6 +1018,9 @@ mod tests {
             };
             for (english, entry) in &words {
                 let wanted = parts(english);
+                if english.contains("{n}") {
+                    assert!(!entry.forms.is_empty(), "{}: “{english}” needs a named plural form", language.code);
+                }
                 // (By place, a translation may name its parts: {0} for the first {}.)
                 let own = |text: &str| {
                     let mut p = parts(text);
@@ -863,10 +1059,45 @@ mod tests {
     /// sets the language: it's the program's.)
     #[test]
     fn words_in_a_language_and_back() {
+        assert_eq!(tr_keyed("Mail Archive", "Archive"), "Archive");
         assert_eq!((tr("Cancel"), count(1, "{n} item", "{n} items"), count(3, "{n} item", "{n} items")), ("Cancel", "1 item".to_owned(), "3 items".to_owned()));
         assert!(set("de") && !set("de_DE"));
         assert_eq!(current().code, "de");
         assert_eq!(tr("Cancel"), "Abbrechen");
+        assert_eq!(tr_keyed("Mail Archive", "Archive"), "Archiv");
+        assert_eq!(tr("Archive"), "Archivieren");
+        assert_eq!(tr_keyed("Missing mailbox key", "Archive"), "Archive");
+        // Keep a finding or button without a translation whole.
+        let findings = [
+            "2 spare desktops are still running",
+            "Update This Draft",
+            "Stop and remove keyd",
+            "keyd grabs the keyboards and mice",
+            "The backup DiskBackup made at 09:12 on the backup disk “Archive” stopped part way through (the disk was unplugged), and the one before it is from 6 days ago. Back up again now, with the disk plugged in, so what changed since is kept.",
+            "From the moment the computer starts until you log in, the start-up screen shows a logo and the name of the desktop.",
+        ];
+        for line in findings {
+            assert!(!english().contains(&line), "{line:?} is now a catalog key. Choose another sentence.");
+            assert_eq!(of_said(line), line);
+        }
+        // Calendar keeps the name of each undo step in English, including the event title.
+        for (verb, german) in [
+            ("Change", "Änderung an"),
+            ("Delete", "Löschen von"),
+            ("Move", "Verschieben von"),
+            ("Resize", "Daueränderung an"),
+            ("New Event", "Neuer Termin"),
+            ("Reply to", "Antwort auf"),
+        ] {
+            assert_eq!(of_said(&format!("{verb} “Lunch”")), format!("{german} „Lunch“"));
+        }
+        assert_eq!(of_said("sam is cut off from the daemon: offline"), "sam hat keine Verbindung zum Dienst (offline)");
+        assert_eq!(of_said("notes couldn’t be written: disk full"), "notes konnte nicht geschrieben werden: disk full");
+        assert_eq!(of_said("tree, git, unzip and 2 more"), "tree, git, unzip und 2 weitere");
+        assert_eq!(of_said("Opening the backup in Archive"), "Die Sicherung in Archive wird geöffnet");
+        assert_eq!(of_said("4 backups"), "4 Sicherungen");
+        assert_eq!(of_said("Cancel"), "Abbrechen");
+
         assert_eq!(tr("A word no catalog has"), "A word no catalog has");
         assert_eq!(crate::tr!("A word no catalog has, {} times", 3), "A word no catalog has, 3 times");
         assert!(set("") && current().code == "en");

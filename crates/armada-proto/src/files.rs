@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::UserIdentity;
 
+#[path = "home_upload.rs"]
+pub mod home_upload;
+
 /// What a connection says first to turn into a file's stream: `FILES {header}`.
 pub const FILES_HEADER: &str = "FILES";
 /// The longest header (and answer) line.
@@ -103,10 +106,23 @@ pub enum FileAsk {
     /// to be thrown away). Only a regular file in home is read: a link out of home, a
     /// device, a socket or a pipe is refused before a byte is. A person's alone.
     HomeGet { path: String },
+    /// An operator's batch upload into a directory in home. After the first
+    /// FileAnswer, the stream uses [home_upload]'s frames and raw file data.
+    HomePut { dir: String },
 }
 
 /// What the app says on a put's stream once it has the file's path.
 pub const TAKEN: &str = "taken";
+
+/// A digest as FILES says it, in lowercase hexadecimal.
+pub fn digest_hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
 
 /// The daemon's answer on a file's stream: whether it goes on (`ok`), or why not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +161,7 @@ impl FileAnswer {
 
     /// Why it was refused, as said; or that nothing was said.
     pub fn why(&self) -> String {
-        self.error.clone().unwrap_or_else(|| "the host said no more".into())
+        self.error.clone().unwrap_or_else(|| /* words */ "the host said no more".into())
     }
 }
 

@@ -402,7 +402,7 @@ impl Timeline {
             paint_axis(g, rect.top(), plots, start, end, now, &*local, true, false);
             style::hline_above(g, rect.left(), rect.right(), rect.bottom(), style::c(olo_theme::mix(p.document_text, p.document_background, 0.78)));
         })
-        .paint_key(style::key((self.key, "axis")))
+        .paint_key(style::key((self.key, "axis", crate::words::current().code, crate::clock::twenty_four_hour())))
         .w_full()
         .h(px(AXIS))
         .flex_shrink_0()
@@ -462,12 +462,16 @@ pub fn parts(local: i64) -> (u32, u32, usize, u32) {
     ((secs / 3600) as u32, ((secs % 3600) / 60) as u32, weekday, day)
 }
 
-pub const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
 /// "Sat 15, 14:00".
 fn when(local: i64) -> String {
-    let (h, m, wd, d) = parts(local);
-    format!("{} {d}, {h:02}:{m:02}", WEEKDAYS[wd])
+    let (h, m, _, _) = parts(local);
+    let day = super::month::Day::from_number(local.div_euclid(86_400));
+    crate::clock::with_time(&day_label(day), &crate::clock::time(h, m, None, crate::clock::twenty_four_hour()))
+}
+
+/// A short weekday and its day of the month, as on the timeline.
+pub fn day_label(day: super::month::Day) -> String {
+    crate::tr!("{} {}", day.weekday_name(true), day.day)
 }
 
 impl IntoElement for Timeline {
@@ -848,7 +852,7 @@ impl IntoElement for Timeline {
                 super::charts::readout(g, inside, pos, &lines, when(local(at)));
             }
         })
-        .paint_key(key)
+        .paint_key(style::key((key, crate::words::current().code, crate::clock::twenty_four_hour())))
         .id(id)
         .on_mouse_move(move |e: &MouseMoveEvent, cx| {
             let (shown, window) = (cx.listener_shown(), cx.listener_bounds().origin);
@@ -940,14 +944,22 @@ fn paint_axis(g: &mut Painter, top: Pixels, plots: Bounds<Pixels>, start: f64, e
     let (hour_y, day_y) = if on_top { (top + px(25.0), top + px(8.0)) } else { (top + px(8.0), top + px(25.0)) };
     // The ticks, in the gap between the axis and the plots.
     let (tick_a, tick_z) = if on_top { (top + px(AXIS), top + px(AXIS + 3.0)) } else { (top - px(GAP), top - px(GAP - 3.0)) };
+    let h24 = crate::clock::twenty_four_hour();
+    let mut right = plots.left() - px(GUTTER);
+    // A whole hour here can be half past the hour at the forecast place.
     let first_hour = (start / 3600.0).ceil() * 3600.0;
     let mut t = first_hour;
     while t <= end {
-        let (h, _, _, _) = parts(local(t));
+        let (h, m, _, _) = parts(local(t));
         if h % every == 0 {
             let x = snap_x(t);
-            style::vline(g, x, tick_a, tick_z, midnight_line);
-            style::label(g, x, hour_y, style::Align::Center, format!("{h:02}"), style::SMALL_SIZE, small.clone(), dim);
+            let label = crate::clock::tick_time(h, m, h24);
+            let half = style::text_width(label.clone(), style::SMALL_SIZE, small.clone()) / 2.0;
+            if x - half >= right && x + half <= plots.right() + px(GUTTER) {
+                style::vline(g, x, tick_a, tick_z, midnight_line);
+                style::label(g, x, hour_y, style::Align::Center, label, style::SMALL_SIZE, small.clone(), dim);
+                right = x + half + px(5.0);
+            }
         }
         t += 3600.0;
     }
@@ -956,14 +968,16 @@ fn paint_axis(g: &mut Painter, top: Pixels, plots: Bounds<Pixels>, start: f64, e
     starts.extend(midnights.iter().copied());
     for (i, &d) in starts.iter().enumerate() {
         let next = starts.get(i + 1).copied().unwrap_or(end);
-        let (_, _, wd, day) = parts(local(d + 1.0));
-        let name = if d == start && now.is_some_and(|n| (n - start).abs() < 3.0 * 3600.0) { crate::words::tr("Today").to_owned() } else { format!("{} {day}", WEEKDAYS[wd]) };
+        let day = super::month::Day::from_number(local(d + 1.0).div_euclid(86_400));
+        let short = day.weekday_name(true);
+        let label = day_label(day);
+        let name = if d == start && now.is_some_and(|n| (n - start).abs() < 3.0 * 3600.0) { crate::words::tr("Today").to_owned() } else { label.clone() };
         let room = x_of(next) - x_of(d);
         let width = |t: &str| f32::from(style::text_width(t.to_owned(), style::SMALL_SIZE, bold.clone()));
-        if let Some(said) = day_said(&name, WEEKDAYS[wd], f32::from(room) - 6.0, width) {
+        if let Some(said) = day_said(&name, short, f32::from(room) - 6.0, width) {
             let named = style::label(g, x_of(d) + px(4.0), day_y, style::Align::Left, said, style::SMALL_SIZE, bold.clone(), text);
             if record {
-                crate::agent::record(g, agent::Node::label(format!("{} {day}", WEEKDAYS[wd]), named));
+                crate::agent::record(g, agent::Node::label(label, named));
             }
         }
     }
@@ -1016,7 +1030,7 @@ mod tests {
         assert_eq!(parts(t), (0, 0, 6, 14));
         assert_eq!(parts(t + 14 * 3600 + 30 * 60), (14, 30, 6, 14));
         assert_eq!(parts(t - 1), (23, 59, 5, 13));
-        assert_eq!(when(t + 3600), "Sat 14, 01:00");
+        assert_eq!(when(t + 3600), "Sat 14, 1:00 AM");
     }
 
     #[test]

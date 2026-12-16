@@ -46,6 +46,9 @@ use crate::state::{AnvilState, Backend, take_presentation_feedback, update_prima
 /// The first headless screen's name.
 pub const OUTPUT_NAME: &str = "HEADLESS-1";
 
+/// The screen a headless test uses as its built-in panel.
+pub(crate) static INTERNAL_OUTPUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// One offscreen screen.
 struct Screen {
     output: Output,
@@ -239,8 +242,9 @@ impl Backend for HeadlessData {
         tracing::info!(on, "displays (simulated)");
     }
 
-    fn set_output_on(&mut self, output: &Output, on: bool) {
+    fn set_output_on(&mut self, output: &Output, on: bool) -> bool {
         tracing::info!(output = output.name(), on, "a display (simulated)");
+        true
     }
 
     /// No scan-out to warm; logged so tests can follow a fade.
@@ -317,26 +321,10 @@ pub(crate) fn render_node() -> Option<std::path::PathBuf> {
     nodes.into_iter().next()
 }
 
-/// The render node of the graphics card the computer started on (the
-/// PCI bus's `boot_vga`), if there is exactly one such card with one.
+/// The render node of the boot GPU or the rendering preference,
+/// if it is known and has one.
 fn boot_gpu_node(sys: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut found = None;
-    for entry in std::fs::read_dir(sys.join("bus/pci/devices")).ok()?.flatten() {
-        let path = entry.path();
-        let read = |name| std::fs::read_to_string(path.join(name)).unwrap_or_default();
-        if !read("class").trim().starts_with("0x03") || read("boot_vga").trim() != "1" {
-            continue;
-        }
-        let node = std::fs::read_dir(path.join("drm"))
-            .ok()?
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|n| n.strip_prefix("renderD").is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))?;
-        if found.replace(std::path::Path::new("/dev/dri").join(node)).is_some() {
-            return None;
-        }
-    }
-    found
+    olo_boot_gpu::started_on(sys)?.gpu.render_node()
 }
 
 /// "2560x1600,1920x1080" → one size per screen; nothing usable → one 2560×1600.
@@ -405,8 +393,13 @@ fn headless_display() -> Result<(EGLDisplay, Option<std::path::PathBuf>), String
     Ok((egl, Some(node)))
 }
 
-pub fn run_headless(size_arg: Option<&str>) {
+pub fn run_headless(size_arg: Option<&str>, running: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let sizes = parse_sizes(size_arg);
+    if let Ok(name) = std::env::var("OLO_INTERNAL_OUTPUT")
+        && !name.is_empty()
+    {
+        let _ = INTERNAL_OUTPUT.set(name);
+    }
 
     let mut event_loop = EventLoop::<AnvilState<HeadlessData>>::try_new().unwrap();
     let display = Display::new().unwrap();
@@ -535,7 +528,17 @@ pub fn run_headless(size_arg: Option<&str>) {
         readbacks: Vec::new(),
         readbacks_waiting: false,
     };
-    let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+    let mut state = match AnvilState::init(display, event_loop.handle(), data, true, running) {
+        Ok(state) => state,
+        Err(why) => {
+            error!("{why}");
+            return;
+        }
+    };
+    state.sensors = crate::sensors::Sensors::stand_in();
+    if state.sensors.reads() {
+        state.listen_to_sensors();
+    }
     state.captures.dma = capture_dma;
     let shm_formats = state.backend_data.renderer.shm_formats();
     state.shm_state.update_formats(shm_formats);
@@ -573,6 +576,16 @@ pub fn run_headless(size_arg: Option<&str>) {
             }
             TimeoutAction::Drop
         });
+    }
+
+    // A named fixture also tells Preferences which displays take touch.
+    // The numeric value above keeps the old seat-only fixture.
+    if let Ok(named) = std::env::var("OLO_HEADLESS_TOUCH") {
+        for name in named.split(',') {
+            if outputs.iter().any(|output| output.name() == name) {
+                state.touch_screen_added(name, Some(name.to_owned()), 0);
+            }
+        }
     }
 
     // A pen tablet on the seat (`OLO_HEADLESS_TABLET`), as the ThinkPad's
@@ -813,7 +826,10 @@ fn frames_due(state: &mut AnvilState<HeadlessData>) -> std::time::Instant {
         // (A resting look that found only the keep-warm pixel changed
         // rests on.)
         let output = screen.output.clone();
-        let new = new && !(was_asleep && crate::render::warm_changed(&output)) || crate::wallpaper::coming(&output) || awake;
+        // A disconnected output keeps its decoded picture. It cannot
+        // upload any strips until it returns, so let it sleep meanwhile.
+        let uploading = crate::wallpaper::coming(&output) && state.space.output_geometry(&output).is_some();
+        let new = new && !(was_asleep && crate::render::warm_changed(&output)) || uploading || awake;
         screen.idle_frames = if new { 0 } else { screen.idle_frames.saturating_add(1) };
         if new && was_asleep {
             // Something changed without waking it (worth a wake): where.
@@ -998,6 +1014,13 @@ fn render_frame(state: &mut AnvilState<HeadlessData>, index: usize) -> bool {
                 // no display shows a frame as it is drawn.)
                 crate::state::felt_framed(&mut state.felt, &state.space, output);
                 crate::state::felt_shown(&mut state.felt, output);
+                // So do the windows programs watch (a mirror's frames
+                // don't count).
+                if source.is_none() {
+                    let mut drawn = state.sight_drawn(output);
+                    drawn.confirm(&states);
+                    state.sight_presented(drawn, frame_target.into());
+                }
             }
             let t = std::time::Instant::now();
             state.post_repaint(output, None, &states);
@@ -1023,28 +1046,26 @@ mod render_node_tests {
     /// on, whichever card's driver took the lower number.
     #[test]
     fn the_boot_gpus_node_whatever_its_number() {
-        let tmp = std::env::temp_dir().join(format!("olo-headless-node-{}", std::process::id()));
-        let pci = tmp.join("bus/pci/devices");
-        let (first, second, other) = (pci.join("0000:00:02.0"), pci.join("0000:01:00.0"), pci.join("0000:00:1f.3"));
-        for (dir, class, boot, node) in [(&first, "0x030000", "1", Some("renderD129")), (&second, "0x030200", "0", Some("renderD128")), (&other, "0x040380", "", None)] {
-            std::fs::create_dir_all(dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let sys = scratch.path();
+        let pci = sys.join("bus/pci/devices");
+        let (first, second) = (pci.join("0000:00:02.0"), pci.join("0000:01:00.0"));
+        for (dir, card, class, boot, node) in [(&first, "card1", "0x038000", None, "renderD129"), (&second, "card0", "0x030000", Some("0"), "renderD128")] {
+            let card = sys.join("class/drm").join(card);
+            std::fs::create_dir_all(&card).unwrap();
+            std::fs::create_dir_all(dir.join("drm").join(node)).unwrap();
+            std::os::unix::fs::symlink(dir, card.join("device")).unwrap();
             std::fs::write(dir.join("class"), class).unwrap();
-            std::fs::write(dir.join("boot_vga"), boot).unwrap();
-            if let Some(node) = node {
-                std::fs::create_dir_all(dir.join("drm").join(node)).unwrap();
-                std::fs::create_dir_all(dir.join("drm/card0")).unwrap();
+            if let Some(boot) = boot {
+                std::fs::write(dir.join("boot_vga"), boot).unwrap();
             }
         }
-        assert_eq!(super::boot_gpu_node(&tmp), Some("/dev/dri/renderD129".into()));
-        // Two cards that both say so: not known.
-        std::fs::write(second.join("boot_vga"), "1").unwrap();
-        assert_eq!(super::boot_gpu_node(&tmp), None);
-        // The one it started on with no render node (its driver not
-        // loaded): not known either.
-        std::fs::write(second.join("boot_vga"), "0").unwrap();
-        std::fs::remove_dir_all(first.join("drm")).unwrap();
-        assert_eq!(super::boot_gpu_node(&tmp), None);
-        std::fs::remove_dir_all(tmp).unwrap();
+        assert_eq!(super::boot_gpu_node(sys), Some("/dev/dri/renderD129".into()));
+        std::fs::write(sys.join("class/drm/card0/boot_display"), "1").unwrap();
+        assert_eq!(super::boot_gpu_node(sys), Some("/dev/dri/renderD128".into()));
+        // The boot card has no render node. Use the normal EGL fallback.
+        std::fs::remove_dir(second.join("drm/renderD128")).unwrap();
+        assert_eq!(super::boot_gpu_node(sys), None);
     }
 }
 

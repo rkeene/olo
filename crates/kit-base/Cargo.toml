@@ -5,8 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+collation = ["dep:icu_collator", "dep:icu_locale_core"]
+
 [dependencies]
+icu_collator = { version = "~2.2.0", features = ["compiled_data"], optional = true }
+icu_locale_core = { version = "2", optional = true }
 olo-sync.workspace = true
+olo-boot-gpu.workspace = true
 olo-watch.workspace = true
 olo-protocol.workspace = true
 olo-xdg.workspace = true
@@ -16,8 +22,15 @@ tracing.workspace = true
 libc = "0.2"
 memchr = "2"
 spellbook = "0.3"
+unicode-segmentation = "1.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5.19", default-features = false, features = ["blocking-api", "async-io"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.19", default-features = false, features = ["bus-impl"] }

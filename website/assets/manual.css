@@ -124,6 +124,7 @@
 
 /* ---------- Type ---------- */
 .book .pg-body { font-size: .95em; line-height: 1.42; }
+.book[data-fit="fixed"] [data-page="16"] .pg-body { font-size: .885em; }
 .book p, .book li, .book dd, .book figcaption { text-wrap: pretty; }
 .book p { margin: 0; }
 .book p + p, .book p + ul, .book ul + p, .book p + ol, .book ol + p { margin-top: .45em; }

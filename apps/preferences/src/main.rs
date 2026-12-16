@@ -20,8 +20,15 @@ mod airplay;
 mod airpods;
 mod appearance;
 mod backup;
+
+#[cfg(test)]
+#[path = "../../../tools/dev/test_language.rs"]
+mod test_language;
+
 mod bluetooth;
 mod caldav;
+mod camera;
+mod chrome;
 mod complete;
 mod datetime;
 mod default_apps;
@@ -31,6 +38,8 @@ mod face_unlock;
 mod fastmail;
 mod form;
 mod google;
+mod imap;
+mod imap_dialog;
 mod integrations;
 mod keyboard;
 mod language;
@@ -86,6 +95,7 @@ use panel::Panel;
 const APP_ID: &str = "olo.preferences";
 
 pub enum Msg {
+    Refused(server::Refusal),
     Settings(Box<Settings>),
     Outputs(Vec<OutputInfo>),
     Power(PowerStatus),
@@ -96,7 +106,7 @@ pub enum Msg {
 /// The settings, app_server's displays and power state, and the windows.
 pub struct Prefs {
     pub settings: Option<Settings>,
-    pub fonts: Option<Result<Arc<[String]>, String>>,
+    pub fonts: Option<Result<Arc<[olo_kit::SharedString]>, String>>,
     pub fonts_loading: bool,
     pub font_styles: std::collections::HashMap<String, Result<Arc<olo_kit::FontFamilyStyles>, String>>,
     pub font_styles_loading: std::collections::HashSet<String>,
@@ -117,7 +127,7 @@ pub struct Prefs {
 
 static PREFS: OnceLock<Mutex<Prefs>> = OnceLock::new();
 
-struct FontFamilies(Result<Arc<[String]>, String>);
+struct FontFamilies(Result<Arc<[olo_kit::SharedString]>, String>);
 struct FontStyles(String, Result<Arc<olo_kit::FontFamilyStyles>, String>);
 
 /// What every window shares. Held briefly: to read what a window shows,
@@ -204,6 +214,17 @@ impl Shown {
     }
 }
 
+// Box Reset and Undo rebuild settings from JSON. Only the server's
+// reply tells us which Security controls it supports.
+fn keep_server_support(new: &mut Settings, before: &Settings) {
+    if before.security.never_lock_by_itself.is_none() {
+        new.security.never_lock_by_itself = None;
+    }
+    let p = &mut new.security.passwords;
+    p.manager_omitted = before.security.passwords.manager_omitted;
+    p.unlock_with_screen_omitted = before.security.passwords.unlock_with_screen_omitted;
+}
+
 impl Prefs {
     /// Changes the settings: app_server is sent them, and every window
     /// showing them is drawn again. (Not connected yet: nothing to change.)
@@ -218,7 +239,13 @@ impl Prefs {
         let Some(s) = self.settings.as_mut() else { return };
         let before = s.clone();
         f(s);
+        keep_server_support(s, &before);
         if *s != before {
+            // The panel and each box probe copies to decide whether to
+            // show Reset. Only a real edit reaches this point.
+            if s.language != before.language {
+                language::tell_others(&s.language);
+            }
             let change = undo::diff(&before, s);
             if !change.is_empty() {
                 if run.is_empty() {
@@ -238,8 +265,12 @@ impl Prefs {
         let step = if redo { self.history.take_redo() } else { self.history.take_undo() };
         let Some(step) = step else { return };
         if let Some(s) = self.settings.as_mut()
-            && let Some(new) = undo::apply(s, &step.change, redo)
+            && let Some(mut new) = undo::apply(s, &step.change, redo)
         {
+            keep_server_support(&mut new, s);
+            if s.language != new.language {
+                language::tell_others(&new.language);
+            }
             *s = new;
             self.server.set_settings(s.clone());
         }
@@ -269,6 +300,9 @@ impl Prefs {
             tracing::warn!("no preference panel called {name}");
             return;
         };
+        if panel.page(0).panel() == Panel::Appearance {
+            appearance::refresh_pointer_themes();
+        }
         self.windows.retain(Shown::is_open);
         // One window per panel: bring an open one forward.
         if let Some(w) = self.windows.iter().find(|w| w.panel() == Some(panel)) {
@@ -315,12 +349,15 @@ impl Prefs {
         // A setting to show (the command palette's, `olo_xdg::settings`):
         // its panel opens with it lit, on its tab, in its box.
         let (mut show, mut tab, mut group, mut rest) = (None, None, None, Vec::new());
+        // (Mail's Add an Account…: the IMAP tab, and its dialog over it.)
+        let mut add_imap = false;
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--show" => show = it.next().cloned(),
                 "--tab" => tab = it.next().cloned(),
                 "--group" => group = it.next().cloned(),
+                "--add-imap-account" => add_imap = true,
                 _ => rest.push(a.clone()),
             }
         }
@@ -338,9 +375,7 @@ impl Prefs {
         let last = panels.last().map(|p| p.as_str());
         let tab = tab
             .or_else(|| matches!(last, Some("gpus" | "gpu" | "graphics" | "nvidia")).then(|| "Graphics".to_owned()))
-            // (Security's Passwords tab by its old name. "passwords" is
-            // the Passwords app's own pane now, that tab by itself.)
-            .or_else(|| matches!(last, Some("privacy")).then(|| "Passwords".to_owned()))
+            .or_else(|| matches!(last, Some("privacy")).then(|| "Password Manager".to_owned()))
             // (Performance's Kernel and Disks tabs by name.)
             .or_else(|| matches!(last, Some("kernel" | "kernel-tuning")).then(|| "Kernel".to_owned()))
             .or_else(|| matches!(last, Some("writeback" | "dirty-writeback" | "nvme" | "nvme-scheduler")).then(|| "Disks".to_owned()));
@@ -350,6 +385,9 @@ impl Prefs {
             && (tab.is_some() || show.is_some())
         {
             window.messenger().send(PanelMsg::Show { tab, group, name: show });
+        }
+        if add_imap {
+            imap_dialog::open(None);
         }
         // A backup opened from Tracker: what it holds, ready to import
         // (waiting for the panel made for it, or taken by the one there).
@@ -364,7 +402,21 @@ impl Prefs {
 
     fn message(&mut self, msg: Msg) {
         match msg {
-            Msg::Settings(s) => {
+            Msg::Refused(refusal) => {
+                olo_kit::widgets::open_app_alert("Preferences", "warning", &refusal.text(), &["OK"], |_| {});
+                return;
+            }
+            Msg::Settings(mut s) => {
+                // Undo must send Off when the previous settings omitted the
+                // field, or the server keeps the key the user just chose.
+                s.keyboard.drag_windows.get_or_insert(olo_protocol::DragKey::Off);
+                s.keyboard.asus_display_key.get_or_insert(false);
+                // And mice's natural scrolling, as it was in effect (the
+                // touchpad's, when the settings didn't have it), and the
+                // swipes' fingers and way.
+                s.touchpad.mouse_natural_scroll = Some(s.touchpad.mouse_natural());
+                s.touchpad.workspace_swipe = Some(s.touchpad.workspace_fingers());
+                s.touchpad.natural_swipe = Some(s.touchpad.natural_swiping());
                 // The first copy is also what Revert goes back to.
                 if self.settings.is_none() {
                     for w in &self.windows {
@@ -432,6 +484,8 @@ struct Kept {
 
 /// What a panel's window is told.
 pub enum PanelMsg {
+    Commands(Result<Vec<olo_protocol::shortcuts::CommandShortcut>, String>),
+    Refused(server::Warning),
     /// What it shows changed (the settings, what a worker found).
     Redraw,
     RestorePower(power::Saved),
@@ -487,6 +541,9 @@ impl PanelView {
 
     /// What it shows: its panel's page, or its pane's section's.
     pub fn page(&self) -> panel::Page {
+        if let panel::State::Security(st) = &self.state {
+            return panel::Page::Security(st.tab);
+        }
         self.panel.page(self.section)
     }
 
@@ -522,6 +579,9 @@ impl PanelView {
         self.section = at;
         // (Pages of one panel share what it keeps: Olo Rex Client's.)
         if from != to {
+            if to == Panel::Appearance {
+                appearance::refresh_pointer_themes();
+            }
             let next = match self.kept.iter().position(|(panel, _)| *panel == to) {
                 Some(i) => self.kept.swap_remove(i).1,
                 None => panel::State::new(to, cx),
@@ -551,7 +611,10 @@ impl View for PanelView {
     type Message = PanelMsg;
 
     fn save_state(&mut self, _: &mut Cx<Self>) -> Option<String> {
-        let section = self.panel.sections().get(self.section).map(|s| s.name).unwrap_or_default();
+        let section = match &self.state {
+            panel::State::Security(st) => st.tab.name(),
+            _ => self.panel.sections().get(self.section).map(|s| s.name).unwrap_or_default(),
+        };
         let (mut power, mut rex) = (None, None);
         for state in std::iter::once(&self.state).chain(self.kept.iter().map(|(_, state)| state)) {
             match state {
@@ -589,6 +652,21 @@ impl View for PanelView {
     fn message(&mut self, message: PanelMsg, cx: &mut Cx<Self>) {
         match message {
             PanelMsg::Redraw => {}
+            PanelMsg::Commands(answer) => {
+                if let Some(k) = keyboard::state_of(self) {
+                    k.shortcuts.received(answer, cx);
+                }
+            }
+            PanelMsg::Refused(mut warning) => {
+                if let Some(refusal) = &warning.refusal {
+                    if let Some(preview) = &refusal.preview {
+                        display::refused(self, cx, preview);
+                    }
+                    if olo_kit::widgets::open_alert(cx, &self.panel.window_title(), "warning", &refusal.text(), &["OK"], |_, _| {}).is_some() {
+                        warning.refusal = None;
+                    }
+                }
+            }
             PanelMsg::RestorePower(saved) => {
                 if let panel::State::Power(st) = &mut self.state {
                     st.restore(saved);
@@ -1058,7 +1136,7 @@ fn main() {
                     let mut p = prefs();
                     p.font_styles_loading.remove(&styles.0);
                     p.font_styles.insert(styles.0, styles.1);
-                    for w in &p.windows {
+                    if let Some(w) = p.windows.iter().find(|w| w.panel() == Some(Panel::Terminal)) {
                         w.redraw();
                     }
                     return;
@@ -1070,7 +1148,7 @@ fn main() {
                     let mut p = prefs();
                     p.fonts = Some(fonts.0);
                     p.fonts_loading = false;
-                    for w in &p.windows {
+                    if let Some(w) = p.windows.iter().find(|w| w.panel() == Some(Panel::Terminal)) {
                         w.redraw();
                     }
                     return;

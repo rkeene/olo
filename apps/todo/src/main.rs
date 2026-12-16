@@ -141,9 +141,8 @@ pub(crate) fn settings_path() -> PathBuf {
 /// Whether the person's region writes the month before the day (3/4 is
 /// March 4th).
 pub fn month_first() -> bool {
-    let locale = ["LC_ALL", "LC_TIME", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty())).unwrap_or_default();
-    let region = locale.split(['.', '@']).next().unwrap_or_default().rsplit('_').next().unwrap_or_default().to_ascii_uppercase();
-    matches!(region.as_str(), "US" | "PH" | "FM" | "PW" | "MH")
+    use olo_kit::widgets::month::{DateOrder, date_order};
+    date_order() == DateOrder::MonthDayYear
 }
 
 /// Now, on the person's clock (`OLO_TODO_NOW=2026-11-19T10:30`: a
@@ -621,7 +620,7 @@ impl ToDoApp {
             selected: saved.selected,
             zone,
             now,
-            h24: true,
+            h24: olo_kit::when::twenty_four_hour(),
             month_first: month_first(),
             lingering: HashMap::new(),
             history: History::default(),

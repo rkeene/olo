@@ -65,7 +65,7 @@ use near-zero CPU.
 
 Run Claude Code, Codex, Antigravity, and Pi locally or on remote Linux hosts, with persistent agent trees, verified resume, fork safety, structured approvals, daemon-owned jobs, shared project vaults, pooled quotas, and headless Agent Screens.
 
-- **Olo Agent Armada** (`olo-armada`, `olo-armadad`, `oa` CLI): persistent multi-user agent trees on local or remote Linux hosts for Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), and Pi (`pi`). Connects via in-memory `op://` SSH keys (Olo Passwords or 1Password) over CNSA 2.0 QUIC, and includes a shared project Vault of passwords and SSH keys typed directly into Agent Screens, Token Pool and provider switching with automatic resume, and remote Host Agent Screens.
+- **Olo Agent Armada** (`olo-armada`, `olo-armadad`, `oa` CLI): persistent multi-user agent trees on local or remote Linux hosts for Claude Code (`claude`), Codex (`codex`, including GPT 6.3 Astra), Antigravity (`agy`), and Pi (`pi`). Connects via in-memory `op://` SSH keys (Olo Passwords or 1Password) over CNSA 2.0 QUIC, and includes a shared project Vault of passwords and SSH keys typed directly into Agent Screens, Token Pool and provider switching with automatic resume, and remote Host Agent Screens.
 
   Standalone single-file downloads (no Olo Desktop required):
   - Its own page (what it is, with pictures; it can be used without Olo): <https://olo-desktop.com/armada>
@@ -204,3 +204,5 @@ after another): [assets/manual.html](assets/manual.html).
 - [Hacking](https://github.com/benmyles/olo/blob/main/docs/HACKING.md)
 - [The brand](https://github.com/benmyles/olo/blob/main/docs/BRAND.md)
 - [Releases](https://github.com/benmyles/olo/releases)
+
+Sponsored by [ShiftUp](https://shiftupai.com/).

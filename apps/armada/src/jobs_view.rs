@@ -233,7 +233,7 @@ pub(crate) enum JobsMsg {
     Saving(String, u64),
     Saved(String, Result<PathBuf, String>),
     StopSaving,
-    Output(String, Took),
+    Output(String, Arc<AtomicBool>, Took),
     /// Typed in the job's terminal, unlocked: its bytes and their number ([`OnInput`]'s).
     Typed(Vec<u8>, u64),
     /// A key pressed in it ([`terminal_view::OnKey`]'s).
@@ -431,6 +431,23 @@ impl JobsPane {
         }
     }
 
+    // History holds an exact job ID. A new job named like that ID
+    // cannot take the place of a job that was removed.
+    pub(super) fn visit(&mut self, id: Option<String>, query: String, held: Option<JobRecord>, cx: &mut Cx<ArmadaApp>) {
+        self.query = query.clone();
+        self.search.update(cx, |s, cx| s.set_text(query, cx));
+        self.hold = None;
+        self.asked = None;
+        self.look_up = None;
+        self.held = held;
+        self.chosen = id.clone();
+        self.picked = id.into_iter().collect();
+        self.reveal = self.chosen.is_some();
+        if self.reveal && let Some(side) = &self.side {
+            side.show_rest();
+        }
+    }
+
     /// The view's main control: its list.
     pub(crate) fn main_list(&self) -> &ListModel {
         &self.list
@@ -476,6 +493,14 @@ impl JobsPane {
         // (Nothing asked or pushed of the terminal shown before holds for what is shown next.)
         self.sync.show(None);
         (self.resizing, self.resize_wanted) = (None, None);
+    }
+
+    /// A job without a terminal follows a separate log stream. Ask for it again
+    /// even when the same row stays selected across the outage.
+    pub(crate) fn reconnected(&mut self) {
+        // EOF can mean the connection ended while the job kept running.
+        self.channel_changed();
+        self.let_go();
     }
 
     /// This window's channel told again (a new connection): a job's terminal refused on the
@@ -943,9 +968,9 @@ pub(crate) fn first_line(reader: &mut BufReader<std::os::unix::net::UnixStream>)
 /// till it ends; until `stop`.
 fn read_output(conn: Arc<transport::ArmadaConn>, job_id: String, follow: bool, grid: (u16, u16), stop: Stop, to: olo_kit::Messenger<Msg>) {
     let said = |took: Took| {
-        to.send(Msg::Jobs(JobsMsg::Output(job_id.clone(), took)));
+        to.send(Msg::Jobs(JobsMsg::Output(job_id.clone(), stop.0.clone(), took)));
     };
-    let stream = match conn.open_job_log(&JobLogAsk { job_id: job_id.clone(), tail_lines: Some(KEPT_LINES), follow }) {
+    let stream = match conn.open_job_log(&JobLogAsk { job_id: job_id.clone(), tail_lines: Some(KEPT_LINES), follow, resume: None }) {
         Ok(stream) => stream,
         Err(e) => return said(Took::Failed(olo_kit::tr!("Its output couldn’t be read: {}", e))),
     };
@@ -1037,7 +1062,7 @@ fn read_log(stream: std::os::unix::net::UnixStream, follow: bool, grid: (u16, u1
 fn save_log(conn: Arc<transport::ArmadaConn>, job_id: String, to: PathBuf, stop: Stop, messenger: olo_kit::Messenger<Msg>) {
     let part = to.with_file_name(format!(".{}.part", to.file_name().and_then(|n| n.to_str()).unwrap_or("log")));
     let saved = (|| -> Result<(), String> {
-        let stream = conn.open_job_log(&JobLogAsk { job_id: job_id.clone(), tail_lines: None, follow: false })?;
+        let stream = conn.open_job_log(&JobLogAsk { job_id: job_id.clone(), tail_lines: None, follow: false, resume: None })?;
         if !stop.hold(&stream) {
             return Err(String::new());
         }
@@ -1107,7 +1132,7 @@ impl ArmadaApp {
         }
     }
 
-    fn chosen_job(&self) -> Option<&JobRecord> {
+    pub(super) fn chosen_job(&self) -> Option<&JobRecord> {
         let id = self.jobs_pane.chosen.as_deref()?;
         self.jobs.iter().find(|j| j.job_id == id).or_else(|| self.jobs_pane.held.as_ref().filter(|j| j.job_id == id))
     }
@@ -1594,8 +1619,10 @@ impl ArmadaApp {
                     cx.invalidate();
                 }
             }
-            JobsMsg::Output(job_id, took) => {
-                if self.jobs_pane.shown.job() != Some(job_id.as_str()) {
+            JobsMsg::Output(job_id, stopped, took) => {
+                // A reconnect can start another reader for the same job before this
+                // reader's final message reaches the window.
+                if stopped.load(Ordering::SeqCst) || self.jobs_pane.shown.job() != Some(job_id.as_str()) {
                     return;
                 }
                 match took {
@@ -1712,7 +1739,7 @@ impl ArmadaApp {
     /// What was typed in the job's terminal shown live, to it.
     fn type_to_job(&mut self, bytes: Vec<u8>, typed: u64, keys: Vec<olo_armada_proto::PtyKey>) {
         let Output::Live { job_id, tree_id, pty_id: Some(pty_id), .. } = &self.jobs_pane.shown else { return };
-        let write = PtyWrite { tree_id: tree_id.clone(), handle: olo_armada_proto::job_handle(job_id), bytes, typed, pty_id: Some(pty_id.clone()), host: self.host_key(), keys };
+        let write = PtyWrite { tree_id: tree_id.clone(), handle: olo_armada_proto::job_handle(job_id), bytes, typed, pty_id: Some(pty_id.clone()), host: self.host_key(), keys, revoked: None };
         let _ = self.pty_tx.send(write);
     }
 
@@ -2176,7 +2203,7 @@ impl ArmadaApp {
             facts.push(("Command", olo_kit::words::tr("for the agent that asked for it, those above that agent, and the project’s lead").to_owned()));
         } else {
             facts.push(("Command", shell_words(&job.command)));
-            facts.push(("Folder", job.cwd.clone()));
+            facts.push(("Folder", crate::projects::shown_path(&job.cwd, self.host_home_ref()).into_owned()));
         }
         let holds = [job.slot_name.as_ref().map(|s| olo_kit::tr!("slot {}", s)), job.lock_name.as_ref().map(|l| olo_kit::tr!("lock {}", l))].into_iter().flatten().collect::<Vec<_>>();
         if !holds.is_empty() {
@@ -2448,7 +2475,8 @@ impl ArmadaApp {
                         cell.text_with(g, command.clone(), font, quiet);
                         // (Its folder under it, in its tip.)
                         if let Some(cwd) = h.cwd.as_deref() {
-                            g.note_cut(format!("{command}\n{cwd}").into(), cell.bounds);
+                            let folder = crate::projects::shown_path(cwd, this.host_home_ref());
+                            g.note_cut(format!("{command}\n{folder}").into(), cell.bounds);
                         }
                     }
                     _ => match h.since {

@@ -39,10 +39,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 mod hosted;
+mod reports;
 pub use hosted::{Synced, Taken, Took, same_account};
 
 use crate::{
-    activity::Activity,
+    activity::{Activity, Direct, DirectUse},
+    intercept::Route,
     model::{Account, BucketRefusal, ClearedScope, Credential, Outcome, Provider, RemoteClaim, RemoteClaimRecord, Request, Usage, Window, model_family, now, request_family, today},
     schedule,
     store::{Saved, Store},
@@ -114,6 +116,8 @@ fn client_of(headers: &HeaderMap) -> String {
 /// Everything the gateway and the window share.
 #[derive(Default)]
 pub struct Pool {
+    /// A pool shown here over its control socket.
+    pub(crate) remote_ownership: Option<crate::ownership::Status>,
     pub saved: Saved,
     /// The account lately serving each provider and model family.
     sticky: HashMap<(Provider, String), String>,
@@ -257,6 +261,56 @@ enum Save {
     /// Write what's waiting now, then say how that went: a sign-in's
     /// only copy is let go once it's in the vault ([`Shared::keep`]).
     Kept(std::sync::mpsc::Sender<Result<(), String>>),
+    /// Acknowledge earlier work without requesting a write.
+    #[cfg(test)]
+    Checked(std::sync::mpsc::Sender<()>),
+}
+
+// The saver runs one batch at a time. A renewal or a direct write can
+// run beside it. Count them from before the provider spends a token, or
+// the writer takes the file lock, until the new state is saved or queued.
+#[derive(Default)]
+struct Writes {
+    revision: u64,
+    active: usize,
+    finishing: bool,
+    closed: bool,
+}
+
+struct Writer<'a>(&'a Shared);
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        let mut writes = self.0.writes.lock().unwrap();
+        writes.active -= 1;
+        if writes.active == 0 && writes.finishing {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// Keep writers out between the last save and starting the next host.
+/// A failed start gives the running host its writers back.
+pub(crate) struct LastSave<'a> {
+    shared: &'a Shared,
+    stopped: bool,
+}
+
+impl Drop for LastSave<'_> {
+    fn drop(&mut self) {
+        let mut writes = self.shared.writes.lock().unwrap();
+        writes.finishing = false;
+        if writes.closed && !self.stopped {
+            // After handover, a request already in flight can still
+            // renew its own sign-in under the shared file lock.
+            writes.closed = false;
+            if !self.shared.drain.retired() {
+                // Include bookkeeping that arrived while spawn failed.
+                let _ = self.shared.save.send(Save::Now);
+            }
+        }
+        self.shared.idle.notify_all();
+    }
 }
 
 /// The longest a request's bookkeeping waits to be written (Ben's pool,
@@ -277,13 +331,19 @@ pub struct SignedInAs {
     pub separate: bool,
 }
 
+/// An account or sign-in and whether its requests can wait indefinitely between events.
+type ClientKey = (String, bool);
+type AccountClient = Arc<olo_net::PerNetwork<reqwest::Client>>;
+
 pub struct Shared {
     pub pool: Mutex<Pool>,
     pub(crate) copilot_catalog: crate::copilot::Catalog,
     store: Mutex<Option<Store>>,
+    pub(crate) writers: crate::ownership::managed::Writers,
     /// The HTTP client for the network there is now.
     http: olo_net::PerNetwork<reqwest::Client>,
     up: Upstreams,
+    reports: reports::Reports,
     /// One refresh at a time per account.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One profile/project discovery at a time per account.
@@ -292,6 +352,8 @@ pub struct Shared {
     /// (`false` for in-memory test pools so they never touch `~/.local/state`).
     capture_disk: bool,
     save: std::sync::mpsc::Sender<Save>,
+    writes: Mutex<Writes>,
+    idle: olo_sync::Condvar,
     changed: Box<dyn Fn() + Send + Sync>,
     runtime: Mutex<Option<tokio::runtime::Handle>>,
     /// Make the sealed store when there's first something to keep.
@@ -325,8 +387,8 @@ pub struct Shared {
     capturing: Mutex<Option<String>>,
     /// Each account's own HTTP client (`client_for`), and the latest few
     /// sign-ins' own whose requests pass through (`own_client`).
-    clients: Mutex<HashMap<String, Arc<olo_net::PerNetwork<reqwest::Client>>>>,
-    own_clients: Mutex<std::collections::VecDeque<(String, Arc<olo_net::PerNetwork<reqwest::Client>>)>>,
+    clients: Mutex<HashMap<ClientKey, AccountClient>>,
+    own_clients: Mutex<std::collections::VecDeque<(ClientKey, AccountClient)>>,
     /// Each account's own HTTP/1.1 connections to Claude, for requests
     /// passed on exactly as they came (`relay`).
     exact: Arc<crate::relay::Exact>,
@@ -469,6 +531,10 @@ impl Shared {
                     let mut p = s.pool.lock().unwrap();
                     // (Any counted meanwhile go in with it.)
                     let since = std::mem::replace(&mut p.activity, loaded);
+                    p.activity.dirty |= since.dirty;
+                    for notice in since.direct {
+                        p.activity.note_direct(notice);
+                    }
                     for m in since.minutes {
                         let at = p.activity.minutes.partition_point(|k| k.minute <= m.minute);
                         p.activity.minutes.insert(at, m);
@@ -657,7 +723,11 @@ impl Shared {
     fn reopen(&self) {
         let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) else { return };
         tracing::info!("pool: its accounts were put back from a backup: opened again");
-        me.pool.lock().unwrap().loaded = false;
+        {
+            let mut p = me.pool.lock().unwrap();
+            p.loaded = false;
+            p.open_tries = 0;
+        }
         *me.store.lock().unwrap() = None;
         me.say_changed();
         Shared::open_vault(&me);
@@ -677,12 +747,16 @@ impl Shared {
             pool: Mutex::new(Pool { saved, loaded: true, ..Default::default() }),
             copilot_catalog: Default::default(),
             store: Mutex::new(store),
+            writers: Default::default(),
             http,
             up,
+            reports: reports::Reports::default(),
             locks: Mutex::new(HashMap::new()),
             profile_locks: Mutex::new(HashMap::new()),
             capture_disk,
             save: tx,
+            writes: Mutex::new(Writes::default()),
+            idle: olo_sync::Condvar::new(),
             changed: Box::new(changed),
             runtime: Mutex::new(None),
             lazy,
@@ -741,6 +815,11 @@ impl Shared {
                         later.get_or_insert_with(|| std::time::Instant::now() + USAGE_EVERY);
                         continue;
                     }
+                    #[cfg(test)]
+                    Some(Save::Checked(done)) => {
+                        let _ = done.send(());
+                        continue;
+                    }
                     Some(Save::Now) => std::thread::sleep(Duration::from_millis(300)),
                     Some(Save::Flush(done)) => flushed.push(done),
                     Some(Save::Kept(done)) => kept.push(done),
@@ -748,6 +827,8 @@ impl Shared {
                 }
                 while let Ok(m) = rx.try_recv() {
                     match m {
+                        #[cfg(test)]
+                        Save::Checked(done) => flushed.push(done),
                         Save::Flush(done) => flushed.push(done),
                         Save::Kept(done) => kept.push(done),
                         Save::Now | Save::Later => {}
@@ -768,9 +849,79 @@ impl Shared {
         shared
     }
 
+    fn enqueue(&self, save: Save) -> Result<(), String> {
+        let mut writes = self.writes.lock().unwrap();
+        if writes.closed {
+            return Err("The pool is stopping.".into());
+        }
+        // Usage joins the next snapshot. If it forced another save,
+        // a steady stream of requests could prevent Stop or Upgrade.
+        if !matches!(save, Save::Later) {
+            writes.revision = writes.revision.wrapping_add(1);
+        }
+        self.save.send(save).map_err(|_| "The pool’s saver has stopped.".to_owned())
+    }
+
+    fn writer(&self) -> Result<Writer<'_>, String> {
+        let mut writes = self.writes.lock().unwrap();
+        if writes.closed {
+            return Err("The pool is stopping.".into());
+        }
+        writes.active += 1;
+        writes.revision = writes.revision.wrapping_add(1);
+        Ok(Writer(self))
+    }
+
+    /// Wait for a successful save with no newer work. The caller alone
+    /// retires the host. A delayed reply after a timeout cannot retire it.
+    pub(crate) fn last_save(&self, within: Duration) -> Result<LastSave<'_>, String> {
+        let end = std::time::Instant::now() + within;
+        let left = || end.saturating_duration_since(std::time::Instant::now());
+        let late = || "The pool couldn’t finish saving its accounts in time.".to_owned();
+        let writes = self.writes.lock().unwrap();
+        let (mut writes, _) = self.idle.wait_timeout_while(writes, left(), |w| w.finishing).unwrap();
+        if writes.closed || self.drain.retired() {
+            return Err("The pool has already stopped.".into());
+        }
+        if writes.finishing {
+            return Err(late());
+        }
+        writes.finishing = true;
+        drop(writes);
+        let last = LastSave { shared: self, stopped: false };
+        loop {
+            let writes = self.writes.lock().unwrap();
+            let (writes, _) = self.idle.wait_timeout_while(writes, left(), |w| w.active != 0).unwrap();
+            if writes.active != 0 {
+                return Err(late());
+            }
+            let revision = writes.revision;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.save.send(Save::Kept(tx)).map_err(|_| "The pool’s saver has stopped.".to_owned())?;
+            drop(writes);
+            rx.recv_timeout(left()).map_err(|_| late())??;
+            let mut writes = self.writes.lock().unwrap();
+            if left().is_zero() {
+                return Err(late());
+            }
+            if writes.revision == revision {
+                writes.closed = true;
+                return Ok(last);
+            }
+        }
+    }
+
+    /// Stop only after the last vault write has succeeded.
+    pub fn stop(&self, within: Duration) -> Result<(), String> {
+        let mut saved = self.last_save(within)?;
+        self.drain.retire();
+        saved.stopped = true;
+        Ok(())
+    }
+
     /// Something of the accounts changed: save it, and show it.
     pub fn touch(&self) {
-        let _ = self.save.send(Save::Now);
+        let _ = self.enqueue(Save::Now);
         self.say_changed();
     }
 
@@ -791,7 +942,7 @@ impl Shared {
     /// used): shown now, saved with the next save or within
     /// `USAGE_EVERY`.
     pub fn noted(&self) {
-        let _ = self.save.send(Save::Later);
+        let _ = self.enqueue(Save::Later);
         self.say_changed();
     }
 
@@ -799,7 +950,7 @@ impl Shared {
     /// seconds at most): before another copy reads the file (a handover).
     pub fn flush(&self) {
         let (tx, rx) = std::sync::mpsc::channel();
-        if self.save.send(Save::Flush(tx)).is_ok() {
+        if self.enqueue(Save::Flush(tx)).is_ok() {
             let _ = rx.recv_timeout(Duration::from_secs(3));
         }
     }
@@ -812,7 +963,7 @@ impl Shared {
     /// memory alone, and gone when Token Pool next started).
     pub fn keep(&self, within: Duration) -> Result<(), String> {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.save.send(Save::Kept(tx)).map_err(|_| "The pool’s saver has stopped.".to_owned())?;
+        self.enqueue(Save::Kept(tx))?;
         rx.recv_timeout(within).map_err(|_| "Saving the pool’s accounts is taking longer than it should.".to_owned())?
     }
 
@@ -971,6 +1122,7 @@ impl Shared {
 
     fn bump_sync_gen(&self, id: &str) {
         *self.sync_gen.lock().unwrap().entry(id.to_owned()).or_default() += 1;
+        self.reports.forget(id);
     }
 
     fn begin_sync_seq(&self, id: &str) -> u64 {
@@ -1022,20 +1174,21 @@ impl Shared {
             }
         }
         self.jars.lock().unwrap().remove(id);
-        self.clients.lock().unwrap().remove(id);
+        self.clients.lock().unwrap().retain(|(account, _), _| account != id);
         self.exact.forget(id);
     }
 
     /// The HTTP client for requests passed through on sign-in `key`'s own
     /// (`intercept::own_key`): one of its own, the latest eight kept (a
     /// sign-in renewed is another).
-    pub fn own_client(&self, key: &str) -> reqwest::Client {
+    pub(crate) fn own_client(&self, key: String, responses: bool) -> reqwest::Client {
+        let key = (key, responses);
         let mut own = self.own_clients.lock().unwrap();
-        if let Some(at) = own.iter().position(|(k, _)| k == key) {
+        if let Some(at) = own.iter().position(|(k, _)| *k == key) {
             let kept = own.remove(at).expect("found");
             own.push_back(kept);
         } else {
-            own.push_back((key.to_owned(), Arc::new(olo_net::PerNetwork::new(new_client))));
+            own.push_back((key, Arc::new(olo_net::PerNetwork::new(move || http_client(responses)))));
             if own.len() > 8 {
                 own.pop_front();
             }
@@ -1052,7 +1205,11 @@ impl Shared {
     /// connection ever carries two accounts' requests (a client has one
     /// account), for the network there is now.
     pub fn client_for(&self, id: &str) -> reqwest::Client {
-        let made = self.clients.lock().unwrap().entry(id.to_owned()).or_insert_with(|| Arc::new(olo_net::PerNetwork::new(new_client))).clone();
+        self.request_client(id, false)
+    }
+
+    fn request_client(&self, id: &str, responses: bool) -> reqwest::Client {
+        let made = self.clients.lock().unwrap().entry((id.to_owned(), responses)).or_insert_with(|| Arc::new(olo_net::PerNetwork::new(move || http_client(responses)))).clone();
         made.get()
     }
 
@@ -1106,11 +1263,63 @@ impl Shared {
         self.paused[provider_index(provider)].store(paused, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Whether `provider`'s requests are the pool's to serve now (else
-    /// passed through on the client's own sign-in): it serves them, and
-    /// the client isn't turned off.
-    pub fn routes(&self, provider: Provider) -> bool {
-        !self.is_off() && !self.paused(provider) && self.serves(provider)
+    /// Decide for one request. An unopened store says nothing about
+    /// whether this provider has accounts. The last sign-in can also be
+    /// waiting for its first save after an account change.
+    pub(crate) fn route(&self, provider: Provider) -> Route {
+        if crate::ownership::admit(provider).is_err() {
+            return Route::Unavailable;
+        }
+        if self.is_off() {
+            return Route::Direct(Direct::Off);
+        }
+        if self.paused(provider) {
+            return Route::Direct(Direct::Paused);
+        }
+        let p = self.pool.lock().unwrap();
+        if !p.loaded {
+            return if p.open_tries == 0 { Route::Opening } else { Route::Failed };
+        }
+        let mut route = Route::Direct(Direct::Empty);
+        for a in p.saved.accounts.iter().filter(|a| a.provider == provider) {
+            if a.kept_on.is_some() {
+                if matches!(route, Route::Direct(_)) {
+                    route = Route::Direct(Direct::Elsewhere);
+                }
+                continue;
+            }
+            if matches!(route, Route::Direct(_)) {
+                route = Route::Unavailable;
+            }
+            if a.enabled && a.signed_out.is_none() {
+                if p.usable(a) {
+                    return Route::Pool;
+                }
+                if p.unsaved.contains_key(&a.id) {
+                    route = Route::Opening;
+                }
+            }
+        }
+        route
+    }
+
+    pub(crate) fn note_direct(&self, provider: Provider, reason: Direct) {
+        let mut p = self.pool.lock().unwrap();
+        let mut keepers = Vec::new();
+        if reason == Direct::Elsewhere {
+            keepers.extend(p.saved.accounts.iter().filter(|a| a.provider == provider).filter_map(|a| a.kept_on.clone()));
+            // The last sign-in may have moved back since route() chose Elsewhere.
+            keepers.retain(|name| !name.trim().is_empty());
+            if keepers.is_empty() {
+                return;
+            }
+            keepers.sort();
+            keepers.dedup();
+        }
+        if p.activity.note_direct(DirectUse { at: now(), provider, reason, keepers }) {
+            drop(p);
+            self.nudge();
+        }
     }
 
     /// Whether the pool has more to draw from for `provider`'s `family`
@@ -1130,9 +1339,7 @@ impl Shared {
         crate::told::more(&p.saved.accounts, provider, family, chosen.as_deref(), now(), |a| p.usable(a))
     }
 
-    /// Whether the pool serves `provider`'s requests now: it has an
-    /// account for it that's on and signed in, its sign-in in the vault.
-    /// (If not, the proxy lets the client through on its own sign-in.)
+    /// Whether a saved sign-in is available, independent of the client switch.
     pub fn serves(&self, provider: Provider) -> bool {
         let p = self.pool.lock().unwrap();
         p.loaded && p.saved.accounts.iter().any(|a| a.provider == provider && a.enabled && a.signed_out.is_none() && p.usable(a))
@@ -1146,10 +1353,19 @@ impl Shared {
         self.profile_locks.lock().unwrap().entry(id.to_owned()).or_default().clone()
     }
 
+    /// The host may have changed while the sign-in window was open.
+    pub fn check_sign_in(&self, p: Provider) -> Result<(), String> {
+        if let Some(status) = &self.pool.lock().unwrap().remote_ownership {
+            status.check(p)?;
+        }
+        crate::ownership::admit(p).map(drop)
+    }
+
     pub fn snapshot(&self) -> Pool {
         let p = self.pool.lock().unwrap();
         // (Its activity read apart, with `activity`.)
         Pool {
+            remote_ownership: p.remote_ownership.clone(),
             saved: p.saved.clone(),
             sticky: HashMap::new(),
             in_flight: p.in_flight.clone(),
@@ -1180,6 +1396,7 @@ impl Shared {
 
     /// Add an account with its sign-in (and read its quota at once).
     pub fn add(self: &Arc<Self>, account: Account, credential: Credential) -> Result<(), String> {
+        let _work = crate::ownership::admit(account.provider)?;
         let id = account.id.clone();
         {
             let mut p = self.pool.lock().unwrap();
@@ -1220,6 +1437,7 @@ impl Shared {
         said: SignedInAs,
         newest: impl FnOnce(&str) -> bool,
     ) -> Result<Option<(String, String, bool)>, String> {
+        let _work = crate::ownership::admit(new.provider)?;
         let taken = {
             let mut p = self.pool.lock().unwrap();
             if !p.loaded {
@@ -1306,7 +1524,10 @@ impl Shared {
     }
 
     fn reauth_with(self: &Arc<Self>, id: &str, credential: Credential, update: impl FnOnce(&mut Account)) -> Option<String> {
-        let r = reauth_locked(&mut self.pool.lock().unwrap(), id, credential, update)?;
+        let mut pool = self.pool.lock().unwrap();
+        let _work = crate::ownership::admit(pool.account(id)?.provider).ok()?;
+        let r = reauth_locked(&mut pool, id, credential, update)?;
+        drop(pool);
         let name = r.name.clone();
         self.after_reauth(id, r);
         Some(name)
@@ -1337,18 +1558,23 @@ impl Shared {
         self.capture(false);
     }
 
-    pub fn set_enabled(&self, id: &str, on: bool) {
-        if let Some(a) = self.pool.lock().unwrap().account_mut(id) {
-            a.enabled = on;
-        }
-        self.touch();
+    pub fn set_enabled(&self, id: &str, on: bool) -> Result<(), String> {
+        self.edit_account(id, |a| a.enabled = on)
     }
 
-    pub fn rename(&self, id: &str, name: &str) {
-        if let Some(a) = self.pool.lock().unwrap().account_mut(id) {
-            a.name = name.to_owned();
+    pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
+        self.edit_account(id, |a| a.name = name.to_owned())
+    }
+
+    fn edit_account(&self, id: &str, edit: impl FnOnce(&mut Account)) -> Result<(), String> {
+        let mut pool = self.pool.lock().unwrap();
+        if let Some(a) = pool.account_mut(id) {
+            let _work = crate::ownership::admit(a.provider)?;
+            edit(a);
         }
+        drop(pool);
         self.touch();
+        Ok(())
     }
 
     /// Whether the person said never to use usage credits (`Saved::
@@ -1379,6 +1605,7 @@ impl Shared {
     pub fn remove(&self, id: &str) -> Result<(), String> {
         {
             let mut p = self.pool.lock().unwrap();
+            let _work = p.account(id).map(|a| crate::ownership::admit(a.provider)).transpose()?;
             if p.busy(id) {
                 return Err("It’s answering a request now; pause it and try again when that’s done.".into());
             }
@@ -1424,6 +1651,7 @@ impl Shared {
     /// The sign-in for `id`, refreshed first if it's (nearly) expired or
     /// when the provider refused the credential that is still current.
     async fn fresh(&self, id: &str, provider: Provider, refused: Option<&Credential>, within: i64) -> Result<Credential, Failure> {
+        let _work = crate::ownership::admit(provider).map_err(Failure::NotSent)?;
         let lock = self.lock_for(id);
         let _held = lock.lock().await;
         // (Nothing renewed or lent while the vault isn't open: the row there
@@ -1459,6 +1687,7 @@ impl Shared {
         if (renewed_there || refused.is_none_or(|rejected| current.access != rejected.access)) && !due {
             return Ok(current);
         }
+        let _renewal = self.writer().map_err(Failure::Other)?;
         match upstream::refresh(&self.client_for(id), &self.up, provider, &current, self.like(id).as_ref()).await {
             Ok(c) => {
                 let c = {
@@ -1564,6 +1793,34 @@ impl Shared {
     /// (as a quota read does).
     pub async fn renewed(&self, id: &str, provider: Provider) -> Result<Credential, Failure> {
         self.fresh(id, provider, None, 600).await
+    }
+
+    // Include renewals still waiting for the next save.
+    pub(crate) fn uses_refresh(&self, refresh: &str) -> bool {
+        self.pool.lock().unwrap().saved.credentials.values().any(|c| c.refresh.as_deref() == Some(refresh))
+    }
+
+    /// A single durable step of an ownership change. The lock is never
+    /// held while waiting for streams or renewals to end.
+    pub(crate) fn ownership_step<T, R>(&self, flush: bool, validate: impl FnOnce(&Store) -> Result<T, String>, apply: impl FnOnce(&Store, T) -> Result<R, String>) -> Result<R, String> {
+        let _write = self.writer()?;
+        let path = crate::store::path().with_extension("lock");
+        let lock = if flush { crate::store::lock_at(&path) } else { crate::store::lock_within(&path, Duration::ZERO) };
+        let _held = lock.ok_or(crate::ownership::BUSY)?;
+        if self.drain.draining() || self.drain.overlapping() {
+            return Err("Wait for the pool upgrade to finish.".into());
+        }
+        let current = |store: &&Store| store.lock_path() == path && !store.restored();
+        let closed = "The pool’s accounts aren’t open.";
+        let checked = {
+            let store = self.store.lock().unwrap();
+            validate(store.as_ref().filter(current).ok_or(closed)?)?
+        };
+        if flush {
+            self.write(false)?;
+        }
+        let store = self.store.lock().unwrap();
+        apply(store.as_ref().filter(current).ok_or(closed)?, checked)
     }
 
     /// The store's lock (`store::lock_at`), waited for with the store itself
@@ -1796,6 +2053,7 @@ impl Shared {
             return Err(Claimed::NotNow("This copy of the pool has handed over.".into()));
         }
         let provider = self.pool.lock().unwrap().account(id).map(|a| a.provider).ok_or_else(|| Claimed::NotNow("No such account.".into()))?;
+        let _work = crate::ownership::admit(provider).map_err(Claimed::NotNow)?;
         let gate = self.claims_gate(provider);
         let _gate = gate.lock().await;
         if self.drain.retired() {
@@ -2462,6 +2720,7 @@ impl Shared {
     /// Save now and say whether it was kept (none to keep it in, as in
     /// tests: kept enough).
     async fn save_checked(&self) -> Result<(), String> {
+        let _write = self.writer()?;
         tokio::task::block_in_place(|| self.write(true)).map_err(|e| format!("The pool couldn’t keep the claim before making it: {e}"))
     }
 
@@ -2794,6 +3053,7 @@ impl Shared {
                 .collect()
         };
         for (id, provider, needs_org) in accounts {
+            let Ok(_work) = crate::ownership::admit(provider) else { continue };
             let (revision, identity) = {
                 let p = self.pool.lock().unwrap();
                 (p.reset_revision(&id), p.identity(&id))
@@ -2848,13 +3108,9 @@ impl Shared {
                 let report = read.windows.map(|w| (w, None));
                 (report, None, agy_credits)
             } else {
-                let report = match upstream::usage(&self.client_for(&id), &self.up, provider, &cred, like.as_ref()).await {
-                    Err(Failure::Refused(_)) => match self.fresh(&id, provider, Some(&cred), 0).await {
-                        Ok(c) => upstream::usage(&self.client_for(&id), &self.up, provider, &c, like.as_ref()).await,
-                        Err(e) => Err(e),
-                    },
-                    r => r,
-                };
+                let version = reports::Version { revision, identity, generation: sgen };
+                let source = reports::Read::Sync { credential: &cred, like: like.as_ref() };
+                let report = self.read_meters(&id, provider, version, source).await.map(|r| r.meters.clone());
                 // The next read: later, and later again while the provider
                 // keeps asking the pool to slow down.
                 let rate_limited = matches!(&report, Err(e) if e.rate_limited());
@@ -2971,7 +3227,7 @@ pub fn start(shared: Arc<Shared>, port: u16) -> Result<(), String> {
 }
 
 /// Run the gateway and clients' proxy using an explicit proxy port and config
-/// directory (used by tests to isolate CAs/ports completely under `/var/tmp`).
+/// directory.
 pub fn start_in(shared: Arc<Shared>, port: u16, proxy_port: u16, config_dir: std::path::PathBuf) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("pool-gateway").enable_all().build().map_err(|e| e.to_string())?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -3018,22 +3274,18 @@ pub fn start_in(shared: Arc<Shared>, port: u16, proxy_port: u16, config_dir: std
                         Err(e) => Err(format!("CA task failed: {e}")),
                     };
                     match opened_ca {
-                        Ok(a) => {
-                            let s = s_proxy.clone();
-                            let serving: crate::intercept::Serving = Arc::new(move |p| s.routes(p));
-                            match crate::intercept::serve(s_proxy.clone(), Arc::new(a), proxy_port, serving, crate::intercept::Who::Clients).await {
-                                Ok(_) => {
-                                    s_proxy.set_proxy_ready(ProxyReady { finished: true, proxy_ok: true, error: None });
-                                    s_proxy.touch();
-                                }
-                                Err(e) => {
-                                    tracing::warn!("pool: {e}");
-                                    s_proxy.pool.lock().unwrap().error = Some(e.clone());
-                                    s_proxy.set_proxy_ready(ProxyReady { finished: true, proxy_ok: false, error: Some(e) });
-                                    s_proxy.touch();
-                                }
+                        Ok(a) => match crate::intercept::serve(s_proxy.clone(), Arc::new(a), proxy_port, crate::intercept::Who::Clients(crate::peer::program)).await {
+                            Ok(_) => {
+                                s_proxy.set_proxy_ready(ProxyReady { finished: true, proxy_ok: true, error: None });
+                                s_proxy.touch();
                             }
-                        }
+                            Err(e) => {
+                                tracing::warn!("pool: {e}");
+                                s_proxy.pool.lock().unwrap().error = Some(e.clone());
+                                s_proxy.set_proxy_ready(ProxyReady { finished: true, proxy_ok: false, error: Some(e) });
+                                s_proxy.touch();
+                            }
+                        },
                         Err(e) => {
                             let msg = format!("The pool’s certificate: {e}");
                             tracing::warn!("pool: {msg}");
@@ -3101,6 +3353,8 @@ struct Ctx {
 pub fn router(shared: Arc<Shared>, port: u16) -> Router {
     Router::new()
         .route("/claude/v1/{*rest}", any(claude))
+        // A long conversation can already exceed axum’s 2 MiB default at submission.
+        .route("/codex/v1/responses", any(codex_responses).layer(axum::extract::DefaultBodyLimit::max(crate::intercept::BODY_MOST)))
         .route("/codex/v1/{*rest}", any(codex))
         .route("/ai/v1/responses", post(ai))
         .route("/agy/{*rest}", any(agy))
@@ -3125,7 +3379,9 @@ async fn status(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
     if let Err(r) = local_only(&headers, ctx.port) {
         return *r;
     }
-    let mut v = status_json(&ctx.shared.snapshot());
+    let mut snapshot = ctx.shared.snapshot();
+    snapshot.activity.direct = ctx.shared.activity(|a| a.direct.clone());
+    let mut v = status_json(&snapshot);
     v["drain"] = ctx.shared.drain.status();
     v["capturing"] = json!(ctx.shared.capturing());
     // (The person's "Never use usage credits".)
@@ -3186,7 +3442,11 @@ pub fn status_json(p: &Pool) -> Value {
             })
         })
         .collect();
-    json!({"accounts": accounts, "error": p.error, "loaded": p.loaded, "served": p.served, "open": p.open, "activity": p.activity.minutes})
+    let mut status = json!({"accounts": accounts, "error": p.error, "loaded": p.loaded, "served": p.served, "open": p.open, "activity": p.activity.minutes, "direct": p.activity.direct});
+    if let Some(ownership) = crate::ownership::status() {
+        status["account_pool"] = json!(ownership);
+    }
+    status
 }
 
 /// A host's pool serves its clients through its proxy alone, which
@@ -3202,6 +3462,10 @@ async fn claude(State(ctx): State<Ctx>, Path(rest): Path<String>, RawQuery(q): R
         return not_by_address();
     }
     proxy(ctx, Provider::Claude, rest, q, method, headers, body).await
+}
+
+async fn codex_responses(State(ctx): State<Ctx>, RawQuery(q): RawQuery, method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    codex(State(ctx), Path("responses".into()), RawQuery(q), method, headers, body).await
 }
 
 async fn codex(State(ctx): State<Ctx>, Path(rest): Path<String>, RawQuery(q): RawQuery, method: Method, headers: HeaderMap, body: Bytes) -> Response {
@@ -3258,17 +3522,31 @@ async fn agy() -> Response {
 /// Answers pass as they came, never decoded on the way (the pool reads a
 /// decoded copy itself), and nothing asked for that the client didn't.
 fn new_client() -> reqwest::Client {
+    http_client(false)
+}
+
+fn http_client(responses: bool) -> reqwest::Client {
+    http_builder(responses).build().expect("HTTP client")
+}
+
+fn http_builder(responses: bool) -> reqwest::ClientBuilder {
     olo_pqc::tls::install_default();
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(20))
-        .read_timeout(Duration::from_secs(15 * 60))
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .build()
-        .expect("HTTP client")
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(20));
+    // A persistent response can be quiet for hours, even before its first byte.
+    let builder = if responses {
+        // One transport check per connection, independent of the number of streams.
+        // TCP also covers HTTP/1.1 and a route that disappeared without a close.
+        builder
+            .http2_keep_alive_interval(Duration::from_secs(45))
+            .http2_keep_alive_timeout(Duration::from_secs(30))
+            .http2_keep_alive_while_idle(true)
+            .tcp_keepalive(Duration::from_secs(45))
+            .tcp_keepalive_interval(Duration::from_secs(15))
+            .tcp_keepalive_retries(3)
+    } else {
+        builder.read_timeout(Duration::from_secs(15 * 60))
+    };
+    builder.no_gzip().no_brotli().no_deflate().no_zstd()
 }
 
 /// Why a reset credit is claimed: a request of a model family no account
@@ -3423,7 +3701,11 @@ async fn proxy(ctx: Ctx, provider: Provider, rest: String, query: Option<String>
     }
     // Under way until its answer has gone (an upgrade waits for it), as a
     // request through the clients' proxy is (`intercept`).
-    let underway = crate::drain::Underway::new(&ctx.shared);
+    let work = match crate::ownership::admit(provider) {
+        Ok(work) => work,
+        Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
+    };
+    let underway = crate::drain::Underway::request(&ctx.shared, provider == Provider::Codex && rest == "responses").admitted(work);
     let (parts, body) = serve(ctx.shared, provider, rest, query, method, headers, Default::default(), body).await.into_parts();
     Response::from_parts(parts, axum::body::Body::new(crate::drain::Counted { inner: body, underway }))
 }
@@ -3643,6 +3925,10 @@ pub async fn serve_host(
     ext: axum::http::Extensions,
     body: Bytes,
 ) -> Response {
+    let _work = match crate::ownership::admit(provider) {
+        Ok(work) => work,
+        Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
+    };
     // Validate & parse Antigravity generation JSON bodies ONCE before account
     // selection / automatic reset claims so malformed bodies return 400 with
     // zero resets spent, and reuse the parsed object for project substitution.
@@ -3913,6 +4199,10 @@ pub async fn serve_host(
             // them so). Claude's goes exactly so, each name in its case, on
             // a connection of the account's own (`relay`).
             let response_jar = s.jar(&id);
+            let _attempt = match crate::ownership::admit(provider) {
+                Ok(work) => work,
+                Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
+            };
             let sent = if provider == Provider::Claude {
                 let target = match &query {
                     Some(q) => format!("/v1/{rest}?{q}"),
@@ -3975,7 +4265,7 @@ pub async fn serve_host(
                     Err(e) => Err(Sent::Other(e.to_string())),
                 }
             } else {
-                let mut req = s.client_for(&id).request(method.clone(), &url);
+                let mut req = s.request_client(&id, provider == Provider::Codex && rest == "responses").request(method.clone(), &url);
                 let mut signed = false;
                 for (k, v) in headers.iter() {
                     match k.as_str() {
@@ -4185,7 +4475,7 @@ pub async fn serve_host(
                     a.merge_windows(windows);
                 }
                 if refused_still {
-                    a.signed_out = Some("Its provider refused the sign-in.".into());
+                    a.signed_out = Some(/* words */ "Its provider refused the sign-in.".into());
                 }
                 if current && let Some(rej) = &rejection {
                     if rej.model_only {
@@ -4244,6 +4534,10 @@ pub async fn serve_host(
 /// that broke and asks again, which the pool gives another account.
 pub async fn serve_socket(s: Arc<Shared>, path: String, query: Option<String>, headers: HeaderMap, ext: axum::http::Extensions, on: hyper::upgrade::OnUpgrade) -> Response {
     let provider = Provider::Codex;
+    let work = match crate::ownership::admit(provider) {
+        Ok(work) => work,
+        Err(why) => return (StatusCode::FORBIDDEN, why).into_response(),
+    };
     let family = headers.get("x-codex-routing-hint").and_then(|h| h.to_str().ok()).and_then(|hint| hint.split(';').find_map(|p| p.trim().strip_prefix("model="))).map(model_family).unwrap_or_default();
     let client = client_of(&headers);
     let target = match &query {
@@ -4408,7 +4702,7 @@ pub async fn serve_socket(s: Arc<Shared>, path: String, query: Option<String>, h
                     a.merge_windows(windows);
                 }
                 if status == StatusCode::UNAUTHORIZED && same_signin {
-                    a.signed_out = Some("Its provider refused the sign-in.".into());
+                    a.signed_out = Some(/* words */ "Its provider refused the sign-in.".into());
                 }
             }
         }
@@ -4431,7 +4725,11 @@ pub async fn serve_socket(s: Arc<Shared>, path: String, query: Option<String>, h
         // (Each name in its case, the status line's reason.)
         *out.extensions_mut() = std::mem::take(r.extensions_mut());
         let switching = crate::drain::Underway::new(&s);
-        tokio::spawn(relay_socket(s.clone(), Turns { id, name, client, revision, identity, dispatched_at, jar, family }, on, host, extensions, switching));
+        let relay = relay_socket(s.clone(), Turns { id, name, client, revision, identity, dispatched_at, jar, family }, on, host, extensions, switching);
+        tokio::spawn(async move {
+            let _work = work;
+            relay.await;
+        });
         return out;
     }
 }
@@ -4635,12 +4933,12 @@ async fn relay_socket(s: Arc<Shared>, turns: Turns, on: hyper::upgrade::OnUpgrad
         if active.is_some() {
             return true; // The current turn can still be interrupted.
         }
-        let guard = crate::drain::Underway::new(&s);
+        let guard = crate::drain::Underway::request(&s, true);
         let current = {
             let p = s.pool.lock().unwrap();
-            p.still(&turns.id, turns.revision, turns.identity) && p.account(&turns.id).is_some_and(|a| schedule::eligible(a, Provider::Codex, &turns.family, now(), true))
+            p.still(&turns.id, turns.revision, turns.identity) && p.account(&turns.id).is_some_and(|a| schedule::eligible(a, Provider::Codex, &turns.family, now(), p.usable(a)))
         };
-        if !current || drain.draining() || s.paused(Provider::Codex) || !s.jars.lock().unwrap().get(&turns.id).is_some_and(|jar| Arc::ptr_eq(jar, &turns.jar)) {
+        if !current || drain.draining() || s.is_off() || s.paused(Provider::Codex) || !s.jars.lock().unwrap().get(&turns.id).is_some_and(|jar| Arc::ptr_eq(jar, &turns.jar)) {
             return false;
         }
         *active = Some(guard);
@@ -4692,7 +4990,7 @@ async fn relay_socket(s: Arc<Shared>, turns: Turns, on: hyper::upgrade::OnUpgrad
             let (bytes, stop) = reader.read_while(&buf[..n], |m| {
                 match said(m) {
                     Said::Began(model) => {
-                        active.lock().unwrap().get_or_insert_with(|| crate::drain::Underway::new(&s));
+                        active.lock().unwrap().get_or_insert_with(|| crate::drain::Underway::request(&s, true));
                         turn = Some(s.begin_turn(&turns, &model));
                     }
                     Said::Ended(status, v) => {
@@ -4838,10 +5136,16 @@ impl Shared {
                     let scope = limit.to_ascii_lowercase().replace('-', "_");
                     windows.retain_mut(|w| {
                         let name = format!("{scope}/{}", w.name);
-                        let Some(known) = a.windows.iter().find(|known| known.name == name) else { return false };
+                        if let Some(known) = a.windows.iter().find(|known| known.name == name) {
+                            w.models.clone_from(&known.models);
+                            w.label.clone_from(&known.label);
+                        } else if let Some(title) = event["limit_name"].as_str().filter(|t| !t.trim().is_empty()) {
+                            w.models.push(upstream::codex_family(title));
+                            w.label = format!("{title} {}", w.label);
+                        } else {
+                            return false;
+                        }
                         w.name = name;
-                        w.models.clone_from(&known.models);
-                        w.label.clone_from(&known.label);
                         true
                     });
                 }
@@ -5918,6 +6222,21 @@ fn save_once(s: &Shared) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn activity_omits_an_unknown_keeper_until_it_can_name_one() {
+        let mut a = Account::new("sam".into(), "Work".into(), Provider::Claude);
+        a.kept_on = Some("build".into());
+        let s = Shared::new(Saved { accounts: vec![a], ..Saved::default() }, None, Upstreams::fake("http://127.0.0.1:0"), || {});
+        let Route::Direct(reason) = s.route(Provider::Claude) else { panic!("expected a direct request") };
+        // The sign-in moved back before the proxy recorded the request.
+        s.pool.lock().unwrap().account_mut("sam").unwrap().kept_on = None;
+        s.note_direct(Provider::Claude, reason);
+        assert_eq!(s.hosted_status()["direct"], json!([]));
+        s.pool.lock().unwrap().account_mut("sam").unwrap().kept_on = Some("work".into());
+        s.note_direct(Provider::Claude, reason);
+        assert_eq!(s.hosted_status()["direct"][0]["keepers"], json!(["work"]));
+    }
+
     /// A sign-in just taken in isn't the pool's to use until the vault has
     /// it: never chosen for a request, nor handed to a host with its
     /// refresh token, until a save holds it (Astra's review, 2026-11-28,
@@ -6223,6 +6542,112 @@ mod tests {
         assert_eq!((p.account("a").unwrap().total.input_tokens, p.served.len()), (11, 1));
     }
 
+    const HANG_GUARD: Duration = Duration::from_secs(75);
+
+    #[test]
+    fn a_busy_pool_can_stop_while_requests_keep_arriving() {
+        let mut saved = Saved::default();
+        saved.accounts.push(Account::new("sam".into(), "Sam".into(), Provider::Claude));
+        let window = Arc::new(Mutex::new(std::sync::Weak::<Shared>::new()));
+        let changed = window.clone();
+        let shared = Shared::new(saved, None, Upstreams::fake("http://127.0.0.1:9"), move || {
+            let Some(s) = changed.lock().unwrap().upgrade() else { return };
+            // Each save clears the error and calls the window before
+            // replying. Count a request then and arm the next save.
+            // The request's own notification sees the error still set.
+            let mut p = s.pool.lock().unwrap();
+            if p.save_error.is_some() {
+                return;
+            }
+            p.save_error = Some("vault full".into());
+            let total = &mut p.saved.accounts[0].total;
+            total.requests += 1;
+            let requests = total.requests;
+            drop(p);
+            s.noted();
+            assert_eq!(requests, 1, "Stop repeated the save for usage alone");
+        });
+        *window.lock().unwrap() = Arc::downgrade(&shared);
+        shared.pool.lock().unwrap().save_error = Some("vault full".into());
+        shared.stop(HANG_GUARD).unwrap();
+        assert_eq!(shared.pool.lock().unwrap().saved.accounts[0].total.requests, 1);
+    }
+
+    #[test]
+    fn a_timed_out_stop_leaves_the_saver_running() {
+        let dir = crate::test_dir::new("pool-");
+        let path = dir.path().join("pool.vault");
+        let store = Store::with_key(path.clone(), [7; 32]);
+        let held = crate::store::lock_within(&store.lock_path(), Duration::ZERO).unwrap();
+        let shared = Shared::new(Saved::default(), Some(store), Upstreams::fake("http://127.0.0.1:9"), || {});
+        shared.set_never_credits(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        shared.save.send(Save::Kept(tx)).unwrap();
+        assert!(shared.stop(Duration::ZERO).is_err());
+        drop(held);
+        rx.recv_timeout(HANG_GUARD).unwrap().unwrap();
+        assert!(Store::with_key(path, [7; 32]).read().unwrap().never_credits);
+        assert!(!shared.drain.retired());
+        shared.stop(HANG_GUARD).unwrap();
+        assert!(shared.drain.retired());
+    }
+
+    #[test]
+    fn stop_keeps_a_change_queued_as_the_vault_recovers() {
+        // Clearing a save error tells the window. Make a change on
+        // that notification, after the snapshot but before the reply.
+        let dir = crate::test_dir::new("pool-");
+        let path = dir.path().join("pool.vault");
+        let store = Store::with_key(path.clone(), [7; 32]);
+        let window = Arc::new(Mutex::new(None::<std::sync::Weak<Shared>>));
+        let changed = window.clone();
+        let shared = Shared::new(Saved::default(), Some(store), Upstreams::fake("http://127.0.0.1:9"), move || {
+            let notify = changed.lock().unwrap().take();
+            if let Some(s) = notify.and_then(|s| s.upgrade()) {
+                s.set_never_credits(true);
+            }
+        });
+        shared.pool.lock().unwrap().save_error = Some("vault full".into());
+        *window.lock().unwrap() = Some(Arc::downgrade(&shared));
+        shared.stop(HANG_GUARD).unwrap();
+        assert!(Store::with_key(path, [7; 32]).read().unwrap().never_credits);
+    }
+
+    /// Each request used to trigger a vault write. Bookkeeping should
+    /// wait for an account change or a flush at handover.
+    #[test]
+    fn bookkeeping_waits_changes_dont_and_a_flush_writes_all() {
+        let dir = crate::test_dir::new("pool-");
+        let path = dir.path().join("pool.vault");
+        let store = Store::with_key(path.clone(), [7; 32]);
+        let mut saved = Saved::default();
+        saved.accounts.push(Account::new("claude-a".into(), "claude-a".into(), Provider::Claude));
+        store.save(&saved).unwrap();
+        let shared = Shared::new(saved, Some(store), Upstreams::fake("http://127.0.0.1:9"), || {});
+        // Each save replaces the vault. Keep its old inode open so
+        // the filesystem cannot reuse that number for the next save.
+        use std::os::unix::fs::MetadataExt as _;
+        let vault = || std::fs::File::open(&path).unwrap();
+        let inode = |file: &std::fs::File| file.metadata().unwrap().ino();
+        let after_batch = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            shared.save.send(Save::Checked(tx)).unwrap();
+            rx.recv_timeout(HANG_GUARD).expect("the saver did not finish its batch");
+            vault()
+        };
+        let before = vault();
+        for _ in 0..10 {
+            shared.noted();
+        }
+        assert_eq!(inode(&after_batch()), inode(&before), "bookkeeping wrote the vault immediately");
+        shared.touch();
+        let changed = after_batch();
+        assert_ne!(inode(&changed), inode(&before), "the account change did not write the vault");
+        shared.noted();
+        shared.flush();
+        assert_ne!(inode(&after_batch()), inode(&changed), "the flush left bookkeeping unwritten");
+    }
+
     /// A sign-in is said to be kept only on the saver's own word that its
     /// write went into the vault, and a write that didn't is said as such
     /// (Astra's review, 2026-11-28: "You can quit agy" came before the only
@@ -6242,20 +6667,78 @@ mod tests {
     /// Stopped" for good).
     #[test]
     fn a_failed_save_is_the_vaults_and_clears_once_it_goes() {
-        let scratch = tempfile::Builder::new().prefix("olo-pool-save-").tempdir_in("/var/tmp").unwrap();
+        let scratch = crate::test_dir::new("olo-pool-save-");
         let blocked = scratch.path().join("vault");
         std::fs::write(&blocked, b"a file where its folder goes").unwrap();
         let st = Store::with_key(blocked.join("pool.vault"), [7; 32]);
         let s = Shared::new(Saved::default(), Some(st), Upstreams::fake("http://127.0.0.1:9"), || {});
-        assert!(s.keep(Duration::from_secs(5)).is_err());
+        // The saver replies after updating the pool's status. A timeout
+        // here means the saver hung. Only its reply can report a vault error.
+        let save = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.save.send(Save::Kept(tx)).expect("the saver is running");
+            rx.recv_timeout(HANG_GUARD).expect("the saver answered")
+        };
+        let error = save().expect_err("the vault folder is blocked");
         let p = s.snapshot();
         assert!(p.error.is_none(), "a save's failure said as the gateway's: {:?}", p.error);
-        assert!(p.save_error.is_some());
+        assert_eq!(p.save_error, Some(error));
         std::fs::remove_file(&blocked).unwrap();
         std::fs::create_dir(&blocked).unwrap();
-        assert_eq!(s.keep(Duration::from_secs(5)), Ok(()));
+        assert_eq!(save(), Ok(()));
         let p = s.snapshot();
         assert!(p.save_error.is_none() && p.error.is_none(), "{:?} {:?}", p.save_error, p.error);
+    }
+
+    // Poll a real HTTP/2 peer through the response headers. Keep its socket
+    // open but stop polling it, so it can no longer answer PING frames.
+    #[ignore = "live: the Token Pool, real processes and sockets"]
+    #[tokio::test]
+    async fn a_lost_http2_peer_ends_the_response_and_releases_the_drain() {
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let service = hyper::service::service_fn(|_: hyper::Request<hyper::body::Incoming>| async {
+                let events = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+                Response::builder().header("content-type", "text/event-stream").body(axum::body::Body::from_stream(events))
+            });
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(socket), service).await
+        };
+        tokio::pin!(peer);
+        let mut saved = Saved::default();
+        saved.accounts.push(Account::new("a".into(), "Dana".into(), Provider::Codex));
+        saved.credentials.insert("a".into(), Credential { access: "dana".into(), refresh: None, expires_at: None, account_id: None });
+        let shared = Shared::new(saved, None, Upstreams::fake(&format!("http://{address}")), || {});
+        // The loopback peer speaks cleartext HTTP/2, without TLS negotiation.
+        shared.clients.lock().unwrap().insert(("a".into(), true), Arc::new(olo_net::PerNetwork::new(|| http_builder(true).http2_prior_knowledge().build().unwrap())));
+        let mut headers = HeaderMap::new();
+        headers.insert("host", address.to_string().parse().unwrap());
+        let request = proxy(
+            Ctx { shared: shared.clone(), port: address.port() },
+            Provider::Codex,
+            "responses".into(),
+            None,
+            Method::POST,
+            headers,
+            Bytes::from_static(br#"{"model":"gpt-6.3-astra","stream":true}"#),
+        );
+        let response = tokio::select! {
+            result = &mut peer => panic!("upstream closed before the response: {result:?}"),
+            answer = request => answer,
+        };
+        assert_eq!(response.status(), StatusCode::OK);
+        shared.drain.begin();
+        assert!(shared.drain.busy());
+        // The 120 seconds are virtual. Allow for the 45 seconds before a
+        // PING and another 30 for the missing reply, with the socket open.
+        tokio::time::pause();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+        let result = tokio::time::timeout(Duration::from_secs(120), body).await.expect("no error after a lost HTTP/2 peer");
+        assert!(result.is_err());
+        assert!(!shared.drain.busy());
     }
 
     /// A token endpoint of a test's own, for one request: it says when

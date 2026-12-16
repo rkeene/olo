@@ -169,10 +169,11 @@ pub struct AtomicDrmSurface {
     pub(super) active: Arc<AtomicBool>,
     crtc: crtc::Handle,
     plane: plane::Handle,
-    used_planes: Mutex<HashSet<plane::Handle>>,
-    prop_mapping: Arc<RwLock<PropMapping>>,
+    // Take these locks in field order when a path needs more than one.
     state: RwLock<State>,
+    used_planes: Mutex<HashSet<plane::Handle>>,
     pending: RwLock<State>,
+    prop_mapping: Arc<RwLock<PropMapping>>,
     pub(super) span: tracing::Span,
 }
 
@@ -234,10 +235,10 @@ impl AtomicDrmSurface {
             active,
             crtc,
             plane,
-            used_planes: Mutex::new(HashSet::new()),
-            prop_mapping,
             state: RwLock::new(state),
+            used_planes: Mutex::new(HashSet::new()),
             pending: RwLock::new(pending),
+            prop_mapping,
             span,
         };
 
@@ -892,20 +893,15 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
-        let mut used_planes = self.used_planes.lock().unwrap();
         let planes = planes.into_iter().collect::<Vec<_>>();
+        let current = self.state.read().unwrap();
+        let mut used_planes = self.used_planes.lock().unwrap();
 
         // page flips work just like commits with fewer parameters..
         let prop_mapping = self.prop_mapping.read().unwrap();
-        let req = AtomicRequest::build_request(
-            &prop_mapping,
-            self.crtc,
-            None,
-            self.state.read().unwrap().vrr,
-            [],
-            [],
-            &*planes,
-        )?;
+        let req =
+            AtomicRequest::build_request(&prop_mapping, self.crtc, None, current.vrr, [], [], &*planes)?;
+        drop(current);
 
         // .. and without `AtomicCommitFlags::AllowModeset`.
         // If we would set anything here, that would require a modeset, this would fail,
@@ -951,6 +947,7 @@ impl AtomicDrmSurface {
             return Err(Error::DeviceInactive);
         }
 
+        let mut used_planes = self.used_planes.lock().unwrap();
         let mapping = self.prop_mapping.read().unwrap();
         let mut req = AtomicRequest::new(&mapping);
         req.reset_plane(plane)?;
@@ -968,7 +965,7 @@ impl AtomicDrmSurface {
             });
 
         if result.is_ok() {
-            self.used_planes.lock().unwrap().remove(&plane);
+            used_planes.remove(&plane);
         }
 
         result
@@ -981,22 +978,22 @@ impl AtomicDrmSurface {
         }
 
         let _guard = self.span.enter();
+        let mut current = self.state.write().unwrap();
+        let mut used_planes = self.used_planes.lock().unwrap();
         let prop_mapping = self.prop_mapping.read().unwrap();
         let mut req = AtomicRequest::new(&prop_mapping);
         // reset all planes we used
-        for plane in self.used_planes.lock().unwrap().iter() {
+        for plane in used_planes.iter() {
             req.reset_plane(*plane)?;
         }
 
         // disable connectors again
-        let current = self.state.read().unwrap();
         for conn in current.connectors.iter() {
             req.reset_connector(*conn)?;
         }
 
         // disable crtc
         req.reset_crtc(self.crtc)?;
-        std::mem::drop(current);
 
         let res = self
             .fd
@@ -1010,8 +1007,8 @@ impl AtomicDrmSurface {
             });
 
         if res.is_ok() {
-            self.used_planes.lock().unwrap().clear();
-            self.state.write().unwrap().clear();
+            used_planes.clear();
+            current.clear();
         }
 
         res

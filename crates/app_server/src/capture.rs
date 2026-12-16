@@ -13,7 +13,10 @@
 //! protocol, `protocol`) one of a screen's workspaces, live though the
 //! screen shows another.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use smithay::{
     backend::{
@@ -251,6 +254,9 @@ where
             Some(Picture { elements, clear, size: size(output)?, scale: output.current_scale().fractional_scale() })
         }
         Target::Output | Target::Workspace(_) => {
+            // (A share of the workspace showing: that workspace, at rest,
+            // while the display slides to the one beside under a swipe.)
+            let _at_rest = matches!(what, Target::Workspace(_)).then(crate::swipe::at_rest);
             let (overlays, overview, color, pointer) = screen();
             let (elements, clear) = crate::render::capture_elements(renderer, output, space, overlays, overview, color, locked, pointer, true);
             Some(Picture { elements, clear, size: size(output)?, scale: output.current_scale().fractional_scale() })
@@ -376,7 +382,10 @@ pub fn cursor_size(scale: f64) -> Size<i32, Physical> {
 /// What a client's buffers for the cursor on `output` must be (shared
 /// memory: it's small).
 pub fn cursor_constraints(output: &Output) -> BufferConstraints {
-    let size = cursor_size(output.current_scale().fractional_scale());
+    cursor_constraints_for(cursor_size(output.current_scale().fractional_scale()))
+}
+
+fn cursor_constraints_for(size: Size<i32, Physical>) -> BufferConstraints {
     BufferConstraints { size: (size.w, size.h).into(), shm: vec![wl_shm::Format::Argb8888], dma: None }
 }
 
@@ -510,23 +519,20 @@ impl Captures {
             let p = (at - area.loc).to_physical(scale).to_i32_round::<i32>();
             smithay::utils::Point::<i32, BufferCoords>::from((p.x, p.y))
         });
-        let hotspot = match crate::cursor::named(status) {
-            Some(shape) => {
-                let (x, y) = crate::cursor::image(shape, scale).hotspot;
-                (x as i32, y as i32)
-            }
-            None => {
-                let h = crate::cursor::hotspot(status).to_f64().to_physical(scale).to_i32_round::<i32>();
-                (h.x, h.y)
-            }
-        };
+        let named = crate::cursor::named(status).map(|icon| crate::cursor::buffer(icon, scale));
+        let image = named.as_ref().map(|(_, image)| image.as_ref());
+        let hotspot = crate::cursor::hotspot(status, scale, image).to_i32_round::<i32>();
         for c in &self.cursors {
             if on(&c.session) {
-                c.session.set_cursor_hotspot(hotspot);
+                c.session.set_cursor_hotspot((hotspot.x, hotspot.y));
                 c.session.set_cursor_pos(position);
             }
         }
-        let size = cursor_size(scale);
+        let mut size = cursor_size(scale);
+        if let Some(image) = image {
+            size.w = size.w.max(image.size.0 as i32);
+            size.h = size.h.max(image.size.1 as i32);
+        }
         let mut elements: Option<Vec<crate::render::CustomRenderElements<R>>> = None;
         for (session, frame) in std::mem::take(&mut self.pending_cursors) {
             if !on(&session) || hidden {
@@ -541,11 +547,11 @@ impl Captures {
                 continue;
             };
             if session.current_constraints().is_some_and(|c| c.size != (size.w, size.h).into()) {
-                session.update_constraints(cursor_constraints(output));
+                session.update_constraints(cursor_constraints_for(size));
                 frame.fail(CaptureFailureReason::BufferConstraints);
                 continue;
             }
-            let elements = elements.get_or_insert_with(|| crate::render::cursor_picture(renderer, scale, status));
+            let elements = elements.get_or_insert_with(|| crate::render::cursor_picture(renderer, scale, status, named.as_ref()));
             if cast.damage.as_ref().is_none_or(|(_, s, sc)| *s != size || *sc != scale) {
                 cast.damage = Some((OutputDamageTracker::new(size, scale, Transform::Normal), size, scale));
             }
@@ -585,17 +591,28 @@ impl Captures {
         !self.casts.is_empty()
     }
 
-    /// What the sessions open show that `output`'s frames must keep
-    /// live: its workspaces shown (as asked), and the windows shown (by
-    /// id; any display's).
-    pub fn followed(&self, output: &Output) -> (Vec<u32>, Vec<u64>) {
-        let (mut workspaces, mut windows) = (Vec::new(), Vec::new());
-        for c in &self.casts {
-            match target(&c.session.as_ref()) {
-                Some((Target::Workspace(i), Some(o))) if o == *output => workspaces.push(i),
-                Some((Target::Window(id), _)) => windows.push(id),
-                _ => {}
-            }
+    /// Shared workspaces on this display and directly shared windows on any display.
+    fn followed_targets<'a>(&'a self, output: &'a Output, last: u32) -> impl Iterator<Item = Target> + 'a {
+        self.casts.iter().filter_map(move |c| match target(&c.session.as_ref()) {
+            Some((Target::Workspace(i), Some(o))) if o == *output => Some(Target::Workspace(i.min(last))),
+            Some((Target::Window(id), _)) => Some(Target::Window(id)),
+            _ => None,
+        })
+    }
+
+    /// Check a single commit without collecting all the parked windows.
+    pub(crate) fn follows(&self, output: &Output, last: u32, id: u64, workspace: Option<u32>) -> bool {
+        self.followed_targets(output, last).any(|t| t == Target::Window(id) || Some(t) == workspace.map(Target::Workspace))
+    }
+
+    pub fn followed(&self, output: &Output, last: u32) -> (HashSet<u32>, HashSet<u64>) {
+        let (mut workspaces, mut windows) = (HashSet::new(), HashSet::new());
+        for target in self.followed_targets(output, last) {
+            match target {
+                Target::Workspace(i) => workspaces.insert(i),
+                Target::Window(id) => windows.insert(id),
+                Target::Output => continue,
+            };
         }
         (workspaces, windows)
     }

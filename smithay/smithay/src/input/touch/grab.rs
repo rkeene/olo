@@ -231,10 +231,15 @@ impl<D: SeatHandler + 'static> TouchGrab<D> for TouchDownGrab<D> {
         &mut self,
         data: &mut D,
         handle: &mut TouchInnerHandle<'_, D>,
-        _focus: Option<(<D as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
+        focus: Option<(<D as SeatHandler>::TouchFocus, Point<f64, Logical>)>,
         event: &DownEvent,
     ) {
-        handle.down(data, self.start_data.focus.clone(), event);
+        let focus = if data.touch_down_keeps_initial_focus() {
+            self.start_data.focus.clone()
+        } else {
+            focus
+        };
+        handle.down(data, focus, event);
         self.touch_points += 1;
     }
 

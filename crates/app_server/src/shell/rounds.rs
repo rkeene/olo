@@ -147,6 +147,12 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         self.round.as_ref().is_some_and(|r| r.members.iter().any(|m| m.surface == *surface)) || self.round_then.iter().any(|o| o == w)
     }
 
+    /// A window can wait to move with a tiling round even at its final size.
+    pub(crate) fn round_moving(&self, w: &WindowElement) -> bool {
+        self.round_moves.iter().any(|(window, _)| window == w)
+            || self.round.as_ref().is_some_and(|round| round.moves.iter().any(|(window, _)| window == w))
+    }
+
     /// A drag's last round (where it was let go): now, or once the one on
     /// its way has shown.
     pub fn round_last(&mut self, windows: Vec<WindowElement>) {

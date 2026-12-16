@@ -18,12 +18,20 @@
 
 use std::path::PathBuf;
 
-use olo_protocol::TouchpadSettings;
+use olo_protocol::{TouchpadSettings, touchpad::APPLE_SPI_TRACKPAD};
 
 /// The devices it filters, by a part of their name: MacBook pads on Apple
-/// silicon, which report each finger's pressure (and whose driver makes
-/// the click from the pressure of everything touching).
-pub const DEVICES: &[&str] = &["Apple MTP"];
+/// silicon, which report each finger's pressure and size through the same
+/// driver (`hid_magicmouse`) with the same axes: M2 and later ("Apple MTP
+/// multi-touch", whose driver makes the click from the pressure of
+/// everything touching) and M1 ("Apple SPI Trackpad", whose firmware
+/// makes it). Until 2026-12-11 only "Apple MTP" was here: Preferences
+/// offered the filter on an M1's pad, and the pad was left alone (a
+/// MacBook Pro 14", M1 Pro).
+pub const DEVICES: &[&str] = &["Apple MTP", APPLE_SPI_TRACKPAD];
+
+/// M1 trackpads use a different palm model.
+pub const SPI_PADS: &[&str] = &[APPLE_SPI_TRACKPAD];
 
 /// The ThinkPad pads it keeps palms palms on (`olo_palm::Kind::ThinkPad`:
 /// the P1 Gen 9's Goodix), by a part of their name: their firmware's palm
@@ -65,12 +73,15 @@ pub fn render(t: &TouchpadSettings) -> Option<String> {
     }
     let devices: Vec<String> = DEVICES.iter().map(|d| format!("{d:?}")).collect();
     let thinkpads: Vec<String> = THINKPADS.iter().map(|d| format!("{d:?}")).collect();
+    let spi_pads: Vec<String> = SPI_PADS.iter().map(|d| format!("{d:?}")).collect();
     let model = model_in_use(f, olo_palm::Kind::MacBook).map(|m| format!(", palm_model = {}", olo_palm::lua(&m))).unwrap_or_default();
+    let spi_model = model_in_use(f, olo_palm::Kind::MacBookSpi).map(|m| format!(", spi_model = {}", olo_palm::lua(&m))).unwrap_or_default();
     let thinkpad_model = model_in_use(f, olo_palm::Kind::ThinkPad).map(|m| format!(", thinkpad_model = {}", olo_palm::lua(&m))).unwrap_or_default();
     let config = format!(
-        "local CONFIG = {{ devices = {{ {} }}, thinkpads = {{ {} }}, touch_on = {}, touch_off = {}, lift_ms = {}, palm_size = {}, click = {}, press = {}, release = {}{model}{thinkpad_model} }}",
+        "local CONFIG = {{ devices = {{ {} }}, thinkpads = {{ {} }}, spi_pads = {{ {} }}, touch_on = {}, touch_off = {}, lift_ms = {}, palm_size = {}, click = {}, press = {}, release = {}{model}{spi_model}{thinkpad_model} }}",
         devices.join(", "),
         thinkpads.join(", "),
+        spi_pads.join(", "),
         f.touch_on,
         f.touch_off.min(f.touch_on),
         f.lift_ms,
@@ -91,13 +102,18 @@ pub fn render(t: &TouchpadSettings) -> Option<String> {
 /// model type and weights"). A model of another shape (from an older Olo)
 /// or kind gives way to Olo's own.
 pub fn model_in_use(f: &olo_protocol::touchpad::TouchFilter, kind: olo_palm::Kind) -> Option<olo_protocol::touchpad::PalmModel> {
-    f.use_palm_model.then(|| kind.model(f.palm_model.as_ref()))
+    f.use_palm_model.then(|| kind.saved_model(f).cloned().unwrap_or_else(|| kind.base_model()))
 }
 
-/// The kind of pad among `devices` (a ThinkPad's if one is there, else a
-/// MacBook's), for what its model says of itself.
-pub fn kind_among(devices: &[olo_protocol::touchpad::InputDeviceInfo]) -> olo_palm::Kind {
-    if devices.iter().any(|d| d.kind == olo_protocol::touchpad::DeviceKind::Thinkpad) { olo_palm::Kind::ThinkPad } else { olo_palm::Kind::MacBook }
+/// The kind of pad among `devices` (a ThinkPad's if one is there, else an
+/// M1 MacBook's, else a MacBook's), for what its model says of itself.
+pub fn kind_among(devices: &[olo_protocol::touchpad::InputDeviceInfo]) -> Option<olo_palm::Kind> {
+    use olo_palm::Kind;
+    devices.iter().filter_map(Kind::for_device).min_by_key(|kind| match kind {
+        Kind::ThinkPad => 0,
+        Kind::MacBookSpi => 1,
+        Kind::MacBook => 2,
+    })
 }
 
 /// Where app_server keeps the plugins it writes (the session's own).
@@ -204,14 +220,15 @@ mod tests {
         let lua = render(&t).unwrap();
         // On by default, untrained: Olo's own model...
         let own = olo_palm::lua(&olo_palm::default_model());
+        let m1 = olo_palm::lua(&olo_palm::Kind::MacBookSpi.base_model());
         let thinkpad = olo_palm::lua(&olo_palm::thinkpad_model());
         assert!(lua.contains(&format!(
-            "local CONFIG = {{ devices = {{ \"Apple MTP\" }}, thinkpads = {{ \"GXTP5420\" }}, touch_on = 1, touch_off = 1, lift_ms = 60, palm_size = 1600, click = true, press = 120, release = 75, palm_model = {own}, thinkpad_model = {thinkpad} }}"
+            "local CONFIG = {{ devices = {{ \"Apple MTP\", \"Apple SPI Trackpad\" }}, thinkpads = {{ \"GXTP5420\" }}, spi_pads = {{ \"Apple SPI Trackpad\" }}, touch_on = 1, touch_off = 1, lift_ms = 60, palm_size = 1600, click = true, press = 120, release = 75, palm_model = {own}, spi_model = {m1}, thinkpad_model = {thinkpad} }}"
         )));
         // ...trained, the person's...
         t.filter.palm_model = Some(olo_palm::baseline());
         let theirs = render(&t).unwrap();
-        assert!(theirs.contains(&format!("release = 75, palm_model = {}, thinkpad_model = {thinkpad} }}", olo_palm::lua(&olo_palm::baseline()))));
+        assert!(theirs.contains(&format!("release = 75, palm_model = {}, spi_model = {m1}, thinkpad_model = {thinkpad} }}", olo_palm::lua(&olo_palm::baseline()))));
         // (A model trained on a ThinkPad is the ThinkPad's: the MacBook's
         // own stays.)
         t.filter.palm_model = Some(olo_protocol::touchpad::PalmModel { trained: 3, ..olo_palm::thinkpad_model() });
@@ -239,6 +256,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_m1_model_matches_the_pad_filtered_by_libinput() {
+        use olo_palm::Kind;
+        use olo_protocol::touchpad::{DeviceKind, InputDeviceInfo};
+        let device = |name: &str| InputDeviceInfo {
+            name: name.into(),
+            kind: DeviceKind::detect(name, 0x05ac, 0x0342, true),
+            size_mm: Some((125.6, 77.6)),
+            pressure: true,
+            recommended: "macbook".into(),
+            driver_click: None,
+            vendor: 0x05ac,
+            product: 0x0342,
+            bus: "spi".into(),
+            dpi: None,
+            may_sleep: false,
+            pointing_stick: false,
+        };
+        let pad = Pad::new(&TouchpadSettings::default());
+        for (name, expected) in [("Apple Internal Keyboard / Trackpad", None), (APPLE_SPI_TRACKPAD, Some(Kind::MacBookSpi))] {
+            let info = device(name);
+            assert_eq!(info.kind, DeviceKind::AppleSpi);
+            assert_eq!(Kind::for_device(&info), expected);
+            assert_eq!(kind_among(&[info]), expected);
+            pad.lua.globals().set("proof_pad_name", name).unwrap();
+            let subscribed: bool = pad.lua.load("hooks.frame = nil; pad.name = function() return proof_pad_name end; hooks.new(pad); return hooks.frame ~= nil").eval().unwrap();
+            assert_eq!(subscribed, expected.is_some(), "{name}");
+        }
+    }
+
     /// As libinput 1.32's parser has them: what broke every quirk on the
     /// ThinkPad (`0:0`), and what it takes.
     #[test]
@@ -263,6 +310,8 @@ mod tests {
     const TOOL: u32 = 0x3_0037;
     const ABS_X: u32 = 0x3_0000;
     const ABS_Y: u32 = 0x3_0001;
+    const WIDTH: u32 = 0x3_0032;
+    const ORIENTATION: u32 = 0x3_0034;
 
     /// The plugin in a stand-in for libinput's Lua API (usages are
     /// `type << 16 | code`; a frame is a list of `{usage, value}`).
@@ -317,6 +366,26 @@ mod tests {
                                    set_absinfo = function() end,
                                    connect = function(_, _, f) hooks.frame = f end }}
                      hooks.new(tp)"
+                ))
+                .exec()
+                .unwrap();
+            pad
+        }
+
+        /// The plugin as `t` renders it, on an M1 MacBook's pad (its name
+        /// and axes, as the M1 Pro capture has them).
+        fn spi(t: &TouchpadSettings) -> Pad {
+            let pad = Pad::with(&render(t).unwrap());
+            pad.lua
+                .load(format!(
+                    "local m1 = {{ name = function() return 'Apple SPI Trackpad' end,
+                                   usages = function() return {{ [{PRESSURE}] = true, [{MAJOR}] = true, [{MINOR}] = true, [{POS_X}] = true, [{POS_Y}] = true, [{WIDTH}] = true, [{ORIENTATION}] = true }} end,
+                                   absinfos = function() return {{ [{PRESSURE}] = {{ resolution = 0, minimum = 0, maximum = 6000 }},
+                                                                  [{POS_X}] = {{ minimum = -5896, maximum = 6416, resolution = 98 }}, [{POS_Y}] = {{ minimum = -7363, maximum = 163, resolution = 97 }},
+                                                                  [{MAJOR}] = {{ minimum = 0, maximum = 5000 }}, [{ORIENTATION}] = {{ minimum = -16384, maximum = 16384 }} }} end,
+                                   set_absinfo = function() end,
+                                   connect = function(_, _, f) hooks.frame = f end }}
+                     hooks.new(m1)"
                 ))
                 .exec()
                 .unwrap();
@@ -532,7 +601,6 @@ mod tests {
     /// must pass untouched (they once made every touch a hover).
     #[test]
     fn without_pressure_frames_pass_untouched() {
-        const WIDTH: u32 = 0x3_0032;
         const X: u32 = 0x3_0035;
         let mut pad = Pad::new(&TouchpadSettings::default());
         let landing = [(ID, 18115), (MAJOR, 54), (MINOR, 98), (WIDTH, 1564), (X, 3191), (BTN_LEFT, 1)];
@@ -703,6 +771,105 @@ mod tests {
         }
     }
 
+    /// Hands on an M1 MacBook Pro's pad (crates/palm's capture), through
+    /// the plugin as libinput would have them: each report as the kernel
+    /// would send it (only what changed, a slot each contact). What
+    /// libinput is told of each contact: a palm has no size once it has
+    /// pressed for `decide_ms` (it hovers, to libinput), a finger has its
+    /// own size whenever it presses. On the MacBook's model, made on M2
+    /// pads, 19 of the 33 palms were touches to libinput, and a finger
+    /// was lost.
+    #[test]
+    fn an_m1_pads_palms_are_left_out() {
+        let cap = olo_palm::Capture::parse(include_bytes!("../../palm/data/macbook-m1-pro-2026-12-11.json")).unwrap();
+        let mut pad = Pad::spi(&TouchpadSettings::default());
+        let decide_us = olo_palm::Kind::MacBookSpi.base_model().decide_ms as u64 * 1000;
+        // The kernel's slots (id and the axes sent), and the size libinput
+        // was last given for each slot.
+        let mut kernel: [(i32, [i32; 7]); 10] = [(-1, [0; 7]); 10];
+        let mut given = [(0i32, 0i32); 10];
+        let (mut kernel_slot, mut seen_slot) = (0usize, 0usize);
+        let mut last_us = cap.reports.first().map_or(0, |r| r.0);
+        // Each contact: when it first pressed (it is judged from then:
+        // a palm can rest without pressure first), whether a step of
+        // palms or the capture's own word made it one, and whether it was
+        // given a size after pressing for `decide_ms` (a palm), or none
+        // while it pressed (a finger).
+        let mut contacts: std::collections::HashMap<i32, (Option<u64>, bool, bool)> = Default::default();
+        for (time_us, _, cs) in &cap.reports {
+            let mut events = Vec::new();
+            for (s, k) in kernel.iter_mut().enumerate() {
+                if k.0 >= 0 && !cs.iter().any(|c| c[0] == k.0) {
+                    if kernel_slot != s {
+                        events.push((SLOT, s as i32));
+                        kernel_slot = s;
+                    }
+                    events.push((ID, -1));
+                    k.0 = -1;
+                }
+            }
+            let mut pressing = Vec::new();
+            for c in cs {
+                let at = |i: usize| c.get(i).copied().unwrap_or(0);
+                let (id, axes) = (at(0), [at(1), at(2), at(3), at(5), at(6), at(7), at(8)]);
+                let s = kernel.iter().position(|k| k.0 == id).unwrap_or_else(|| kernel.iter().position(|k| k.0 < 0).expect("a free slot"));
+                let new = kernel[s].0 != id;
+                let mut e = Vec::new();
+                if new {
+                    e.push((ID, id));
+                }
+                for (n, usage) in [POS_X, POS_Y, PRESSURE, MAJOR, MINOR, WIDTH, ORIENTATION].into_iter().enumerate() {
+                    if new || kernel[s].1[n] != axes[n] {
+                        e.push((usage, axes[n]));
+                    }
+                }
+                if !e.is_empty() {
+                    if kernel_slot != s {
+                        events.push((SLOT, s as i32));
+                        kernel_slot = s;
+                    }
+                    events.extend(e);
+                }
+                kernel[s] = (id, axes);
+                // (Judged as the palm crate labels it: in a step.)
+                let step = cap.steps.iter().find(|st| (st.from_us..st.to_us).contains(time_us));
+                if step.is_some() || contacts.contains_key(&id) {
+                    let palm = step.is_some_and(|st| st.palm) || cap.palms.contains(&id);
+                    let c = contacts.entry(id).or_insert((None, palm, false));
+                    if axes[2] > 0 {
+                        c.0.get_or_insert(*time_us);
+                    }
+                    pressing.push((s, id, axes[2] > 0));
+                }
+            }
+            if events.is_empty() {
+                continue;
+            }
+            let us = (*time_us - last_us).max(1) as i64;
+            last_us = *time_us;
+            for (u, v) in pad.raw_frame(us, &events) {
+                match u {
+                    SLOT => seen_slot = v as usize,
+                    MAJOR => given[seen_slot].0 = v,
+                    MINOR => given[seen_slot].1 = v,
+                    _ => {}
+                }
+            }
+            for (s, id, presses) in pressing {
+                let (from, palm, wrong) = contacts.get_mut(&id).unwrap();
+                let sized = given[s].0 > 0;
+                *wrong |= if *palm { sized && from.is_some_and(|f| *time_us - f > decide_us) } else { presses && !sized };
+            }
+        }
+        let wrong = |palm: bool| {
+            let mut ids: Vec<i32> = contacts.iter().filter(|(_, c)| c.1 == palm && c.2).map(|(id, _)| *id).collect();
+            ids.sort();
+            ids
+        };
+        let count = |palm: bool| contacts.values().filter(|c| c.1 == palm).count();
+        assert_eq!((wrong(true), wrong(false)), (vec![], vec![]), "palms given a size, fingers none, of {} palms and {} fingers", count(true), count(false));
+    }
+
     /// Ben's hands on the ThinkPad's pad (crates/palm's captures), through
     /// the plugin as libinput would have them: each report as the kernel
     /// would send it (only what changed, a slot each contact; the
@@ -748,7 +915,7 @@ mod tests {
                     }
                 }
                 for c in cs {
-                    let [id, x, y, p, tool] = *c;
+                    let &[id, x, y, p, tool, ..] = c.as_slice() else { panic!("a contact of five") };
                     let s = match kernel.iter().position(|k| k.0 == id) {
                         Some(s) => s,
                         None => kernel.iter().position(|k| k.0 < 0).expect("a free slot"),

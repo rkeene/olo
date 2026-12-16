@@ -5,6 +5,10 @@
 //! PipeWire speaks too). Everything here blocks, so call it from a worker
 //! thread, never the UI thread.
 
+#[cfg(test)]
+#[path = "../../../tools/dev/test_dir.rs"]
+mod test_dir;
+
 pub mod accounts;
 pub mod airpods;
 pub mod audio;
@@ -15,6 +19,7 @@ pub mod battery;
 pub mod bluetooth;
 pub mod bolt;
 pub mod btrfs;
+pub mod camera;
 pub mod caps;
 pub mod cores;
 pub mod cpu_tuning;
@@ -36,6 +41,7 @@ pub mod hid_monitor;
 pub mod hosts;
 pub mod kernel_tuning;
 pub mod keyring_prompt;
+pub mod light;
 pub mod listening;
 pub mod media;
 pub mod memory_pressure;
@@ -62,6 +68,7 @@ pub mod session_groups;
 pub mod shaping;
 pub mod splash;
 pub mod systemd;
+pub mod tilt;
 pub mod time;
 
 mod bus;

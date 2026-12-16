@@ -13,9 +13,12 @@ use olo_armada_proto::{PTY_COPY_KEPT, PTY_COPY_MOST, PtyKey, ResourceStats, new_
 use olo_rex_vt::{Copied, FormatKind, GhosttyTerminal, KeyEncoder, KeyMods, KeyPress};
 use olo_sync::{Condvar, Mutex};
 
+#[path = "preview.rs"]
+pub mod preview;
+
 use crate::job::{JobHandoff, JobTerm};
 use crate::proc_stats::{ProcSnapshot, ProcTable};
-use crate::pty::{HandoffEntry, PtyError, PtySpawnConfig, SpawnedPty};
+use crate::pty::{Checked, HandoffEntry, LaunchFailure, PtyError, PtySpawnConfig, SpawnedPty};
 
 /// Output/lifecycle events pushed by a [`PtySession`] to subscribed listeners.
 #[derive(Clone, Debug)]
@@ -95,9 +98,63 @@ impl std::fmt::Debug for CopySlot {
 /// since the words were written.
 pub type ScreenLook<'a> = &'a dyn Fn(&str, &str, bool);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputScreenStamp {
+    seq: u64,
+    pub human_input: u64,
+}
+
+pub struct InputScreen {
+    pub text: String,
+    pub cols: u16,
+    pub cursor: Option<(u16, u16)>,
+    pub stamp: InputScreenStamp,
+}
+
+/// Where a screen-checked prompt stopped.
+pub enum PromptWrite {
+    Submitted,
+    Blocked,
+    Drafted,
+}
+
+/// An approval card and the single write it can still authorize.
+#[derive(Debug)]
+pub struct AnswerClaim {
+    pub id: String,
+    taken: AtomicBool,
+}
+
+impl AnswerClaim {
+    pub fn new(id: String) -> Arc<Self> {
+        Arc::new(Self { id, taken: AtomicBool::new(false) })
+    }
+
+    /// The writer takes the answer or an explicit choice cancels it.
+    pub fn take(&self) -> bool {
+        !self.taken.swap(true, Ordering::AcqRel)
+    }
+}
+
+enum InputCheck {
+    Stamp(InputScreenStamp),
+    Answer(InputScreenStamp, Arc<AnswerClaim>),
+    Screen(ScreenAllowsInput, u64),
+}
+
+pub type ScreenAllowsInput = fn(&str, &str) -> bool;
+
 /// What the thread that writes a terminal's input is sent.
 enum Input {
     Bytes(Vec<u8>),
+    Checked {
+        bytes: Vec<u8>,
+        check: InputCheck,
+        before: Instant,
+        written: mpsc::Sender<bool>,
+        #[cfg(feature = "test-snapshot")]
+        on_dequeue: Option<Box<dyn FnOnce() + Send>>,
+    },
     /// Told once everything sent before it has been written.
     Written(mpsc::Sender<()>),
     /// What the daemon typed ([`PtySession::write_message_and_submit`]) so far has all
@@ -120,6 +177,14 @@ pub struct Snapshot {
 /// How long [`PtySession::snapshot`] waits for a program in the middle of writing a sequence
 /// to finish it (half a colour, half a character: libghostty encodes no screen then).
 pub const SNAPSHOT_WAIT: Duration = Duration::from_secs(1);
+
+#[cfg(feature = "test-snapshot")]
+thread_local! {
+    pub static ON_ANSWER_DEQUEUE: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::Cell::new(None) };
+    /// The engine test releases the rest of a split write once its attach is waiting.
+    /// Only that thread's next wait uses the test's hang guard.
+    pub static ON_SNAPSHOT_WAIT: std::cell::Cell<Option<Box<dyn FnOnce() -> Duration>>> = const { std::cell::Cell::new(None) };
+}
 
 /// A hand-over's bounds, for all the daemon's terminals at once, however many: what was
 /// typed written, then a screen in the middle of a sequence read on to its end
@@ -152,10 +217,11 @@ pub struct PtySession {
     pub handle: String,
     pub pid: u32,
     pty: Arc<SpawnedPty>,
-    term: Arc<Mutex<GhosttyTerminal>>,
+    term: Arc<Mutex<preview::Screen>>,
     /// Dedicated channel guaranteeing strictly in-order writes into the PTY master.
     input_tx: mpsc::Sender<Input>,
     alive: Arc<AtomicBool>,
+    lifetime: Lifetime,
     exit_code: Arc<Mutex<Option<i32>>>,
     /// The signal that ended its program (its init's, through its init), 0 where none did:
     /// set before `exit_code`.
@@ -179,6 +245,7 @@ pub struct PtySession {
     /// Changed only under the screen's lock, where each change is made and passed on, so
     /// the numbers' order is the screen's and every listener's.
     seq: Arc<AtomicU64>,
+    human_input: Arc<AtomicU64>,
     /// Snapshots asked while the screen was in the middle of a sequence: taken by the
     /// reader at the end of the first write that leaves it between sequences (`wishing`:
     /// whether any is asked).
@@ -218,7 +285,7 @@ impl PtySession {
     /// Spawn a new PTY session and start its reader + ordered writer threads.
     pub fn spawn(tree_id: String, handle: String, cfg: &PtySpawnConfig, on_event: Option<mpsc::Sender<PtyEvent>>) -> Result<Arc<Self>, PtyError> {
         let pty = Arc::new(SpawnedPty::spawn(cfg)?);
-        Self::from_spawned(new_id(), cfg.run, cfg.personal, tree_id, handle, pty, cfg.cols, cfg.rows, (None, 0), on_event, None, cfg.job.clone())
+        Self::from_spawned(new_id(), cfg.run, cfg.personal, tree_id, handle, pty, cfg.cols, cfg.rows, (None, 0), on_event, None, cfg.job.clone(), Lifetime::default())
     }
 
     /// Adopt an inherited PTY across a `SIGURG` hot-upgrade.
@@ -233,7 +300,21 @@ impl PtySession {
             let _ = std::fs::remove_file(file);
             olo_rex_vt::snapshot::SnapshotDecoder::decode_all(bytes?, false, None).ok().map(|(term, _)| term)
         });
-        let sess = Self::from_spawned(entry.pty_id.clone(), entry.run, entry.personal, entry.tree_id.clone(), entry.handle.clone(), pty, entry.cols, entry.rows, (screen, entry.seq), on_event, entry.ended, job)?;
+        let sess = Self::from_spawned(
+            entry.pty_id.clone(),
+            entry.run,
+            entry.personal,
+            entry.tree_id.clone(),
+            entry.handle.clone(),
+            pty,
+            entry.cols,
+            entry.rows,
+            (screen, entry.seq),
+            on_event,
+            entry.ended,
+            job,
+            Lifetime::default(),
+        )?;
         *sess.input_seen.lock().unwrap_or_else(|e| e.into_inner()) = entry.input_seen.clone();
         Ok(sess)
     }
@@ -255,6 +336,7 @@ impl PtySession {
         on_event: Option<mpsc::Sender<PtyEvent>>,
         ended: Option<crate::pty::HandedEnd>,
         job: Option<Arc<JobTerm>>,
+        lifetime: Lifetime,
     ) -> Result<Arc<Self>, PtyError> {
         // (From its fork, on the forking thread, or its start as the build before said it:
         // taken before a start waited its turn there, a shell that failed at once after a
@@ -267,11 +349,12 @@ impl PtySession {
         // (A copy by kitty's protocol no larger than one kept: the terminal holds it as it
         // comes, 64 MiB by its own default.)
         term.limit_copies(PTY_COPY_MOST);
-        let term = Arc::new(Mutex::new(term));
+        let term = Arc::new(Mutex::new(preview::Screen::new(term)));
         let typist = Arc::new(Mutex::new((None, 0)));
         let copy: Arc<Mutex<Option<Kept>>> = Arc::new(Mutex::new(None));
         let handing_over = Arc::new((Mutex::new(Hand::Reading), Condvar::new()));
         let seq = Arc::new(AtomicU64::new(first_seq));
+        let human_input = Arc::new(AtomicU64::new(0));
         let wishes: Arc<Mutex<Vec<mpsc::Sender<Snapshot>>>> = Arc::new(Mutex::new(Vec::new()));
         let wishing = Arc::new(AtomicBool::new(false));
         let drawn = Arc::new(AtomicU64::new(0));
@@ -291,12 +374,43 @@ impl PtySession {
         let writer_alive = alive.clone();
         let writer_pty = pty.clone();
         let (writer_drawn, writer_typed) = (drawn.clone(), typed_drawn.clone());
+        let (writer_seq, writer_term, writer_human) = (seq.clone(), term.clone(), human_input.clone());
         std::thread::Builder::new()
             .name(format!("pty-wr-{}", &pty_id[..8.min(pty_id.len())]))
             .spawn(move || {
                 while let Ok(input) = input_rx.recv() {
-                    let bytes = match input {
-                        Input::Bytes(bytes) => bytes,
+                    let (bytes, told) = match input {
+                        Input::Bytes(bytes) => (bytes, None),
+                        Input::Checked {
+                            bytes, check, before, written,
+                            #[cfg(feature = "test-snapshot")]
+                            on_dequeue,
+                        } => {
+                            #[cfg(feature = "test-snapshot")]
+                            if let Some(hold) = on_dequeue {
+                                hold();
+                            }
+                            let allowed = writer_term.lock().ok().is_some_and(|term| {
+                                Instant::now() < before
+                                    && match check {
+                                        InputCheck::Stamp(stamp) => writer_seq.load(Ordering::Acquire) == stamp.seq && writer_human.load(Ordering::Acquire) == stamp.human_input,
+                                        InputCheck::Answer(stamp, claim) => {
+                                            writer_seq.load(Ordering::Acquire) == stamp.seq
+                                                && writer_human.load(Ordering::Acquire) == stamp.human_input
+                                                && claim.take()
+                                        }
+                                        InputCheck::Screen(allows, _) => {
+                                            let (screen, unfaint) = term.active_bottom_text_unfaint(u16::MAX);
+                                            allows(&screen, &unfaint)
+                                        }
+                                    }
+                            });
+                            if !allowed {
+                                let _ = written.send(false);
+                                continue;
+                            }
+                            (bytes, Some(written))
+                        }
                         // (Everything asked before this has been written.)
                         Input::Written(told) => {
                             let _ = told.send(());
@@ -326,6 +440,9 @@ impl PtySession {
                             break;
                         }
                     }
+                    if let Some(told) = told {
+                        let _ = told.send(written == bytes.len());
+                    }
                 }
                 drop(writer_pty);
             })
@@ -336,6 +453,7 @@ impl PtySession {
         let reader_pty = pty.clone();
         let reader_term = term.clone();
         let reader_alive = alive.clone();
+        let reader_lifetime = lifetime.clone();
         let (reader_exit, reader_exited, reader_signal) = (exit_code.clone(), exited.clone(), exit_signal.clone());
         let reader_job = job.clone();
         let reader_lived = lived.clone();
@@ -359,7 +477,9 @@ impl PtySession {
                 // SAFETY: dup fd so File owns a distinct handle while SpawnedPty retains master.
                 let dup_fd = unsafe { libc::fcntl(read_fd, libc::F_DUPFD_CLOEXEC, 0) };
                 if dup_fd < 0 {
+                    reader_lifetime.reader_done(false);
                     reader_alive.store(false, Ordering::Relaxed);
+                    reader_term.lock().unwrap_or_else(|e| e.into_inner()).ended();
                     return;
                 }
                 let mut reader = unsafe {
@@ -414,6 +534,7 @@ impl PtySession {
                                     let answered = t.vt_write_answering(&chunk, PTY_COPY_MOST);
                                     reader_drawn.fetch_add(1, Ordering::AcqRel);
                                     let seq = reader_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                                    t.changed();
                                     broadcast(&reader_subs, PtyEvent::Output { pty_id: r_id.clone(), tree_id: r_tree.clone(), handle: r_handle.clone(), seq, bytes: chunk });
                                     // (A snapshot asked in the middle of a sequence, or a
                                     // hand-over reading on to the end of one: done at the
@@ -503,6 +624,7 @@ impl PtySession {
                 if code.is_some() && reader_job.is_none() {
                     code = reader_pty.try_wait_signal().or(code);
                 }
+                reader_lifetime.reader_done(code.is_some());
                 let (final_code, by_signal) = code.unwrap_or((-1, None));
                 if let Some(sig) = by_signal {
                     reader_signal.store(sig, Ordering::Relaxed);
@@ -516,6 +638,7 @@ impl PtySession {
                 }
                 reader_exited.notify_all();
                 reader_alive.store(false, Ordering::Relaxed);
+                reader_term.lock().unwrap_or_else(|e| e.into_inner()).ended();
                 drop(handing);
                 // (What it copied goes with it.)
                 *reader_copy.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -534,6 +657,7 @@ impl PtySession {
             term,
             input_tx,
             alive,
+            lifetime,
             exit_code,
             exit_signal,
             exited,
@@ -543,6 +667,7 @@ impl PtySession {
             handing_over,
             end_claimed: AtomicBool::new(false),
             seq,
+            human_input,
             wishes,
             wishing,
             typing: Mutex::new(()),
@@ -600,7 +725,7 @@ impl PtySession {
     /// question for its program): from now on nobody's desktop is asked for this
     /// terminal's SSH keys, till a person types here again.
     pub fn write_input(&self, bytes: Vec<u8>) -> io::Result<()> {
-        self.enqueue(bytes, Some(None))
+        self.enqueue(bytes, Some(None), false)
     }
 
     /// `bytes` queued for the program, in order; `typist`, when given, becomes who last
@@ -608,10 +733,13 @@ impl PtySession {
     /// asks the right desktop). Refused (`WouldBlock`) while the terminal is handed to the
     /// daemon's next build: taken then, they would be written by nobody, or written and
     /// never answered for, so whoever asks is to ask again.
-    fn enqueue(&self, bytes: Vec<u8>, typist: Option<Option<&str>>) -> io::Result<()> {
+    fn enqueue(&self, bytes: Vec<u8>, typist: Option<Option<&str>>, human: bool) -> io::Result<()> {
         let handing = self.handing_over.0.lock().unwrap_or_else(|e| e.into_inner());
         if *handing != Hand::Reading {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "the terminal is being handed to the daemon's next build"));
+        }
+        if human && !bytes.is_empty() {
+            self.human_input.fetch_add(1, Ordering::Release);
         }
         if let Some(typist) = typist
             && !bytes.is_empty()
@@ -624,6 +752,100 @@ impl PtySession {
         self.input_tx.send(Input::Bytes(bytes)).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "pty writer closed"))
     }
 
+    /// A person's unnumbered input, without a viewer ID to remember.
+    pub fn write_human_input(&self, bytes: Vec<u8>) -> io::Result<()> {
+        self.enqueue(bytes, Some(None), true)
+    }
+
+    /// A screen, its width and cursor read together with the revisions that can invalidate input.
+    pub fn input_screen(&self) -> Option<InputScreen> {
+        let term = self.term.lock().ok()?;
+        let text = term.active_bottom_text(u16::MAX, |_| true);
+        let stamp = InputScreenStamp { seq: self.seq.load(Ordering::Acquire), human_input: self.human_input.load(Ordering::Acquire) };
+        Some(InputScreen { text, cols: term.size().0, cursor: term.active_cursor(), stamp })
+    }
+
+    /// Has the program read all input queued at its end of the PTY?
+    /// If we cannot see the queue, we cannot confirm a read.
+    pub fn input_drained(&self) -> bool {
+        let Some(peer) = crate::job::open_peer(self.pty.master.as_raw_fd()) else { return false };
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: FIONREAD writes an int through the supplied pointer.
+        let result = unsafe { libc::ioctl(peer.as_raw_fd(), libc::FIONREAD, &mut waiting) };
+        result == 0 && waiting == 0
+    }
+
+    /// Write a key only while the screen and the person's input match the observation.
+    pub fn write_seen_key(&self, key: &PtyKey, stamp: InputScreenStamp) -> io::Result<bool> {
+        let Some(bytes) = self.pressed(key) else { return Ok(false) };
+        self.checked_input(bytes, InputCheck::Stamp(stamp))
+    }
+
+    /// Send the daemon's answer and Return together, on the observed screen only.
+    /// The writer and an explicit answer compete for the same claim.
+    pub fn write_seen_answer(&self, choice: usize, stamp: InputScreenStamp, claim: Arc<AnswerClaim>) -> io::Result<bool> {
+        if !(1..=9).contains(&choice) {
+            return Ok(false);
+        }
+        self.checked_input(vec![b'0' + choice as u8, b'\r'], InputCheck::Answer(stamp, claim))
+    }
+
+    /// An explicit choice has already cancelled any pending automatic answer.
+    pub fn write_seen_choice(&self, choice: usize, stamp: InputScreenStamp, claim: Arc<AnswerClaim>) -> io::Result<bool> {
+        self.checked_input(format!("{choice}\r").into_bytes(), InputCheck::Answer(stamp, claim))
+    }
+
+    /// Paste without Return only while the observed screen and human input still match.
+    pub fn paste_seen(&self, text: &str, stamp: InputScreenStamp) -> io::Result<bool> {
+        let bytes = if self.input_modes().2 { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.as_bytes().to_vec() };
+        self.checked_input(bytes, InputCheck::Stamp(stamp))
+    }
+
+    /// Count of writes from a person in this terminal.
+    pub fn human_input(&self) -> u64 {
+        self.human_input.load(Ordering::Acquire)
+    }
+
+    /// Queue the daemon's input only if no key intervened. The writer
+    /// still checks the screen when it reaches these bytes.
+    pub fn write_checked_input(&self, bytes: Vec<u8>, allows: ScreenAllowsInput, human_input: u64) -> io::Result<bool> {
+        self.checked_input(bytes, InputCheck::Screen(allows, human_input))
+    }
+
+    fn checked_input(&self, bytes: Vec<u8>, check: InputCheck) -> io::Result<bool> {
+        let (written, result) = mpsc::channel();
+        let before = Instant::now() + SNAPSHOT_WAIT;
+        {
+            let handing = self.handing_over.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *handing != Hand::Reading {
+                return Ok(false);
+            }
+            // enqueue holds this same lock from counting a person's key
+            // through sending it to the one writer. A key that comes
+            // after this check therefore goes behind our bytes.
+            if let InputCheck::Screen(_, expected) | InputCheck::Answer(InputScreenStamp { human_input: expected, .. }, _) = &check {
+                if self.human_input() != *expected {
+                    return Ok(false);
+                }
+                let mut typist = self.typist.lock().unwrap_or_else(|e| e.into_inner());
+                if typist.0.is_some() {
+                    *typist = (None, typist.1 + 1);
+                }
+            }
+            self.input_tx
+                .send(Input::Checked {
+                    bytes,
+                    check,
+                    before,
+                    written,
+                    #[cfg(feature = "test-snapshot")]
+                    on_dequeue: ON_ANSWER_DEQUEUE.take(),
+                })
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "pty writer closed"))?;
+        }
+        result.recv_timeout(before.saturating_duration_since(Instant::now())).map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))
+    }
+
     /// Bytes a client numbers (`writer`'s write `seq`, counted from 1) are written once:
     /// the same write come again, or an earlier one, is taken as written. A client sends
     /// a write again when its answer never came, and can't know whether it was written.
@@ -631,15 +853,17 @@ impl PtySession {
     /// now on; false for what the client's terminal answers of itself, which changes
     /// nothing. A write sent again changes nothing either. `keys`: the keys pressed among
     /// them, put as the program asked to be told them ([`PtySession::keyed`]). The kitty
-    /// keyboard flags they were put by (0: as they came).
-    pub fn write_input_once(&self, writer: &str, seq: u64, bytes: Vec<u8>, typed: bool, keys: &[PtyKey]) -> io::Result<u8> {
+    /// keyboard flags they were put by (0: as they came) and whether this
+    /// call queued any bytes.
+    pub fn write_input_once(&self, writer: &str, seq: u64, bytes: Vec<u8>, typed: bool, keys: &[PtyKey]) -> io::Result<(u8, bool)> {
         let (bytes, flags) = self.keyed(bytes, keys);
         let mut seen = self.input_seen.lock().unwrap_or_else(|e| e.into_inner());
         let at = seen.iter().position(|(who, _)| who == writer);
         if at.is_some_and(|at| seq <= seen[at].1) {
-            return Ok(flags);
+            return Ok((flags, false));
         }
-        self.enqueue(bytes, typed.then_some(Some(writer)))?;
+        let wrote = !bytes.is_empty();
+        self.enqueue(bytes, typed.then_some(Some(writer)), typed)?;
         if let Some(at) = at {
             seen.remove(at);
         }
@@ -648,7 +872,7 @@ impl PtySession {
         if seen.len() > 64 {
             seen.remove(0);
         }
-        Ok(flags)
+        Ok((flags, wrote))
     }
 
     /// `bytes` with the keys among them (`keys`) put as the program asked to be told them,
@@ -744,6 +968,7 @@ impl PtySession {
             let (c, r) = (cols.max(20), rows.max(5));
             if t.resize(c, r, cell_w as u32, cell_h as u32).is_ok() {
                 let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
+                t.changed();
                 broadcast(&self.subscribers, PtyEvent::Resized { pty_id: self.pty_id.clone(), tree_id: self.tree_id.clone(), handle: self.handle.clone(), seq, cols: c, rows: r });
             }
         }
@@ -764,7 +989,9 @@ impl PtySession {
             *slot = rgb(*color);
         }
         let mut term = self.term.lock().map_err(|_| io::Error::other("the terminal's lock is poisoned"))?;
-        term.apply_theme(&theme).map_err(|e| io::Error::other(e.to_string()))
+        term.apply_theme(&theme).map_err(|e| io::Error::other(e.to_string()))?;
+        term.changed();
+        Ok(())
     }
 
     /// Its screen and history as they stand, a lossless `GHOSTSNP` snapshot, with the
@@ -793,6 +1020,8 @@ impl PtySession {
             self.wishing.store(true, Ordering::Release);
             answered
         };
+        #[cfg(feature = "test-snapshot")]
+        let within = ON_SNAPSHOT_WAIT.take().map_or(within, |release| release());
         match asked.recv_timeout(within) {
             Ok(shot) => Ok(shot),
             Err(_) if !self.is_alive() => self.cut_snapshot(),
@@ -808,6 +1037,7 @@ impl PtySession {
         if t.encode_snapshot().is_err() {
             t.vt_write(CANCEL);
             let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
+            t.changed();
             broadcast(&self.subscribers, PtyEvent::Output { pty_id: self.pty_id.clone(), tree_id: self.tree_id.clone(), handle: self.handle.clone(), seq, bytes: CANCEL.to_vec() });
         }
         let bytes = t.encode_snapshot().map_err(|e| io::Error::other(e.to_string()))?;
@@ -870,17 +1100,23 @@ impl PtySession {
     /// Write a prompt/message using bracketed paste when the terminal has mode 2004 on,
     /// followed by Enter (`\r`) as a separate write so TUIs never swallow Enter as a paste newline.
     pub fn write_message_and_submit(&self, text: &str) -> io::Result<()> {
-        self.type_and_submit(text, None)
+        self.type_and_submit(text, None, None).map(|_| ())
     }
 
     /// [`Self::write_message_and_submit`], its screen looked at once just before its Return
     /// is queued: `look` is given it as [`Self::screen_since_typed`] reads it, drawn since its
     /// words were written or not, to judge before anything its Return makes can be drawn.
     pub fn write_message_and_submit_looking(&self, text: &str, look: ScreenLook<'_>) -> io::Result<()> {
-        self.type_and_submit(text, Some(look))
+        self.type_and_submit(text, Some(look), None).map(|_| ())
     }
 
-    fn type_and_submit(&self, text: &str, look: Option<ScreenLook<'_>>) -> io::Result<()> {
+    /// Both the paste and Return must follow the same last human key.
+    /// Check the screen separately at the writer for each.
+    pub fn write_checked_prompt(&self, text: &str, look: ScreenLook<'_>, human_input: u64, may_paste: ScreenAllowsInput, may_submit: ScreenAllowsInput) -> io::Result<PromptWrite> {
+        self.type_and_submit(text, Some(look), Some((human_input, may_paste, may_submit)))
+    }
+
+    fn type_and_submit(&self, text: &str, look: Option<ScreenLook<'_>>, checks: Option<(u64, ScreenAllowsInput, ScreenAllowsInput)>) -> io::Result<PromptWrite> {
         let _one_at_a_time = self.typing.lock().unwrap_or_else(|e| e.into_inner());
         let (_, _, bracketed_paste) = self.input_modes();
         let clean = text.trim_end_matches(['\r', '\n']);
@@ -893,7 +1129,13 @@ impl PtySession {
         // was said left as typed (the lead's review, 2026-12-08). Drawn after the Return,
         // nothing is counted before its mark.)
         self.typed_drawn.store(u64::MAX, Ordering::Release);
-        self.write_input(body_bytes)?;
+        if let Some((human_input, may_paste, _)) = checks {
+            if !self.write_checked_input(body_bytes, may_paste, human_input)? {
+                return Ok(PromptWrite::Blocked);
+            }
+        } else {
+            self.write_input(body_bytes)?;
+        }
         let _ = self.input_tx.send(Input::TypedWritten);
         std::thread::sleep(Duration::from_millis(80));
         if let Some(look) = look {
@@ -901,7 +1143,14 @@ impl PtySession {
             look(&plain, &unfaint, since);
         }
         let _ = self.input_tx.send(Input::TypedWritten);
-        self.write_input(b"\r".to_vec())
+        if let Some((human_input, _, may_submit)) = checks {
+            if !self.write_checked_input(b"\r".to_vec(), may_submit, human_input)? {
+                return Ok(PromptWrite::Drafted);
+            }
+        } else {
+            self.write_input(b"\r".to_vec())?;
+        }
+        Ok(PromptWrite::Submitted)
     }
 
     /// Subscribe to live `PtyEvent`s from this PTY.
@@ -996,6 +1245,8 @@ impl PtySession {
 
     /// Its third: read on till between sequences, or `deadline`, and then held where it is.
     fn held_by(&self, deadline: Instant) {
+        #[cfg(test)]
+        let deadline = tests::read_deadline(deadline);
         let (held, let_go) = &*self.handing_over;
         let mut hand = held.lock().unwrap_or_else(|e| e.into_inner());
         while *hand == Hand::ReadOn {
@@ -1122,7 +1373,82 @@ fn broadcast(subs: &Mutex<Vec<mpsc::Sender<PtyEvent>>>, ev: PtyEvent) {
 
 /// A process another thread asks the forking thread to start, and where its answer goes;
 /// none only wakes that thread.
-type SpawnAsk = Option<(PtySpawnConfig, mpsc::Sender<Result<SpawnedPty, PtyError>>)>;
+type SpawnAsk = Option<Box<dyn FnOnce(&PtyManager) + Send>>;
+
+// A rejected send leaves the request here. Once accepted, a lost reply
+// tells us nothing about whether the forking thread started a child.
+fn checked_ask<T, E>(submit: impl FnOnce(mpsc::Sender<Checked<T>>) -> Result<(), E>) -> Checked<T> {
+    let gone = || PtyError::Io(io::Error::other("the daemon isn't starting processes now"));
+    let (answer, answered) = mpsc::channel();
+    submit(answer).map_err(|_| LaunchFailure::NoFork(gone()))?;
+    answered.recv().map_err(|_| LaunchFailure::Unknown(gone()))?
+}
+
+fn checked_launch<P, G, S>(running: Option<u32>, acquire: impl FnOnce() -> Checked<(P, G)>, register: impl FnOnce(P) -> Result<S, PtyError>) -> Checked<S> {
+    if let Some(pid) = running {
+        return Err(LaunchFailure::NoFork(PtyError::Running(pid)));
+    }
+    // Keep the count through registration, including cleanup on a late collision.
+    let (pty, _untabled) = acquire()?;
+    register(pty).map_err(LaunchFailure::Unknown)
+}
+
+type UntabledCount = Arc<(Mutex<usize>, Condvar)>;
+
+/// The manager lends this identity once, before the reader starts. The directory
+/// is the one requested at launch. Neither chdir nor exec is confirmed here.
+pub struct LaunchIdentity<'a> {
+    pty_id: &'a str,
+    tree_id: &'a str,
+    handle: &'a str,
+    run: u64,
+    cwd: &'a std::path::Path,
+}
+
+impl LaunchIdentity<'_> {
+    pub fn pty_id(&self) -> &str {
+        self.pty_id
+    }
+
+    pub fn tree_id(&self) -> &str {
+        self.tree_id
+    }
+
+    pub fn handle(&self) -> &str {
+        self.handle
+    }
+
+    pub fn run(&self) -> u64 {
+        self.run
+    }
+
+    pub fn cwd(&self) -> &std::path::Path {
+        self.cwd
+    }
+}
+
+/// What first ended observation of this terminal. Only Exited confirms an exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalEnd {
+    Exited,
+    ReaderLost,
+    Replaced,
+}
+
+#[derive(Clone, Default)]
+struct Lifetime(Option<Arc<dyn Fn(TerminalEnd) + Send + Sync>>);
+
+impl Lifetime {
+    fn finish(&self, end: TerminalEnd) {
+        if let Some(observer) = &self.0 {
+            observer(end);
+        }
+    }
+
+    fn reader_done(&self, confirmed: bool) {
+        self.finish(if confirmed { TerminalEnd::Exited } else { TerminalEnd::ReaderLost });
+    }
+}
 
 /// Registry of all live PTY sessions owned by `olo-armadad`, keyed by `(tree_id, handle)`.
 pub struct PtyManager {
@@ -1147,7 +1473,7 @@ pub struct PtyManager {
     /// hasn't put in its table yet, and what wakes whoever waits for none
     /// ([`PtyManager::wait_tabled`]): a hand-over prepared meanwhile left that terminal out,
     /// and it closed with the exec, its run hung up.
-    untabled: (Mutex<usize>, Condvar),
+    untabled: UntabledCount,
 }
 
 impl Default for PtyManager {
@@ -1160,7 +1486,7 @@ impl Default for PtyManager {
             asks,
             asked: Mutex::new(asked),
             joined: (Mutex::new(0), Condvar::new()),
-            untabled: (Mutex::new(0), Condvar::new()),
+            untabled: Arc::new((Mutex::new(0), Condvar::new())),
         }
     }
 }
@@ -1168,11 +1494,11 @@ impl Default for PtyManager {
 /// A terminal the forking thread started for another, counted in
 /// [`PtyManager::untabled`] till this is dropped: once its asker has put it in its table, or
 /// given it up.
-struct Untabled<'a>(&'a PtyManager);
+struct Untabled(UntabledCount);
 
-impl Drop for Untabled<'_> {
+impl Drop for Untabled {
     fn drop(&mut self) {
-        let (count, tabled) = &self.0.untabled;
+        let (count, tabled) = &*self.0;
         let mut n = count.lock().unwrap_or_else(|e| e.into_inner());
         *n = n.saturating_sub(1);
         if *n == 0 {
@@ -1203,29 +1529,25 @@ impl PtyManager {
     /// ([`PtyManager::wake_forker`]); asleep in between.
     pub fn serve_spawns(&self) {
         let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-        while let Ok(Some((cfg, answer))) = asked.recv() {
-            self.answer(&cfg, answer);
+        while let Ok(Some(start)) = asked.recv() {
+            start(self);
         }
     }
 
-    /// `cfg` forked, and its asker answered: counted as not yet in its table
-    /// ([`Self::untabled`]) from before the answer, as no longer where nobody took it.
-    fn answer(&self, cfg: &PtySpawnConfig, answer: mpsc::Sender<Result<SpawnedPty, PtyError>>) {
-        let spawned = SpawnedPty::spawn(cfg);
-        let forked = spawned.is_ok();
-        if forked {
+    // Send the guard with the terminal. Even a successful send can go unread.
+    fn answer_checked<T>(&self, answer: mpsc::Sender<Checked<(T, Untabled)>>, spawned: Checked<T>) {
+        let reply = spawned.map(|pty| {
             *self.untabled.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        }
-        if answer.send(spawned).is_err() && forked {
-            drop(Untabled(self));
-        }
+            (pty, Untabled(self.untabled.clone()))
+        });
+        let _ = answer.send(reply);
     }
 
     /// Waits, `within` at most, till each terminal the forking thread started is in its
     /// table (an agent's, or a job's): before a hand-over is prepared, on the forking thread,
     /// which starts nothing meanwhile. False where one still wasn't.
     pub fn wait_tabled(&self, within: std::time::Duration) -> bool {
-        let (count, tabled) = &self.untabled;
+        let (count, tabled) = &*self.untabled;
         let n = count.lock().unwrap_or_else(|e| e.into_inner());
         let (n, _) = tabled.wait_timeout_while(n, within, |n| *n > 0).unwrap_or_else(|e| e.into_inner());
         *n == 0
@@ -1236,8 +1558,8 @@ impl PtyManager {
     pub fn serve_spawns_within(&self, within: std::time::Duration) {
         let by = std::time::Instant::now() + within;
         let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-        while let Ok(Some((cfg, answer))) = asked.recv_timeout(by.saturating_duration_since(std::time::Instant::now())) {
-            self.answer(&cfg, answer);
+        while let Ok(Some(start)) = asked.recv_timeout(by.saturating_duration_since(std::time::Instant::now())) {
+            start(self);
         }
     }
 
@@ -1250,39 +1572,111 @@ impl PtyManager {
     /// registry holds one run of each, and one put in over another left that one going,
     /// unknown to the daemon (2026-12-08).
     pub fn spawn(&self, tree_id: String, handle: String, cfg: &PtySpawnConfig, on_event: Option<mpsc::Sender<PtyEvent>>) -> Result<Arc<PtySession>, PtyError> {
-        if let Some(running) = self.get(&tree_id, &handle).filter(|s| s.is_alive()) {
-            return Err(PtyError::Running(running.pid));
+        let key = (tree_id, handle);
+        checked_launch(self.running(&key), || self.start_checked(cfg), |pty| self.register(key, cfg, on_event, pty, new_id(), Lifetime::default())).map_err(LaunchFailure::into_error)
+    }
+
+    /// Start a numbered run. Call `record` on the requesting thread after
+    /// acquisition, before the reader can start. Only its returned observer
+    /// stays with the terminal. It must only invalidate the binding, without
+    /// waiting or calling back into the manager. The reader may hold the
+    /// handoff lock. Removal is reported after releasing the registry lock.
+    pub fn spawn_recorded<F>(
+        &self,
+        tree_id: String,
+        handle: String,
+        cfg: &PtySpawnConfig,
+        on_event: Option<mpsc::Sender<PtyEvent>>,
+        record: impl FnOnce(LaunchIdentity<'_>) -> F,
+    ) -> Result<Arc<PtySession>, LaunchFailure>
+    where
+        F: Fn(TerminalEnd) + Send + Sync + 'static,
+    {
+        self.launch((tree_id, handle), cfg, || self.start_checked(cfg), record, |key, pty, id, lifetime| self.register(key, cfg, on_event, pty, id, lifetime))
+    }
+
+    fn running(&self, key: &(String, String)) -> Option<u32> {
+        self.sessions.lock().unwrap().get(key).filter(|s| s.is_alive()).map(|s| s.pid)
+    }
+
+    fn launch<P, G, S, F>(
+        &self,
+        key: (String, String),
+        cfg: &PtySpawnConfig,
+        acquire: impl FnOnce() -> Checked<(P, G)>,
+        record: impl FnOnce(LaunchIdentity<'_>) -> F,
+        install: impl FnOnce((String, String), P, String, Lifetime) -> Result<S, PtyError>,
+    ) -> Checked<S>
+    where
+        F: Fn(TerminalEnd) + Send + Sync + 'static,
+    {
+        if cfg.run == 0 {
+            return Err(LaunchFailure::NoFork(PtyError::Io(io::Error::new(io::ErrorKind::InvalidInput, "a recorded terminal needs a run number"))));
         }
-        // (Counted as not in the table till this returns: `wait_tabled`.)
-        let (pty, _untabled) = self.started_by_forker(cfg)?;
-        let sess = PtySession::from_spawned(new_id(), cfg.run, cfg.personal, tree_id.clone(), handle.clone(), Arc::new(pty), cfg.cols, cfg.rows, (None, 0), on_event, None, None)?;
+        checked_launch(self.running(&key), acquire, |pty| {
+            let id = new_id();
+            let observer = record(LaunchIdentity { pty_id: &id, tree_id: &key.0, handle: &key.1, run: cfg.run, cwd: &cfg.cwd });
+            let first = std::sync::Once::new();
+            let lifetime = Lifetime(Some(Arc::new(move |end| first.call_once(|| observer(end)))));
+            install(key, pty, id, lifetime)
+        })
+    }
+
+    fn register(&self, key: (String, String), cfg: &PtySpawnConfig, on_event: Option<mpsc::Sender<PtyEvent>>, pty: SpawnedPty, id: String, lifetime: Lifetime) -> Result<Arc<PtySession>, PtyError> {
+        let sess = PtySession::from_spawned(id, cfg.run, cfg.personal, key.0.clone(), key.1.clone(), Arc::new(pty), cfg.cols, cfg.rows, (None, 0), on_event, None, None, lifetime.clone())
+            .inspect_err(|_| lifetime.reader_done(false))?;
         let mut sessions = self.sessions.lock().unwrap();
         // (One started meanwhile: this one ended whole, its group with it, not kept.)
-        if let Some(running) = sessions.get(&(tree_id.clone(), handle.clone())).filter(|s| s.is_alive()) {
+        if let Some(running) = sessions.get(&key).filter(|s| s.is_alive()) {
             let pid = running.pid;
             drop(sessions);
+            lifetime.finish(TerminalEnd::Replaced);
             sess.pty.signal(libc::SIGKILL);
             return Err(PtyError::Running(pid));
         }
-        sessions.insert((tree_id, handle), sess.clone());
+        let old = sessions.insert(key, sess.clone());
         drop(sessions);
+        if let Some(old) = old {
+            old.lifetime.finish(TerminalEnd::Replaced);
+        }
         self.wake_watchers();
         Ok(sess)
     }
 
     /// `cfg` started, by the forking thread where one has said it is: counted as not in its
     /// table till what is returned with it is dropped ([`Self::wait_tabled`]).
-    fn started_by_forker(&self, cfg: &PtySpawnConfig) -> Result<(SpawnedPty, Option<Untabled<'_>>), PtyError> {
+    fn started_by_forker(&self, cfg: &PtySpawnConfig) -> Result<(SpawnedPty, Option<Untabled>), PtyError> {
+        self.start_checked(cfg).map_err(LaunchFailure::into_error)
+    }
+
+    fn start_checked(&self, cfg: &PtySpawnConfig) -> Checked<(SpawnedPty, Option<Untabled>)> {
         match self.forker.get() {
             Some(forker) if *forker != std::thread::current().id() => {
-                let gone = || PtyError::Io(io::Error::other("the daemon isn't starting processes now"));
-                let (answer, answered) = mpsc::channel();
-                self.asks.send(Some((cfg.clone(), answer))).map_err(|_| gone())?;
-                let pty = answered.recv().map_err(|_| gone())??;
-                Ok((pty, Some(Untabled(self))))
+                let cfg = cfg.clone();
+                let (pty, guard) = checked_ask(|answer| {
+                    self.asks.send(Some(Box::new(move |manager| {
+                        manager.answer_checked(answer, SpawnedPty::spawn_checked(&cfg));
+                    })))
+                })?;
+                Ok((pty, Some(guard)))
             }
-            _ => SpawnedPty::spawn(cfg).map(|pty| (pty, None)),
+            _ => SpawnedPty::spawn_checked(cfg).map(|pty| (pty, None)),
         }
+    }
+
+    /// Start an agent's job without a terminal on the same thread as
+    /// its agent. The init's parent-death signal follows that thread
+    /// across exec. The job runner owns its start gate and waits for it.
+    pub fn spawn_job_command(&self, mut cmd: std::process::Command) -> io::Result<std::process::Child> {
+        if self.forker.get().is_none_or(|id| *id == std::thread::current().id()) {
+            return cmd.spawn();
+        }
+        let gone = || io::Error::other("the daemon isn't starting processes now");
+        let (answer, answered) = mpsc::channel();
+        self.asks.send(Some(Box::new(move |_| {
+            let _ = answer.send(cmd.spawn());
+        }))).map_err(|_| gone())?;
+        answered.recv().map_err(|_| gone())?
     }
 
     /// Job `job_id` of `tree_id` started on a terminal of its own (`crate::job`), by the
@@ -1295,7 +1689,21 @@ impl PtyManager {
         }
         // (Counted as not in the table till this returns: `wait_tabled`.)
         let (pty, _untabled) = self.started_by_forker(cfg)?;
-        let sess = PtySession::from_spawned(new_id(), cfg.run, false, tree_id, crate::job::job_handle(job_id), Arc::new(pty), cfg.cols, cfg.rows, (None, 0), on_event, None, cfg.job.clone())?;
+        let sess = PtySession::from_spawned(
+            new_id(),
+            cfg.run,
+            false,
+            tree_id,
+            crate::job::job_handle(job_id),
+            Arc::new(pty),
+            cfg.cols,
+            cfg.rows,
+            (None, 0),
+            on_event,
+            None,
+            cfg.job.clone(),
+            Lifetime::default(),
+        )?;
         self.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(job_id.to_owned(), sess.clone());
         Ok(sess)
     }
@@ -1344,14 +1752,26 @@ impl PtyManager {
     }
 
     pub fn remove(&self, tree_id: &str, handle: &str) -> Option<Arc<PtySession>> {
-        self.sessions.lock().unwrap().remove(&(tree_id.to_owned(), handle.to_owned()))
+        self.detach(tree_id, handle, None)
     }
 
     /// [`Self::remove`] of the terminal `pty_id` only: not one started since in its place.
     pub fn remove_this(&self, tree_id: &str, handle: &str, pty_id: &str) -> Option<Arc<PtySession>> {
+        self.detach(tree_id, handle, Some(pty_id))
+    }
+
+    fn detach(&self, tree_id: &str, handle: &str, pty_id: Option<&str>) -> Option<Arc<PtySession>> {
         let mut sessions = self.sessions.lock().unwrap();
         let key = (tree_id.to_owned(), handle.to_owned());
-        if sessions.get(&key).is_some_and(|s| s.pty_id == pty_id) { sessions.remove(&key) } else { None }
+        if let Some(id) = pty_id
+            && sessions.get(&key)?.pty_id != id
+        {
+            return None;
+        }
+        let session = sessions.remove(&key)?;
+        drop(sessions);
+        session.lifetime.finish(TerminalEnd::Replaced);
+        Some(session)
     }
 
     /// How many terminals have joined so far: read before looking at them, and given to
@@ -1466,7 +1886,11 @@ impl PtyManager {
         let mut count = 0;
         for e in entries {
             if let Ok(sess) = unsafe { PtySession::adopt(e, on_event.clone(), None) } {
-                self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert((e.tree_id.clone(), e.handle.clone()), sess);
+                let key = (e.tree_id.clone(), e.handle.clone());
+                let old = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(key, sess);
+                if let Some(old) = old {
+                    old.lifetime.finish(TerminalEnd::Replaced);
+                }
                 count += 1;
             }
         }
@@ -1491,6 +1915,13 @@ fn read_proc_lineage(pid: u32) -> Option<(u32, u32, u32)> {
     let sid = fields[3].parse::<u32>().ok()?;
     Some((ppid, pgrp, sid))
 }
+
+#[cfg(test)]
+#[path = "../../armada-proto/tests/scratch/mod.rs"]
+mod scratch;
+
+#[cfg(test)]
+mod launch_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1572,6 +2003,33 @@ mod tests {
         sess.terminate(Duration::from_millis(300));
         assert_eq!(found, (false, 0, None), "an agent's lookup found a job's terminal");
         assert!(mgr.job_get("j1").is_some(), "the job runner's own lookup didn't find it");
+    }
+
+    /// An inherited listener can ask for a job before the main loop
+    /// starts. Even a reload already waiting behind it must let it start.
+    #[test]
+    fn a_job_queued_before_the_forker_serves_gets_its_answer() {
+        const HANG_GUARD: Duration = Duration::from_secs(75);
+        let mgr = Arc::new(PtyManager::new());
+        mgr.fork_on_this_thread();
+        let (done, answer) = mpsc::channel();
+        let client = {
+            let mgr = mgr.clone();
+            std::thread::spawn(move || {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.args(["-c", "exit 17"]);
+                let result = mgr.spawn_job_command(cmd).and_then(|mut child| child.wait());
+                done.send(result).unwrap();
+            })
+        };
+        // Receive and put back the only request so we know it arrived
+        // before the wake and before the first call to serve_spawns.
+        let request = mgr.asked.lock().unwrap().recv_timeout(HANG_GUARD).unwrap();
+        mgr.asks.send(request).unwrap();
+        mgr.wake_forker();
+        mgr.serve_spawns();
+        assert_eq!(answer.recv_timeout(HANG_GUARD).unwrap().unwrap().code(), Some(17));
+        client.join().unwrap();
     }
 
     /// A hand-over waits till each terminal the forking thread started for another thread is
@@ -1663,24 +2121,7 @@ mod tests {
 
     #[test]
     fn a_terminal_handed_over_keeps_its_screen_and_what_was_written_meanwhile() {
-        // (A name of its own: another agent's run of this test, in a PID namespace of its
-        // own, can have the same pid.)
-        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 ^ (u64::from(std::process::id()) << 32);
-        let dir = PathBuf::from(format!("/var/tmp/olo-armada-pty-handoff-{:012x}", id & 0xffff_ffff_ffff));
-        std::fs::create_dir_all(&dir).unwrap();
-        // (Removed as the test ends, a failing one's too, but where OLO_KEEP_TEST_DIRS=1
-        // keeps a failed one's.)
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                if std::thread::panicking() && std::env::var_os("OLO_KEEP_TEST_DIRS").is_some_and(|v| v == "1") {
-                    eprintln!("kept {} (OLO_KEEP_TEST_DIRS=1)", self.0.display());
-                    return;
-                }
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _gone = Gone(dir.clone());
+        let dir = super::scratch::TestDir::make("olo-pty-handoff-", "", usize::MAX, None);
         let mgr = PtyManager::new();
         let cfg = PtySpawnConfig {
             argv: vec!["/bin/sh".into(), "-c".into(), "echo shown-before; read a; echo meanwhile-$a; read b; echo after-$b; sleep 30".into()],
@@ -1771,6 +2212,96 @@ mod tests {
         }
     }
 
+    #[test]
+    fn preview_waits_for_complete_sequences_without_answering_or_cutting_them() {
+        let script = "stty -echo; printf 'one \\033[3'; read a; printf '1mR\\033[0m \\347\\225'; read b; printf '\\214!'; read c";
+        let (session, output) = preview_session(script);
+        let mut state = olo_rex_vt::RenderState::new().unwrap();
+        for suffix in [&b"\x1b[3"[..], b"\xe7\x95"] {
+            through(&output, suffix);
+            assert!(preview::read(&session.0, &mut state, &AtomicBool::new(true)).unwrap().is_none(), "published half a terminal write");
+            session.0.write_input(b"\n".to_vec()).unwrap();
+        }
+        let end = through(&output, b"!");
+        let screen = preview::read(&session.0, &mut state, &AtomicBool::new(true)).unwrap().unwrap();
+        assert_eq!(screen.seq, end);
+        let line = &screen.rows[0].cells;
+        assert_eq!(line[4].codepoint, 'R' as u32);
+        assert!(line[4].fg.is_some());
+        assert_eq!(line[6].codepoint, '界' as u32);
+        assert_eq!(line[6].wide, olo_rex_vt::CellWide::Wide);
+        assert_eq!(line[7].wide, olo_rex_vt::CellWide::SpacerTail);
+        assert_eq!(line[8].codepoint, '!' as u32);
+        assert_eq!(session.0.human_input(), 0);
+        assert_eq!(state.size(), (100, 30));
+    }
+
+    #[test]
+    fn preview_blanks_concealed_text_and_drops_packed_cells() {
+        let (session, output) = preview_session("printf 'A\\033[8mpáss界\\033[0mZ'; read hold");
+        through(&output, b"Z");
+        let screen = preview::read(&session.0, &mut olo_rex_vt::RenderState::new().unwrap(), &AtomicBool::new(true)).unwrap().unwrap();
+        let row = &screen.rows[0];
+        assert_eq!(row.cells[0].codepoint, 'A' as u32);
+        assert_eq!(row.cells[7].codepoint, 'Z' as u32);
+        assert!(row.cells[1..7].iter().all(|cell| cell.codepoint == 0 && cell.grapheme.is_empty()), "concealed text in preview");
+        assert!(row.raw.cells.is_empty());
+    }
+
+    #[test]
+    fn preview_coalesces_writes_but_still_wakes_a_slow_reader_when_the_lead_exits() {
+        let (session, output) = preview_session("stty -echo; printf A; read a; printf B; read b; printf C; read c; printf D; read d; printf E; read e");
+        let wakes = || session.0.term.lock().unwrap().wakes.load(Ordering::Relaxed);
+        let advance = |suffix: &[u8]| {
+            session.0.write_input(b"\n".to_vec()).unwrap();
+            through(&output, suffix);
+        };
+        through(&output, b"A");
+        assert_eq!(wakes(), 0);
+        let mut watch = preview::Preview::subscribe(&session.0).unwrap();
+        watch.capture(1, 0, 1, 38, 5).unwrap().unwrap();
+        advance(b"B");
+        advance(b"C");
+        assert_eq!(wakes(), 1);
+        drop(watch);
+        advance(b"D");
+        assert_eq!(wakes(), 1, "unsubscribed worker woke");
+        let mut slow = preview::Preview::subscribe(&session.0).unwrap();
+        slow.capture(2, 0, 2, 38, 5).unwrap().unwrap();
+        advance(b"E");
+        assert_eq!(wakes(), 2);
+        session.0.write_input(b"\n".to_vec()).unwrap();
+        assert!(matches!(output.recv_timeout(Duration::from_secs(15)).expect("PTY exit hang guard"), PtyEvent::Exited { .. }));
+        assert_eq!(wakes(), 3, "a pending frame hid the exit wake");
+    }
+
+    struct Live(Arc<PtySession>);
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.0.terminate(Duration::from_millis(300));
+        }
+    }
+
+    fn preview_session(script: &str) -> (Live, mpsc::Receiver<PtyEvent>) {
+        let (tx, events) = mpsc::channel();
+        let mut cfg = run_of(script);
+        cfg.cwd = std::env::temp_dir();
+        (Live(PtyManager::new().spawn("site".into(), "lead".into(), &cfg, Some(tx)).unwrap()), events)
+    }
+
+    fn through(events: &mpsc::Receiver<PtyEvent>, suffix: &[u8]) -> u64 {
+        let end = Instant::now() + Duration::from_secs(15);
+        let mut seen = Vec::new();
+        loop {
+            let PtyEvent::Output { bytes, seq, .. } = events.recv_timeout(end.saturating_duration_since(Instant::now())).expect("preview output hang guard") else { panic!("unexpected PTY event") };
+            seen.extend(bytes);
+            if seen.ends_with(suffix) {
+                return seq;
+            }
+        }
+    }
+
     /// The screen of snapshot `shot`, as plain text.
     fn text_of(shot: &Snapshot) -> String {
         let (term, _) = olo_rex_vt::snapshot::SnapshotDecoder::decode_all(shot.bytes.clone(), false, None).expect("a snapshot that decodes");
@@ -1829,55 +2360,83 @@ mod tests {
         assert!(text_of(&shot).contains("end"), "{:?}", text_of(&shot));
     }
 
-    /// Every terminal, agents' and jobs', is handed to the daemon's next build with its
-    /// screen, those in the middle of a sequence too: one that ends it is read on to its end,
-    /// one that never does is cut at the bound, and all of them together hold the update
-    /// that bound, not that bound each. (Mid-sequence, its screen was none: the next build started it blank.)
+    // Only the thread handing this test's terminals over uses this clock.
+    // Reader threads and other tests keep their own time.
+    thread_local! {
+        static READ_CLOCK: std::cell::RefCell<Option<ReadClock>> = const { std::cell::RefCell::new(None) };
+    }
+
+    struct ReadClock {
+        finish: std::fs::File,
+        output: mpsc::Receiver<PtyEvent>,
+        guard: Instant,
+        deadlines: Vec<Instant>,
+    }
+
+    /// At the first wait, let one terminal finish its escape sequence.
+    /// Once the reader has drawn it, expire the wait for every terminal.
+    pub(super) fn read_deadline(deadline: Instant) -> Instant {
+        use std::io::Write as _;
+        READ_CLOCK.with_borrow_mut(|clock| {
+            let Some(clock) = clock else { return deadline };
+            if clock.deadlines.is_empty() {
+                clock.finish.write_all(b"\n").unwrap();
+                let event = clock.output.recv_timeout(clock.guard.saturating_duration_since(Instant::now())).expect("the terminal never finished the erase");
+                assert!(matches!(event, PtyEvent::Output { ref handle, ref bytes, .. } if handle == "ends" && bytes == b"K"), "{event:?}");
+            }
+            clock.deadlines.push(deadline);
+            Instant::now()
+        })
+    }
+
+    /// An update gives agents and jobs one deadline to finish a sequence.
+    /// The next build gets a screen from each, including the ones cut short.
     #[test]
     fn every_terminal_is_handed_over_with_its_screen_within_one_bound() {
-        // (As `a_terminal_handed_to_the_next_build_keeps_its_screen`'s.)
-        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 ^ (u64::from(std::process::id()) << 32);
-        let dir = PathBuf::from(format!("/var/tmp/olo-armada-pty-fleet-{:012x}", id & 0xffff_ffff_ffff));
-        std::fs::create_dir_all(&dir).unwrap();
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _gone = Gone(dir.clone());
+        const HANDOVER_HANG_GUARD: Duration = Duration::from_secs(75);
+        let dir = super::scratch::TestDir::make("olo-pty-fleet-", "", usize::MAX, None);
         let mgr = PtyManager::new();
-        // (Twelve stopped in the middle of a colour for good; one whose colour ends once the
-        // hand-over has begun, when a file is there.)
-        let stuck: Vec<_> = (0..12).map(|i| mgr.spawn("t1".into(), format!("stuck{i}"), &run_of(&format!("printf 'stuck-{i} \\033[3'; sleep 30")), None).expect("spawn pty")).collect();
-        // (And six jobs' terminals the same, handed over with the agents': prepared after
-        // them, each on its own, they held the update the bound again for each, 3 s.)
-        let jobs: Vec<_> = (0..6).map(|i| mgr.job_spawn(&format!("j{i}"), "t1".into(), &run_of(&format!("printf 'job-{i} \\033[3'; sleep 30")), None).expect("spawn a job's pty")).collect();
+        let (tx, output) = mpsc::channel();
+        let stuck: Vec<_> = (0..12)
+            .map(|i| mgr.spawn("t1".into(), format!("stuck{i}"), &run_of(&format!("printf 'stuck-{i} \\033[2'; read hold")), Some(tx.clone())).expect("spawn pty"))
+            .collect();
+        let jobs: Vec<_> = (0..6)
+            .map(|i| mgr.job_spawn(&format!("j{i}"), "t1".into(), &run_of(&format!("printf 'job-{i} \\033[2'; read hold")), Some(tx.clone())).expect("spawn a job's pty"))
+            .collect();
+
+        // One byte completes the erase and changes the screen in the same read.
         let go = dir.join("go");
-        let ends = mgr.spawn("t1".into(), "ends".into(), &run_of(&format!("printf 'ends \\033[3'; while [ ! -e {} ]; do sleep 0.02; done; printf '2mgreen'; sleep 30", go.display())), None).expect("spawn pty");
-        let end = Instant::now() + Duration::from_secs(10);
-        while !(stuck.iter().all(|s| s.plain_text(0).contains("stuck-")) && jobs.iter().all(|s| s.plain_text(0).contains("job-")) && ends.plain_text(0).contains("ends")) {
-            assert!(Instant::now() < end, "never all shown");
-            std::thread::sleep(Duration::from_millis(10));
+        let fifo = std::ffi::CString::new(go.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: fifo is a terminated path in this test's directory.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let finish = std::fs::OpenOptions::new().read(true).write(true).open(go).unwrap();
+        let mut cfg = run_of("printf 'ends\\nerase me\\033[2'; read go < go; printf K; read hold");
+        cfg.cwd = dir.clone();
+        let ends = mgr.spawn("t1".into(), "ends".into(), &cfg, Some(tx)).expect("spawn pty");
+
+        let guard = Instant::now() + HANDOVER_HANG_GUARD;
+        let mut seen = HashMap::<String, Vec<u8>>::new();
+        while seen.values().filter(|bytes| bytes.ends_with(b"\x1b[2")).count() < 19 {
+            let event = output.recv_timeout(guard.saturating_duration_since(Instant::now())).expect("never saw all 19 partial sequences");
+            let PtyEvent::Output { handle, bytes, .. } = event else { panic!("unexpected terminal event: {event:?}") };
+            seen.entry(handle).or_default().extend(bytes);
         }
-        let going = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
-            std::fs::write(go, b"").unwrap();
-        });
-        let began = Instant::now();
+        READ_CLOCK.set(Some(ReadClock { finish, output, guard, deadlines: Vec::new() }));
         let (entries, job_entries) = mgr.prepare_handoffs_with_jobs(&dir, true);
-        let took = began.elapsed();
-        going.join().unwrap();
+        let deadlines = READ_CLOCK.take().unwrap().deadlines;
         assert_eq!((entries.len(), job_entries.len()), (13, 6));
-        // (The bound once, 0.5 s, and not 0.5 s for each of eighteen, 9 s.)
-        assert!(took < Duration::from_millis(2500), "the hand-over took {took:?}");
+        assert_eq!(deadlines.len(), 19);
+        assert!(deadlines.iter().all(|by| *by == deadlines[0]), "the handover gave terminals separate deadlines");
         for entry in entries.iter().chain(job_entries.iter().map(|j| &j.entry)) {
             let file = entry.screen.as_ref().unwrap_or_else(|| panic!("{} handed over with no screen", entry.handle));
             let (term, _) = olo_rex_vt::snapshot::SnapshotDecoder::decode_all(std::fs::read(file).unwrap(), false, None).unwrap();
             let text = term.format(FormatKind::Plain, false, true).unwrap_or_default();
             let shown = match crate::job::job_of(&entry.handle) {
                 Some(job) => format!("job-{}", &job[1..]),
-                None if entry.handle == "ends" => "ends green".to_owned(),
+                None if entry.handle == "ends" => {
+                    assert!(!text.contains("erase me"), "the handover cut the erase short: {text:?}");
+                    "ends".to_owned()
+                }
                 None => format!("stuck-{}", &entry.handle[5..]),
             };
             assert!(text.contains(&shown), "{}'s screen: {text:?}", entry.handle);
@@ -1935,15 +2494,7 @@ mod tests {
     /// restart", -1.)
     #[test]
     fn a_runs_end_across_a_hand_over_is_told_once_with_its_own_code() {
-        let dir = PathBuf::from(format!("/var/tmp/olo-armada-pty-ends-{}-{:x}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() & 0xffff_ffff_ffff));
-        std::fs::create_dir_all(&dir).unwrap();
-        struct Gone(PathBuf);
-        impl Drop for Gone {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _gone = Gone(dir.clone());
+        let dir = super::scratch::TestDir::make("olo-pty-ends-", "", usize::MAX, None);
         let cfg = |script: String| PtySpawnConfig {
             argv: vec!["/bin/sh".into(), "-c".into(), script],
             cwd: PathBuf::from("/var/tmp"),

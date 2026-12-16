@@ -232,10 +232,8 @@ pub struct Person {
 
 impl Person {
     fn read(line: &Line) -> Person {
-        let value = line.value.trim();
-        let address = if value.len() >= 7 && value[..7].eq_ignore_ascii_case("mailto:") { &value[7..] } else { value };
         Person {
-            address: address.to_owned(),
+            address: calendar_address(&line.value).to_owned(),
             name: line.param("CN").unwrap_or_default().to_owned(),
             answer: match line.param("PARTSTAT").unwrap_or_default().to_ascii_uppercase().as_str() {
                 "ACCEPTED" => Answer::Yes,
@@ -246,6 +244,11 @@ impl Person {
             optional: line.param("ROLE").is_some_and(|r| r.eq_ignore_ascii_case("OPT-PARTICIPANT")),
         }
     }
+}
+
+fn calendar_address(value: &str) -> &str {
+    let value = value.trim();
+    if value.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("mailto:")) { &value[7..] } else { value }
 }
 
 impl Answer {
@@ -260,30 +263,218 @@ impl Answer {
     }
 }
 
-/// Whether `line` (an `ATTENDEE`, an `ORGANIZER`) is of one of the
-/// addresses `me`.
-fn is_of(line: &Line, me: &[String]) -> bool {
-    let value = line.value.trim();
-    let address = if value.len() >= 7 && value[..7].eq_ignore_ascii_case("mailto:") { &value[7..] } else { value };
-    me.iter().any(|m| m.eq_ignore_ascii_case(address))
+const NOT_INVITED: &str = "You aren’t among this event’s guests.";
+const OCCURRENCE_GONE: &str = "This occurrence is no longer on the calendar.";
+const ALARM_CHANGED: &str = "The reminder changed since it was saved.";
+
+/// A guest may update Going, their own reminder, or both.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GuestEdit {
+    pub answer: Option<Answer>,
+    /// None leaves the reminder alone. Some(None) removes it.
+    pub reminder: Option<Option<i64>>,
 }
 
-/// An invitation answered: in every event of `cal` (a whole `VCALENDAR`:
-/// an event and the occurrences changed by themselves), the `ATTENDEE`
-/// that is one of the addresses `me` says `answer` (`PARTSTAT`), and no
-/// longer asks for one (`RSVP`). Nothing else changes: on a server that
-/// schedules (RFC 6638: Google's, Fastmail's, iCloud's), writing this is
-/// what sends the organizer the reply. Err: none of `me` is invited.
-pub fn answer(cal: &mut Component, me: &[String], answer: Answer) -> Result<(), &'static str> {
-    let mut any = false;
-    for event in cal.children.iter_mut().filter(|c| c.name == "VEVENT") {
-        for line in event.lines.iter_mut().filter(|l| l.name == "ATTENDEE" && is_of(l, me)) {
-            line.params.retain(|(n, _)| n != "PARTSTAT" && n != "RSVP");
-            line.params.push(("PARTSTAT".to_owned(), vec![answer.partstat().to_owned()]));
-            any = true;
+/// The fields an Undo or Redo restores, by original recurrence ID.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuestUndo {
+    id: Option<When>,
+    answer: Option<Answer>,
+    alarm: Option<AlarmEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AlarmEdit {
+    was: Vec<(usize, Component)>,
+    now: Vec<i64>,
+}
+
+fn reply_line(event: &Component, address: &str) -> Option<usize> {
+    if event.get("ORGANIZER").is_some_and(|line| address.eq_ignore_ascii_case(calendar_address(&line.value))) {
+        return None;
+    }
+    event.lines.iter().position(|line| line.name == "ATTENDEE" && address.eq_ignore_ascii_case(calendar_address(&line.value)))
+}
+
+fn set_reply(line: &mut Line, answer: Answer) -> Option<Answer> {
+    let was = Person::read(line).answer;
+    if was != answer {
+        line.params.retain(|(name, _)| name != "PARTSTAT");
+        line.params.push(("PARTSTAT".to_owned(), vec![answer.partstat().to_owned()]));
+    }
+    (was != answer).then_some(was)
+}
+
+fn event_id(event: &Component) -> Option<When> {
+    event.get("RECURRENCE-ID").and_then(When::read)
+}
+
+fn reply_component(cal: &Component, id: Option<&When>, viewer: &TimeZone) -> Option<usize> {
+    cal.children.iter().position(|event| {
+        event.name == "VEVENT" && match id {
+            None => event.get("RECURRENCE-ID").is_none(),
+            Some(id) => event_id(event).is_some_and(|which| same(&which, id, viewer)),
+        }
+    })
+}
+
+fn cancelled(event: &Component) -> bool {
+    event.get("STATUS").is_some_and(|line| line.value.eq_ignore_ascii_case("CANCELLED"))
+}
+
+fn relative_alarm(alarm: &Component) -> Option<i64> {
+    if alarm.name != "VALARM" {
+        return None;
+    }
+    let trigger = alarm.get("TRIGGER")?;
+    if trigger.param("RELATED").is_some_and(|value| value.eq_ignore_ascii_case("END")) || trigger.param("VALUE").is_some_and(|value| value.eq_ignore_ascii_case("DATE-TIME")) {
+        return None;
+    }
+    duration(&trigger.value)?.checked_neg()
+}
+
+fn relative_reminders(event: &Component) -> impl Iterator<Item = i64> + '_ {
+    event.children.iter().filter_map(relative_alarm)
+}
+
+fn take_relative_alarms(event: &mut Component) -> Vec<(usize, Component)> {
+    let mut relative = Vec::new();
+    for (at, alarm) in std::mem::take(&mut event.children).into_iter().enumerate() {
+        if relative_alarm(&alarm).is_some() {
+            relative.push((at, alarm));
+        } else {
+            event.children.push(alarm);
         }
     }
-    if any { Ok(()) } else { Err("You aren’t among this event’s guests.") }
+    relative
+}
+
+fn set_reminder(event: &mut Component, wants: Option<i64>) -> Option<AlarmEdit> {
+    if relative_reminders(event).eq(wants) {
+        return None;
+    }
+    let was = take_relative_alarms(event);
+    if let Some(before) = wants {
+        let (at, mut alarm) = was.first().cloned().unwrap_or_else(|| {
+            let mut alarm = Component::new("VALARM");
+            alarm.lines.push(Line::new("ACTION", "DISPLAY"));
+            alarm.lines.push(Line::text("DESCRIPTION", &event.text("SUMMARY").unwrap_or_else(|| "Reminder".to_owned())));
+            (event.children.len(), alarm)
+        });
+        let mut trigger = alarm.get("TRIGGER").cloned().unwrap_or_else(|| Line::new("TRIGGER", ""));
+        trigger.value = duration_text(before.saturating_neg());
+        alarm.set(trigger);
+        event.children.insert(at, alarm);
+    }
+    Some(AlarmEdit { was, now: wants.into_iter().collect() })
+}
+
+fn update_guest_component(event: &mut Component, line: usize, edit: GuestEdit) -> Option<GuestUndo> {
+    let answer = edit.answer.and_then(|answer| set_reply(&mut event.lines[line], answer));
+    let alarm = edit.reminder.and_then(|before| set_reminder(event, before));
+    (answer.is_some() || alarm.is_some()).then(|| GuestUndo { id: event_id(event), answer, alarm })
+}
+
+/// An instance with its own start and end, ready for an attendee property change.
+fn reply_override(master: &Component, id: &When, viewer: &TimeZone) -> Result<Component, &'static str> {
+    let event = Event::read(master).ok_or(OCCURRENCE_GONE)?;
+    let start = id.moment(viewer);
+    let to = start.checked_add(Span::new().seconds(1)).map_err(|_| OCCURRENCE_GONE)?;
+    let instance = occurrences(&event, &[], &start, &to, viewer).into_iter()
+        .find(|o| match o.id.as_ref() {
+            Some(which) => same(which, id, viewer),
+            None => event.repeats && same(&event.start, id, viewer) && !event.exdates.iter().any(|date| same(date, id, viewer)),
+        }).ok_or(OCCURRENCE_GONE)?;
+    let mut copy = master.clone();
+    for property in ["RRULE", "EXDATE", "RDATE", "EXRULE"] {
+        copy.remove(property);
+    }
+    let template = master.get("DTSTART").ok_or(OCCURRENCE_GONE)?;
+    let start = instance.id.unwrap_or(event.start.clone());
+    let at = |when: &When, clock: &When, property: &str, source: &Line| {
+        let when = match clock {
+            When::Zoned(z) => When::Zoned(when.moment(viewer).with_time_zone(z.time_zone().clone())),
+            other => other.at(when.local()),
+        };
+        let mut line = when.line(property);
+        line.params.clone_from(&source.params);
+        line
+    };
+    copy.set(at(&start, &event.start, "RECURRENCE-ID", template));
+    copy.set(at(&start, &event.start, "DTSTART", template));
+    if let Some(line) = master.get("DTEND") {
+        let end = match &event.end {
+            When::Zoned(z) => When::Zoned(instance.end.with_time_zone(z.time_zone().clone())),
+            other => other.at(instance.end.datetime()),
+        };
+        copy.set(at(&end, &event.end, "DTEND", line));
+    }
+    Ok(copy)
+}
+
+/// Edit the guest's own properties and return the previous values for Undo.
+/// The server delivers participation changes to the organizer.
+pub fn update_guest(
+    cal: &mut Component, address: &str, occurrence: Option<&When>, only_this: bool, edit: GuestEdit, viewer: &TimeZone,
+) -> Result<Vec<GuestUndo>, &'static str> {
+    let master = reply_component(cal, None, viewer);
+    if master.is_some_and(|at| cancelled(&cal.children[at])) {
+        return Err(OCCURRENCE_GONE);
+    }
+    let found = reply_component(cal, occurrence, viewer);
+    let mut new = match (occurrence, found) {
+        (Some(id), None) => Some(reply_override(&cal.children[master.ok_or(OCCURRENCE_GONE)?], id, viewer)?),
+        (_, Some(at)) if !cancelled(&cal.children[at]) => None,
+        _ => return Err(OCCURRENCE_GONE),
+    };
+    let target = new.as_ref().or_else(|| found.map(|at| &cal.children[at])).ok_or(OCCURRENCE_GONE)?;
+    let line = reply_line(target, address).ok_or(NOT_INVITED)?;
+    if only_this && let Some(mut new) = new.take() {
+        let before = update_guest_component(&mut new, line, edit);
+        if before.is_some() {
+            cal.children.push(new);
+        }
+        return Ok(before.into_iter().collect());
+    }
+    let mut before = Vec::new();
+    for (at, event) in cal.children.iter_mut().enumerate() {
+        if event.name != "VEVENT" || cancelled(event) || (only_this && found != Some(at)) {
+            continue;
+        }
+        if let Some(line) = reply_line(event, address)
+            && let Some(changed) = update_guest_component(event, line, edit)
+        {
+            before.push(changed);
+        }
+    }
+    Ok(before)
+}
+
+/// Undo the guest's edits against the event as it now stands. An override
+/// created by the guest keeps its recurrence ID and any later edits.
+pub fn restore_guest(cal: &mut Component, address: &str, statuses: &[GuestUndo], viewer: &TimeZone) -> Result<Vec<GuestUndo>, &'static str> {
+    let lines = statuses.iter().map(|status| {
+        let at = reply_component(cal, status.id.as_ref(), viewer).filter(|&at| !cancelled(&cal.children[at])).ok_or(OCCURRENCE_GONE)?;
+        let line = reply_line(&cal.children[at], address).ok_or(NOT_INVITED)?;
+        if let Some(edit) = &status.alarm
+            && !relative_reminders(&cal.children[at]).eq(edit.now.iter().copied())
+        {
+            return Err(ALARM_CHANGED);
+        }
+        Ok((at, line, status))
+    }).collect::<Result<Vec<_>, &'static str>>()?;
+    Ok(lines.into_iter().filter_map(|(at, line, status)| {
+        let event = &mut cal.children[at];
+        let answer = status.answer.and_then(|answer| set_reply(&mut event.lines[line], answer));
+        let alarm = status.alarm.as_ref().map(|edit| {
+            let was = take_relative_alarms(event);
+            for (at, alarm) in &edit.was {
+                event.children.insert((*at).min(event.children.len()), alarm.clone());
+            }
+            AlarmEdit { was, now: relative_reminders(event).collect() }
+        });
+        (answer.is_some() || alarm.is_some()).then(|| GuestUndo { id: status.id.clone(), answer, alarm })
+    }).collect())
 }
 
 /// Who's invited to the event `c` (a `VEVENT`), set by who organizes
@@ -417,11 +608,7 @@ impl Event {
         // An alarm that says how long before the start (most do).
         let alarms = c
             .children_named("VALARM")
-            .filter_map(|a| {
-                let t = a.get("TRIGGER")?;
-                let related_end = t.param("RELATED").is_some_and(|r| r.eq_ignore_ascii_case("END"));
-                (!related_end && !t.param("VALUE").is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"))).then(|| duration(&t.value)).flatten().map(|s| -s)
-            })
+            .filter_map(relative_alarm)
             .collect();
         Some(Event {
             uid: c.text("UID").unwrap_or_default(),
@@ -982,24 +1169,135 @@ ATTENDEE;CN=Ben;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ben@example.org
 END:VEVENT
 END:VCALENDAR
 ";
-        let me = ["other@example.org".to_owned(), "ben@example.org".to_owned()];
+        let me = "ben@example.org";
+        let zone = TimeZone::UTC;
         let mut cal = ical::parse(text).remove(0);
-        assert_eq!(answer(&mut cal, &me, Answer::Maybe), Ok(()));
+        let occurrence = When::read(&Line::new("RECURRENCE-ID", "20261204T140000Z")).unwrap();
+        let before = cal.clone();
+        let undo = update_guest(&mut cal, me, Some(&occurrence), true, GuestEdit { answer: Some(Answer::No), reminder: None }, &zone).unwrap();
+        assert_eq!(cal.children[..2], before.children);
+        let single = &cal.children[2];
+        assert_eq!(single.text("RECURRENCE-ID").as_deref(), Some("20261204T140000Z"));
+        assert_eq!(single.text("DTSTART").as_deref(), Some("20261204T140000Z"));
+        assert_eq!(single.text("DTEND").as_deref(), Some("20261204T150000Z"));
+        assert!(single.get("RRULE").is_none());
+        assert_eq!(single.all("ATTENDEE").map(|line| Person::read(line).answer).collect::<Vec<_>>(), [Answer::No, Answer::Yes]);
+
+        cal.children[2].set(Line::text("LOCATION", "New room"));
+        restore_guest(&mut cal, me, &undo, &zone).unwrap();
+        assert_eq!(cal.children[2].text("LOCATION").as_deref(), Some("New room"));
+        assert_eq!(Person::read(cal.children[2].get("ATTENDEE").unwrap()).answer, Answer::NotYet);
+
+        let moved = event_id(&cal.children[1]).unwrap();
+        update_guest(&mut cal, me, Some(&moved), true, GuestEdit { answer: Some(Answer::Yes), reminder: None }, &zone).unwrap();
+        assert_eq!(cal.children.len(), 3);
+        assert_eq!(cal.children[1].text("DTSTART").as_deref(), Some("20261127T150000Z"));
+        assert_eq!(Person::read(cal.children[1].get("ATTENDEE").unwrap()).answer, Answer::Yes);
+        update_guest(&mut cal, me, Some(&occurrence), false, GuestEdit { answer: Some(Answer::Maybe), reminder: None }, &zone).unwrap();
         // (As written, its long lines' folds undone.)
         let written = ical::unfold(&cal.write()).join("\n");
-        assert!(written.contains("ATTENDEE;CN=Ben;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:Ben@Example.org"), "{written}");
-        assert!(written.contains("ATTENDEE;CN=Ben;PARTSTAT=TENTATIVE:mailto:ben@example.org"), "{written}");
-        assert!(written.contains("ATTENDEE;CN=Dana;PARTSTAT=ACCEPTED:mailto:dana@example.org") && written.contains("X-KEPT:as it is") && !written.contains("RSVP"), "{written}");
+        assert!(written.contains("ATTENDEE;CN=Ben;RSVP=TRUE;ROLE=REQ-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:Ben@Example.org"), "{written}");
+        assert!(written.contains("ATTENDEE;CN=Ben;RSVP=TRUE;PARTSTAT=TENTATIVE:mailto:ben@example.org"), "{written}");
+        assert!(written.contains("ATTENDEE;CN=Dana;PARTSTAT=ACCEPTED:mailto:dana@example.org") && written.contains("X-KEPT:as it is"), "{written}");
+        assert_eq!(written.matches("PARTSTAT=TENTATIVE").count(), 3);
         // (Read back: that's my answer; and changed again.)
         let mine = |cal: &ical::Component| Event::read(&cal.children[0]).unwrap().attendees.iter().find(|p| p.address.eq_ignore_ascii_case("ben@example.org")).map(|p| p.answer);
         assert_eq!(mine(&cal), Some(Answer::Maybe));
-        answer(&mut cal, &me, Answer::No).unwrap();
+        update_guest(&mut cal, me, Some(&occurrence), false, GuestEdit { answer: Some(Answer::No), reminder: None }, &zone).unwrap();
         assert_eq!(mine(&cal), Some(Answer::No));
-        assert_eq!(cal.write().matches("PARTSTAT=DECLINED").count(), 2);
+        assert_eq!(cal.write().matches("PARTSTAT=DECLINED").count(), 3);
         // Not one of the guests: nothing changes.
         let before = cal.clone();
-        assert!(answer(&mut cal, &["sam@example.org".to_owned()], Answer::Yes).is_err());
+        assert!(update_guest(&mut cal, "sam@example.org", Some(&occurrence), true, GuestEdit { answer: Some(Answer::Yes), reminder: None }, &zone).is_err());
+        let wrong = When::read(&Line::new("RECURRENCE-ID", "20261205T140000Z")).unwrap();
+        assert!(update_guest(&mut cal, me, Some(&wrong), true, GuestEdit { answer: Some(Answer::Yes), reminder: None }, &zone).is_err());
         assert_eq!(cal, before);
+    }
+
+    #[test]
+    fn a_reply_keeps_the_occurrences_clock_and_date_type() {
+        let before = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:review@example.org\nSUMMARY:Review\nORGANIZER:mailto:sam@example.org\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ana@example.org\nRRULE:FREQ=WEEKLY\n";
+        let cases = [
+            ("DTSTART;TZID=America/New_York:20261026T090000\nDTEND;TZID=America/New_York:20261026T100000", "RECURRENCE-ID:20261102T140000Z",
+                ["RECURRENCE-ID;TZID=America/New_York:20261102T090000", "DTSTART;TZID=America/New_York:20261102T090000", "DTEND;TZID=America/New_York:20261102T100000"]),
+            ("DTSTART;VALUE=DATE:20261026\nDTEND;VALUE=DATE:20261028", "RECURRENCE-ID;VALUE=DATE:20261102",
+                ["RECURRENCE-ID;VALUE=DATE:20261102", "DTSTART;VALUE=DATE:20261102", "DTEND;VALUE=DATE:20261104"]),
+        ];
+        for (dates, occurrence, fields) in cases {
+            let original = format!("{before}{dates}\nEND:VEVENT\nEND:VCALENDAR\n");
+            let mut cal = ical::parse(&original).remove(0);
+            let occurrence = When::read(&Line::parse(occurrence).unwrap()).unwrap();
+            update_guest(&mut cal, "ana@example.org", Some(&occurrence), true, GuestEdit { answer: Some(Answer::Yes), reminder: None }, &TimeZone::UTC).unwrap();
+            let one = cal.children[1].write();
+            for field in fields {
+                assert!(one.lines().any(|line| line == field), "missing {field} from {one}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_guest_saves_their_reminder_without_rewriting_the_event() {
+        let text = "BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:review@example.org
+DTSTART:20261120T140000Z
+DTEND:20261120T150000Z
+RRULE:FREQ=WEEKLY
+SEQUENCE:2
+SUMMARY:Review
+ORGANIZER:mailto:sam@example.org
+ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ana@example.org
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER:-PT5M
+DESCRIPTION:Read the notes
+X-KEEP:reminder metadata
+END:VALARM
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;RELATED=END:-PT20M
+DESCRIPTION:Before the end
+END:VALARM
+BEGIN:VALARM
+ACTION:EMAIL
+TRIGGER:-PT30M
+DESCRIPTION:Email a copy
+ATTENDEE:mailto:ana@example.org
+END:VALARM
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;VALUE=DATE-TIME:20261120T122000Z
+DESCRIPTION:At a date
+END:VALARM
+END:VEVENT
+END:VCALENDAR";
+        let mut cal = ical::parse(text).remove(0);
+        let master = cal.children[0].clone();
+        let when = When::read(&Line::new("RECURRENCE-ID", "20261127T140000Z")).unwrap();
+        let zone = TimeZone::UTC;
+        let guest = "ana@example.org";
+        let undo = update_guest(&mut cal, guest, Some(&when), true, GuestEdit { answer: Some(Answer::Maybe), reminder: Some(Some(900)) }, &zone).unwrap();
+        assert_eq!(cal.children[0], master);
+        let one = &mut cal.children[1];
+        assert_eq!(one.text("SEQUENCE").as_deref(), Some("2"));
+        assert_eq!(one.children[0].text("TRIGGER").as_deref(), Some("-PT15M"));
+        assert_eq!(one.children[0].text("X-KEEP").as_deref(), Some("reminder metadata"));
+        assert_eq!(one.children[1..], [master.children[1].clone(), master.children[3].clone()]);
+        assert_eq!(Person::read(one.get("ATTENDEE").unwrap()).answer, Answer::Maybe);
+        one.set(Line::text("LOCATION", "New room"));
+        restore_guest(&mut cal, guest, &undo, &zone).unwrap();
+        assert_eq!(cal.children[1].children, master.children);
+        assert_eq!(cal.children[1].text("LOCATION").as_deref(), Some("New room"));
+        assert_eq!(cal.children[1].get("ATTENDEE"), master.get("ATTENDEE"));
+
+        let undo = update_guest(&mut cal, guest, Some(&when), true, GuestEdit { answer: None, reminder: Some(None) }, &zone).unwrap();
+        assert_eq!(cal.children[1].children, [master.children[1].clone(), master.children[3].clone()]);
+        let redo = restore_guest(&mut cal, guest, &undo, &zone).unwrap();
+        assert_eq!(cal.children[1].children, master.children);
+        cal.children[1].children[2].set(Line::new("TRIGGER", "-PT45M"));
+        let changed = cal.clone();
+        assert_eq!(restore_guest(&mut cal, guest, &redo, &zone), Err(ALARM_CHANGED));
+        assert_eq!(cal, changed);
     }
 
     /// An event changed is written back into the component it came from:

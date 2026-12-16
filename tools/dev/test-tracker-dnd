@@ -1,0 +1,242 @@
+#!/usr/bin/python3
+"""Check Tracker drag actions using the dev builds of app_server and olo-tracker."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+HANG_GUARD = 90
+
+
+def wait_for(what, read):
+    deadline = time.monotonic() + HANG_GUARD
+    while time.monotonic() < deadline:
+        if value := read():
+            return value
+        time.sleep(0.03)
+    raise TimeoutError(f"Tracker drag hang guard expired waiting for {what}")
+
+
+def check(scratch, case):
+    scale = 1.5 if case == "icon" else 1
+    home, runtime, desktops = (scratch / part for part in ("h", "r", "d"))
+    for path in (home, runtime, desktops, home / "Source", home / "Target"):
+        path.mkdir(mode=0o700)
+    source, target = home / "Source", home / "Target"
+    config = scratch / "settings.json"
+    config.write_text(json.dumps({"tracker": {"default_view": "Icons"}, "tiling": {"ungrouped_apps": ["olo.tracker"]}}))
+    name = scratch.name
+    env = {
+        "PATH": f"{TARGET / 'debug'}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(scratch),
+        "XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_STATE_HOME": str(home / "state"), "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_DATA_HOME": str(home / "data"), "DBUS_SYSTEM_BUS_ADDRESS": f"unix:path={scratch / 'no-system-bus'}",
+        "USER": "dana", "LOGNAME": "dana", "LC_ALL": "C.UTF-8", "OLO_LANGUAGE": "en", "OLO_DATA": str(ROOT / "data"),
+        "CARGO_TARGET_DIR": str(TARGET), "TSESSION_PROFILE": "debug", "TSESSION_TREE_ONLY": "1",
+        "TSESSION_SETTINGS": str(config), "OLO_POOL_PORT": "0", "OLO_POOL_PROXY_PORT": "0",
+    }
+    shim = """
+import runpy, sys
+script, base, runtime, *args = sys.argv[1:]
+module = runpy.run_path(script)
+module["main"].__globals__.update(BASE=base, RUNTIME=runtime, OLD_BASES=[])
+sys.argv = [script, *args]
+module["main"]()
+"""
+
+    def ts(action, *args):
+        try:
+            result = subprocess.run(
+                ["/usr/bin/python3", "-I", "-c", shim, str(ROOT / "tools/dev/tsession"),
+                 str(desktops), str(runtime), action, name, *map(str, args)],
+                env=env, capture_output=True, text=True, timeout=HANG_GUARD,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError(f"Tracker drag hang guard expired during tsession {action}") from error
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    def ask(path, request):
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(5)
+                sock.connect(str(path))
+                sock.sendall((json.dumps(request) + "\n").encode())
+                with sock.makefile() as lines:
+                    response = lines.readline()
+                return json.loads(response) if response else None
+        except (FileNotFoundError, ConnectionRefusedError, TimeoutError):
+            return None
+
+    def move(at):
+        return {"type": "move", "x": at[0], "y": at[1]}
+
+    def button(down):
+        return {"type": "button", "button": 0x110, "pressed": down}
+
+    def alt(down):
+        return {"type": "key", "key": 56, "pressed": down}
+
+    desktop_env = desktops / name / "env.json"
+    try:
+        ts("start", f"{round(1280 * scale)}x{round(800 * scale)}", "--light", "--scale", scale, "--home", home, "--owner", os.getpid())
+        pocket = json.loads(desktop_env.read_text())
+        assert pocket["HOME"] == str(home) and pocket["DBUS_SESSION_BUS_ADDRESS"].startswith(f"unix:path={scratch}/")
+        pid = int(ts("run", "WAYLAND_DEBUG=1", "olo-tracker", source, target).split()[-1])
+        wire = desktops / name / "olo-tracker.log"
+
+        def compositor(kind, **fields):
+            return ask(pocket["OLO_SOCKET"], {"type": kind, **fields}) or {}
+
+        def windows():
+            return {w["title"]: w for w in compositor("list_windows").get("windows", [])
+                    if w.get("pid") == pid and w.get("content") and not w.get("settling")}
+
+        def send(*events):
+            assert compositor("synthetic", events=events).get("type") == "ok"
+
+        pair = wait_for("both Tracker windows", lambda: ws if len(ws := windows()) == 2 else None)
+        frames = [
+            {"id": pair[title]["id"], "x": x, "y": 0.08, "w": 0.42, "h": 0.62}
+            for title, x in (("Source", 0.04), ("Target", 0.54))
+        ]
+        assert compositor("arrange", windows=frames).get("type") == "ok"
+
+        def separated():
+            ws = windows()
+            if len(ws) == 2:
+                left, right = (ws[title]["frame"] for title in ("Source", "Target"))
+                return ws if left["x"] + left["width"] < right["x"] else None
+            return None
+
+        pair = wait_for("the two settled windows side by side", separated)
+
+        def file_position(filename):
+            trees = ask(runtime / f"olo-menus-{pid}.sock", {"tree": True}) or []
+            for tree in trees:
+                if tree.get("path") != str(source):
+                    continue
+                for node in tree["nodes"]:
+                    if node["role"] == "ListItem" and node.get("name") == filename and not node.get("offscreen"):
+                        frame = pair["Source"]["content"]
+                        return frame["x"] + node["x"] + node["width"] / 2, frame["y"] + node["y"] + node["height"] / 2
+            return None
+
+        frame = pair["Target"]["content"]
+        target_surface = pair["Target"]["surface"]
+        end = frame["x"] + frame["width"] * 0.6, frame["y"] + frame["height"] * 0.7
+
+        def sample(at, bounds, name):
+            from PIL import Image
+
+            path = scratch / f"{name}.png"
+            assert compositor("screenshot", path=str(path), pointer=True).get("type") == "ok"
+            rect = tuple(round((at[axis % 2] + value) * scale) for axis, value in enumerate(bounds))
+            with Image.open(path) as save:
+                return save.convert("RGB").crop(rect)
+
+        def drag(filename, option, *, late_option=None, enter_only=False):
+            origin, dest = source / filename, target / filename
+            payload = filename.encode()
+            origin.write_bytes(payload)
+            start = wait_for(filename, lambda: file_position(filename))
+            if case == "icon":
+                # Wait for the file's icon to have pixels, above its name.
+                def source_picture():
+                    art = sample(start, (-12, -24, 12, -4), "source")
+                    return any(hi - lo > 30 for lo, hi in art.getextrema())
+
+                wait_for("the file icon to be drawn", source_picture)
+                ghost_area = (-20, -44, 20, -15)
+                before = sample(end, ghost_area, "before")
+            offset = wire.stat().st_size
+            send(move((start[0] - 1, start[1])), move(start))
+            send(alt(option), button(True))
+            try:
+                send(move((start[0] + 12, start[1])))
+                started = wait_for("Tracker to start the drag", lambda: re.search(r"\.start_drag\([^\n]+", trace(offset)))
+                if case == "icon":
+                    assert re.search(r", wl_surface#\d+, \d+\)", started[0]), f"the 1.5× drag sent no icon: {started[0]}"
+                send(move(end))
+                offer = wait_for("the drag entering the target", lambda: re.search(
+                    rf"wl_data_device#\d+\.enter\(\d+, wl_surface#{target_surface},.*wl_data_offer#(\d+)\)", trace(offset)))[1]
+                if enter_only:
+                    # The first SetActions starts at None. The next is the window's answer.
+                    wait_for("the target's answer to entering it", lambda: len(re.findall(rf"wl_data_offer#{offer}\.set_actions\(", trace(offset))) >= 2)
+                else:
+                    send(move((end[0] + 2, end[1])))
+                    wait_for("the target window to accept the file", lambda: re.search(rf"wl_data_offer#{offer}\.action\([12]\)", trace(offset)))
+                if case == "icon":
+                    from PIL import ImageChops
+
+                    wait_for("the drag image above the cursor", lambda: ImageChops.difference(before, sample(end, ghost_area, "drag")).getbbox())
+                if late_option is not None:
+                    send(alt(late_option))
+            finally:
+                send(button(False), alt(False))
+            def completed():
+                if dest.is_file() and dest.read_bytes() == payload:
+                    return "file saved"
+                log = trace(offset)
+                if "dnd_drop_performed(" not in log and re.search(r"wl_data_source#\d+\.cancelled", log):
+                    return "drop cancelled"
+                return None
+
+            outcome = wait_for(f"the outcome for {filename}", completed)
+            assert outcome == "file saved", f"{filename}: {outcome}"
+            return origin.exists() == (late_option if late_option is not None else option)
+
+        def trace(offset):
+            with wire.open() as stream:
+                stream.seek(offset)
+                return stream.read()
+
+        if case == "modifiers":
+            results = [
+                drag("Option.txt", True),
+                drag("Plain.txt", False),
+                drag("OptionAtDrop.txt", False, late_option=True),
+            ]
+            assert results == [True, True, True], f"Option copy, plain move, Option pressed after entering: {results}"
+            print("Tracker copied with Option held, moved on the next drag, and copied when Option was pressed over the target.")
+        elif case == "enter":
+            assert drag("NoMotionAfterEnter.txt", False, enter_only=True)
+            print("Tracker took the file at the point it entered, before any further motion.")
+        else:
+            assert drag("DragIcon.txt", False, enter_only=True)
+            print("Tracker sent an icon surface at 1.5× and the compositor drew it above the cursor.")
+    finally:
+        if desktop_env.exists():
+            ts("stop")
+
+
+def run(case):
+    scratch = Path(tempfile.mkdtemp(prefix="track-dnd-", dir=os.environ["TMPDIR"]))
+    try:
+        check(scratch, case)
+    except Exception:
+        print(f"Tracker fixture logs: {scratch}", file=sys.stderr)
+        raise
+    else:
+        shutil.rmtree(scratch)
+
+
+if __name__ == "__main__":
+    match sys.argv[1:]:
+        case []:
+            for case in ("modifiers", "enter", "icon"):
+                run(case)
+        case ["--enter-only"]:
+            run("enter")
+        case ["--icon-only"]:
+            run("icon")
+        case _:
+            sys.exit("Usage: test-tracker-dnd [--enter-only | --icon-only]")

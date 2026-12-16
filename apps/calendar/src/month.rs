@@ -96,7 +96,7 @@ pub fn view(cx: &mut Cx<Calendar>) -> Element {
             let day = layout::day_of(layout::day_number(start) + col as i32);
             let name = words::weekday_name(day);
             let wide = f32::from(xs[col + 1] - xs[col]) >= 96.0;
-            let said = if wide { name.to_owned() } else { name[..3].to_owned() };
+            let said = if wide { name.to_owned() } else { words::weekday_short(day).to_owned() };
             let r = style::label(g, xs[col] + px(INSET), b.top() + px(HEADER / 2.0), style::Align::Left, said, style::SMALL_SIZE, regular.clone(), quiet);
             g.agent(agent::Node::label(name, r));
         }
@@ -129,7 +129,7 @@ pub fn view(cx: &mut Cx<Calendar>) -> Element {
                 let cell = Bounds::from_corners(point(xs[col], y0), point(xs[col + 1], y1));
                 let inside = day.month() == v.cursor.month();
                 let mid = y0 + px(NUMBER / 2.0);
-                let said = if day.day() == 1 { format!("{} {}", &words::month_name(day)[..3], day.day()) } else { day.day().to_string() };
+                let said = if day.day() == 1 { words::day_of(day).written(true, false) } else { day.day().to_string() };
                 let x = xs[col] + px(INSET);
                 let number = if day == v.today {
                     // Today: its number on the look's mark colour.
