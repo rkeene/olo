@@ -687,10 +687,10 @@ pub fn cleaned_up(v: &Value) -> String {
     let held = sum("entries_unreclaimable");
     let mut said = match evicted {
         0 => olo_kit::words::tr("Cleaned up: nothing to remove").to_owned(),
-        n => olo_kit::words::fill(&olo_kit::words::count(n as u64, "Cleaned up: 1 entry removed, {} freed", "Cleaned up: {n} entries removed, {} freed"), &[&bytes(freed)]),
+        n => olo_kit::words::fill(&olo_kit::words::grouped_count(n, "Cleaned up: 1 entry removed, {} freed", "Cleaned up: {n} entries removed, {} freed"), &[&bytes(freed)]),
     };
     if held > 0 {
-        said.push_str(&format!("; {}", olo_kit::tr!("{} kept, still shared with builds' target folders", held)));
+        said.push_str(&format!("; {}", olo_kit::tr!("{} kept, still shared with builds' target folders", olo_kit::style::integer(held))));
     }
     said.push('.');
     said
@@ -736,22 +736,16 @@ impl Kind {
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "local_max_size",
-        label: "Store limit",
+        label: "Space limit",
         about: "The most the store keeps: past it, what's used least goes. kache's own is 5% of its disk, up to 100 GiB.",
         kind: Kind::Size,
         default: "5% of the disk",
     },
-    Setting { key: "count_held_in_max_size", label: "", about: "Count what builds' target folders share toward the limit", kind: Kind::Switch, default: "false" },
-    Setting { key: "gc_max_age_hours", label: "Age limit", about: "How long an entry may go unused before a clean-up takes it.", kind: Kind::Number, default: "none" },
-    Setting { key: "auto_clean_idle_targets_days", label: "Idle target folders", about: "How long a build's target folder may go unused before it's cleaned.", kind: Kind::Number, default: "never" },
+    Setting { key: "count_held_in_max_size", label: "", about: "Include shared target files in the limit", kind: Kind::Switch, default: "false" },
+    Setting { key: "gc_max_age_hours", label: "Unused entries", about: "How long an entry may go unused before a clean-up takes it.", kind: Kind::Number, default: "none" },
+    Setting { key: "auto_clean_idle_targets_days", label: "Clean when idle", about: "How long a build's target folder may go unused before it's cleaned.", kind: Kind::Number, default: "never" },
     Setting { key: "auto_clean_orphaned_targets", label: "", about: "Clean target folders whose project is gone", kind: Kind::Switch, default: "true" },
-    Setting {
-        key: "index_mode",
-        label: "Skip syncing the index to disk",
-        about: "Avoids an fsync on every build (index_mode = off). Safe on a laptop because index.db is a rebuildable cache index.",
-        kind: Kind::IndexModeOff,
-        default: "auto",
-    },
+    Setting { key: "index_mode", label: "Skip syncing the index to disk", about: "After a crash, kache may need to rebuild index.db.", kind: Kind::IndexModeOff, default: "auto" },
     Setting {
         key: "scheduler_permits",
         label: "Compiles at once",
@@ -759,32 +753,56 @@ pub const SETTINGS: &[Setting] = &[
         kind: Kind::Number,
         default: "one a processor",
     },
-    Setting { key: "scheduler_test_slots", label: "Slots a test takes", about: "The most of the pool one test binary holds.", kind: Kind::Number, default: "all" },
-    Setting { key: "scheduler_test_wait_secs", label: "Test wait", about: "How long a test waits for its slots before it runs without them.", kind: Kind::Number, default: "30 minutes" },
-    Setting { key: "scheduler_dynamic", label: "", about: "Let more in while the machine has room to spare", kind: Kind::Switch, default: "true" },
-    Setting { key: "scheduler_cpu_percent", label: "Room to spare, up to", about: "How busy letting more in keeps the processors.", kind: Kind::Number, default: "85%" },
+    Setting { key: "scheduler_test_slots", label: "Slots per test", about: "The most of the pool one test binary holds.", kind: Kind::Number, default: "all" },
+    Setting { key: "scheduler_test_wait_secs", label: "Test wait", about: "A test runs without slots when its wait expires.", kind: Kind::Number, default: "30 minutes" },
+    Setting { key: "scheduler_dynamic", label: "", about: "Admit more work when there’s spare capacity", kind: Kind::Switch, default: "true" },
+    Setting { key: "scheduler_cpu_percent", label: "Up to", about: "How busy letting more in keeps the processors.", kind: Kind::Number, default: "85%" },
 ];
 
 /// A setting's choices, the only ones a slider offers (Ben, 2026-11-15:
 /// "what is store limit supposed to be? mb? percent? make it a slider with
 /// only valid values possible"): what's written for each (None: not set,
-/// kache's own, always first) and its name with its unit. A value the
+/// kache's own, first in a menu) and its name with its unit. A value the
 /// file holds that isn't among them (set by hand) is one too, in its
 /// place. `processors`: this computer's, for the pool's steps.
 pub fn steps(s: &Setting, current: Option<&str>, processors: u32) -> Vec<(Option<String>, String)> {
-    let own = (None, olo_kit::tr!("kache's own: {}", s.default));
+    let own = (
+        None,
+        match s.key {
+            "scheduler_cpu_percent" => olo_kit::style::percent(85.0, 0),
+            _ => olo_kit::words::tr(match s.key {
+                "local_max_size" => "Auto (5%)",
+                "gc_max_age_hours" => "No age limit",
+                "auto_clean_idle_targets_days" => "Never",
+                "scheduler_permits" => "One per processor",
+                "scheduler_test_slots" => "All",
+                _ => s.default,
+            })
+            .to_owned(),
+        },
+    );
     let n = |v: u64, name: String| (Some(v.to_string()), name);
-    let plural = |v: u64, one: &str, many: &str| if v == 1 { format!("1 {one}") } else { format!("{v} {many}") };
+    use olo_kit::words::grouped_count as count;
+    let days = |d| if matches!(d, 7 | 14) { count(d / 7, "1 week", "{n} weeks") } else { count(d, "1 day", "{n} days") };
     let mut steps: Vec<(Option<String>, String)> = match s.key {
         "local_max_size" => [10u64, 25, 50, 75, 100, 150, 200, 300, 500].into_iter().map(|g| (Some(format!("{g}GiB")), format!("{g} GiB"))).collect(),
-        "gc_max_age_hours" => [(24u64, "1 day"), (72, "3 days"), (168, "1 week"), (336, "2 weeks"), (720, "30 days"), (2160, "90 days")].into_iter().map(|(h, name)| n(h, name.into())).collect(),
-        "auto_clean_idle_targets_days" => [1u64, 2, 3, 7, 14, 30, 90].into_iter().map(|d| n(d, plural(d, "day", "days"))).collect(),
-        "scheduler_permits" | "scheduler_test_slots" => (1..=u64::from(processors.max(1)) * 2).map(|k| n(k, plural(k, "slot", "slots"))).collect(),
-        "scheduler_test_wait_secs" => [(10u64, "10 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes"), (600, "10 minutes"), (3600, "1 hour")]
+        "gc_max_age_hours" => [24u64, 72, 168, 336, 720, 2160].into_iter().map(|h| n(h, days(h / 24))).collect(),
+        "auto_clean_idle_targets_days" => [1u64, 2, 3, 7, 14, 30, 90].into_iter().map(|d| n(d, days(d))).collect(),
+        "scheduler_permits" | "scheduler_test_slots" => (1..=u64::from(processors.max(1)) * 2).map(|k| n(k, count(k, "1 slot", "{n} slots"))).collect(),
+        "scheduler_test_wait_secs" => [10u64, 30, 60, 120, 300, 600, 3600]
             .into_iter()
-            .map(|(v, name)| n(v, name.into()))
+            .map(|v| {
+                n(
+                    v,
+                    match v {
+                        3600 => olo_kit::words::tr("1 hour").to_owned(),
+                        0..60 => count(v, "1 second", "{n} seconds"),
+                        _ => count(v / 60, "1 minute", "{n} minutes"),
+                    },
+                )
+            })
             .collect(),
-        "scheduler_cpu_percent" => (10..=20u64).map(|k| k * 5).filter(|p| *p != 85).map(|p| n(p, format!("{p}%"))).collect(),
+        "scheduler_cpu_percent" => (10..=20u64).map(|k| k * 5).filter(|p| *p != 85).map(|p| n(p, olo_kit::style::percent(p as f64, 0))).collect(),
         _ => Vec::new(),
     };
     // (A value set by hand: kept, in its place by its size.)
@@ -792,26 +810,42 @@ pub fn steps(s: &Setting, current: Option<&str>, processors: u32) -> Vec<(Option
     if let Some(cur) = current.map(str::trim).filter(|c| !c.is_empty())
         && !steps.iter().any(|(v, _)| v.as_deref() == Some(cur) || (measure(cur).is_some() && v.as_deref().and_then(measure) == measure(cur)))
     {
-        // (As written: "120GiB" → "120 GiB".)
         let name = match s.kind {
-            Kind::Size => {
-                let i = cur.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(cur.len());
-                let (n, unit) = cur.split_at(i);
-                if unit.trim().is_empty() { bytes(n.parse().unwrap_or(0)) } else { format!("{n} {}", unit.trim()) }
-            }
-            _ => cur.to_owned(),
+            Kind::Size => match size_parts(cur) {
+                Some((n, "", _)) => n.parse().map(bytes).unwrap_or_else(|_| cur.to_owned()),
+                Some((n, unit, _)) => {
+                    let (whole, fraction) = n.split_once(['.', ',']).map_or((n, None), |(w, f)| (w, Some(f)));
+                    let mut label = whole.parse::<u64>().map(olo_kit::style::integer).unwrap_or_else(|_| whole.to_owned());
+                    if let Some(fraction) = fraction {
+                        label.push(olo_kit::style::decimal_mark());
+                        label.push_str(fraction);
+                    }
+                    format!("{label} {unit}")
+                }
+                None => cur.to_owned(),
+            },
+            _ if s.key == "scheduler_cpu_percent" => cur.parse().map(|p| olo_kit::style::percent(p, 0)).unwrap_or_else(|_| cur.to_owned()),
+            _ => cur.parse::<u64>().map(olo_kit::style::integer).unwrap_or_else(|_| cur.to_owned()),
         };
         let at = steps.iter().position(|(v, _)| v.as_deref().and_then(measure).zip(measure(cur)).is_some_and(|(a, b)| a > b)).unwrap_or(steps.len());
         steps.insert(at, (Some(cur.to_owned()), name));
     }
-    steps.insert(0, own);
+    if s.key == "scheduler_cpu_percent" {
+        // The slider has one stop for 85%, whether explicit or implicit.
+        if !steps.iter().any(|(v, _)| v.as_deref().and_then(measure) == Some(85)) {
+            let at = steps.partition_point(|(v, _)| v.as_deref().and_then(measure).is_some_and(|p| p < 85));
+            steps.insert(at, own);
+        }
+    } else {
+        steps.insert(0, own);
+    }
     steps
 }
 
-/// Which of `steps` the file's `current` value is (0: kache's own).
+/// Select the saved value or the default when the key is absent.
 pub fn step_of(steps: &[(Option<String>, String)], current: Option<&str>, size: bool) -> usize {
     let measure = |v: &str| if size { size_bytes(v) } else { v.trim().parse::<u64>().ok() };
-    let Some(cur) = current.map(str::trim).filter(|c| !c.is_empty()) else { return 0 };
+    let Some(cur) = current.map(str::trim).filter(|c| !c.is_empty()) else { return steps.iter().position(|(v, _)| v.is_none()).unwrap_or(0) };
     steps.iter().position(|(v, _)| v.as_deref() == Some(cur) || (measure(cur).is_some() && v.as_deref().and_then(measure) == measure(cur))).unwrap_or(0)
 }
 
@@ -821,9 +855,7 @@ pub fn size_bytes(v: &str) -> Option<u64> {
     if let Ok(b) = v.parse::<u64>() {
         return Some(b);
     }
-    let i = v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len());
-    let (n, unit) = v.split_at(i);
-    let n: f64 = n.parse().ok()?;
+    let (_, unit, n) = size_parts(v)?;
     let f: f64 = match unit.trim().to_ascii_lowercase().as_str() {
         "b" => 1.0,
         "k" | "kb" => 1e3,
@@ -903,7 +935,8 @@ pub fn set_in(text: &str, values: &[Option<String>]) -> Result<String, String> {
                 _ => return Err(olo_kit::tr!("{}: expected auto, conservative, or off", name)),
             },
             Kind::Size => {
-                if !size_reads(v) {
+                let v = v.replace(olo_kit::style::decimal_mark(), ".");
+                if !size_reads(&v) {
                     return Err(olo_kit::tr!("{}: a size such as 95GiB, please", name));
                 }
                 toml_edit::value(v)
@@ -913,11 +946,18 @@ pub fn set_in(text: &str, values: &[Option<String>]) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// Whether `v` reads as a size kache takes: a number and a unit.
-fn size_reads(v: &str) -> bool {
-    let i = v.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(v.len());
+/// A hand-entered size accepts the local mark too. Kache itself
+/// reads a dot in the settings file.
+fn size_parts(v: &str) -> Option<(&str, &str, f64)> {
+    let mark = olo_kit::style::decimal_mark();
+    let i = v.find(|c: char| !c.is_ascii_digit() && c != '.' && c != mark).unwrap_or(v.len());
     let (n, unit) = v.split_at(i);
-    !n.is_empty() && n.parse::<f64>().is_ok() && ["", "B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB", "K", "M", "G", "T"].contains(&unit.trim())
+    let value: f64 = if mark != '.' && n.contains(mark) { n.replace(mark, ".").parse() } else { n.parse() }.ok()?;
+    value.is_finite().then_some((n, unit.trim(), value))
+}
+
+fn size_reads(v: &str) -> bool {
+    size_parts(v).is_some_and(|(_, unit, _)| ["", "B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB", "K", "M", "G", "T"].contains(&unit))
 }
 
 /// Bytes as people read them ("688 GB").
@@ -928,18 +968,18 @@ pub fn bytes(n: u64) -> String {
         b if b >= 1e9 => (b / 1e9, "GB"),
         b if b >= 1e6 => (b / 1e6, "MB"),
         b if b >= 1e3 => (b / 1e3, "KB"),
-        _ => return format!("{n} bytes"),
+        _ => return olo_kit::files::byte_count(n),
     };
-    if v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
+    format!("{} {unit}", olo_kit::style::fixed(v, usize::from(v < 100.0)))
 }
 
 /// A span as people say it: "3.2 s", "4 min", "2 h 10 min".
 pub fn span(ms: u64) -> String {
     match ms {
         0..1000 => format!("{ms} ms"),
-        1000..60_000 => format!("{:.1} s", ms as f64 / 1000.0),
+        1000..60_000 => format!("{} s", olo_kit::style::decimal(ms as f64 / 1000.0)),
         60_000..3_600_000 => format!("{} min", ms / 60_000),
-        _ => olo_kit::tr!("{} h {} min", ms / 3_600_000, ms % 3_600_000 / 60_000),
+        _ => olo_kit::tr!("{} h {} min", olo_kit::style::integer(ms / 3_600_000), ms % 3_600_000 / 60_000),
     }
 }
 
@@ -1122,10 +1162,10 @@ mod tests {
         values[at("scheduler_permits")] = None;
         assert!(!set_in(text, &values).unwrap().contains("scheduler_permits"), "emptied: kache's own");
         values[at("local_max_size")] = Some("lots".into());
-        assert!(set_in(text, &values).unwrap_err().contains("Store limit"));
+        assert!(set_in(text, &values).unwrap_err().contains("Space limit"));
         values[at("local_max_size")] = None;
         values[at("scheduler_test_slots")] = Some("eight".into());
-        assert!(set_in(text, &values).unwrap_err().contains("Slots a test takes"));
+        assert!(set_in(text, &values).unwrap_err().contains("Slots per test"));
     }
 
     /// The live log read as it grows; read again when rotated.
@@ -1250,7 +1290,7 @@ mod tests {
             "duplicate": {"entries_evicted": 0, "bytes_freed": 0},
             "age": {"entries_evicted": 9, "bytes_freed": 702_859_847u64, "disk_bytes_reclaimed": 702_859_847u64},
             "size": {"entries_evicted": 300, "bytes_freed": 19_000_000_000u64, "disk_bytes_reclaimed": 19_000_000_000u64, "entries_unreclaimable": 4548}}});
-        assert_eq!(cleaned_up(&answer), "Cleaned up: 309 entries removed, 19.7 GB freed; 4548 kept, still shared with builds' target folders.");
+        assert_eq!(cleaned_up(&answer), "Cleaned up: 309 entries removed, 19.7 GB freed; 4,548 kept, still shared with builds' target folders.");
         assert_eq!(cleaned_up(&serde_json::json!({"ok": true, "evicted": 0, "gc": {}})), "Cleaned up: nothing to remove.");
         // The record after a restart (locks swept, no entries looked at).
         let swept = serde_json::json!({"last_run": "2026-11-16T04:04:53.998076260+00:00", "entries_evicted": 0, "bytes_held": 0, "entries_unreclaimable": 0, "key_locks_removed": 1314});
@@ -1259,13 +1299,34 @@ mod tests {
         assert_eq!(cleanup_of(&sized).held, Some(450_481_390_286));
     }
 
+    #[test]
+    fn locale_figures_for_a_custom_cache_limit() {
+        crate::test_language::in_language("de", || {
+            let i = SETTINGS.iter().position(|s| s.key == "local_max_size").unwrap();
+            for input in ["120.5 GiB", "120,5 GiB"] {
+                let mut values = vec![None; SETTINGS.len()];
+                values[i] = Some(input.to_owned());
+                let options = steps(&SETTINGS[i], Some(input), 16);
+                let at = step_of(&options, Some(input), true);
+                assert_eq!(options[at].1, "120,5 GiB");
+                assert_eq!(options[at - 1].1, "100 GiB");
+                assert_eq!(options[at + 1].1, "150 GiB");
+                let saved = set_in("", &values).unwrap();
+                assert!(saved.contains("120.5 GiB"), "{saved}");
+            }
+            assert_eq!(span(3200), "3,2 s");
+            assert_eq!(bytes(1_500_000), "1,5 MB");
+            assert_eq!(bytes(0), "0 Byte");
+        });
+    }
+
     /// Only valid steps, kache's own first; a value set by hand kept in
     /// its place.
     #[test]
     fn settings_steps() {
         let s = |k: &str| SETTINGS.iter().find(|s| s.key == k).unwrap();
         let store = steps(s("local_max_size"), None, 16);
-        assert_eq!(store[0], (None, "kache's own: 5% of the disk".into()));
+        assert_eq!(store[0], (None, "Auto (5%)".into()));
         assert_eq!(store[1], (Some("10GiB".into()), "10 GiB".into()));
         assert_eq!(step_of(&store, Some("100GiB"), true), 5);
         assert_eq!(step_of(&store, None, true), 0);
@@ -1277,8 +1338,11 @@ mod tests {
         assert_eq!((permits.len(), step_of(&permits, Some("16"), false), permits[16].1.as_str()), (33, 16, "16 slots"));
         let wait = steps(s("scheduler_test_wait_secs"), Some("120"), 16);
         assert_eq!(wait[step_of(&wait, Some("120"), false)].1, "2 minutes");
-        let room = steps(s("scheduler_cpu_percent"), None, 16);
-        assert!(room.iter().skip(1).all(|(v, _)| v.as_deref().is_some_and(|v| v.parse::<u32>().is_ok_and(|p| (50..=100).contains(&p) && p % 5 == 0))));
+        for value in [None, Some("85")] {
+            let room = steps(s("scheduler_cpu_percent"), value, 16);
+            assert_eq!(room.iter().map(|(_, text)| text.clone()).collect::<Vec<_>>(), (10..=20).map(|k| format!("{}%", 5 * k)).collect::<Vec<_>>());
+            assert_eq!(room[step_of(&room, value, false)].0.as_deref(), value);
+        }
         let idle = steps(s("auto_clean_idle_targets_days"), Some("1"), 16);
         assert_eq!(idle[step_of(&idle, Some("1"), false)].1, "1 day");
     }

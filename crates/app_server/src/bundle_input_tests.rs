@@ -7,6 +7,11 @@ use crate::{
 };
 
 fn bundle(rig: &mut Rig) -> ([Window; 2], [crate::shell::WindowElement; 2]) {
+    bundle_on(rig, 0)
+}
+
+/// Two windows bundled in one frame on test panel `panel`.
+fn bundle_on(rig: &mut Rig, panel: i32) -> ([Window; 2], [crate::shell::WindowElement; 2]) {
     let clients = [Window::framed(rig, 0), Window::framed(rig, 1)];
     let state = &mut rig.state;
     let windows: Vec<_> = state.space.elements().cloned().collect();
@@ -14,7 +19,7 @@ fn bundle(rig: &mut Rig) -> ([Window; 2], [crate::shell::WindowElement; 2]) {
     for w in &windows {
         assert!(w.decorated());
         w.meta().placed.set(true);
-        state.space.map_element(w.clone(), (0, 0), false);
+        state.space.map_element(w.clone(), (panel * crate::test_panels::WIDTH, 0), false);
     }
     assert!(state.put_in_group(blue, amber, None));
     state.sync_groups();
@@ -86,6 +91,323 @@ fn deskbar_raises_the_bundle_until_a_window_is_named() {
     });
 }
 
+/// A turn of the loop's own work, whatever the clock says (`TICK`): the
+/// window with the keyboard becomes the one used last.
+fn turn(rig: &mut Rig) {
+    rig.state.last_tick = None;
+    rig.state.tick();
+}
+
+/// Test window `n`, as the server has it.
+fn element(rig: &Rig, n: i32) -> crate::shell::WindowElement {
+    let app_id = format!("olo.test.touch-{n}");
+    rig.state.all_windows().into_iter().find(|w| w.app_id() == app_id).unwrap()
+}
+
+#[test]
+fn one_request_brings_back_the_windows_on_every_display() {
+    isolated("input_handler::bundle_input_tests::one_request_brings_back_the_windows_on_every_display", || {
+        use olo_protocol::Request;
+
+        let mut rig = Rig::start();
+        // One on the first display; on the second, one on the workspace
+        // it shows and one on a workspace it doesn't.
+        let mut clients = [Window::framed(&mut rig, 0), Window::framed(&mut rig, 1), Window::framed(&mut rig, 3)];
+        let [first, second, away] = [0, 1, 3].map(|n| element(&rig, n));
+        let ids = vec![first.id(), second.id(), away.id()];
+        rig.request_ok(Request::MoveToWorkspace { id: away.id(), index: 1, output: None });
+        let other = rig.panels[1].clone();
+        let parked_away = |rig: &Rig| rig.state.space.element_location(&away).is_none() && !away.meta().minimized.get() && rig.state.workspace_of(&away) == 1 && rig.state.showing(&other) == 0;
+        assert!(parked_away(&rig));
+
+        // The one used last, on either display.
+        for (used, rest, takes) in [(&second, &first, [0, 1, 0]), (&first, &second, [1, 0, 0])] {
+            rig.request_ok(Request::Activate { id: used.id() });
+            turn(&mut rig);
+            // Hidden as Deskbar hides the active application.
+            for w in [rest, used] {
+                rig.request_ok(Request::Minimize { id: w.id() });
+            }
+            turn(&mut rig);
+            assert!(first.meta().minimized.get() && second.meta().minimized.get());
+            assert_eq!(rig.state.focused_window(), None);
+            for client in &mut clients {
+                client.take_enters(&mut rig);
+            }
+
+            rig.request_ok(Request::ActivateAll { ids: ids.clone() });
+            turn(&mut rig);
+            for w in [&first, &second] {
+                assert!(!w.meta().minimized.get() && rig.state.space.element_location(w).is_some(), "window {} stayed hidden, {} used last", w.id(), used.id());
+            }
+            assert_eq!(rig.state.focused_window().as_ref(), Some(used));
+            // The keyboard went there once, and nowhere on its way.
+            assert_eq!(clients.each_mut().map(|client| client.take_enters(&mut rig)), takes);
+            assert!(parked_away(&rig), "the second display's other workspace was disturbed");
+        }
+    });
+}
+
+#[test]
+fn a_bundle_on_another_display_comes_back_as_on_the_same_one() {
+    isolated("input_handler::bundle_input_tests::a_bundle_on_another_display_comes_back_as_on_the_same_one", || {
+        use olo_protocol::Request;
+
+        // The bundle on the lone window's display, then on the other.
+        for panel in [0, 1] {
+            // The lone window used last, then the bundle's frame chosen.
+            for bundle_chosen in [false, true] {
+                let mut rig = Rig::start();
+                let (_clients, windows) = bundle_on(&mut rig, panel);
+                let front = rig.state.focused_bundle().unwrap();
+                let hidden = windows.iter().find(|w| **w != front).unwrap().clone();
+                let _client = Window::framed(&mut rig, 2);
+                let lone = element(&rig, 2);
+                turn(&mut rig);
+                assert_eq!(rig.state.focused_window().as_ref(), Some(&lone));
+                let all = [&lone, &front, &hidden];
+                rig.state.hide_bundle_group(&front).unwrap();
+                rig.request_ok(Request::Minimize { id: lone.id() });
+                turn(&mut rig);
+                assert!(all.iter().all(|w| w.meta().minimized.get()));
+
+                let ids = if bundle_chosen {
+                    // None used since app_server started: the one listed
+                    // last, of those not behind another tab.
+                    rig.state.recent.clear();
+                    vec![lone.id(), front.id()]
+                } else {
+                    vec![lone.id(), hidden.id()]
+                };
+                rig.request_ok(Request::ActivateAll { ids });
+                turn(&mut rig);
+                check_bundle_owners(&mut rig);
+                let case = format!("panel {panel}, bundle chosen: {bundle_chosen}");
+                assert!(all.iter().all(|w| !w.meta().minimized.get() && rig.state.space.element_location(w).is_some()), "{case}");
+                let bundle = rig.state.bundles.of(hidden.id()).unwrap();
+                assert!(bundle.count() == 2 && bundle.contains(hidden.id()), "{case}");
+                if bundle_chosen {
+                    assert_eq!((rig.state.focused_window(), rig.state.focused_bundle().is_some()), (None, true), "{case}");
+                } else {
+                    assert_eq!((rig.state.focused_window().as_ref(), rig.state.focused_bundle()), (Some(&lone), None), "{case}");
+                }
+            }
+        }
+    });
+}
+
+fn click(rig: &mut Rig, pos: smithay::utils::Point<f64, smithay::utils::Logical>) {
+    use super::{InputTime, wl_pointer::ButtonState};
+    rig.state.warp_pointer(pos);
+    for phase in [ButtonState::Pressed, ButtonState::Released] {
+        rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, phase, InputTime::now());
+    }
+    rig.step();
+}
+
+fn check_bundle_owners(rig: &mut Rig) {
+    let state = &mut rig.state;
+    state.sync_groups();
+    state.sync_bundles(&state.window_infos(), true);
+    for w in state.all_windows() {
+        if w.has_bundle() || state.focused_bundle().as_ref() == Some(&w) {
+            assert!(state.bundles.of(w.id()).is_some_and(|b| b.count() > 0), "window {} kept a bundle decoration or keyboard focus without a live bundle", w.id());
+        }
+    }
+}
+
+enum Detach {
+    UngroupWindow,
+    TabMenu,
+    SeparateBeforeHide,
+}
+
+fn app_bundle(rig: &mut Rig) -> ([Window; 3], Vec<crate::shell::WindowElement>) {
+    use olo_protocol::Request;
+    let mut clients = [Window::framed(rig, 0), Window::framed(rig, 1), Window::framed(rig, 2)];
+    let windows: Vec<_> = rig.state.space.elements().cloned().collect();
+    let app_id = windows[0].app_id();
+    for (client, w) in clients.iter_mut().zip(&windows) {
+        client.app_id(rig, &app_id);
+        w.meta().placed.set(true);
+        rig.state.space.map_element(w.clone(), (0, 0), false);
+    }
+    rig.request_ok(Request::GroupApp { app_id, grouped: true });
+    let front = windows.last().unwrap();
+    let tabs = rig.state.bundle_frame(front).unwrap().candidates(None).unwrap();
+    rig.state.bundle_tabs(front, &tabs).unwrap();
+    check_bundle_owners(rig);
+    (clients, windows)
+}
+
+fn regroup_after_hide(detach: Detach) {
+    use olo_protocol::{Request, TabChoice};
+    let mut rig = Rig::start();
+    let (mut clients, windows) = app_bundle(&mut rig);
+    let app_id = windows[0].app_id();
+    let front = windows.last().unwrap();
+    let ids: Vec<_> = windows.iter().map(|w| w.id()).collect();
+    let id = ids[0];
+    if matches!(detach, Detach::SeparateBeforeHide) {
+        panel_choice(&mut rig, Some(id), TabChoice::Separate);
+        check_bundle_owners(&mut rig);
+    }
+
+    // Hide All and a click on the active app row both minimize one window at a time.
+    for &id in &ids {
+        rig.request_ok(Request::Minimize { id });
+        check_bundle_owners(&mut rig);
+    }
+    rig.request_ok(Request::ActivateAll { ids });
+    check_bundle_owners(&mut rig);
+    if !matches!(detach, Detach::SeparateBeforeHide) {
+        if matches!(detach, Detach::TabMenu) {
+            // Pick the document in Deskbar before choosing Remove from Group on its tab.
+            rig.request_ok(Request::Activate { id });
+            check_bundle_owners(&mut rig);
+        }
+        rig.request_ok(Request::UngroupWindow { id });
+        check_bundle_owners(&mut rig);
+        rig.state.restore_visible_tab(front);
+        check_bundle_owners(&mut rig);
+    }
+    rig.request_ok(Request::GroupApp { app_id, grouped: true });
+    check_bundle_owners(&mut rig);
+
+    let b = rig.state.bundles.of(front.id()).expect("hiding the app must preserve its bundle");
+    assert_eq!(b.count(), 2);
+    assert!(!b.contains(id));
+    if rig.state.focused_bundle().is_none() {
+        rig.state.open_bundle(front).unwrap();
+    }
+    panel_choice(&mut rig, None, TabChoice::ShowAll);
+    check_bundle_owners(&mut rig);
+    let front = rig.state.focused_window().expect("Show All must leave a document ready for typing");
+    let active = windows.iter().position(|w| *w == front).unwrap();
+    rig.state.press_physical(&[30]);
+    assert_eq!(clients[active].take_keys(&mut rig), [30, 30]);
+    for (client, w) in clients.iter_mut().zip(&windows) {
+        let info = rig.state.window_infos_with_frames().into_iter().find(|i| i.id == w.id()).unwrap();
+        let tab = info.tab_frame.unwrap();
+        click(&mut rig, ((tab.x + tab.width / 2) as f64, (tab.y + tab.height / 2) as f64).into());
+        check_bundle_owners(&mut rig);
+        rig.state.press_physical(&[36]);
+        assert_eq!(client.take_keys(&mut rig), [36, 36], "tab {} did not take typing", w.id());
+    }
+}
+
+#[test]
+fn group_all_after_hide_and_ungroup() {
+    isolated("input_handler::bundle_input_tests::group_all_after_hide_and_ungroup", || regroup_after_hide(Detach::UngroupWindow));
+}
+
+#[test]
+fn group_all_after_hide_and_remove_from_group() {
+    isolated("input_handler::bundle_input_tests::group_all_after_hide_and_remove_from_group", || regroup_after_hide(Detach::TabMenu));
+}
+
+#[test]
+fn group_all_after_separating_a_row_and_toggling_the_app() {
+    isolated("input_handler::bundle_input_tests::group_all_after_separating_a_row_and_toggling_the_app", || regroup_after_hide(Detach::SeparateBeforeHide));
+}
+
+#[test]
+fn showing_several_minimized_rows_restores_more_than_the_last_one() {
+    isolated("input_handler::bundle_input_tests::showing_several_minimized_rows_restores_more_than_the_last_one", || {
+        use olo_protocol::{Request, TabChoice};
+        for all in [false, true] {
+            let mut rig = Rig::start();
+            let (_clients, windows) = app_bundle(&mut rig);
+            for w in &windows[..2] {
+                rig.request_ok(Request::Minimize { id: w.id() });
+            }
+            check_bundle_owners(&mut rig);
+            if all {
+                panel_choice(&mut rig, None, TabChoice::ShowAll);
+            } else {
+                rig.state.press_physical(&[57]); // Check the first row.
+                rig.state.press_physical(&[108]);
+                rig.state.press_physical(&[57]);
+                rig.state.press_physical(&[28]);
+                rig.step();
+            }
+            check_bundle_owners(&mut rig);
+            assert!(windows.iter().all(|w| !w.meta().minimized.get()));
+            if !all {
+                assert_eq!(rig.state.focused_window().as_ref(), Some(&windows[1]));
+                assert!(rig.state.bundles.of(windows[2].id()).unwrap().contains(windows[2].id()));
+            }
+        }
+    });
+}
+
+#[test]
+fn hiding_an_app_restores_the_selected_document_even_if_it_was_hidden_first() {
+    isolated("input_handler::bundle_input_tests::hiding_an_app_restores_the_selected_document_even_if_it_was_hidden_first", || {
+        use olo_protocol::Request;
+        let mut rig = Rig::start();
+        let (mut clients, [amber, blue]) = bundle(&mut rig);
+        clients[1].app_id(&mut rig, &amber.app_id());
+        rig.request_ok(Request::Activate { id: amber.id() });
+        check_bundle_owners(&mut rig);
+        for w in [&amber, &blue] {
+            rig.request_ok(Request::Minimize { id: w.id() });
+            check_bundle_owners(&mut rig);
+        }
+        rig.request_ok(Request::ActivateAll { ids: vec![amber.id(), blue.id()] });
+        check_bundle_owners(&mut rig);
+        assert_eq!(rig.state.focused_window(), Some(amber));
+        assert!(rig.state.bundles.of(blue.id()).unwrap().contains(blue.id()));
+        rig.state.press_physical(&[30]);
+        assert_eq!(clients[0].take_keys(&mut rig), [30, 30]);
+    });
+}
+
+#[test]
+fn the_last_visible_window_can_show_a_minimized_app_from_its_bundle() {
+    isolated("input_handler::bundle_input_tests::the_last_visible_window_can_show_a_minimized_app_from_its_bundle", || {
+        use olo_protocol::Request;
+        let mut rig = Rig::start();
+        let (mut clients, [amber, blue]) = bundle(&mut rig);
+        let number = rig.state.bundles.of(blue.id()).unwrap().id();
+        for keyboard in [false, true] {
+            rig.request_ok(Request::Minimize { id: blue.id() });
+            check_bundle_owners(&mut rig);
+            let front = rig.state.focused_bundle().unwrap();
+            assert_eq!(front, amber);
+            let b = rig.state.bundles.of(front.id()).unwrap();
+            assert_eq!((b.id(), b.count()), (number, 2));
+            let face = front.decoration().bundle.as_ref().unwrap().face.clone();
+            while !face.ready() {
+                rig.step();
+            }
+            let (id, row, _) = face.layout().rows[1];
+            assert_eq!(id, blue.id());
+            if keyboard {
+                rig.state.press_physical(&[107]); // End
+                rig.state.press_physical(&[28]);
+                rig.step();
+            } else {
+                let at = rig.state.space.element_location(&front).unwrap() + crate::shell::deco::content_offset();
+                click(&mut rig, (at + smithay::utils::Point::from((row.x + row.w / 2, row.y + row.h / 2))).to_f64());
+            }
+            check_bundle_owners(&mut rig);
+            assert_eq!(rig.state.focused_window().as_ref(), Some(&blue));
+            assert!(!blue.meta().minimized.get());
+            rig.state.press_physical(&[30]);
+            assert_eq!(clients[1].take_keys(&mut rig), [30, 30]);
+            let (put, _) = rig.state.offer_tabs(&blue, false).unwrap();
+            rig.state.menus.begun(None);
+            rig.state.choose_tabs(put, olo_protocol::TabChoice::Put, Some(1)).unwrap();
+        }
+        rig.request_ok(Request::Minimize { id: blue.id() });
+        check_bundle_owners(&mut rig);
+        clients[1].accept_close(&mut rig);
+        check_bundle_owners(&mut rig);
+        assert_eq!(rig.state.focused_window(), Some(amber));
+    });
+}
+
 #[test]
 fn cancelling_twitcher_leaves_a_bundled_tab_and_a_hidden_stack_alone() {
     isolated("input_handler::bundle_input_tests::cancelling_twitcher_leaves_a_bundled_tab_and_a_hidden_stack_alone", || {
@@ -96,11 +418,16 @@ fn cancelling_twitcher_leaves_a_bundled_tab_and_a_hidden_stack_alone() {
         let windows = [amber, blue];
         state.restore(amber);
 
+        // (The guide of places is up for the window with the keyboard:
+        // it goes as the switcher opens, though the keyboard stays.)
+        assert_eq!(state.snap_ask(amber), Ok(()));
+        assert_eq!(state.snap_info().window, Some(amber.id()));
         let next = Action::NextApp { back: false, all: true };
         state.keymap_action(next);
         let t = state.twitch.as_ref().unwrap();
         assert_eq!(t.rows[t.row].1[t.index], blue.id());
         assert_eq!(state.focused_window().as_ref(), Some(amber), "a preview gave the bundled client the keyboard");
+        assert_eq!(state.snap_info().window, None, "the guide of places stayed under the switcher");
         state.keymap_action(Action::SwitchCancel);
         assert!(state.twitch.is_none());
         assert!(state.bundles.of(blue.id()).unwrap().contains(blue.id()));
@@ -242,18 +569,10 @@ fn typing_and_return_belong_to_the_panel_until_the_window_has_focus() {
 #[test]
 fn the_strip_and_rows_take_clicks_and_show_the_last_tab() {
     isolated("input_handler::bundle_input_tests::the_strip_and_rows_take_clicks_and_show_the_last_tab", || {
-        use super::{InputTime, wl_pointer::ButtonState};
         use crate::shell::{deco, groups};
         let mut rig = Rig::start();
         let (mut clients, windows) = bundle(&mut rig);
         let tabs = groups::in_tab_order(&windows);
-        let click = |rig: &mut Rig, pos| {
-            rig.state.warp_pointer(pos);
-            for phase in [ButtonState::Pressed, ButtonState::Released] {
-                rig.state.pointer_button(0x110, phase, InputTime::now());
-            }
-            rig.step();
-        };
         for (i, tab) in tabs.iter().enumerate() {
             rig.state.sync_groups();
             if i != 0 {
@@ -437,7 +756,7 @@ fn only_the_panels_own_scroll_press_keeps_the_previous_picture() {
                     rig.step();
                 }
             }
-            rig.state.pointer_button(button, ButtonState::Pressed, InputTime::now());
+            rig.state.pointer_button(super::SYNTHETIC_DEVICE, button, ButtonState::Pressed, InputTime::now());
             assert!(!face().ready());
             assert!(face().body().is_some());
             rig.state.tick();
@@ -448,7 +767,7 @@ fn only_the_panels_own_scroll_press_keeps_the_previous_picture() {
             } else {
                 assert!(face().body().is_none(), "an unrelated grab kept the panel");
             }
-            rig.state.pointer_button(button, ButtonState::Released, InputTime::now());
+            rig.state.pointer_button(super::SYNTHETIC_DEVICE, button, ButtonState::Released, InputTime::now());
             drop(painting);
         }
     });
@@ -470,9 +789,9 @@ fn shift_click_checks_a_range_and_return_gives_the_last_window_focus() {
         let (last, row, _) = face.layout().rows[1];
         rig.state.warp_pointer((at + smithay::utils::Point::from((row.x + row.w / 2, row.y + row.h / 2))).to_f64());
         rig.state.physical_key(42, true, InputTime::now());
-        rig.state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+        rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Pressed, InputTime::now());
         rig.state.physical_key(42, false, InputTime::now());
-        rig.state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+        rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Released, InputTime::now());
         rig.step();
         assert!(rig.state.focused_bundle().is_some(), "the click opened a window instead of checking the range");
         rig.state.press_physical(&[28]);
@@ -749,7 +1068,7 @@ fn dragging_the_bundle_tab_moves_the_frame_and_escape_puts_it_back() {
             let from = rig.state.space.element_location(&front).unwrap();
             let press = from + Point::from((12, 8));
             rig.state.warp_pointer(press.to_f64());
-            rig.state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+            rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Pressed, InputTime::now());
             rig.step();
             rig.state.warp_pointer((press + delta).to_f64());
             rig.step();
@@ -757,7 +1076,7 @@ fn dragging_the_bundle_tab_moves_the_frame_and_escape_puts_it_back() {
             if cancel {
                 rig.state.press_physical(&[1]);
             }
-            rig.state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+            rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Released, InputTime::now());
             rig.step();
             rig.state.glide_finish(&front);
             rig.state.sync_groups();
@@ -828,13 +1147,13 @@ fn drag_first_row(rig: &mut Rig, to: (i32, i32), before_release: impl FnOnce(&mu
     }
     let (id, row, _) = face.layout().rows[0];
     rig.state.warp_pointer((at + Point::from((row.x + row.w / 2, row.y + row.h / 2))).to_f64());
-    rig.state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+    rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Pressed, InputTime::now());
     rig.step();
     rig.state.warp_pointer(Point::from(to).to_f64());
     rig.step();
     assert!(rig.state.bundles.of(id).unwrap().contains(id), "preview removed the tab before release");
     before_release(rig);
-    rig.state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+    rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Released, InputTime::now());
     rig.step();
     rig.state.sync_groups();
     rig.state.sync_bundles(&rig.state.window_infos(), true);
@@ -904,14 +1223,14 @@ fn command_drag(rig: &mut Rig, window: &crate::shell::WindowElement, to: (i32, i
     rig.state.warp_pointer(from.to_f64());
     let _ = rig.state.physical_key(125, true, InputTime::now());
     assert!(rig.state.command_held());
-    rig.state.pointer_button(0x110, ButtonState::Pressed, InputTime::now());
+    rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Pressed, InputTime::now());
     rig.step();
     rig.state.warp_pointer(Point::from(to).to_f64());
     rig.step();
     if cancel {
         rig.state.press_physical(&[1]);
     }
-    rig.state.pointer_button(0x110, ButtonState::Released, InputTime::now());
+    rig.state.pointer_button(super::SYNTHETIC_DEVICE, 0x110, ButtonState::Released, InputTime::now());
     let _ = rig.state.physical_key(125, false, InputTime::now());
     rig.step();
     rig.state.sync_groups();
@@ -1069,5 +1388,21 @@ fn overview_drag_by_caption_moves_only_the_picked_twin() {
         let info = rig.state.overview_info();
         assert_eq!(info.windows.iter().find(|w| w.id == first.id).unwrap().title, "Garden");
         assert_eq!(info.windows.iter().find(|w| w.id == second.id).unwrap().title, title);
+    });
+}
+
+#[test]
+fn the_guide_places_a_bundle_without_opening_one_of_its_tabs() {
+    isolated("input_handler::bundle_input_tests::the_guide_places_a_bundle_without_opening_one_of_its_tabs", || {
+        let mut rig = Rig::start();
+        let (_clients, _) = bundle(&mut rig);
+        let front = rig.state.focused_bundle().unwrap();
+        rig.state.press_physical(&[29, 56, 125, 34]);
+        rig.state.snap_tick();
+        assert_eq!(rig.state.snap_info().window, Some(front.id()));
+        rig.state.press_physical(&[30]);
+        assert!(rig.state.snap_info().window.is_none());
+        assert_eq!(rig.state.focused_bundle(), Some(front.clone()));
+        assert!(rig.state.window_infos().iter().any(|w| w.id == front.id() && w.tiled));
     });
 }

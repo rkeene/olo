@@ -445,6 +445,12 @@ impl Power {
     pub fn display_asleep(&self) -> bool {
         self.display_asleep
     }
+
+    /// Tests: as if nothing had been touched for `idle`.
+    #[cfg(test)]
+    pub(crate) fn test_idle_for(&mut self, idle: Duration) {
+        self.last_activity = Instant::now() - idle;
+    }
 }
 
 /// The lid-switch inhibitor the power worker drives: logind's on this
@@ -466,7 +472,7 @@ impl LidInhibitor for olo_system::power::LidSwitch {
 
 /// What the worker keeps between jobs.
 struct Worker<L> {
-    inhibitor: Option<olo_system::power::Inhibitor>,
+    inhibitor: Option<olo_system::power::StayAwake>,
     lid_switch: L,
     /// Whether logind's lid switch is to be held for an external display.
     lid_wanted: bool,
@@ -643,11 +649,7 @@ fn run<L: LidInhibitor>(job: Job, w: &mut Worker<L>) {
     let Worker { inhibitor, lid_switch, lid_wanted, lid_renew, lid_retries, lid_ok, feedback, found, warned } = w;
     let volume_key = matches!(job, Job::Volume(_) | Job::ToggleMute);
     let r: Result<(), String> = match job {
-        Job::Caffeinate { on: true, lid } => {
-            *inhibitor = None;
-            let what = if lid { "sleep:idle:handle-lid-switch" } else { "sleep:idle" };
-            power::inhibit(what, "Olo", "Caffeinated", true).map(|i| *inhibitor = Some(i)).map_err(|e| e.to_string())
-        }
+        Job::Caffeinate { on: true, lid } => power::stay_awake(lid).map(|locks| *inhibitor = Some(locks)).map_err(|e| e.to_string()),
         Job::Caffeinate { on: false, .. } => {
             *inhibitor = None;
             Ok(())
@@ -1133,6 +1135,9 @@ impl<B: Backend> AnvilState<B> {
         // input could wake them before the next tick.)
         if went_dark {
             self.sight_tick();
+            // The key that wakes them goes on to whatever takes keys. The
+            // guide its shortcut put up would take it and place a window.
+            self.snap_put_away();
         }
         if display_asleep {
             self.stop_screen_saver();
@@ -2044,6 +2049,27 @@ mod tests {
                 assert_eq!(state.lock.locked(), !never);
                 assert_eq!(state.power.display_asleep, blank);
                 assert_eq!(state.saver.running(), !blank);
+            }
+        });
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn the_dont_fade_corner_keeps_both_displays_awake_at_the_seam() {
+        use crate::test_panels::{Rig, WIDTH, isolated};
+        isolated("power::tests::the_dont_fade_corner_keeps_both_displays_awake_at_the_seam", || {
+            let mut rig = Rig::start();
+            let state = &mut rig.state;
+            state.settings.screen_saver.enabled = false;
+            state.settings.screen_saver.never_fade = Some(olo_protocol::Corner::TopRight);
+            state.settings.power.display_off_minutes = 1;
+            state.settings.power.battery_display_off_minutes = None;
+            state.settings.power.lock_on_display_off = false;
+            for (x, asleep) in [(WIDTH - 1, false), (WIDTH / 2, true)] {
+                state.warp_pointer((f64::from(x), 0.0).into());
+                state.power.last_activity = Instant::now() - Duration::from_secs(180);
+                state.power_tick();
+                assert_eq!(state.power.display_asleep, asleep);
             }
         });
     }

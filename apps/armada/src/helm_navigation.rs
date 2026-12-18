@@ -12,17 +12,18 @@ impl ArmadaApp {
         self.note_place(cx, true);
         self.navigation.cancel_visit();
         if on {
-            let view = self.helm.saved(cx);
+            let view = self.navigation.other_mode.as_ref().filter(|p| self.available(p)).and_then(|p| p.helm.clone()).unwrap_or_else(|| self.helm.saved(cx));
             self.enter_helm(view, cx);
             self.remember_helm(cx, true);
         } else {
             // Choosing Project is a new visit. Keep Back pointing at Helm.
             if let Some(mut h) = self.navigation.visits.clone()
-                && let Some(project) = h.places().0.iter().take(h.places().1).rev().find(|p| p.helm.is_none() && self.available(p)).cloned()
+                && let Some(project) = self.navigation.other_mode.iter().chain(h.places().0[..h.places().1].iter().rev()).find(|p| p.helm.is_none() && self.available(p)).cloned()
             {
                 h.visit(project);
                 self.prepare(Pending { visits: h, by: 0 }, cx);
             } else {
+                self.navigation.leaving_mode(true);
                 self.helm.active = false;
                 if let Some(id) = self.config.active_host_id.clone() {
                     self.connect_host(&id, cx);
@@ -33,11 +34,25 @@ impl ArmadaApp {
     }
 
     pub(super) fn enter_helm(&mut self, view: ViewState, cx: &mut Cx<Self>) {
+        self.navigation.leaving_mode(false);
         self.selected_files = None;
         self.navigation.restoring = false;
-        self.leave_host(cx);
+        // Helm hides the project. Its connection and listing still
+        // belong to this window when Project brings them back.
+        self.stopped_typing(cx);
+        self.jobs_pane.let_go();
+        if self.tab == MainTab::Screens {
+            self.screens_left(cx);
+        }
+        self.hide_agent_terminal(cx);
+        self.close_fill_sheet();
         self.elevation_timer(None, cx);
+        // The terminal that had focus has left the window. Restore a saved
+        // field or list over this fallback, even on a page with no rows.
+        self.navigation.fallback.focus(cx);
         self.helm.restore(view, &self.config.hosts, cx);
+        self.keep_counting(cx);
+        self.say_where(cx);
     }
 
     pub(crate) fn restore_helm(&mut self, cx: &mut Cx<Self>) {
@@ -84,6 +99,10 @@ impl ArmadaApp {
         if self.navigation_blocked() || !self.still_in_helm(&key) {
             return;
         }
+        if let Link::Signing(id) = &key.link {
+            self.review_from_helm(&key.host, &key.tree, id, cx);
+            return;
+        }
         self.note_place(cx, true);
         let Some(mut visits) = self.navigation.visits.clone() else { return };
         let Some(host) = self.config.hosts.iter().find(|h| h.id == key.host) else { return };
@@ -106,6 +125,11 @@ impl ArmadaApp {
             Link::Project(None) => {
                 d.tab = MainTab::Board;
                 d.status = Some(BoardView::List.index());
+            }
+            Link::Run(id) => {
+                d.tab = MainTab::Board;
+                d.status = Some(BoardView::Jobs.index());
+                d.job = Some(id.clone());
             }
             Link::Request(target) => match target {
                 Target::Agent { id, reason, .. } => {
@@ -164,6 +188,7 @@ impl ArmadaApp {
                     _ => false,
                 }
             }
+            Link::Run(id) => job.is_some_and(|j| j.job_id == *id && j.tree_id == key.tree),
             Link::Request(t) => match t {
                 Target::Decision { id } => s.board.iter().any(|e| e.id == *id && e.section == BoardSection::DecisionsForOwner),
                 Target::Pin { name, created } => s.pins.iter().any(|p| p.name == *name && p.created_at == *created && p.wants_person()),

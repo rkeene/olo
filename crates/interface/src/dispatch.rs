@@ -353,7 +353,9 @@ impl WindowCx<'_> {
             PlatformInput::KeyDown(event) => self.key_down(event),
             PlatformInput::KeyUp(event) => {
                 self.core.modifiers = event.keystroke.modifiers;
-                self.to_focus_path(|i| i.key_up.iter().cloned().collect(), &event);
+                if !self.captured(&event.keystroke, true) {
+                    self.to_focus_path(|i| i.key_up.iter().cloned().collect(), &event);
+                }
             }
             PlatformInput::ModifiersChanged(event) => {
                 self.core.modifiers = event.modifiers;
@@ -526,12 +528,37 @@ impl WindowCx<'_> {
     /// What an input method did goes to what takes typing where the
     /// keyboard is.
     pub(crate) fn dispatch_ime(&mut self, ime: ImeInput) {
+        if matches!(&ime, ImeInput::SetMarkedText(text) if !text.is_empty()) {
+            self.cancel_pending_key();
+        }
         let event = match ime {
             ImeInput::InsertText(text) => crate::TextInputEvent::Insert(text),
             ImeInput::SetMarkedText(text) => crate::TextInputEvent::Mark(text),
             ImeInput::UnmarkText => crate::TextInputEvent::Unmark,
             ImeInput::DeleteText => crate::TextInputEvent::DeleteMarked,
+            ImeInput::ReplaceSurrounding {
+                before,
+                after,
+                text,
+                #[cfg(target_os = "linux")]
+                context,
+            } => {
+                // Focus or the caret can change while the edit waits for the looper.
+                #[cfg(target_os = "linux")]
+                if !self.core.ime_surrounding.as_ref().is_some_and(|c| context.as_ptr() == std::sync::Arc::as_ptr(c)) {
+                    return;
+                }
+                crate::TextInputEvent::ReplaceSurrounding { before, after, text }
+            }
         };
+        self.to_text_input(&event);
+    }
+
+    /// What an input method did, sent as the display's input method
+    /// sends it, to what takes typing where the keyboard is: for tests of
+    /// what a field does with it, with no compositor.
+    #[doc(hidden)]
+    pub fn headless_text_input(&mut self, event: crate::TextInputEvent) {
         self.to_text_input(&event);
     }
 
@@ -766,8 +793,21 @@ impl WindowCx<'_> {
         }
     }
 
+    fn captured(&mut self, key: &crate::Keystroke, remove: bool) -> bool {
+        let code = self.physical_keycode();
+        let Some(i) = self.core.captured_keys.iter().position(|(k, name)| *k == code && (code.is_some() || *name == key.key)) else { return false };
+        if remove {
+            self.core.captured_keys.swap_remove(i);
+        }
+        true
+    }
+
     fn key_down(&mut self, event: KeyDownEvent) {
         self.core.modifiers = event.keystroke.modifiers;
+        // A fresh press supersedes a release lost while another window had focus.
+        if self.captured(&event.keystroke, !event.is_held) && event.is_held {
+            return;
+        }
         let path = self.core.focus.map(|f| self.core.path_to(f)).unwrap_or_else(|| self.core.unfocused_path());
         // Down to what has the keyboard, for those that take keys first.
         for id in &path {
@@ -951,6 +991,8 @@ impl WindowCx<'_> {
         if from == to {
             return;
         }
+        self.cancel_pending_key();
+        self.core.ime_surrounding = None;
         self.core.focus = to;
         for (id, focused) in [(from, false), (to, true)] {
             let Some(id) = id else { continue };
@@ -1000,6 +1042,40 @@ impl WindowCx<'_> {
             }
             self.core.current = outer;
         }
+        self.tell_text_input();
+    }
+
+    /// What takes typing where the keyboard is, if anything does, and
+    /// what for: the nearest thing up from what has the keyboard that
+    /// takes it and is on, as typing goes (`to_text_input`).
+    fn text_field(&self) -> Option<(crate::tree::NodeId, crate::TextPurpose)> {
+        let focus = self.core.focus?;
+        self.core.path_to(focus).iter().rev().find_map(|id| self.core.nodes.get(*id).and_then(|n| n.inter.as_ref()).filter(|i| !i.disabled && i.text_input.is_some()).map(|i| (*id, i.text_purpose)))
+    }
+
+    /// The platform told, when it changed, whether what has the keyboard
+    /// takes typing and what for: its input method is turned on for a
+    /// text field only, and knows a password's or a terminal's
+    /// (app_server's accents stay out of them). Another field taking the
+    /// keyboard is a change too, of the same purpose as well: the input
+    /// method is turned on afresh for it, and forgets the text round the
+    /// last one's caret.
+    pub(crate) fn tell_text_input(&mut self) {
+        let field = self.text_field();
+        if self.core.text_input_told == Some(field) {
+            return;
+        }
+        self.core.text_input_told = Some(field);
+        let purpose = field.map(|(_, purpose)| purpose);
+        // Focus listeners can already have supplied the new field's text.
+        // Enabling its input method clears the previous field on the display.
+        let around = self.core.ime_surrounding.clone();
+        self.on_display(move |window| {
+            window.set_text_input(purpose);
+            if purpose == Some(crate::TextPurpose::Normal) && around.is_some() {
+                window.update_ime_surrounding(around);
+            }
+        });
     }
 
     /// Takes the keyboard from whatever has it.

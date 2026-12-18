@@ -859,7 +859,7 @@ pub fn show_host(hub: &Arc<RexHub>, key: Option<&str>, tab: Option<&str>) -> boo
     crate::host::open_with_tab(key, &name, host_instance_id, tab.and_then(crate::host::tab_named));
     host_changed();
     if other {
-        // (How its Token Pool, backups, and account stand are the host's to say:
+        // (How its Token Manager, backups, and account stand are the host's to say:
         // asked as its page opens.)
         hub.ask_pool(key);
         hub.ask_backup(key);
@@ -943,7 +943,7 @@ pub fn host_do(hub: &Arc<RexHub>, what: crate::host_panel::HostDo) {
             let key = crate::host::current().map(|shown| shown.key).unwrap_or_default();
             olo_kit::app_menu::open_settings(&format!("rex/host:{key}"));
         }
-        // (The host's own Token Pool, in a window of its own.)
+        // (The host's own Token Manager, in a window of its own.)
         HostDo::OpenPool => {
             if let Some(shown) = crate::host::current() {
                 crate::pool::open(&hub, &shown.key);
@@ -1401,7 +1401,7 @@ pub enum WinMsg {
     /// A host's account opened (the skill's mark): its window, in
     /// Preferences.
     AccountOpen(String),
-    /// A host's Token Pool window opened (its mark in the status bar).
+    /// A host's Token Manager window opened (its mark in the status bar).
     PoolOpen(String),
     /// A host's Backups tab opened in Preferences (its mark in the status bar).
     BackupOpen(String),
@@ -3700,7 +3700,7 @@ impl RexWindow {
             c if c.starts_with("host.move:") => open_move(&hub, c.trim_start_matches("host.move:")),
             // (What the pane's host may do here: Preferences ▸ Rex, on
             // Hosts, at that host; as its window's Permissions… does.)
-            "host.permissions" => olo_kit::app_menu::open_settings(&format!("rex/host:{}", self.active_host)),
+            "host.permissions" => olo_kit::app_menu::open_settings(&format!("rex/host:{}:permissions", self.active_host)),
             // (A host named by its key: for agents, and the page's pictures.)
             // (`host.manage:KEY`, or `host.manage:KEY:TAB` on a tab of it by
             // name, `rex`, `olo`, `files`, `screens` or `tweaks`: agents
@@ -3853,7 +3853,7 @@ impl RexWindow {
                     }
                 }
             }
-            // (A host's Token Pool window, Manage… in its Host window:
+            // (A host's Token Manager window, Manage… in its Host window:
             // `host.pool:KEY`.)
             c if c.starts_with("host.pool:") => crate::pool::open(&hub, c.trim_start_matches("host.pool:")),
             c if c.starts_with("host.put:") || c.starts_with("host.update:") || c.starts_with("host.take:") => {
@@ -4978,25 +4978,14 @@ impl RexWindow {
         let look = theme::palette();
         if !self.last_look.as_ref().is_some_and(|(mode, id)| *mode == look.mode && *id == look.terminal.id) {
             self.last_look = Some((look.mode, look.terminal.id.clone()));
-            let new_theme = {
-                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                themes::resolve_theme(&st.settings, &look)
-            };
-            let blocks: Vec<_> = {
-                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.active_theme = new_theme.clone();
-                st.blocks.values().cloned().collect()
-            };
-            for br in blocks {
-                let _ = br.lock().unwrap_or_else(|e| e.into_inner()).apply_theme(&new_theme);
-            }
+            hub.recolour(|settings| themes::resolve_theme(settings, &look));
             if let Some(pv) = &self.panes_view {
                 pv.update(cx, |_, cx| cx.invalidate());
             }
         }
 
         let settings = hub.state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone();
-        let active_theme = hub.state.lock().unwrap_or_else(|e| e.into_inner()).active_theme.clone();
+        let active_theme = hub.state.lock().unwrap_or_else(|e| e.into_inner()).active_theme();
         if let Some((hk, sid)) = &self.created_session {
             let ready = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(hk).is_some_and(|h| h.sessions.contains_key(sid));
             if ready {
@@ -5572,6 +5561,8 @@ impl RexWindow {
             // selecting one doesn't insert it into a rex terminal".
             // `tools/dev/insert-check`.)
             .on_text_input(cx.text_input())
+            // (Keys repeat in a terminal, and no accents show: `TextPurpose`.)
+            .text_purpose(olo_kit::TextPurpose::Terminal)
             .child(menu_bar)
             .child(body_row);
 
@@ -5788,14 +5779,14 @@ impl RexWindow {
                                 }))
                                 // What the host has of Olo's, at the very end: its
                                 // marks, each on or off (its typing helper, its
-                                // bridge, the skill for agents, its Token Pool),
+                                // bridge, the skill for agents, its Token Manager),
                                 // with what each means for its tip.
                                 .children(has.map(|has| {
                                     // (A click on one: the window where it is
                                     // put on the host or taken off. The host's
                                     // own for its helper and the bridge; the
                                     // account's for the skill, which is a row
-                                    // there; its Token Pool's own window.)
+                                    // there; its Token Manager's own window.)
                                     let mark = |name: &'static str, mark: widgets::Mark, has: crate::hub::Has, open: &Rc<dyn Fn(&String, &mut WindowCx)>| {
                                         let (open, host) = (open.clone(), marks_host.clone());
                                         widgets::Indicator::new(name, mark).on(has.on).says(has.said).on_click(move |cx| open(&host, cx))
@@ -5804,7 +5795,7 @@ impl RexWindow {
                                         Some(mark("Typing helper", widgets::Mark::Keyboard, has.helper, &open_host_window)),
                                         has.bridge.map(|bridge| mark("Olo’s bridge", widgets::Mark::Bridge, bridge, &open_host_window)),
                                         has.skill.map(|skill| mark("Skill for agents", widgets::Mark::Book, skill, &open_account_window)),
-                                        has.pool.map(|pool| mark("Token Pool", widgets::Mark::Jar, pool, &open_pool_window)),
+                                        has.pool.map(|pool| mark("Token Manager", widgets::Mark::Jar, pool, &open_pool_window)),
                                         has.backup.map(|backup| mark("Backups", widgets::Mark::Backup, backup, &open_backup_tab)),
                                     ];
                                     // (Their tips clear of the bar's rule and of
@@ -8021,7 +8012,7 @@ impl View for PanesView {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(h) = st.hosts.get(hk) else { return div() };
             let Some(sess) = h.sessions.get(sid) else { return div() };
-            (st.settings.clone(), st.active_theme.clone(), hk.clone(), h.label.clone(), h.is_local, sess.clone())
+            (st.settings.clone(), st.active_theme(), hk.clone(), h.label.clone(), h.is_local, sess.clone())
         };
         let Some(win_view) = sess.active_window().or_else(|| sess.windows.first()).cloned() else { return div() };
 

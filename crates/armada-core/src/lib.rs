@@ -1,10 +1,12 @@
 //! Core engine for `olo-armadad`: SQLite WAL persistence, two-stage verified
 //! resume, fork & headless-session lineage tracking, durable event inbox,
 //! deterministic allow rules, daemon-owned job runner with named locks &
-//! counted resource slots, remote Agent Screens, Token Pool management,
+//! counted resource slots, remote Agent Screens, host Token Manager,
 //! privacy redaction, and multi-user profiles.
 
+mod account_path;
 mod accounts;
+mod probe;
 pub mod agent_keys;
 pub mod agy_auth;
 pub mod codex_flag;

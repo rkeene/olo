@@ -38,7 +38,7 @@ use super::*;
 use crate::message_row::MessageTo;
 
 /// The tab's views, in the order the saved state keeps them by.
-const VIEWS: [&str; 5] = ["List", "Board", "Fleet", "Jobs", "Ports"];
+pub(super) const VIEWS: [&str; 5] = ["List", "Board", "Fleet", "Jobs", "Ports"];
 const WITH_REFRESH: f32 = 244.0;
 
 /// The selected items' pane: as tall as it opens, and the least it is dragged to.
@@ -119,7 +119,7 @@ pub(crate) fn short_label(section: BoardSection) -> &'static str {
 
 /// The item's menu's words for moving it to `section`: a whole sentence for each, as a
 /// section's name in another language may not follow "Move to" unchanged.
-fn move_label(section: BoardSection) -> &'static str {
+pub(super) fn move_label(section: BoardSection) -> &'static str {
     match section {
         BoardSection::DecisionsForOwner => olo_kit::words::tr("Move to Decisions"),
         BoardSection::BlockedOn => olo_kit::words::tr("Move to Blocked"),
@@ -1046,7 +1046,7 @@ mod tests {
             app.board = vec![entry("e1", BoardSection::Doing, "sam", "Check the proof", 2), entry("e2", BoardSection::Next, "sam", "Print the proof", 1)];
             cx.invalidate();
         });
-        for (height, heading, titles) in [(230.0, false, false), (250.0, false, true), (280.0, true, true)] {
+        for (height, heading, titles) in [(230.0, false, true), (250.0, true, true), (280.0, true, true)] {
             let (nodes, _) = crate::projects::test_host::drawn_sized(&window, 1254.0, height, |nodes| nodes.iter().any(|n| n.role == "TextInput" && n.name.as_deref() == Some("Message")));
             let rows: Vec<_> = nodes.iter().filter(|n| n.role == "Row" && n.name.as_deref().is_some_and(|s| s.contains("the proof"))).collect();
             assert_eq!(rows.len(), 2);
@@ -1145,7 +1145,10 @@ mod tests {
 
         // Nothing selected: nothing to read, and the badge counts e1.
         assert!(nodes(&window).iter().any(|n| n.role == "Document" && n.value.is_none()), "the reader isn't empty");
-        assert!(nodes(&window).iter().any(|n| n.role == "Tab" && n.name.as_deref() == Some("Status") && n.value.as_deref() == Some("1 decision for you")), "Status's badge doesn't count the decision");
+        assert!(
+            nodes(&window).iter().any(|n| n.role == "ListItem" && n.name.as_deref() == Some("Status") && n.value.as_deref() == Some("1 decision for you")),
+            "Status's badge doesn't count the decision"
+        );
 
         // One of a's, by its row pressed: to a, about e1, read whole under the list.
         let row = nodes(&window).into_iter().find(|n| n.role == "Row" && n.name.as_deref().is_some_and(|name| name.starts_with("Push to origin?"))).expect("e1's row");

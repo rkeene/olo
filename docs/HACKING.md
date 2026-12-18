@@ -127,7 +127,7 @@ like pixel alignment is.
    (`$XDG_RUNTIME_DIR/olo-state/`) for state that comes and goes (an
    upgrade offered, a recording, notifications waiting, what's shared,
    AirPlay's plays), Agent Screens' logs in `olo-screens/logs`. And save
-   what changes with every request in batches: Token Pool's vault took
+   what changes with every request in batches: Token Manager's vault took
    two saves a request, more than one a second with agents at work;
    a request's bookkeeping now waits up to `gateway::USAGE_EVERY` (30
    s), an account's change still a moment, all of it flushed before a
@@ -847,6 +847,16 @@ How Olo keeps it (do the same):
   Use `flush_then` to read the layout when it can. A review keeps its
   recorder installed through that draw. A focus request with an old
   node index is declined if the layout is pending.
+* **A window isn't drawn from inside its own view.** A view is out of
+  its place while its handler or its body runs, so its body can't be
+  made nor its canvases drawn. `flush_now` asked for there (a `Cx<V>`
+  is a `WindowCx` too) returns false and draws nothing; the window is
+  drawn when the looper's queue is next dry, and `flush_then` reads it
+  then. Until 2026-12-17 such a flush said true, passed over the view
+  and marked it done, and the window kept what it showed before, or
+  nothing before its first frame. A test asks for a flush on the
+  window (`WindowHandle::with`, `LocalWindow::with`, `lint::drawn`),
+  never in an `update` of its view.
 * **What isn't to be seen isn't drawn.** The editor draws on whole
   device pixels, so a scroll step that leaves the text on the same ones
   (the end of a glide, a fraction of a pixel a frame) is kept, not
@@ -1389,7 +1399,7 @@ network:
   was none, is tried again, at once on the new one or once one comes,
   without counting against its tries: `across_changes(patience, ||
   request)`, or by hand with `generation()` taken before it (DiskBackup's
-  Drive, the Token Pool's gateway, both before anything of the answer is
+  Drive, Token Manager's gateway, both before anything of the answer is
   passed on);
 - `olo_net::http::request` and `Download::start` try once even without a
   public route. A local mirror may answer. If the request started offline
@@ -1425,7 +1435,7 @@ in separate processes. They can use a loopback `OLO_DISKBACKUP_GOOGLE_API`
 without a route and leave the watcher alone.
 
 `pretend_change(online, port)` does what a change does, for tests of what
-uses it (DiskBackup's `tests/network.rs`, the Token Pool's
+uses it (DiskBackup's `tests/network.rs`, Token Manager's
 `a_request_goes_on_across_a_network_change`); `tests/netns.rs` makes real
 changes in a network of the test's own (a user and network namespace, no
 privileges: addresses and routes on its loopback taken away and given
@@ -1482,8 +1492,8 @@ after a burst it says a change).
 | `crates/fido` | `olo-fido`: FIDO2 security keys (a YubiKey) natively: CTAPHID over hidraw, the CTAP2 Olo uses, and the account password sealed by a key's `hmac-secret`, so a touch can stand for typing it. See "Security keys". |
 | `crates/eld` | `olo-eld`: an AAC-ELD decoder in Rust (AirPods' microphone stream: mono, 480 samples a frame, no SBR). Huffman tables vendored from Symphonia (MPL-2.0), the standard's band, TNS and window tables transcribed (`tables.rs`); checked against libfdk-aac's decode of a libfdk-made stream (`tests/fdk.rs`: 85 dB) and, with `--ignored`, of a real capture. |
 | `crates/voice` | `olo-voice`: what Olo does to every microphone, 10 ms at a time: echo cancellation (its own fullband Kalman filter), noise suppression (DeepFilterNet3, vendored in `vendor/deep_filter`), level normalization (WebRTC's AGC2, vendored in `vendor/sonora`). See "Voice processing". |
-| `crates/pool` | `olo-token-pool`: token pooling for Claude Code and Codex (see "Token Pool"): the accounts, their sealed store, the drain order, the loopback gateway and the clients' proxy (its own certificate authority, and which program is connecting, from /proc). |
-| `crates/pty` | `olo-pty`: a pseudo-terminal opened in one step, both its ends close-on-exec from the moment they exist (`posix_openpt`, its other end by `TIOCGPTPEER` from the master, no path looked up again), so a program another thread starts meanwhile is never given them. Every terminal Olo opens is opened here: Armada's agents' (`olo-armada-pty`), the Token Pool's captures, Terminal's shells. Opened by `openpty` and marked after, a program forked between the two held the terminal open after its own had ended. |
+| `crates/pool` | `olo-token-pool`: token pooling for Claude Code and Codex (see "Token Manager"): the accounts, their sealed store, the drain order, the loopback gateway and the clients' proxy (its own certificate authority, and which program is connecting, from /proc). |
+| `crates/pty` | `olo-pty`: a pseudo-terminal opened in one step, both its ends close-on-exec from the moment they exist (`posix_openpt`, its other end by `TIOCGPTPEER` from the master, no path looked up again), so a program another thread starts meanwhile is never given them. Every terminal Olo opens is opened here: Armada's agents' (`olo-armada-pty`), Token Manager's captures, Terminal's shells. Opened by `openpty` and marked after, a program forked between the two held the terminal open after its own had ended. |
 | `crates/ai` | `olo-ai`: how AI features reach their models (see "AI features"): `ask(&settings.ai, &feature, &Ask)` → the answer's JSON. Blocking; call off the UI thread. |
 | `crates/ocr` | `olo-ocr`: the text in a picture, read in process (Robert Knight's Ocrs and RTen, its two models in `data/ocr`, CC BY-SA 4.0): each line's characters and where they are, for the Viewer's and Quick Look's selecting and copying. `read` (for a worker), `let_go` (the models, when nothing has been read for a while), `init` (its four threads, made as the program starts). See "The text in a picture" under Viewer. |
 | `crates/preview` | `olo-preview`: native previews of every file kind (text, images, PDF, audio, video, archives, office documents, fonts). Its decoding needs no toolkit (pictures are `Bitmap`s, premultiplied RGBA; token classes are `olo_theme::Syntax`, coloured by `Palette::syntax`)); its views (`PreviewView`, `rich::RichView`, `table::TableView`) are `kit`, on olo-kit, behind its `kit` feature (what the loader finds comes as messages, `kit::Msg`; a document is laid out as its `body` runs, for the width layout says, and draws only what `Painter::visible_bounds` shows; pictures let go leave the GPU's atlas by themselves). Either turns on `gpu`: pictures as planes for a window's GPU (`olo_yuv::YuvFrame`) and video decoded on GPUs. Source code is coloured by `olo-syntax` (`text.rs`: the one table of languages and the one highlighter StyledEdit and the palette have, so a file reads the same in each; "Source code" below): the file's language by `olo_syntax::detect`, its text parsed as it is (tabs and all: a Makefile's mean something) and coloured in one call on the loader's worker (`olo_syntax::colour`, given up when the preview is cancelled), each line's ranges then moved to where they are once its tabs are shown as four spaces; the first 20,000 lines of at most 4 MB. Spreadsheets and CSV (`table.rs`, sheets shared as `Arc`s): every column, scrolled sideways; the first row as the columns' names when it looks like a header (all text, with numbers or blanks below); number columns lined up on the right; a bar with Search (every word, in all columns or the one chosen beside it; Escape clears, then lets go) and how many rows show ("14 of 120 rows"); a header click sorts (again to reverse): numbers as numbers (a thousands comma, a currency sign or a percent allowed) before text, text naturally and without case ("file2" before "file10"), empty cells last, ties in the file's order. A sheet of more than 40,000 cells is searched and sorted on a worker (cancelled when asked again), the rows shown until then staying put and the bar saying "Searching…". Quick Look's own keys (Space, the arrows, F) stand aside while a field has the keyboard. Formatted documents (Markdown, and Word, OpenDocument and RTF text; PowerPoint presentations are drawn, "Presentations" under Viewer) are blocks (`doc::Block`) set as a page by `rich.rs`: Word, OpenDocument text and RTF are read by `olo-richtext` (`doc::rich`: headings, lists numbered as they count, quotations, neighbouring code lines as one block, tables as tables; empty paragraphs are spacing, left out), an OpenDocument presentation's text by `doc.rs`'s own zip and XML; Markdown is CommonMark with GitHub's tables (their alignment, and styled cells), task lists, strikethrough and alerts (`> [!NOTE]` and the rest, a bar and title in the alert's hue), typographer's quotes and dashes; raw HTML keeps its text (`<br>` breaks, `<img>` is an image, comments go); code blocks are coloured by their fence's language (`text::fenced`: `olo_syntax::by_name`, as the text preview colours a file); pictures beside the document are shown (local files only, never fetched; a remote one's alt text shows instead), resampled exactly to their device size. The page is at most 680 points wide, centred, body text 13 points on a 20-point line, headings 26 to 13 points with room above them (rules under the first two), lists with hanging indents (bullets drawn, numbers lined up on the right, tasks as `check_box_look`s), inline code on a tint with a small no-break space either side (a line doesn't break between "(" and code), and links in the link hue, underlined under the pointer; they open with `olo_xdg::open` (a relative one beside the document) and a `#heading` scrolls to it (GitHub's anchors). Blocks are laid out once for a width, scale, look and font generation: those in view first (at most 5 ms), the rest 3 ms a frame after, and a spinner shows over a part not laid out yet; only blocks in view are drawn. Agents read each block (`Heading`, `Paragraph`, `ListItem`, `Code`, `Table`, `Image`) and click its links (`Link`). Text and formatted documents' text is selected as anywhere in Olo (a drag; a word with a double-click, a line with a triple; ⇧ extends; an I-beam over it), drawn behind the text in the kit's selection (`style::selection_behind`, the text fields' too): the text preview's places are a line and a byte, hit by each line shaped as drawn (any characters, not only monospaced ASCII), a whole line's selection taking its line break; a document's are a block, one of its texts, a line and a byte (`WrappedLine::closest_index_for_position`, painted row by row from `position_for_index`, just behind each text so a code block's ground stays under it). `PreviewView::copy` gives what's selected (a document's partial selection: paragraphs apart, a list's items a line apart, a table's cells by tabs and its rows by lines; Select All: every block's own text, laid out yet or not), and `open_find` the kit's find bar (`widgets::find_bar`, Viewer's PDFs' too): a text's matches by line, a document's over what's laid out (found again as more is, "…" until it all is), each marked, the one shown selected and centred. With nothing selected or found the views do nothing more a frame (TODO.md in the rich view scrolling at 60 frames a second: 484 to 535 µs a frame before, 499 to 522 after; the text view's listeners cost about 25 µs a frame). Used by Tracker's Quick Look (`PreviewView::new(item, generation, false, cx)`, images capped at 3200 px; a PDF shows its first page as a picture, in the same `ImageView`, the card until it comes, the rest the Viewer's, and its arrows step through the folder as a picture's do: it had shown only its card, and Up and Down did nothing on it) and the Viewer (zoomable: full resolution up to the GPU texture limit, zoom and pan through its `ImageView`). Video (`video.rs`, H.264 in mp4 or Matroska, AV1 and VP9 in Matroska/WebM or mp4, HEVC in mp4 (`hvc1` and `hev1`: `media::mp4_hevc` walks the boxes to its `hvcC` and `colr`, which the mp4 crate skips) or Matroska (`V_MPEGH/ISO/HEVC`, the record in its CodecPrivate, its `Colour`), with `media.playable` set; the mp4 crate doesn't know AV1's `av01` sample entry, so `media::mp4_av1` walks the boxes to it for the track and its `av1C` sequence header, sent before each key frame): a worker demuxes and decodes (OpenH264, rav1d through `olo_images::av1::Decoder`, filmcraft-vp9 through `olo_images::vp9::Decoder`, or rust_h265 through `olo_images::hevc::Decoder`, whose pictures are `av1::Frame`s too: HEVC's from its decoder configuration record's parameter sets, on four threads in display order, its matrix and range the container's, else BT.709 from 720 lines and BT.601 under) up to six frames ahead, giving each picture the earliest outstanding presentation time (VP9's carry their sample's own, and times left behind by samples that showed nothing are dropped) (OpenH264 returns display order; it must be made with `Flush::NoFlush`, as the crate's default flush after every packet breaks B-frame reordering and every B-frame then fails), mp4 times shifted by the track's edit list; `Video::tick` shows frames against a clock that follows the sound's reported position when an `audio::Player` is playing it and runs alone otherwise (no sound server in tests, silent files). Seeks go to the key frame before the target (Matroska: scans back for one, further each time) and drop pictures before it, all but the one still showing at the target (a still screen in a screen recording is one picture, seconds long: seeking into it showed the next change; `seeks_into_a_long_picture`): the last before it is held (made) unless its sample's duration (an MP4's, a Matroska block's own) says it ended first, and queued at the target's time when the next starts after it; past the last picture's end, that one is decoded again (`Lead`). Holding every picture cost a 4K H.264 seek a sixth more (`seek_cost`: 386 ms against 329; with durations, 317); a paused seek still shows its frame. `OLO_SAMPLES=dir cargo test --release -p olo-preview video -- --ignored` checks seeking on test.mp4/mkv (one key frame) and gop.mp4/mkv (one a second), made with ffmpeg's testsrc2, plus av1.webm (svt-av1, Opus sound), vp9.webm (libvpx with `-auto-alt-ref 1 -lag-in-frames 25`, so hidden frames in superframes), av1.mp4 (`av1_in_mp4`: 4 s of testsrc2 through libsvtav1, a key frame a second), vp9.mp4 and vp9-10bit.webm (`vp9_plays`: profile 0 in mp4, profile 2 in WebM; every picture, posters, facts), hevc.mp4, hvc1.mp4, hevc.mkv and hevc-10bit.mp4 (`hevc_plays`: 1080p HEVC with B-frames as `hev1`, `hvc1` and Matroska, remuxed by `ffmpeg -c copy`, and JCT-VC's Main 10 WPP_D in an mp4; every picture, seeks, posters, facts) and bframes.mp4 (any x264-made H.264 High clip with B-frames; `b_frames` checks every picture comes out, in order); `keeps_up` needs av1-1080.mkv (1080p AV1), vp9-1080.webm (1080p VP9), gop.mp4 and av1.mp4 to decode at well over 30 frames a second (72 on the M2 Max, 195 now; VP9 120; av1.mp4 600; `OLO_ONLY=a,b` picks samples; the YUV to RGB fast path is fixed-point with tables, checked against the float path by `yuv_fast_path`). Drawn by the GPU from its planes (Ben, 2026-11-06: "the viewer app can't even play 4k video at 60fps smoothly"): a window's player asks for `Options::yuv`, and each SDR 4:2:0 picture comes as `Picture::Yuv`, an `olo_yuv::YuvFrame` made on the worker (luma packed, Cb and Cr interleaved; 10-bit samples in the high bits of 16; H.264's limited-range BT.601 as OpenH264's, the others' matrix and range as `olo_images::av1::Frame::yuv420` says), which the window paints with `Painter::paint_yuv`: the renderer keeps two pairs of textures a stream (R8/RG8, or R16/RG16 unorm, added to blade), uploads each new picture into the pair the frame before isn't reading, and the surface shader makes RGB with the picture's own matrix (`YuvFrame::rgb_matrix`). A 4K picture is 12 MB rather than 33 of RGBA, and nothing converts it on the CPU; HDR, wide-gamut and 4:2:2/4:4:4 pictures keep the RGBA path. Measured on 4K60 clips (`make_4k60`: 10 s of 3840 × 2160 through NVENC) on a headless 4K screen: H.264 29.6 frames a second before, 60.0 after; HEVC 24.4 to 59.8; AV1 52.2 to 60.0; the window's own work 18 to 25 ms a frame before (making the picture BGRA and a texture of it), 0.5 ms after. Decoded on NVIDIA's GPU where there is one (`olo_video::nvdec`: NVDEC's API through vendor/nvdec-sys's declarations, `libnvcuvid.so.1` and `libcuda.so.1` opened at run time, nothing linked; its parser takes the stream, HEVC as Annex B with its parameter sets before each key frame; each picture NV12 or P016, copied from the GPU into a `YuvFrame`; its colour from the stream's own H.273 numbers): H.264, HEVC (8- and 10-bit), VP9 and AV1, each asked of the GPU first (`cuvidGetDecoderCaps`). What decodes is chosen by `video::Device` (`Options::device`): `Default` follows Viewer ▸ View ▸ Decode With (`settings.video.decoder`: `auto`, `nvidia`, `intel`, `cpu`), `Automatic` is the built-in GPU where it decodes the video, else NVIDIA's (on battery too, unless `settings.video.nvidia_on_battery` is off: Ben, 2026-11-06), else the processor, or one named; a decoder that fails mid-stream hands over to the processor at the last key frame, the video playing on. `Video::decoding` says what is decoding ("NVIDIA's GPU (NVDEC)", "the processor"), `PreviewEvent::Decoding` when it changes, and `PreviewView::set_decode_with` starts the video again on another at the same place, playing or not (the Viewer's View ▸ Decode With). Measured on the 4K60 clips: all at 60 frames a second either way; the process's CPU HEVC 246% of a core on the processor to 41.6% on NVDEC, H.264 100% to 29%, AV1 368% to 26%. Every codec decodes on Intel's (or AMD's) GPU too (`olo_vaapi::decode`: VA-API through vendor/va-sys, libva opened at run time). Fedora's iHD (and Mesa) leave out H.264 and HEVC for their patents, and its Mesa compiles them out of Vulkan Video too (ANV shows AV1 and VP9 decoding only with `ANV_DEBUG=video-decode`); RPM Fusion's `intel-media-driver` (nonfree) has them all, in `/usr/lib64/dri-nonfree`, which libva reads before Fedora's folder, and Olo Doctor installs it (`intel_video`: an Intel GPU on Fedora without it; the fix adds RPM Fusion's free and nonfree repositories by their release packages, as rpmfusion.org says, `Step::InstallRepository`, then the driver through PackageKit). H.264 and HEVC go through cros-codecs' stateless decoders (vendor/cros-codecs: its parsers and what a decoder keeps between pictures, the decoded picture buffer, picture order, reference lists and marking, bumping; its own backends and encoders, which link libva and libgbm, gated off) driving a backend of ours (`decode/stateless.rs`: a picture in one of the session's surfaces, back in the free list when nothing holds its handle; `h264.rs` and `h265.rs` fill VA-API's picture, scaling list and slice parameters as ChromeOS's backend does, HEVC's slices a slice behind so the last says so). AV1 and VP9: cros-codecs' parsers read the OBUs and frames, and each picture's parameters are filled as FFmpeg's and ChromeOS's decoders fill them; references are eight slots of surfaces; AV1's film grain is applied by the driver into a display surface of its own; VP9's superframes and shown-again frames are decoded as libvpx does. A picture comes back by the driver's copy engine (`vaCopy`) into a linear surface in memory of ours (`USER_PTR`, the chroma right after the luma rows, as iHD lays it whatever offset it's given), then into planes: mapping the decoder's own (tiled) surface had the processor untile it, 7.5 ms a 4K picture, and `vaGetImage` 7 ms, so 4K60 dropped to 58; the video processor isn't a copy (it changed pictures). A GPU decoder's pictures are held, not copied out (`Decoder::hold`, `Nvdec::hold`; `OLO_VIDEO_HELD=0` copies, to compare): each decoder keeps up to 16 pieces of page-aligned memory (VA-API's linear surfaces, NVDEC's buffers), copies a picture into one nothing holds, and hands it on as it is (`Picture::held`: its planes' offsets and row pitch), as an `olo_yuv::YuvMemory` on the `YuvFrame`; the renderer imports that memory as a Vulkan buffer (blade's `import_host_buffer`, VK_EXT_external_memory_host) and copies it into the stream's textures on the GPU, letting both go once the GPU is past that frame (a picture it can't import is staged as before, at its pitch). NVDEC's memory is registered with its CUDA context (`cuMemHostRegister`: its copy goes by DMA, not through the processor as into pageable memory), the context shared with that memory and destroyed when the last of it goes (`Cuda`), and made with blocking sync (waiting for a copy, the thread sleeps rather than spins). 4K60 AV1, the Viewer's share of a core, copied → held: Intel's GPU 21.9% → 7.1%, NVIDIA's 30.3% → 21.9%, pinned 13.8%, blocking 7.0% (its video thread 19.9% → 1.1%; 4K60 VP9 7.0%; nothing dropped). `crates/video/tests/reference.rs` decodes reference streams on every device here, each picture against the reference decoder's MD5 (libvpx's VP9 profile 2 and 1080p in tiles, libaom's AV1 10-bit, the HEVC conformance suite's Main 10 in wavefronts; NVDEC takes VP9 only from 128 × 128, said before trying); cros-codecs' per-picture HEVC reference-set warnings are debug notes (ordinary streams do it). `crates/vaapi/tests/decode.rs` checks every picture's MD5 against the reference decoder's (cros-codecs' AV1, VP9, H.264 and HEVC streams: B-frames, H.264 High, HEVC films, VP9's shown-again frames, a reset; a codec no GPU here decodes is said and passed: `LIBVA_DRIVERS_PATH=DIR` points the test alone at RPM Fusion's driver unpacked there). `Automatic` takes the built-in GPU where it decodes the video, else NVIDIA's (on battery too); `Video::decoders` says which GPUs could (the Viewer's menu enables those). 4K60 on the ThinkPad's Intel GPU (Panther Lake, RPM Fusion's iHD 26.3.5), the process's share of a core: H.264 25% (NVDEC 29%, the processor 100%), HEVC 21% (41.6%, 246%), AV1 22% (26%, 368%); a minute of each, with six ahead and the clock waiting for the first picture, played every picture but one (H.264 3600 of 3600, HEVC 3599, AV1 3600, none late; NVDEC's H.264 5 dropped, all at the switch to it), where at two ahead NVDEC had dropped 155, 68 and 176. On the processor, rav1d's and OpenH264's x86 assembly (SSE4 and AVX2, chosen at run time) is built in: nasm assembles it (tools/setup.sh installs it; OpenH264 leaves its assembly out without saying so when there's no nasm, and rav1d's `asm` feature fails the build). `keeps_up` on the 4K60 clips (`OLO_SAMPLES=/var/tmp/olo-4k OLO_ONLY=…`): AV1 32 → 85 pictures a second, H.264 45 → 53–98 (OpenH264 decodes on one thread, as fast as the core the scheduler gives it; its threads crash it), HEVC 108 → 140 (rust_h265, no assembly; the machine was busier for the first); the Viewer playing 4K60 AV1 on the processor 368% → 175% of a core. A frame keeps 8-bit video's samples as bytes (`av1::Planes`, words only deeper; every conversion runs over either through one macro): it had widened them to 16 bits and the queue counted each 4K picture 50 MB, one ahead, so 4K60 AV1 on the processor dropped 1,510 of 3,600 pictures in a minute, now 3 (its video thread 57% of a core → 17.5%). The worker keeps up to six pictures ahead within 80 MB (`QUEUE_BYTES`: six 4K pictures as planes; at 24 MB a 4K picture had two, 33 ms at 60 frames a second, and every hiccup of a decoder's dropped pictures, NVDEC's H.264 150 a minute), and with no sound to follow the clock waits for a late decoder up to 200 ms (`HOLD`: starting, a stall), so a picture shows late rather than the ones after it being passed over; one that can't keep up at all is caught up with by passing pictures over. How smoothly a video played is counted (`Video::playback`: pictures shown, dropped, already late when their turn came, and shown late, more than 25 ms after their time) and logged when the player goes ("video: 3600 pictures shown, 0 dropped, 0 late; decoded on Intel's GPU (VA-API)"); `make_4k60` makes longer clips with `OLO_SECONDS`. Audio decodes with symphonia plus `opus.rs` (opus-decoder, OpusHead parsing and pre-skip trim) for Ogg Opus. `audio::Player` speaks the PulseAudio protocol itself, and its client says who is playing as libpulse does (`application.process.id`, `.binary`, `.user`, `.host`, beside the app's name and icon): Fedora's uresourced follows the programs playing sound by their process, and crashed at every Olo login on the start-up sound's stream (a null process id). Picture editing (`edit.rs`): an `Editor` keeps a list of `Op`s (rotate, flip, crop, resize) with undo/redo and a saved mark, and a worker that loads the full picture once, applies new steps to its last result, sends `EditEvent::Shown` (downscaled for the screen) for `PreviewView::show_edited`, and writes PNG, JPEG (quality 92), WebP, BMP, TIFF or GIF atomically (`write`, through a hidden `.name.saving` file); `edit::editable` says which files it can write back. The Viewer's crop overlay (`crop.rs`: drag a frame, move it or its edges) sits where `ImageView::picture_bounds` says the picture is, `set_still` stopping pan and zoom while it is up. The Viewer's Image menu and File ▸ Save / Save As / Revert use it; Quick Look's footer has Rotate Left / Right (⌘L / ⌘R), which save at once. |
@@ -2033,7 +2043,20 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   --over=HANDLE`). A window opened over its parent that then sizes
   itself (the look, fitted to its picture once loaded) is centred over
   it again, until it's moved or the person resizes it (app_server
-  `keep_centred`, `WindowMeta::centred`).
+  `keep_centred`, `WindowMeta::centred`), or until a press lands on it
+  or a key goes to it (`WindowMeta::in_use`). A press on its tab, its
+  frame or one of its pop-ups counts, and so does a key typed in one of
+  its pop-ups. A key app_server keeps as a shortcut and a modifier
+  pressed alone do not count. Once the window is in use, a change of its
+  own size keeps its top and its middle across (`keep_top`), held
+  inside the display's usable area, 8 points from its right and bottom
+  edges (`ON_SCREEN_MARGIN`, the distance `keep_on_screen` keeps). It
+  moves up only as far as keeps its foot on the area and stays there
+  when it shrinks, and it goes back to its middle across when it narrows
+  again. A window opened in the middle
+  of its display keeps its top the same way once in use. The mark stays
+  until the window closes, and a placing over its parent again gives it
+  a new top.
 * **A terminal's keys** (Terminal): a window that consumes the keyboard
   itself takes key events before the menus (its `key_down`), lets the
   menus' own shortcuts through (`menu::shortcut_command`) and shows
@@ -2395,18 +2418,44 @@ anchor, corner, on_choose)` (`MenuField`'s is one). `on_choose` gets the
 chosen item's command: an app's own context menus use its menu bar's
 command names and send them where the bar's go.
 
-A menu taller than its display is as tall as the display allows (by
-`olo_kit::display_height`: its window's display, else, before a popup is
-told which it's on, the shortest the app knows of, else the smallest
-screen; never unbounded) (24 pt
-off its top and bottom, a whole number of items and one arrow, so
-neither end shows half an item) and scrolls, as BeOS's did: an arrow at
-each end there's more past, which scrolls it (480 pt/s, a tick every
-8 ms only while the pointer rests there and there's more) with the item
-under the pointer lit as they pass; the wheel scrolls it, and ↑↓ bring
-the item chosen into view. A pop-up field's menu opens scrolled to the
-item chosen, over the field. Agents read every item, shown or not, and
-the arrows (Scroll Up, Scroll Down).
+A long menu scrolls within a fixed height. The kit budgets 24 pt at
+each edge of the display, one arrow and as many rows as fit.
+`olo_kit::display_height` uses the window's display, the shortest known
+display if the window has none yet, or the smallest supported screen.
+At each end the kit fits whole rows from that end, counting separators
+at their own height in device pixels. It centres the arrow in the space
+left over. In Armada's Colors menu on a 540 pt display, the separator
+near the top leaves 26 pt for Scroll Down and the last page leaves
+16 pt for Scroll Up. Drawing, pointer events and agent buttons use
+the same edges.
+
+Resting the pointer on an arrow scrolls the menu at 480 pt/s, with a
+tick every 8 ms while there's more to show. The item under the pointer
+lights as the rows pass. The wheel scrolls the menu and ↑↓ bring the
+chosen item into view. A pop-up field opens its menu with the chosen
+item over the field. Agents can read every item, including those off
+screen, and the arrows (Scroll Up, Scroll Down).
+
+Typing in an open menu lights the item whose name starts with what was
+typed. It works in every kit menu (the menu bar's, a context menu, a
+field's) and never chooses anything. Letters typed within 0.9 s of each
+other are the start of one name (`olo_kit_base::list::TypeSelect`,
+which lists use for their rows). Typing the same letter again goes to
+the next item that starts with it, and a key that starts no item's name
+moves nothing. Return and Space choose the lit item as before. A space
+typed while a name is being typed ("New T") is part of the name. An
+open menu ignores a key pressed with Ctrl, ⌘ or Alt, as it always has.
+Typing never goes to a note, a heading or an item that can't be chosen.
+
+`Menu::heading(label)` adds a heading over the items after it. It is
+drawn like a `Menu::note`, the keys and the pointer skip it, and agents
+read it as a `Heading`. `.stays()` marks an item that leaves its menu
+open when chosen, for a check that is turned on or off. It does so only
+in a menu opened to stay, which a field of several's is
+(`menu::popup_hung` with `kept`). The menu hands the item's command to
+`kept` with a copy of the menu as shown. `kept` changes the checks, and
+the menu keeps the rows it opened with. `menu::choose_shown` does the
+same for a test or an agent.
 
 Every item with keys shows them, right-aligned, as the keyboard
 profile's platform writes them (on a Mac in Mac order, "⌘O", "⇧⌘T",
@@ -2531,7 +2580,7 @@ if there's no room, slid to stay on screen (`TipPlace` is
 `WindowKind::Tip`'s `place`). While a card lingers, a widget the
 pointer crosses on its way there (between the widget and the card's
 side) shows its own only if the pointer rests on it 300 ms; any
-other takes over at once (Disk to the Token Pool widget under it).
+other takes over at once (Disk to the Token Manager widget under it).
 **Things with tips inside one another** (a widget with a card, and in
 it a name cut short, whose whole text is its tip: `cut`): the pointer
 is on both, and one tip shows. `tip.rs` remembers every thing with a
@@ -2542,7 +2591,7 @@ or waiting. And when the pointer leaves the inner thing while still on
 the outer, the outer's tip waits to show again (`resume`; at once if
 the inner one's was showing). Before, the one waiting slot went to
 whichever said `hover` last and nothing gave it back: Deskbar's Token
-Pool widgets ("Claude…") showed no card when the pointer came down
+Manager widgets ("Claude…") showed no card when the pointer came down
 across the name and went on to the bars under it, until it left and
 came back. To try such things: widgets in a test session's Deskbar,
 `synthetic` moves from every side and across each part, a picture of
@@ -2620,8 +2669,15 @@ past a width (and noted, as `cut` asks); `para::Para` wraps text to a
 width paragraph by paragraph, as wide as its widest line, and finds
 which byte is under a point (`index_at`) and where a range of it is
 (`rects_of`, for a selection; `rows_of`). With a row limit, the last
-row ends in an ellipsis when text was cut. The measured width follows
-the visible rows, and links in the cut text have no hit area. Shape when
+row ends in an ellipsis when text was cut. Here and in kit labels,
+`olo_interface::before_number` moves an end cut before a grouped or
+decimal figure, a percentage or a number joined to its unit with a
+no-break space. “CPU 12 345,6 % busy” can shorten to “CPU…” without
+leaving a misleading “CPU 12…”. Dotted versions and addresses follow
+the same rule. A cell containing only “1.234.567” shows just the ellipsis
+if the number cannot fit. Plain digits in names and the middle
+cut in a filename keep their usual rules. This does not change wrapping.
+The measured width follows the visible rows, and links in the cut text have no hit area. Shape when
 what's shown changes, keep it, paint it each frame: shaping is the cost.
 `person::picture` is someone's photograph, or their initials on a
 colour of their own, round; `person::nobody` a head and shoulders for
@@ -2711,7 +2767,7 @@ and “май”). English dates follow the session's region. The region also
 sets the week's first day and the order in editable `Day::date` fields.
 Use `when::with_time` to join a written date and a clock reading.
 
-Token Pool marks midnight on its graph and days other than today in
+Token Manager marks midnight on its graph and days other than today in
 its rows with a short weekday. Its command-line reports use 24 hours
 without connecting to the desktop.
 
@@ -2798,6 +2854,26 @@ it. It waits for the disk alone, never a clock: it had waited a second
 for the store's thread, and on a busy computer an app quit with its last
 settings unwritten (flaky-tests, 2026-12-09).
 
+A file that two programs change (`LightSites.json`, which Browser and
+Preferences both edit, and Browser's `Profiles.json`) is read, changed
+and renamed into place under an `flock` on its folder. Take that lock
+with `store::lock_folder(&folder, patience)`. It tries for as long as
+`patience` and answers false if another program still holds the lock.
+Never wait for such a lock without a bound: a stopped program can hold
+it for good. When `lock_folder` answers false, drop the edit and tell
+the person. Choose `patience` by who waits. An edit inside
+`store::edit` runs on the store's thread, which does one job at a time,
+so every later save waits behind it, and so does `store::flush` when
+the app quits or upgrades. The site list tries for 250 ms there. An
+edit on a thread of its own can wait as long as a person would.
+Browser's profile list tries for 5 s, because another copy holds that
+lock across several syncs to disk while it makes a profile. Write the
+new file so that the rename is the last step that can fail, and a
+failure told to the person leaves the old file as it was.
+`store::write` gives the new file the mode of the one it replaces.
+`store::write_private` gives it 0600 before the rename, for a file
+that may have been copied from elsewhere with a wider mode.
+
 A window an app keeps one of (its main window, History, a review) is
 shown with `open_or_raise(kept, cx, options, build, keep)`: brought
 forward if it's open, else opened, `keep` handed the one showing; done
@@ -2831,7 +2907,7 @@ and max. A size the compositor chose (a tile, zoomed, full screen:
 `WindowCx::window_state`) isn't the person's and isn't kept. The layout
 lint ignores kept sizes. Kept: Activity Monitor (and its inspectors),
 Logs, Disk Usage, Notifications' History, Passwords, Telegram,
-StyledEdit's documents, Token Pool, DriveSetup, Doctor, Agent Screens.
+StyledEdit's documents, Token Manager, DriveSetup, Doctor, Agent Screens.
 
 Closing (or reverting, or moving on from) something with changes not
 saved asks the same question everywhere: `widgets::ask_to_save(cx, app,
@@ -3450,9 +3526,9 @@ a quotation or a bulleted, numbered or task list, by their marks.
    goes through `style::label_fit(…, max_width)` instead, which ends it
    with "…" rather than clipping a letter in half or running into its
    neighbour (agents still read the whole text), never just after a
-   space, dash or stop ("Token Pool…", not "Token Pool —…": a separator
+   space, dash or stop ("Token Manager…", not "Token Manager —…": a separator
    with nothing after it looks unfinished). Counts people read have
-   their thousands separated, `style::thousands(n)` ("30,001 actions").
+   digit grouping in the window language (`style::thousands(n)`).
    Fonts: `style::ui_font(weight)` and `style::mono_font(weight)`, at
    `PLAIN_SIZE` (12), `DETAIL_SIZE` (11: a subtitle, a caption, a chip)
    or `SMALL_SIZE` (10.5: graphs' labels, headings in capitals); a
@@ -3600,9 +3676,23 @@ An app calls `olo_kit::run(id, build)` and opens windows with
 its view inside a `Frame`, which paints the panel behind it, sets
 Olo's font (Noto Sans, 12 points) and the palette's text colour, and
 holds what a window has whatever it shows (its tips, a lit control,
-its menus for agents). It ends when its last window closes. `proxy()`
-gives any thread a `Proxy` to send messages the app takes in
-`message_handler` (a forwarded `instance::Launch`).
+its menus for agents). It ends when its last window closes. A window
+counts as open as soon as `open_window` is called, before its looper has
+built it, so an app doesn't end while a window is on its way (such as an
+alert opened as the last document closes). If opening or building the
+window fails, its count is released. When the count reaches zero, the
+app's looper reads it again before the app ends (`quit_if_empty`), so a
+window that fails while startup is still opening windows doesn't end
+the windows opened after it. An app that will open a window when work on
+another thread answers (a document once its file is read, or the alert
+that it couldn't be) takes `expect_window()` when it starts the work.
+The `ExpectedWindow` counts as a window until it is dropped, so the app
+doesn't end if its last window closes before the answer. Send it with
+the work and the answer, and drop it after `open_window`, or when no
+window will come. Quit has nothing to ask of an expected window: the
+app runs on until it is dropped. `proxy()` gives any thread a `Proxy` to
+send messages the app takes in `message_handler` (a forwarded
+`instance::Launch`).
 
 **A window goes with its thread.** A panic in a view's handler unwinds
 the thread of the window's looper, and the window goes as if closed:
@@ -3939,16 +4029,54 @@ it.
   that column covers the end of a label 10 points away, so
   `label_shown_open()` starts a lone field 22 pt after its label.
   This leaves 6 pt clear when the menu opens. See Camera's Timer
-  and the Speed field in the Controls example.
+  and the Speed field in the Controls example. `opens_below()` hangs
+  the menu under the field instead, as a menu button's hangs, at least
+  as wide as the field, its current choice checked and lit
+  (`menu::popup_hung`): for a field in a head row or a tool bar, and
+  for one whose menu has headings or commands. Laid over the field,
+  such a menu covers what is above it and opens somewhere else each
+  time the choice changes (Agent Armada's location field opened over
+  the window's head and the menu bar: Ben, 2026-12-17, "it should open
+  under where we click like you'd expect it to"). A field in a form
+  keeps its choice over itself. `headings([(i, heading), …])` puts a
+  heading over choice `i` and those after it (`Menu::heading`), with a
+  line between the choices under no heading and the first: the Helm,
+  then each host over its projects. `said(text)` is what the closed
+  field says for its choice where that is more than the menu's words
+  ("olo on harbor" for "olo" under its host's heading), and what
+  agents read as its value. `said_short(text)` is a shorter form of
+  those words for a field too narrow for them ("olo"): the field says
+  it whole in place of the long form cut with "…", the long form is its
+  tip there, and agents read the long form at every width.
+  `opener(&opener)` lets a command open the field's menu where a press
+  on the field opens it: the app keeps a `menu_field::Opener`, gives it
+  to the field each time it builds it, and calls `opener.open(cx)`,
+  which answers false where the field isn't in the window as last
+  built (its pane put away). The app then shows the pane and opens it
+  once the window has drawn (`cx.flush_then`), as Agent Armada's Switch
+  Project… does. A disabled field's opener also opens nothing and
+  answers false, as a press on the field does. An app that disabled
+  the field checks its own guard before showing a hidden pane. The
+  kit's `fields` example shows each of these.
   An open menu in a dark look is a step lighter than what it opens over,
   as what is above shows in the dark (`MenuPopup`'s paint); `MenuField::many(id,
   options, chosen, none)` for any number of choices (a `BMenu` out of
   radio mode marks any number of items, but its field then stops
   showing them, `SetLabelFromMarked(false)`; this one says them): it
-  says the chosen ones joined by commas, cut with "…"
-  to its width, else `none`, and its menu opens under it with `none`
-  first, then each option checked or not; `on_change` gets the option
-  turned, or `NONE_CHOSEN`. Use it, not a row of check boxes, wherever
+  says the chosen ones joined by commas, else `none`. Where the names
+  don't fit its width it says how many are on ("2 of 6"), whole, and
+  the names are its tip and what agents read. Its menu opens under it
+  with `none` first, then each option checked or not; `on_change` gets
+  the option turned, or `NONE_CHOSEN`. `all(text)` adds an item before
+  `none` that turns every choice on (`ALL_CHOSEN`), checked while they
+  all are, and what the field says then ("All Leads"). The menu stays
+  open while its checks are turned (`Menu::stays`): three choices are
+  one trip to it, and a click elsewhere or Escape puts it away. So what
+  handles a change must not go by what was chosen when the field was
+  last drawn, which is one change behind by the menu's second: take the
+  whole set from `on_chosen(|on: &[bool], cx| …)`, as Preferences'
+  `choose_many` does, or act on the app's own state in `on_change`.
+  Use it, not a row of check boxes, wherever
   the options come from data: names a person or a service makes run
   past any window that holds them as boxes; `details(vec)`: what its
   menu says at each choice's right, quiet, its last word in a tone
@@ -3961,10 +4089,11 @@ it.
   hint is, with no choices ("No Project"), its menu then its actions
   alone; `tip(text)`: what its choice stands for, in more words than
   fit; `mark(figures, fill, tip)`: a count on the closed field, at its
-  right before its drop-down mark, drawn as a tab's count is (one size
-  and font, `tabs::TAB_BADGE`), the choice cut short before it, `tip`
+  right before its drop-down mark, drawn as every count is
+  (`style::count`), the choice cut short before it, `tip`
   its own tip where the pointer rests on it and its words to agents (a
-  `Status` node): a project picker's "2 other projects need you"),
+  `Status` node): the "2 other projects need you" on Armada's location
+  field),
   `TextControl` (label, divider,
   the sunken well around a `TextField`), `StringView` (`dim`, `bold`;
   `line(height)` a label beside a paragraph, on its first line's
@@ -4353,6 +4482,15 @@ it.
   two fingers on an Olo app both come so. `ImageView` (Viewer's
   pictures, Quick Look) and Viewer's PDF view zoom by `step` about the
   fingers.
+  Tracker's Quick Look and Armada's picture window share the Quick Look
+  keys in Preferences ▸ Keyboard. The View menu and a secondary click
+  offer `zoom-in`, `zoom-out`, `zoom-100` and `zoom-fit`. The agent's
+  Image value gives the scale, for example `150%` or `42% (fit)`.
+  Quick Look starts each picture and PDF page fitted. As you enlarge it,
+  a worker can replace the first copy with a sharper one without moving
+  the selection. Double-clicking a recognized word selects it. In text
+  and code previews, `bigger`, `smaller` and `default-size` change the
+  type size for that file.
 - `widgets::list_height(rows, row_height, header)`: how tall a
   `ColumnListView` is that shows exactly so many rows, at the scale
   now, as the list places its own parts on device pixels. Give a list
@@ -4364,8 +4502,8 @@ it.
   own left line carried up (it was a point left of it, in every list).
 - `widgets::ColumnListView::new(id, &model, columns, rows, cell)`:
   BColumnListView, its state in a `ListModel` entity the app keeps
-  (its selection, and a sidebar's, in full colour only where it has the
-  keyboard, a third of the way back to its ground where it hasn't:
+  (its selection, and a sidebar's, is strongest where it has the
+  keyboard and a step back towards its ground where it hasn't:
   `style::selection_ground(p, ground, focused)`, which a list drawn by an
   app takes too, Rex's Sessions and Activity, whose keyboard is its pane's)
   (`ListModel::new(cx, multiple)`; `state` is the shared
@@ -4391,6 +4529,13 @@ it.
   pressed, sets no sort and draws no arrow, and agents read its
   `ColumnHeader` as not clickable (before, every table's titles took a
   click, drew the arrow and sorted nothing: activity-sort, 2026-12-10).
+  A command can call `ListModel::focus_header(cx)` on a sortable list.
+  It lights the sorted column if visible, otherwise the first sortable
+  title in view. Left and Right move between visible sortable titles.
+  Space and Return sort as a click does. Escape or Down returns to the
+  rows with the selection intact. The list keeps its one Tab stop.
+  Agents see focus on the `ColumnHeader` node. Use
+  `ListModel::has_sortable_header()` to check the last layout.
   An app that has its rows and sorts them itself says, in its view's
   `body` before the list, `ListModel::sort_rows(cx, rows, |row, column|
   SortKey)`: what each of its rows has in the column sorted by, as a
@@ -4504,7 +4649,10 @@ it.
   `style::two_line_centres(cell.bounds)`. `no_header()` shows the rows
   alone (a list of things, not of columns: Passwords' items), its
   frame's line along their top; a cell drawn by hand (an icon and two
-  lines) says its text to agents with `cell.say(text)`.
+  lines) says its text to agents with `cell.say(text)`. `bare()` drops
+  its well for a list on a sidebar's ground, and `on_past_end(f)` hands
+  the keyboard on from its first and last rows: see `Sidebar` below, "A
+  sidebar and a list under it as one list".
   `crates/kit/examples/list.rs` shows one.
 - **A control that can't be used is dimmed once.** `Control`'s
   `.disabled(true)` has the element layer fade the whole of it
@@ -4563,7 +4711,10 @@ it.
   where it went down the words stood a pixel above the labels (at 1×, a
   row whose top was whole). A test reads where labels were drawn with
   `review::drawn_lines(cx)`, asked through `WindowHandle::with` (in a
-  view's update the view isn't drawn), and where a paragraph's line is
+  view's update the view isn't drawn; `review::drawn_fills(cx)` is
+  everything the window fills, each with its colour, for a test that
+  two bands are filled alike from the same edge to the same edge), and
+  where a paragraph's line is
   with `style::paragraph_baseline_with(text_system, scale, …)` from its
   node's top, and holds them equal in device pixels. Armada's pins'
   `grid` is one.
@@ -4775,11 +4926,17 @@ it.
   strip), a Status to agents: Armada's pin `callout`),
   `widgets::alert_card(tone, title, detail, actions)` (a question asked
   in place, beside what it is about, as an inline confirmation is:
-  BeOS's alert set into the view, the tone's 32-point mark, a bold
-  title, the consequence, `actions` (a `button_row`, the safe answer the
-  default) on the right under them, on `Tone::fill` in 1 point of the
-  tone's ink, its words wrapped, an "Alert" to agents: Preferences' IMAP
-  tab's Remove Account),
+  BeOS's alert set into the view, the tone's 32-point mark (the alerts'
+  own icons: "info", "warning", and "stop" for a failure, never the
+  banner's round cross), a bold title, the consequence, `actions` (a
+  `button_row`, the safe answer the default) on the right under them, on
+  `Tone::fill` in 1 point of the tone's ink, its words wrapped, an empty
+  line in `detail` parting two paragraphs `TIGHT` apart (a single line
+  end stays a line break), an "Alert" to agents named by its title, the
+  whole `detail` its value: Preferences' IMAP tab's Remove Account,
+  Browser's download prompt), and `widgets::alert_card_plain(tone,
+  title, detail)`, the same with nothing to press (no button row, its
+  words ending `SPACING` above its edge: an outcome to read in place),
   `widgets::countdown_box(lead, text, id, on_stop)` (something about
   to be done by itself, with Stop: a small panel of one line, edged as
   a button is, 6 points of padding all round, `lead` (a mark) before
@@ -4979,6 +5136,13 @@ it.
   the folder pop-up goes up, to the standard folders, favourites and
   recent ones; Save asks before replacing; Space looks in the Viewer;
   an item's menu has Quick Look, Open With ▸ and Show in Tracker.
+  Use `FilePanel::open(dir).multiple().preselect(paths)` to highlight
+  matching files when the first listing arrives. The panel skips folders,
+  filtered files and paths outside `dir`. Without `multiple()` it selects
+  the first match in the list. The user can change the selection or
+  cancel. Use `FilePanel::message(text)` for a short note above the buttons.
+  It wraps to the panel width. Browser shows the receiving site here
+  when you choose files or drop them from Tracker.
 - `open_with`: Open With, the same in every app that shows files
   (Tracker's windows and desktop, Quick Look, the file panels).
   `open_with::kind_of(names)` is the kind a selection all is (None:
@@ -5033,7 +5197,7 @@ it.
   bounds, Corner::BottomLeft, ..)`).
 - `olo_kit::on_upgrade_due(f)` and `olo_kit::upgrade_waits_while(
   busy)`: a server finishes what is under way before it becomes its new
-  version (Token Pool's drain); `busy` is asked four times a second
+  version (Token Manager's drain); `busy` is asked four times a second
   while an upgrade is due.
 - Tips are `olo_kit::tip` (the palette's tooltip colours, BeOS's pale
   yellow in light mode): see "Tips" above.
@@ -5096,6 +5260,10 @@ it.
   that keeps running, `close_item()`. `MenuBar` and agents' `invoke`
   run these three kinds of command themselves (`app_menu::run`) before
   the app's `command`.
+  A window can call `app_menu::on_about(cx, handler)` to handle
+  `about-app` itself. Browser uses this to check the installed Ladybird
+  engine from File > About Browser. The bar, palette and agent run the
+  same handler. Other windows keep the standard About alert.
   `app_menu::review(menus)` is what the window review
   (`review::review_window`, so `tsession review`, the live and the
   built-in layout lint) finds wrong with a bar, as errors of kind
@@ -5163,7 +5331,15 @@ it.
   its title does, hung from the title, which is lit while it's open
   (for an agent or a test: opened at a place of its own, a menu stood
   under another title, its own unlit); a title folded into the bar's
-  "more" title (a narrow window) opens nothing, its menu in "more"'s. `.tree(depth, is_last, guides)` paints continuous pixel-snapped
+  "more" title (a narrow window) opens nothing, its menu in "more"'s.
+  For keyboard commands, use `menu::focus_menu_bar(cx)` to open the
+  first title or `menu::open_menu_by_key(cx, title)` to open a menu by
+  its displayed title, even under More Menus. The first enabled row
+  lights up. Right opens a submenu or advances to the next title, even
+  from a submenu. Left closes a submenu or goes to the previous title.
+  Both directions wrap. More Menus counts as one title. Button and
+  context menus keep their own keys.
+  `.tree(depth, is_last, guides)` paints continuous pixel-snapped
   1 px BeOS hierarchy guides (`├─`, `└─`, `│`) for nested tree items
   (such as `TabStrip` child-tab switchers), `.detail(text)` adds quiet
   baseline-matched secondary metadata in `SMALL_SIZE`, and
@@ -5218,7 +5394,9 @@ it.
   Find Again, Find Previous; the review fails a window with one of the
   last two and not the other; StyledEdit's and Terminal's Find Previous
   go the other way from their "Search backwards") and
-  `Menu::find_selection`; a find bar's ⇧Return (the match before) is
+  `Menu::find_selection`. Use `Menu::find_items_if(available, again)`
+  when a window can lose its document. It disables all three commands
+  while the document is unavailable. A find bar's ⇧Return (the match before) is
   the bar's own (`widgets::find_bar`: a one-line field lets ⇧Return go
   on, so the views' "Entered with ⇧" never came).
   A press on a title opens its
@@ -5237,7 +5415,11 @@ it.
   command key is Ctrl to an app), and `menu::resolve` gives every item
   the keys its command has in the keyboard profile (`olo_kit_base::keys`:
   Mac, Windows or BeOS keys and labels, followed live from app_server's
-  settings). The window's `Frame` has the keyboard when
+  settings). For two commands that share a shortcut and appear in
+  different views, use `Menu::keyed_as("terminal.lock")` on each item.
+  The profile sets the shortcut for both. The menu and palette keep
+  the original commands, so Armada can lock the visible job or agent.
+  The window's `Frame` has the keyboard when
   nothing in it does and takes the bar's keys that nothing else took
   (a text field's ⌘C stays its own). A window whose menus have no Close
   or Quit (a dialog, an alert, a form: most have no bar) closes on the
@@ -5452,7 +5634,14 @@ it.
   (Deskbar's workspace showing).
 - `cx.close_window()` closes the window `cx` is in, from any of its
   handlers (its own button, key or menu command); `WindowHandle::close`
-  from anywhere else.
+  from anywhere else. `cx.close_window_seen()` also closes the window
+  and returns a receiver that fires once the display server has seen the
+  window close (a round trip answered after its surface is destroyed). A
+  worker waits on it, with a timeout, before asking the server over
+  another connection for something that needs the window gone. The
+  Palette's commands wait on it (`sources::perform`);
+  `tests/close_seen.rs` holds a handler open to verify the receiver does
+  not fire while the window is still showing.
 - Keyboard hints: app_server asks by surface (`{"hints":[ids]}`); each
   window answers with its `WindowCx::surface_id()` and what can be picked
   in it. A layer surface's tree carries its namespace (`layer`). Picking
@@ -5488,6 +5677,12 @@ it.
   confirmation was open; cancelled, the list given the keyboard back
   was made again and the next key went nowhere: its focus check,
   2026-12-08; `crates/interface/tests/focus_kept.rs`.)
+- A window can keep a child view alive after taking it out of the
+  layout. When a view detaches, the window checks focus after the pass
+  has placed all the views. A control that moved keeps the keyboard.
+  If it left the window, the window clears focus before handling focus
+  requests and the fallback. Otherwise a file manager that Armada put
+  away could still hear Down, and ⌘1 never reached the menu.
 - Upgrades: when olo-session signals an upgrade (SIGURG) and the app's
   binary was replaced, or app_server restarts in place, `on_upgrade`'s
   state is saved and the app re-executes (as the new version), finding
@@ -5528,8 +5723,9 @@ it.
     kept) and shows at once, with no frame drawn.
   - `Painter::place_external(key, bounds)` is called as its drawing
     paints, and kept with it, so a drawing that isn't made again still
-    places it. A key not placed is hidden, and None lets it go
-    with its buffers.
+    places it. A key not placed is hidden, as is one placed by a view
+    the window doesn't show now (another tab chosen), and None lets it
+    go with its buffers.
   - `Painter::external_bounds(bounds)` is where it shows, to the device
     pixel: corners at whole points, then the device pixels the compositor
     rounds them to. Draw round that.
@@ -5690,10 +5886,14 @@ it.
   BOutlineListView's: pointing right while what's under it is away,
   down while it shows (`PaneSwitch`'s too).
 - `widgets::lock_button(id, locked)` draws a closed or open padlock on a
-  small button beside plain text. Reserve `LOCK_BUTTON_WIDTH` for either
-  state. Give it a stable ID, the next action as its name and tip, and
+  square button as tall as the regular buttons beside it (24 by 24
+  points, as an `ArrowButton` is). `widgets::small_lock_button(id,
+  locked)` is the one beside small buttons aligned with plain text: 20
+  by 20 points, set on their line. Either is the same size locked and
+  open. Give it a stable ID, the next action as its name and tip, and
   the current state as its accessible value. Tab reaches the button and
   Space presses it. The caller handles confirmation and owns the lock.
+  (It was 22 by 20 points, which matched neither kind of button.)
 - `widgets::GlyphButton::new(name, Glyph::Plus | Close | Minimize |
   SplitRight | SplitDown)` (`.id`, `.enabled`, `.on_click`): a small button that is
   only its mark, 18 points square (`GLYPH_BUTTON`), for an action set
@@ -5799,7 +5999,13 @@ it.
   label).value(v)` and `Row::heading(label)`, `sidebar::height(rows)`,
   `sidebar::width(rows)` (what shows each row whole in the language
   shown, for a sidebar of a few fixed rows: a width set for English cut
-  two of the Advanced window's three sections in Russian), `.sections()`
+  two of the Advanced window's three sections in Russian). Rows keep a
+  16-point space for an icon before their labels only when at least one
+  row has an icon, a dot or a check mark: a sidebar of names alone, such
+  as a window's sections, starts them at its inset under its headings,
+  and `width` omits that space. (Until 2026-12-18 every sidebar kept it,
+  and the five sections of Armada's Advanced window looked like missing
+  icons.) `.sections()`
   where its rows name pages, as tabs do (a name cut short, or a heading
   run past its row, is then a `text-cut` the review finds; a list of
   things, to-do lists or screens, may be cut, its whole in a tip), its `ground`
@@ -5810,6 +6016,18 @@ it.
   the same dot elsewhere). A heading after other rows has
   `HEADING_OVER` more over it, so its group stands apart from the one
   before (`tall_at`), and headings and values are in `secondary_text`.
+  A heading's words stand low in its row, their middle
+  `HEADING_MIDDLE` over the row's foot: what an app sets on a
+  heading's line beside its words is centred there (Agent Armada's
+  marks of who else is in a project, on its Agents heading).
+  For a flat list of filters below the pages, `Sidebar::checked_scope(controls)`
+  marks the current filter with a check and keeps the page selection
+  visible. Pass the height of controls that appear above the list
+  so the checked row stays in view when the page changes. Its rows
+  are 28 points tall. Headings and drag reordering
+  use the standard layout. Use `CheckBox::label_gap` to line up a
+  checkbox label with the text in the next row. Its default is
+  `metrics::MARK_GAP`, including when the label wraps.
   `Row::heading("")` is a
   short gap setting what follows apart, said to no one; `.bare()` drops
   its ground and edge, over what's behind it (a list's sunken well:
@@ -5826,6 +6044,130 @@ it.
   release tells `f` the row's index and the index it's to have
   (`drop_slot`, `moved_to`); the keyboard's and agents' way is the
   app's own (a menu's Move Up and Move Down, a command).
+  A row can have a count in a disc at its right:
+  `Row::new(icon, label).count(figures, fill)` draws the disc a tab's
+  count is in (`style::count`), on the middle of the name's capitals,
+  after the row's value where it has both. `fill` says what kind of
+  count it is: `WARNING_AMBER` for faults that stand,
+  `style::neutral_bar_rgba` for what is new to the person. `.tip(text)`
+  says what the count counts ("2 agents need you"): it is the row's tip
+  and what agents read in place of the figures. A row with a value and
+  a count reads both to agents, the value first ("3 hosts · 18"). A
+  heading can have a value too, `Row::heading("Agents").value("14 of 39
+  running")`: it is drawn at the heading's right on the heading's line
+  and in its size, in plain letters, whole or not at all where the
+  heading's own words need the room, and agents read it as the
+  heading's value. `sidebar::width` counts both.
+  `.symbols(paint)` draws the rows' icons with the app's own painter in
+  one quiet ink, for a sidebar whose rows have counts or lights in
+  colour beside them.
+  **A sidebar and a list under it as one list.** Pages over the things
+  of one page (Agent Armada's pages over its agents) share one
+  selection and the arrow keys:
+  - `Sidebar::chosen(None)` builds the sidebar with no row chosen,
+    while the list has the selection. No row is drawn or read as
+    selected, and from there ↓ goes to its first row and ↑ to its last.
+  - `Sidebar::on_past_end(f)` and `ColumnListView::on_past_end(f)` tell
+    the app that ↑ was pressed on the first row (`false`) or ↓ on the
+    last (`true`). The app moves the selection and gives the keyboard
+    to the other list: `ListModel::focus(cx)` for the list,
+    `sidebar::focus(cx, id)` for the sidebar. Without a handler the
+    keys stop at the ends as before. Home and End go to the first and
+    last row of the list the keyboard is in and never cross to the
+    other one: choosing a row shows it, so a Home that crossed would
+    change the page.
+  - `Sidebar::tab_stop(on)` and `ColumnListView::tab_stop(on)` make
+    the two one Tab stop. The app turns the stop on for the one that
+    has the selection and off for the other, so Tab lands on the
+    chosen row and never in a list with nothing chosen. A click still
+    gives either the keyboard.
+  - `Sidebar::on_press(f)` tells the app of a plain press on a row,
+    chosen already or not, after `on_choose`. A page chosen with the
+    arrow keys keeps the keyboard in the sidebar, and a page pressed
+    gives it to the page: the app does the second in `on_press`.
+  - `ColumnListView::bare()` draws the list without its well, on the
+    ground behind it, with a scroll bar only while its rows don't fit.
+    Scrolled off its top it draws the sidebar's edge line across its
+    top, where a well would have its frame, and none at rest.
+    Give its last column the least width its rows need: that column
+    takes the rest of the list's width, beside the bar or without it.
+    Its rows are selected and lit under the pointer as a sidebar's are
+    (`sidebar::row_ground`, `sidebar::row_text`, which a cell gets as
+    `Cell::text_color`). A row of a name over a smaller line is
+    `sidebar::TWO_LINE_ROW` tall (40 points, under rows of 24), its
+    lines at `style::two_line_centres`. Lay the list a device pixel
+    short of the sidebar's edge line
+    (`.mr(px(1.0 / cx.scale_factor()))`), as the sidebar's own rows
+    stop, so the bands end together. A cell that draws a mark with a
+    cut-out, or an ink made readable against what is behind it, asks
+    `sidebar::row_behind(p, selected, focused)` for that colour: the
+    row's band, or the sidebar's ground.
+  `crates/kit/examples/sidebar.rs` shows the two together
+  (`SIDEBAR_AGENTS=N` for a list that scrolls).
+  **The chosen row is the strongest band in a sidebar**, in every look,
+  with the keyboard and without it. `sidebar::row_ground(p, selected,
+  focused, hovered)` works the selection out over the sidebar's own
+  ground (`sidebar::ground`, darker than a panel), so a row chosen
+  without the keyboard is as far from what is round it as one in any
+  other list. The row under the pointer is that ground taken towards
+  its ink, with none of the selection's colour, half as far from the
+  ground in lightness as the row chosen without the keyboard: darker in
+  a light look, lighter in a dark one. (Until 2026-12-17 it was a fixed
+  shade of the panel, heavier in a light look than the chosen row
+  beside it, which read as two rows chosen.) A program that draws a
+  sidebar row by hand asks `row_ground` for it, as To-Do's New List row
+  and Agent Screens' two sidebars do. A row drawn by hand on another
+  panel ground asks `style::hovered_ground(p, ground)` for its colour under
+  the pointer, beside `style::selection_ground` for the chosen row, as
+  Mail's mailboxes do. No row copies the colours.
+  **The row chosen with the keyboard is never nearer the ground than
+  the row chosen without it**, on a sidebar, a panel or a list's own
+  ground. `selection_ground(p, ground, true)` uses the look's own
+  selection where that already stands a step beyond the unfocused row:
+  on a white list, and in most dark looks. On a light panel or sidebar
+  it moves from the selection towards the look's highlight until it is 3
+  lightness units darker than the unfocused row (the default look's
+  sidebar: 162 193 242 with the keyboard, 183 202 227 without; the BeOS
+  look's greys, 181 and 190). In a dark look the unfocused row sits
+  halfway between the ground and the selection, or further from the
+  ground when needed to stay at least 6 CIE L*a*b* units away (such as
+  Nord on a panel), and the focused row is at least 3 units further
+  still. Until 2026-12-18 the keyboard's row used the look's selection
+  on every ground, which is made for a white list: on a sidebar it was
+  lighter than the unfocused row in 26 of the 28 light looks, so
+  clicking into the list made the chosen row fade. Screenshots do not
+  show Night Light, so
+  `the_row_with_the_keyboard_is_the_deeper_band_in_every_look` applies
+  its default 3,600 K gains and checks the band order under them too.
+  A person's own colours (Preferences ▸ Themes ▸ Customize…) may not
+  supply those steps: a highlight lighter than the panels, a dark
+  look's selection darker than its ground, or Documents and a highlight
+  whose mix is a grey. So a pair of rows is kept only where it stands
+  (the row without the keyboard 6 from the ground in CIE L*a*b*
+  distance, the keyboard's row 3 further and the same way, each less
+  half a unit of slack) and can be read (words read at 4.5:1 on the
+  ground are read at 4.5:1 on their row). Where the look's own steps
+  give no such pair, the rows go towards the highlight itself,
+  whichever side of the ground it is on: 6 lightness units without the
+  keyboard, or halfway there where that is nearer, and the highlight
+  with it. A pale yellow highlight on grey panels stays the keyboard's
+  row, and so does an orange beside blue Documents. That needs the
+  highlight 9 from the ground. Where the highlight is the ground's own
+  colour or close to it, both rows are the ground itself taken towards
+  black or white, 6 lightness units without the keyboard and 3 more
+  with it: towards the side the look's ink is on, or away from it
+  where a grey ink could not be read there. Where no pair can be read
+  (an ink only just read on a white list), the rows are the first pair
+  that stands, so that list keeps the look's own selection
+  (`a_persons_own_colours_keep_both_rows`). The row under the pointer
+  goes the way the chosen row goes, and away from the ink where its
+  words could be read on the ground and not a step nearer the ink.
+  Either way it stops half as far from the ground in colour as the
+  chosen row: on yellow panels two units of lightness are most of the
+  way to white.
+  `selection_ground` keeps its last four answers by the colours they
+  were asked for, so the chosen rows a list paints together work the
+  band out once.
 - `widgets::SidePane` and `side_divider(&pane, x, top, height, name,
   on_change)` (a pane beside the rest the person sizes and puts away:
   a chat list, a source list, an inspector): the view keeps a
@@ -5906,7 +6248,7 @@ it.
   (`style::dot`); `Down` a square, seven eighths of the dot across, so
   it is told from `On` by its shape too, in grey and to an eye that
   doesn't tell red from green. Rex's
-  windows had them first (its `panels`); the Token Pool's Hosts
+  windows had them first (its `panels`); Token Manager's Hosts
   window is the second app to, so they are the kit's (2026-11-23).
   What a light means for a thing is the app's to say (Rex:
   `panels::light_for` a connection). `Waiting` is a hollow ring two
@@ -5917,7 +6259,7 @@ it.
 - `widgets::Indicator::new(name, mark).on(bool).says(tip)`: a small
   mark that is on or off, for a status bar: what a thing has or
   hasn't, at a glance (Rex's: Olo's typing helper, its bridge, the
-  skill for agents and its Token Pool on a far host; Ben, 2026-11-23: "little icons in
+  skill for agents and its Token Manager on a far host; Ben, 2026-11-23: "little icons in
   the status bar that are either in an on or off state"). A row of
   them is `widgets::indicators(marks, under_by)`, and a bar ends with
   the row. What three rounds of both design reviews settled:
@@ -6135,16 +6477,39 @@ it.
   A tab's mark is the status light itself at its own size (`LIGHT`, 8
   points): the waiting light a ring, a failure a red square, so the
   two differ by shape as by colour. `TabView::badges(badges)` places a
-  count `MARK_GAP` after the tab's name. Tabs and `MenuField::mark`
-  use a 13 pt disc with bold 9.5 pt figures in `ink_on(fill)`. Allow
-  3 pt above and below the figures and 3.5 pt at each end, within
-  half a device pixel. `style::count_width` keeps the disc round for a
-  single digit and adds the width of each extra digit. `style::count`
-  centres the disc on the tab name's capitals and the figures in the
-  disc. The segmented control uses the same drawing with a 14 pt disc.
-  That size filled too much of a tab, especially with the figures on
-  the name's baseline (Ben, 2026-12-10). `places()` includes the count's
+  count `MARK_GAP` after the tab's name. `places()` includes the count's
   width alongside `lights`.
+  **One count disc.** Every count beside a name is `style::count(g, x,
+  caps_middle, figures, fill, ink, line)`: a tab's, a segment's, a
+  `MenuField::mark`, a row's in a sidebar or a list. It takes no size.
+  The disc is `style::COUNT` tall (13 pt) with bold figures of
+  `style::COUNT_FONT_SIZE` (9.5 pt) in `ink_on(fill)`, and
+  `style::count_width(figures)` is the room it takes: a circle for one
+  figure, longer for more by what their ink is wider than a "0"'s. It
+  leaves a tab's 20 pt face and a segment's 16 pt plate showing round
+  it; 14 pt filled too much of a tab (Ben, 2026-12-10). A window's
+  counts are then the same disc: Agent Armada drew three sizes, 13, 15
+  and 16 pt, beside a segment's 14 (Ben, 2026-12-17).
+  The painter fits the disc to device pixels at each scale. The
+  figures' capitals are a whole number of pixels tall, in the size
+  nearest 9.5 pt that makes them so. The disc has the same whole number
+  of pixels over them and under them: 3, 4, 5, 5 and 6 at 1×, 1.25×,
+  1.5×, 1.75× and 2×. Across, the figures are set by their ink, not
+  their advance: a "1" stood a pixel and a half left of the middle at
+  2×. They start on a device pixel, as every label does, the one that
+  puts their ink nearest the middle, so it is within half a pixel of
+  it. (Set to the quarter pixel, a "3" six pixels tall was a blur at
+  1×.) Never centre figures in a disc with `style::label`; add a size
+  to the kit if a new place needs one. `style::corner_count(g, right,
+  top, figures, fill, ink, ground)` is that size for a count on an
+  icon's corner (Deskbar's tray: 10 pt, 8 pt figures, ringed in the
+  ground's colour). Deskbar's tray icons are 16 pt on a 22 pt pitch,
+  which leaves a count 3 pt to hang past its icon, so a 13 pt disc
+  there would cover 10 of the icon's 16 points. The corner count is
+  drawn by the same rules, and the layout review takes it for a mark
+  on its icon (a 10 pt disc can't leave figures the 3 pt the review
+  asks of a control's face). The kit's `counts` example shows every
+  one of them, and the lock buttons.
   **A count is never left unexplained:** `badge_tips(tips)` says what
   each badge counts in words ("Codex isn't signed in, and b-1 runs it:
   choose Sign In…"), shown as the tab's tip where the pointer rests on
@@ -6196,11 +6561,38 @@ it.
   (`STACKED_PAIR`, now 0, `STACKED_GAP`); asked its least
   and most widths (`MinContent`, `MaxContent`), it says its own
   (`facts_widths`: stacked at the least, side by side at the most). `style::card(window, r, p, hover, selected)` paints a
-  card's paper and shadow. `style::thousands(n)` writes "12,345".
-  `style::decimal(v)` rounds a reading to one decimal place in the
-  window’s language ("2,0" in German, "2.0" in Japanese). Pass the
-  result to `tr!` when the unit belongs in the translation, as on the
-  Watchdog tab in Performance preferences.
+  card's paper and shadow.
+- For counts use `style::thousands(usize)`, `style::integer(n)` for larger
+  unsigned values, or `words::grouped_count` for a count with a noun.
+  The value chooses the plural form. Sort on that value and copy the text
+  shown. Leave PIDs, ports, build numbers and settings such as MTU
+  ungrouped. A size that rounds to 1,024 KB displays as 1.0 MB in English.
+  `style::fixed(v, places)` rounds before grouping. `style::decimal(v)`
+  keeps one decimal place. `style::percent(v, places)` takes percentage
+  points (7.5 for 7.5%). If a translation includes the percent sign,
+  pass only the figure. Use `files::byte_count` for an exact size and
+  `files::format_size` for a scaled one. Allow `file_panel::size_width()`
+  for the Size column, including its insets. Keep stored values independent
+  of the window language. A field can accept `style::decimal_mark()`
+  alongside a plain dot. Use `style::english_integer` in English reports.
+
+  The kit uses the Latin digit patterns in Unicode CLDR 48.0.0
+  (`cldr-numbers-full/main/<locale>/numbers.json`, `pt` for Brazil).
+  Groups start at the right. The minimum is the number of digits
+  needed before the first separator. NBSP is U+00A0 and narrow NBSP
+  is U+202F.
+
+  | Language | Decimal | Group | Group sizes | Minimum | Before % |
+  |---|---|---|---|---|---|
+  | en, ja, ko, zh-Hans, zh-Hant | . | , | 3 | 1 | none |
+  | hi | . | , | 3 then 2 | 1 | none |
+  | de | , | . | 3 | 1 | NBSP |
+  | es | , | . | 3 | 2 | NBSP |
+  | it | , | . | 3 | 2 | none |
+  | nl, pt-BR | , | . | 3 | 1 | none |
+  | fr | , | narrow NBSP | 3 | 1 | NBSP |
+  | ru | , | NBSP | 3 | 1 | NBSP |
+
 - `menu::shortcut_command(cx, keystroke)`: the menu bar command
   a keystroke chooses, for a view that takes the keys itself and lets
   one through (Agent Screens' ⌘K while controlling). An item that's
@@ -6799,7 +7191,7 @@ for a 3-second `sleep`.
   path in the private home.
 * Olo's apps notice the lost connection (olo-kit's
   `upgrade::lost_compositor`), save their state (`olo_kit::on_upgrade`),
-  re-execute themselves (same pid and arguments) and read it back with
+  re-execute themselves (same pid and, by default, arguments) and read it back with
   `olo_kit::restored_state()` at start-up. Every re-execution sets
   `OLO_RESTARTED`, whether or not there was state to carry, so
   `olo_kit::restore::restarted()` tells a program started again with
@@ -6815,6 +7207,12 @@ for a 3-second `sleep`.
   and restarts app_server at once, so an app re-executes while the old
   app_server goes: one may start against the old one and lose it in its
   handshake, and simply goes round again. No app may die of an upgrade.
+* Call `olo_kit::omit_args_on_restart()` at startup if the launch
+  arguments belong to one request. The kit then leaves them out on
+  every re-exec, including a move to another display or a GPU reset.
+  Use `on_upgrade` to carry the open windows. An older version that
+  can't read the saved state might otherwise open the first URL again
+  in a different account.
 * A resident app can use `olo_kit::on_upgrade_check` to check its
   successor before saving state. The kit runs that same file through
   its descriptor, including on a display move, a GPU reset or a private
@@ -6840,7 +7238,7 @@ for a 3-second `sleep`.
   the compositor gone (`upgrade::lost_compositor`: its state saved,
   re-executed, same pid; an app that hands its work over,
   `on_upgrade_due`, does that first and waits while
-  `upgrade_waits_while` says it's busy, as Token Pool's gateway, whose
+  `upgrade_waits_while` says it's busy, as Token Manager's gateway, whose
   connections aren't the compositor's). Lost again within 10 s of that start
   (`OLO_GPU_LOST_AT`, taken out of the environment as it starts), the
   GPU is broken, not reset, and the app ends rather than go round. Test
@@ -7102,8 +7500,8 @@ own. It skips this while cargo holds one of its locks in the tree
 (`.cargo-lock`, or `.cargo-build-lock`/`.cargo-artifact-lock` in newer
 cargo) or a program is under 3 s old. It lists newer ones in
 `$XDG_RUNTIME_DIR/olo-upgrade-<display>.json`; Deskbar follows that file
-(`olo_kit::watch`) and shows a green arrow in its tray. Clicking it asks first. Accepting,
-or `olo-session upgrade` (SIGUSR2), installs them beside the session:
+(`olo_kit::watch`) and shows a green arrow in its tray. Clicking it opens About Olo.
+Upgrade Build or `olo-session upgrade` installs them beside the session:
 a btrfs/XFS clone (`FICLONE`) or a copy, under a temporary name and then
 renamed. Only a new `olo-app-server` needs a reload. Other programs
 keep their windows through it (above) unless they came without the proxy
@@ -7140,43 +7538,35 @@ For the race: touch an app's program, send the app SIGURG, then send
 the session SIGHUP 30–120 ms later, and check the window kept its
 place.
 
-**Upgrades from Olo's releases** (Ben, 2026-11-17: "olo's upgrader
-should look at github releases as well as the local build directory
-when offering an upgrade and if more than one option is found when
-clicking upgrade ask the user which one they want to upgrade to"). The
-person's own session (not a screen's, not one run from the tree)
-asks `olo-release latest --prefix ~/.local` two minutes after it
-starts and every hour (half an hour after a failed question; it was
-every six hours, long once releases came after each feature):
-a program of its own beside the session (`crates/release`, which Setup's
-code moved into: `olo_release`), run at nice 10, its answer read on a
-thread and picked up by the session's loop (`check_releases`: two
-channels read, nothing waited on). It asks GitHub's API for the latest
-release (`latest`, `OLO_RELEASES` for another server), with its
-checksum file and its commit's time (`/commits/SHA`), and says whether
-it's newer than what's installed (`is_newer`: not the version
-installed, `share/olo/version`; made after the release installed was,
-`share/olo/release.json`, else after the programs there were last put
-there: a release made from an older commit than the build installed
-isn't offered over it), and what it would download (`download_bytes`:
-the archive, and each part whose SHA-256 isn't in the installed
-release's checksum file, `share/olo/release.sha256`: the wallpapers'
-1.6 GB once). A newer one goes in the same file as the build's
-(`Available::release`, `build_made`), along with its sanitized 1 to 3
-sentence summary and repository when from a fork (`~/.config/olo/updates.json`,
-`olo_protocol::updates::UpdateSettings`). Deskbar's arrow shows what is
-ready (or how far an install is) in its tip and opens About Olo
-(`olo-preferences about`) with Software Update in view, starting no
-install from the tray icon itself; if About Olo is already open, it
-comes to the front. From Software Update (or `olo-session upgrade
-build|release|release:TAG`), the choice is written to
-`upgrade-choice-<display>` before `SIGUSR2` (`chosen`). Chosen,
-`olo-release install --prefix ~/.local --retire …` (with `--repo
-OWNER/NAME` when a fork is active) downloads into the cache, checks,
-unpacks and puts it in place (`place_prefix`: only programs that differ
-from those there, each renamed over its old self; the keyring's PAM
-module in `lib/olo`; the data copied over; retired programs taken away;
-what was installed and its repository recorded in `share/olo/release.json`),
+**Upgrades from Olo's releases** follow one selected repository.
+`olo_protocol::updates::sources` determines which sources the session
+allows. A local folder takes its updates only from disk.
+`OLO_UPGRADE_RELEASES=0` disables repositories. `OLO_UPGRADE_FROM`
+pins a folder. A session running from the build directory itself offers
+no upgrades.
+
+When you select a repository, the session runs `olo-release latest`
+with the repository and install prefix. On login the first check runs
+after two minutes. Later checks run hourly, or after half an hour if a
+check failed. The session starts `olo-release` at nice 10. A thread
+reads its replies, which the session collects without waiting.
+`OLO_RELEASES` points tests at a private server.
+
+Olo compares the release with the installed version and commit date.
+Switching publishers can offer the same tag again. The download size
+includes the main archive and each part whose SHA-256 is missing from
+`share/olo/release.sha256`. This saves a second download of an unchanged
+wallpaper pack. The offer includes the release summary and the repository
+for a fork. Deskbar shows the offer or install progress in its tooltip.
+Clicking the arrow opens Software Update in About Olo.
+
+About and `olo-session upgrade` write the choice to
+`upgrade-choice-<display>` before sending `SIGUSR2`. The session reads a
+choice once. If the file is missing or invalid it installs nothing.
+`olo-release install` downloads, checks and unpacks the release.
+`place_prefix` replaces changed programs by renaming each into place,
+updates the PAM module and data, removes retired programs and writes the
+receipt. The installer reports progress to the session,
 saying how far it has got a line at a time (Deskbar: the arrow's tray
 fills, its tip says "downloading, 42%"); what it put in place comes back
 to the session (`release_installed`), which switches to it as after a
@@ -7198,78 +7588,52 @@ the session's `a_release_offered_then_installed` and
 `session_watcher_follows_fork_setting_and_switches_back`, and Deskbar's
 `upgrade_tray_click_opens_about_olo_without_installing`.
 
-**About Olo's Software Update** (Ben, 2026-11-24: "add something in
-about olo desktop like a button to check for new releases and also the
-ability to install an older release too when available"; and Ben,
-2026-12-10: "we need to start including concise (1-3 sentence) release
-notes with each olo release, and they need to show up in the about olo
-software update section so you know what you're installing. also the
-desktray upgrade icon should not immediately install but should open
-about olo so you can see what's in there and then install from there if
-you want. and, we also have some olo users that like to maintain their
-own forks and do their own releases. add an option in that about olo
-software update panel to enable monitoring an olo github fork for
-releases instead of the main olo repo"). The line under About's
-wordmark names the release installed (its title from the list below,
-else "Olo" and its version's date), or "Built from source". The
-Software Update box shows:
+**About Olo's Software Update** shows the running session's installation
+and selected source. Open it with `olo-preferences about` or click the
+upgrade arrow in Deskbar. Choose Change… to follow official releases
+(`benmyles/olo`), a GitHub fork or one local build folder. Use Source
+checks and saves the choice. It never starts an installation. A failed
+check or save keeps the previous choice. Cancel and Escape discard edits.
+An unavailable folder or repository stays selected. Try Again checks it
+and Change… lets you choose another.
 
-- Any ready or running local build from a build tree, naming the updated
-  programs, build time, and non-Olo apps that will close if `app_server`
-  reloads (queried off the UI thread via `Request::ListWindows`), with
-  an `Upgrade Build` button.
-- When a fork is active (`~/.config/olo/updates.json`), one line naming
-  whose releases are shown (`Releases from owner/name.`).
-- What the session last heard from GitHub (`upgrade::Heard`,
-  `upgrade-releases-<display>.json`: when, title, tag, version, summary,
-  repo, whether newer, error, asking) and any install in progress
-  (`upgrade-<display>.json`), both followed via inotify (`olo_kit::watch`).
-  The status is two lines in every state (what, and its detail in the
-  secondary colour: "Olo is up to date." / "Checked 3 minutes ago"),
-  with a newer release's 1 to 3 sentence summary wrapping between them
-  when present (omitted when a release has none), so rows below move no
-  more than the summary needs. A button sits at the end of the row, the
-  box's buttons one aligned column: `Upgrade & Reload` for a newer
-  release (the choice `"release"`, not the window's default button, so
-  Return in About starts nothing), and `Check Now` (`"check"`: the
-  session asks at its next look, `Watcher::install`). While a release
-  installs, the kit's status bar replaces those two rows (`Installing
-  Olo …`, `Downloading, 42%`), with no button while it installs, and the
-  release chooser, `Install…`, fork controls, and `Reload Olo` disable.
-- Under `Release:`, the active repository's last 30 releases
-  (`olo_release::list_repo`, on a worker thread: drafts, pre-releases,
-  and releases without this architecture's archive left out, newest
-  first, installed marked), the chosen release's summary underneath when
-  present and not already shown under the offer above, and `Install…`.
-  `Install…` asks first (including the summary; going back uses a
-  warning alert: "Your settings are kept; what Olo gained since then is
-  gone until you upgrade again", its button `Go Back`, `Cancel` the
-  default; Opus's review) and then chooses `"release:TAG"`: the session
-  runs `olo-release install --tag TAG` (`by_tag_repo`) and reloads in
-  place as for any release. Going to an older release compares by commit
-  or publish timestamp across repositories too, so switching between
-  official and fork still warns before installing an older release.
-  Choices are written to `upgrade-choice-<display>` before `SIGUSR2`
-  (`olo-session upgrade build|check|release|release:TAG` the same from a
-  shell; `Choice::read` allows only letters, digits, `.`, `_` and `-` in
-  a tag).
-- Under a divider, `Get releases from a fork` (off by default), the note
-  `Olo installs whatever that repository publishes.`, an indented
-  `Repository:` field (`owner/name` or a `github.com` URL; non-GitHub
-  hosts and malformed values are refused inline), and `Use Fork`.
-  Enabling or changing the fork probes GitHub on a worker thread first;
-  if the fork is unreachable, has no releases, or has none for this
-  architecture, Olo keeps the current repository and says why. Titles
-  and summaries from GitHub are sanitized as plain text (every Unicode
-  format `Cf` and control `Cc` character removed, `U+2028`/`U+2029`
-  turned into spaces, capped in length). Turning the checkbox off saves
-  the change first (leaving the check box and fork intact if saving
-  fails), then returns to `benmyles/olo` at once and asks the session to
-  check again.
+- For either repository, Check Now asks for the latest release.
+  Other Releases… fetches the list on demand. Olo checks the selected
+  repository, tag, archive version and checksum file before installing.
+  Names and summaries from GitHub appear as plain text.
+- For a local build, Check Now checks files on disk. Olo reads the
+  executable headers and checks the data beside the source tree without
+  starting the programs. Upgrade Build lists the programs that will
+  change. Olo checks that the build still matches the offer.
+- Review & Install… compares the current installation with a different
+  source. Return and Escape both cancel. Installing reloads the affected
+  programs in place. Choosing an earlier release keeps the same settings.
 
-A build from source shows any ready local build and explains why it
-does not check GitHub releases. Pictured and linted across all Software
-Update states via `OLO_PREFS_DEMO_UPDATE` and `ui_lint_about_states`.
+Setup and the release installer write `share/olo/release.json` under the
+installation prefix after success. It names the version and repository
+when known. A local install records its build directory and retires the
+release version. The choice in `~/.config/olo/updates.json` belongs to one
+prefix and installation receipt. Reopening About keeps that choice.
+Replacing the receipt, even by installing the same version again, makes
+that installation the new default. An older explicit fork setting still
+applies to an older installation. A release receipt takes precedence over
+a leftover `build-dir`. A version alone selects official releases with
+the publisher shown as unknown. With no reliable information, About asks
+for a source.
+
+Agents can read the same report with `olo-session upgrade source`.
+The JSON includes `installed`, `version`, `selected`, whether the session
+allows `repositories` and `folders`, and a `generation` identifying this
+choice. The session writes it beside the offer in
+`upgrade-<display>.source.json`. Use `olo-session upgrade use official`,
+`olo-session upgrade use studio/olo` or
+`olo-session upgrade use "$HOME/Projects/olo/target/release"` to request a
+change. Read the report again for the result. `checking` marks a pending
+repository check and `problem` reports a failed request. `olo-session
+upgrade check` checks only the selected source. The session discards
+offers and late answers from a previous choice. About sends the
+generation back with its requests. The existing `build`, `release`
+and `release:TAG` commands remain explicit installation requests.
 
 **Agent Screens follow the person's upgrade.** A screen is a headless
 olo-session of the installed programs; it installs nothing (that's the
@@ -7359,8 +7723,8 @@ places below.
   reloads and nudges (`Resume.nudge`) so every app and termd re-executes
   too. app_server maps saved `tabula.X` app ids (`legacy::new_app_id`),
   so windows come back where they were.
-* Kept on purpose, forever: the keyring entries Passwords and the Token
-  Pool find their keys by (`application` = `tabula-passwords`,
+* Kept on purpose, forever: the keyring entries Passwords and Token
+  Manager find their keys by (`application` = `tabula-passwords`,
   `tabula-pool`); Chrome's old native-messaging host
   (`org.tabula.passwords`, written beside `com.olodesktop.passwords`
   for an extension not yet updated); `tabula-*` program links; and
@@ -7385,7 +7749,7 @@ the olo services and their status and lets me manage/restart them".
 - **What they are**: what the session starts and looks after, as it
   always did: app_server (the window server), the shell (`SHELL`:
   Deskbar, the desktop), the real session's services (`REAL_SHELL`:
-  authentication, notifications, the portal, Token Pool, the
+  authentication, notifications, the portal, Token Manager, the
   supervisor, Doctor, AirPods, the phone, voice, DiskBackup, Calendar's
   and To-Do's reminders, the SSH agent, the login keyring, the agents'
   tab titles) and an agent screen's bus and its services. Each one
@@ -7987,12 +8351,12 @@ account's files are: its home, XDG folders and runtime folder are the
 person's whenever tests run as people run them. Two of Rex's tests
 replaced this computer's palette index until 2026-12-09 (found-8).
 `tools/dev/stay-home PKG…` runs each test program alone with those
-folders empty, no display, bus or Armada daemon, and the Token Pool's
+folders empty, no display, bus or Armada daemon, and Token Manager's
 ports set to 0. It skips live tests and lists what each program wrote.
 It creates the folders under `TMPDIR` (at most 56 bytes for the full
 path) or under `/var/tmp` if unset. It prints each failing program's
 log and removes all its temporary files and folders after the run.
-The 12 packages of the Token Pool, Rex and Terminal took 121 s, half
+The 12 packages of Token Manager, Rex and Terminal took 121 s, half
 of it building them together.
 Something that writes a file of the person's when it runs is kept off
 in a test the way Rex keeps its panes' file (`kept_panes::on`:
@@ -8193,7 +8557,7 @@ test's notifications, run its own centre:
 And every session is fenced off from what the computer has one of. Rex:
 a server socket nothing listens on and an agents folder of its own
 (`REX_SERVER_SOCKET`, `OLO_REX_AGENTS_DIR`; "Leave the host's agents
-alone too"). Token Pool: `OLO_POOL_PORT=0` and `OLO_POOL_PROXY_PORT=0`.
+alone too"). Token Manager: `OLO_POOL_PORT=0` and `OLO_POOL_PROXY_PORT=0`.
 The pool is one a computer, on 127.0.0.1:17891 with its proxy on 17892,
 and agents' requests go through it (on a Rex host, `olo-pool-host`'s):
 port 0 is no pool to whoever asks one (the palette's /ask and the
@@ -9033,12 +9397,14 @@ Preferences ▸ Rex's caution, isn't empty space at the foot).
     the control directly over it, none between: Activity Monitor's
     filters, set in to put their words over its list's, under its search
     field under the pop-up of its pages), `uneven-gaps` (a row of controls spaced unevenly by a
-    point or few), `after-commit` (a commit row, push buttons Apply,
+    point or few; a dimmed control stands in its row, so the stretch
+    across it is no gap), `after-commit` (a commit row, push buttons Apply,
     Revert, Save or Done, not a toolbar's icons, with anything under it
     in its own column (the innermost box it's in, as wide, or where no
-    box is round it the tab view's pane it's in: a column beside it
-    isn't what follows it, Preferences ▸ Integrations' Mail rows beside
-    Telegram's Save, Armada's agent tree beside Activity's footer)
+    box is round it the tab view's pane it's in, or its side of a side
+    pane's divider: a column beside it isn't what follows it,
+    Preferences ▸ Integrations' Mail rows beside Telegram's Save,
+    Armada's agent tree beside Activity's footer)
     closer than `metrics::SECTION`,
     two spacings: the row ends its group, so what follows is a new
     section; as close as the rows above, the row reads as the start of
@@ -9102,7 +9468,8 @@ Preferences ▸ Rex's caution, isn't empty space at the foot).
   device pixel apart: text set from its right starts on a pixel.
 
 A view tells it what it can't see: `review::frame(g, bounds)`, a
-control's frame (a field's well, a segmented control's plate);
+control's frame (a text field's or a search field's well, a segmented
+control's plate);
 `review::container(g, bounds)`, a box what's in it is judged in and
 not against what is beside it (a count's disc, whose numerals are
 centred in it and not held to the line of the name beside them);
@@ -9160,6 +9527,19 @@ Studio Display beside a shorter laptop panel: the Frame scrolled it,
 asked once, and the next picture's size stayed, its picture laid out
 to nothing under a scroll bar (Ben, 2026-11-14: "i just get an empty
 window"; `ui_lint_a_fitted_window_past_the_screen_keeps_what_fills_it`).
+A window the person or the app sizes keeps any height its content fits,
+a smaller one too. Layout tells parents before children, so the Frame
+hears the window's new size (`Sized`) before its content says how tall
+it was laid out (`Measured`), and the content says nothing when its
+bounds stayed (made only wider, it still says so, at the same height).
+The Frame follows once, after both (`WindowCx::after_bounds`,
+`FrameMessage::Laid`), before anything is drawn. Followed at `Sized`, a
+window whose content's box fills it took the old height as its
+content's need and asked for it again: Quick Look grew with a tall
+picture and never shrank for a shorter one. Made shorter than its
+content needs, it grows back to that, from a taller size or from
+exactly that one
+(`ui_lint_a_fitted_window_its_app_makes_smaller_stays_smaller`).
 Layer surfaces, lock screens and full screen windows are the screen's
 or the app's to size.
 
@@ -9532,7 +9912,16 @@ compositor would) and judged at the size it ends at, in
 light and dark, at 1×, 1.5× and 2× (the scale changed on the open
 window, as a display's change does), reviewed on its own looper
 (`review_window`). The look is the program's, so one `Lint` works at a
-time. `build` is `Fn(&mut Cx<V>) -> V + Clone + Send`.
+time. `build` is `Fn(&mut Cx<V>) -> V + Clone + Send`. The lint's
+program stays running with no window open.
+`lint::program_that_ends(startup)` starts the same headless program
+without that, for a test of what an app does as its last window closes.
+`startup` runs on the app's looper with the app's message path set up
+(`app::carry_messages`, which `run` uses too), so the handler it gives
+`message_handler` takes what the test's windows and workers send through
+`proxy()`. In the lint's own program such a message is dropped. A
+program runs once in a process, so such a test runs itself again as a
+child process.
 `crates/kit/tests/lint.rs` lints the kit's own form (and checks that
 every look and scale was drawn), Terminal's tab strip, and that `Due`
 wakes its view once. Each
@@ -9611,7 +10000,7 @@ names an app by its folder. A name no entry has fails the run, named,
 before anything starts (one of several was dropped without a word, and
 the run passed on the rest: builders 2 and 8, 2026-12-09); the pre-push
 passes on only the folders an entry is named by (and "OS Updates" for
-`updates`, "Token Pool" and "Token Pool on a host" for `pool`, which
+`updates`, "Token Manager" and "Token Manager on a host" for `pool`, which
 it never linted). Release builds (`cargo build --release
 --workspace` first). Preferences' panels run one by one
 (`prefs:touchpad`), and so does each section of each app's pane
@@ -9657,7 +10046,7 @@ checks every entry in that language.
 The German run passes `--check-words`. The kit's existing review
 records visible text and checks it against the catalog. English copy
 with a missing or unused translation is an error in Display, Power, GPUs,
-Weather, OS Updates, Doctor and Token Pool. The Armada fixtures treat these
+Weather, OS Updates, Doctor and Token Manager. The Armada fixtures treat these
 findings as errors on the Agent, Activity and Agent Screens pages. The
 other pages and entries report what the check finds.
 Text without a catalog match is reported for review, since
@@ -9674,17 +10063,24 @@ checks passed ("Connection to github.com closed by remote host", exit
 141, 2026-11-24). A commit that passes is written down with where it
 parts from the remote's and the checks' own hash
 (`.git/olo-prepush-passed`), and the hook passes it at once; a plain
-`git push` checks in the hook, as before. Then, when what keeps a desktop at rest is
+`git push` checks in the hook, as before. One run at a time uses a
+checkout: a second run on the same `OLO_PREPUSH_TREE` is refused before
+it touches it (its mark is `TREE.in-use`, the first run's PID), since it
+would move the checkout to another commit under the first run's lints.
+Wait for the first, or give the second a checkout of its own. Then, when what keeps a desktop at rest is
 among what's pushed (the kits, Terminal, Deskbar, the widgets'
 providers), `tools/dev/rest-check` on those release builds: a spinner
 in a tab's title and what waits in an app changing, each ten times a
 second, and the desktop must stay at rest but for who shows it ("A
-change is news only to who shows it", under Fast and light; 45 s). Its
-desktop is the account's own (`restcheck-UID`: every account's test
-desktops share `/var/tmp/olo-dev`). Where it can measure nothing (its
-desktop didn't start), it says what stopped it in `tsession`'s words
-and exits 2, and the push says it couldn't run, never that the desktop
-didn't stay at rest. A finding stops it
+change is news only to who shows it", under Fast and light; 45 s). Each
+run's desktop is its own (`restcheck-UID-RANDOM`), and its folders are
+new for the run. Its scratch home goes under `TSESSION_DIR`, or else an
+absolute `TMPDIR` outside `/tmp`, or else `/var/tmp`. tsession keeps the
+desktop's folder under `TSESSION_DIR`, or `/var/tmp/olo-dev` when that
+is unset. A run stops and removes only what it started. Where it can
+measure nothing (its desktop didn't start), it says what stopped it in
+`tsession`'s words and exits 2, and the push says it couldn't run,
+never that the desktop didn't stay at rest. A finding stops it
 (`OLO_SKIP_UI_LINT=1` to push regardless, saying why). Each says how
 long its parts took. With everything built, the commit's lint takes
 8 s and a push 4 s: what's waited for beyond that is compiling. The
@@ -9824,16 +10220,22 @@ Preferences menu does this); with no argument a launcher lists them.
 the desktop's panels (`PREFERENCE_PANELS`, `Panel::ALL`: Sound, Display,
 Network…) and the apps' panes (`APP_PANES`, `Panel::APPS`: Agent
 Screens, Calendar, Camera, Google Chrome, Mail, Olo Doctor, Olo Rex Client,
-Passwords, StyledEdit, Telegram, Terminal, Token Pool, Tracker, Viewer,
-Weather).
-The launcher shows the panels, then the panes under an "Applications"
-heading; Deskbar's Preferences menu the panels, then Applications ▸
-(the panes of the apps that are installed); the palette finds both.
+OS Updates, Passwords, StyledEdit, Telegram, Terminal, Token Manager, Tracker,
+Viewer, Weather).
+The launcher groups panels under System and app panes under Applications.
+“Find a setting” searches both tabs and the palette's settings index. Return
+opens the selected result. Escape clears the search and restores the tab.
+Deskbar's Preferences menu lists the panels and, under Applications, the
+panes of installed apps.
 **An app's pane is the one place for its settings** (Ben, 2026-12-01),
 and what its own Preferences… opens (`Menu::app_items`, ⌘,). No app has
 a settings menu, window or second item of its own.
 
-A pane lists **sections down its left** (`Panel::sections`). The sidebar
+A pane with several sections uses tabs across the top when
+`Panel::has_tabs` is true. Token Manager shares the AI inspector and the
+Deskbar widget editor. Defaults and Revert there leave Deskbar's position
+and application settings alone. Other panes list their sections down the
+left (`Panel::sections`). The sidebar
 starts at 176 points and grows to fit the widest translated row.
 `Panel::sidebar` measures the rows with `sidebar::width`. The window's
 design and minimum widths include that column, and `Ui::beside` reserves
@@ -9864,7 +10266,7 @@ own sections come first. A pane of one section has no sidebar
 | Viewer | Default Apps, AirPlay |
 | StyledEdit | Default Apps, Appearance |
 | Olo Doctor | Performance, Power |
-| Token Pool | AI, Deskbar |
+| Token Manager | AI, Deskbar |
 | Agent Screens | History, Coding Agents, AirPlay |
 | Passwords, Weather | one page |
 
@@ -9873,8 +10275,8 @@ its Preferences… opens that panel (Activity Monitor's Performance,
 To-Do's Notifications, DiskBackup's Backup, Phone's and Notifications'
 own; `Panel::from_arg` reads the app's name as the panel).
 
-**A pane is one size** (`Panel::design`): its sidebar, and beside it
-room for the widest and for the tallest of its sections' pages
+**Panes with sidebars keep one size.** `Panel::design` reserves
+room for the widest and tallest pages
 (`Page::size`, what each needs by itself), whichever shows, so nothing
 moves when another section is chosen, least of all the sidebar under
 the pointer that chose it. (Each page at its own size was tried first:
@@ -9891,15 +10293,15 @@ the 662 it is to keep: open it 666 tall"), which nothing else there
 could see, since a window that grows always fits. No panel
 or pane is wider than the smallest screen has room for beside Deskbar,
 1094 points (`olo_kit::screen_room_across`; a unit test holds every one
-to it), which is why Token Pool's pane has AI's boxes in two columns
-(`Page::Ai(ai::SPENT)`, `ai::ui_of`: what Olo does with a model beside
-the apps' assistants) where the panel has three, and why the panel
-itself is 1092 across (at 1100 it scrolled across there). The pool's
-page has what its accounts are spent on and not Agent Screens' history,
-which spends nothing: with all eight boxes it was taller than that
-screen has room for (736 points), however they were divided. A page of
-one of AI's boxes alone names it for what it is in the app's pane
-("Assistant", "History"), not for the app. A page's button that leads
+to it). Token Manager shows the assistants that spend its tokens
+(`Page::Ai(ai::SPENT)`). Agent Screens keeps its own History page.
+The AI panel and Token Manager share the feature list. When indexing settings,
+`ui_lint_settings_index` selects each feature and opens the Claude Code
+controls. The launcher and the palette pass the English group name with
+`--group`, so AI can show the right Model or Thinking menu before
+highlighting it.
+
+A page's button that leads
 to another panel shows that panel's section where the pane has it
 (`PanelView::show_panel`: Performance's Open Power, in Olo Doctor's
 pane, which has Power beside it), and opens the panel's own window
@@ -9960,12 +10362,16 @@ lint at a time).
   thread follows `SettingsChanged` / `OutputsChanged`, a writer thread sends
   `SetSettings` (collapsed to the newest) and `ConfigureOutput`. A control's
   change goes to `Prefs::edit`, which sends the settings and draws every
-  panel again. The writer retries once if the connection closes. When
-  app_server refuses a change, the pane that asked gets the original
-  English reason and shows it in the current language. If the pane
-  closed in the meantime, Preferences shows the warning. A refusal
-  cancels the Display countdown only if the server refused every change
-  that shared it.
+  panel again. app_server tells every client of a display's change from
+  `ConfigureOutput` with `SettingsChanged`. Once Preferences has it, the
+  copy `Prefs::edit` sends back has the display's new scale. A change of
+  only brightness or SDR's white sends no `SettingsChanged`, since
+  `SetSettings` keeps those two from app_server's own copy. The writer
+  retries once if the connection closes. When app_server refuses a
+  change, the pane that asked gets the original English reason and shows
+  it in the current language. If the pane closed in the meantime,
+  Preferences shows the warning. A refusal cancels the Display countdown
+  only if the server refused every change that shared it.
 * **Undo and Redo** (undo.rs, `olo_kit::undo`): every change made with a
   panel's control is a step, kept as the settings it changed (each by its
   JSON path, what it was and what it became), named for the control
@@ -10044,9 +10450,14 @@ lint at a time).
   narrower than they need (`Panel::least_width`), as Display
   and Backup do (Themes' list over its preview, Customize ▸ Colors' list
   over its editor where the two don't fit side by side, and Customize ▸
-  Icons' samples under each set's words); Performance has two tabs
-  (Supervisor, Watchdog: the thresholds two by two), and a button to
-  Power, where the power mode is.
+  Icons' samples under each set's words).
+* Performance and Olo Doctor share five tabs. Supervisor opens Power
+  inside Doctor or in its own window from Performance. Watchdog shows
+  one condition at a time. The settings index opens each condition so
+  Palette can find all fourteen thresholds. Scheduler keeps the core
+  and pointer settings beside the scheduler choices. Kernel and Disks
+  show current values, with the other readings under Details. Olo
+  Doctor still asks for administrator approval for system changes.
 * New panel: add it to `Panel` (arg, title, icon, size, reset), write the
   module, add it to `PREFERENCE_PANELS`, journal it light and dark.
 * **Rex** (`rex.rs`; `settings.rex`, `olo_protocol::RexSettings`): what
@@ -10075,19 +10486,17 @@ lint at a time).
   with the keyboard in its name, all selected; Remove selects its
   neighbour; both undone by Edit ▸ Undo as every edit here is.
 * **Default Apps** (`default_apps.rs`, BeOS's FileTypes), three tabs.
-  *Default Apps*: each kind of file and link (`KINDS`: Text, PDF, Word
-  documents, … Pictures, Movies, Music, … Folders, Web pages and links,
-  Email links; each a few MIME types) with the app it opens in, a
-  pop-up of the apps Open With offers for it
-  (`olo_xdg::open::handlers_for`, of its first type), all one width,
-  their boxes' inside (`in_box`); a
-  choice is made for every type of the kind (`open::set_default`: for
-  Olo and, in `olo-mimeapps.list`, for other programs). *Your Own
-  Kinds*: the person's kinds (`olo_xdg::mime::own_kinds`: a name and
-  its extensions), each its name and its extensions (as kept: lower
-  case, no dots) in the labels' column, its app's pop-up on the
-  window's one column (any of `open::every_app`, `apps_field`) and
-  Remove; Add a Kind takes a name, extensions ("sav, sv2", dots and
+  *File Types* lists all twelve groups in `KINDS`. Find filters by
+  name or extension. Arrow keys move the selection and Return moves
+  focus into the list. Each group uses the apps offered for its first
+  MIME type (`olo_xdg::open::handlers_for`). Choosing an app changes
+  the default for every type in the group (`open::set_default`, also
+  in `olo-mimeapps.list` for other programs). A Palette result selects
+  the group without changing its default. The old tab name
+  `--tab "Default Apps"` still opens File Types.
+  *Your Own Kinds* shows names and extensions in a list. The app menu
+  and Remove act on the selected kind, even if the list changes while
+  the worker handles the request. Add a Kind takes a name, extensions ("sav, sv2", dots and
   case don't matter) and an app; an extension another kind had is the
   new one's. *Open With*: for a kind (the built-in ones and the
   person's), the apps Open With ▸ offers, in order, a list with Move Up,
@@ -10111,14 +10520,16 @@ lint at a time).
   palette lists them; `olo-preferences PANEL --tab TAB --group BOX
   --show NAME` opens the panel (or brings it forward) with the control
   lit (`olo_kit::spotlight`), once the window has drawn.
-* **Integrations** (`integrations.rs`) is where every service Olo works
-  with is connected, and only there: one box per service with its own
-  icon (the service's mark made an Olo object, drawn for every theme as
-  any icon), what Olo does with it, whom it is connected as and where
-  the sign-in came from, and connect / disconnect; everything that
-  touches the network or the keyring runs on a worker. An integration
-  that can't work without a sign-in says so where it would have shown
-  something and leads here. GitHub: `olo_system::github::token()` is
+* **Integrations** (`integrations.rs`) lists the providers in the sidebar.
+  Mail and Calendar each show a provider menu on the Accounts tab.
+  Both routes use the same account list (`integrations/accounts.rs`).
+  Type in Find an account to narrow the list. The selection follows the
+  account ID when a check moves a problem to the top. Filtering out the
+  selected row disables its actions. Network and keyring work runs on
+  workers. Telegram shares its sign-in page with Integrations. Its
+  Notifications tab edits Olo's quiet hours. Defaults and Revert there
+  leave banner duration, history and per-app overrides alone.
+  GitHub: `olo_system::github::token()` is
   the token kept by Olo (Connect with a Token… asks GitHub who it is,
   `GET /user`, and only then keeps it in the login keyring,
   `application=olo service=github.com`), else `GH_TOKEN` /
@@ -10127,14 +10538,11 @@ lint at a time).
   username empty for the active account or the `user:` of hosts.yml;
   `go-keyring-base64:` values decoded). Test the keyring parts with
   `tools/dev/private-keyring` (`github::tests::tokens_from_a_keyring`).
-  The tabs are a provider's or a service's each: Google, Fastmail,
-  CalDAV, IMAP, GitHub, Telegram (Ben, 2026-11-18; the Mail & Calendars tab,
-  which mixed providers, is gone). Mail reads the Google accounts ticked
+  Mail reads the Google accounts ticked
   for Mail (see "Google accounts") and the Fastmail accounts ticked for
   it (below), looked in for one-time codes (see "Codes sent by mail").
-  **Fastmail** (`fastmail.rs`, `olo_fastmail`, as Google's tab and
-  `olo_google::accounts`): its accounts in a grid, each ticked for Mail
-  and Calendar, each with one app password (Fastmail's Settings ▸
+  **Fastmail** (`fastmail.rs`, `olo_fastmail`, like Google's accounts in
+  `olo_google::accounts`): select an account to choose Mail or Calendar, each with one app password (Fastmail's Settings ▸
   Privacy & Security, with access to mail and calendars; Make an App
   Password… opens it), kept in the login keyring
   (`application=olo service=fastmail account=ADDRESS`), the list in
@@ -10168,12 +10576,12 @@ lint at a time).
   tried first, kept in `calendar-accounts.json`. **IMAP** (`imap.rs`,
   `imap_dialog.rs`): Mail's accounts on other IMAP and SMTP servers
   (mailbox.org, Posteo, iCloud, a domain of one's own; see "Mail's
-  engine", `servers` and `discover`). The tab lists them in a column
+  engine", `servers` and `discover`). The IMAP page lists them in a column
   list of a fixed three rows of two lines each (`style::TWO_LINE_ROW`).
   A healthy row is quiet: "Name · address" over its incoming server,
   how it stands in the Status column. One that can't sign in, first in
   the list, reads "Name · Can't sign in" in error red over the reason
-  in grey, said once, and has Edit Account… over its Status cell
+  in grey, said once, and has Edit… over its Status cell
   (`over_cell`). The reason is the refusal's kind in the person's
   language (`imap::said` of an `olo_mail::Failed`), with only the
   code of the server's reply for a refused sign-in (`auth_code`:
@@ -10183,20 +10591,21 @@ lint at a time).
   case, garbled or not, is kept by those codes alone
   (`Session::refusal`; SMTP's `signed_in`), and this side's own
   errors (a connection lost) are kept apart. A row stays until its Remove is saved; where the list
-  or the keyring refuses, why is said under the list in error red. Below are Add an IMAP Account…,
-  Edit Account…, Remove Account, `Checked HH:MM` and Check Again.
+  or the keyring refuses, why is said under the list in error red. Below are Add Account…,
+  Edit…, Remove, `Checked HH:MM` and Check Again.
   Remove Account is confirmed under the list in a `widgets::alert_card`
   (Cancel the default, for Return and Escape); each account is tried as
   the panel opens and on Check Again, on a worker
   (`servers::try_servers`: both servers signed in to, nothing sent),
   and the tab follows `mail-imap.json`. Each check is numbered: a newer
   one, or the tab going, stops an older one at its next account, and
-  nothing it found after that is shown. An account is added or edited
-  in a dialog of its own, not in the tab, so neither changes height
-  and the window never jumps: every field is there from the start, the server fields
-  disabled until Continue has looked for them (`discover` on a thread,
-  each step said in a status block of three lines with a spinner and
-  Stop). Add Account signs in to both servers first, with a spinner
+  nothing it found after that is shown. The IMAP dialog starts with the
+  name, address and password. Continue looks up the domain on a worker
+  (`discover`). Server Settings… skips the lookup. Both paths show
+  incoming and outgoing servers side by side. Back lets you change the
+  password without losing the server details. Changing the address of
+  a new account starts discovery over on the next Continue.
+  Add Account signs in to both servers first, with a spinner
   and a Stop that goes back to the servers as they were (the answer of
   the try stopped is let go of when it comes), and only then
   keeps the password (`keep_account_password`, under the account's id)
@@ -10231,11 +10640,12 @@ lint at a time).
   between windows), with a miniature of the main display tiled three
   ways that follows the sliders. app_server refits arranged windows as
   they change, so the sliders move them live. Deskbar's Window
-  Arrangement menu ends with Windows Preferences…. Its windowing mode's
-  menus begin on one edge (`divider_for` their labels) and its four text
-  menus are one width, as wide as their longest choice needs in the
-  language shown (`mode_menus`); the window is as wide as two columns of
-  that need, 820 at the least (`windows::window_width`).
+  Arrangement menu ends with Windows Preferences…. On Layout,
+  the four Auto-tiling menus share a label divider and enough room for
+  the longest translated choice (`mode_menus`). The preview sits beside
+  them. The window is at least 626 points wide (`windows::window_width`).
+  Placement & Dragging controls where new windows open, the placement
+  guide and the key for dragging inside a window.
 * Network (`network/`) reads NetworkManager through
   `olo_system::network` on a worker thread (devices, addresses,
   networks in range merged by SSID, saved connections; a scan every 30 s)
@@ -10243,8 +10653,10 @@ lint at a time).
   forgets. Under the networks, **Hotspot**: a name (the computer's) and
   a password, Start (`nm::start_hotspot`: WPA2, `ipv4.method shared`,
   kept as the "Olo Hotspot" connection), and while it's on, what it's
-  called and Stop. Its tabs (`TABS`; `olo-preferences network --tab
-  Ethernet` opens at one, as Deskbar's link icons do):
+  called and Stop. The eight sidebar sections share one panel,
+  including its pending edits and approval. The same `--tab` names
+  work from Deskbar, Palette and the command line. For example,
+  `olo-preferences network --tab Ethernet` opens Ethernet.
   - **Ethernet** (`ethernet.rs`): each wired link (an Adapter menu with
     several), No cable / Connected with “…”, 1 Gb/s, Connect or
     Disconnect (`nm::connect`: its saved connection, else a new one), and
@@ -10267,7 +10679,7 @@ lint at a time).
     names don't leak; unit-tested) and saved (`AddConnection`).
   - **Service Order** (`order.rs`), as a Mac's Set Service Order: Ethernet
     and Wi-Fi in the order traffic prefers them, the one in use checked,
-    Move Up / Move Down, Use the Usual Order, Apply.
+    Move Up / Move Down, Restore Order, Apply.
   - **DNS** (`dns.rs`): servers and search domains for every link, a menu
     of public resolvers (Cloudflare, Google, Quad9, with their IPv6
     addresses) to start from, and what each link asks now.
@@ -10390,26 +10802,20 @@ lint at a time).
   panel says so. `OLO_FAKE_FINGERS=right-index-finger,…` (debug builds)
   fakes a sensor so the whole panel can be exercised headless. **Never
   enrol or remove on the real sensor in tests.**
-* Notifications (`notifications.rs`) edits `NotificationSettings`, its
-  own file rather than app_server's `Settings` (so no Defaults/Revert): a
-  watcher thread reloads it, and the apps from the history, when either
-  changes; edits save on a thread (echoes of older files are ignored for
-  a moment after an edit). Times follow the clock's 12/24-hour choice.
-  In two columns: how notifications behave (Do Not Disturb, Banners,
-  History), and where they show (Deskbar, Unread Dots, each app's in a
-  list that takes what is spare to the left column's foot, and shrinks
-  and scrolls where the apps are many). In one column it was 802 points
-  tall, more than the smallest screen has.
-  Its History box: "Fade notifications away over" a `MenuField` of
-  durations (15 minutes to a week, and whatever the file says if it's
-  none of them), a strip painting the fade from Now to gone (dimmed,
-  not hidden, with fading off, so nothing moves) and a line saying what
-  happens to them; and "Only the latest of the same notification"
-  (`one_of_each`, on by default): olo-notifications, as one arrives (not
-  an app's own replacement), takes away any still active (a banner up,
-  or unread and not pinned in the history) from the same app with the
-  same title and text (`store::same_as`), telling the app it expired.
-* Backup (`backup.rs`) exports every Olo setting and piece of saved
+* Notifications (`notifications.rs`) saves `NotificationSettings` on a
+  worker thread. A watcher reloads the settings and the list of senders
+  when the file or history changes. The two unread dot controls use
+  app_server's `Settings` and Preferences' Undo history. The panel has
+  no Defaults or Revert buttons. Times follow the clock's 12/24-hour
+  choice. History offers intervals from 15 minutes to a week and keeps
+  any other value found in the file. “Keep only the latest matching
+  notification” (`one_of_each`, on by default) expires active matches
+  from the same app with the same title and text (`store::same_as`).
+  An app can still replace its own notifications.
+* Backup (`backup.rs`) keeps Export and Import on separate tabs. Each
+  has its own selection. Opening a backup from Tracker selects Import
+  and shows the contents before anything is replaced.
+  Export saves every selected Olo setting and piece of
   state (`config_dir()` and `state_dir()`, as `config/…` and `state/…`;
   not the automatic backups nor Agent Screens' own homes, `LEFT_OUT`;
   and the GPUs' tuning and power plan root keeps, `/etc/olo/gpus.json`,
@@ -10423,7 +10829,7 @@ lint at a time).
   user's, the processor). Sealed with a password (the default, "Include
   passwords and sign-ins"), it also holds the secrets Olo keeps in the
   login keyring, every one of `olo_system::secrets::KEPT` (the keys to
-  Passwords' and the Token Pool's vaults, the GitHub token, Telegram's
+  Passwords' and Token Manager's vaults, the GitHub token, Telegram's
   API ID and sign-in: each owner finds its secret by its entry there,
   so one added goes there or a backup leaves it behind), and its files
   and those go in a tar of their own, sealed (`Seal::Passphrase`:
@@ -10434,7 +10840,7 @@ lint at a time).
   (`Choice`, the parts left out; Ben: "maybe i have an export with
   everything but i just want to include token pooler settings/accounts
   for my import"): each app's files (`app_of`) with the keyring's
-  secrets that go with them (`part_of_secret`: the Token Pool's key
+  secrets that go with them (`part_of_secret`: Token Manager's key
   with its accounts, Telegram's sign-in with Telegram, GitHub's token a
   part of its own) and the Wi-Fi networks (`WIFI_PART`). The Export box
   lists this computer's (`parts_here`, read on a thread as the panel
@@ -10460,28 +10866,214 @@ lint at a time).
   row a `ListItem` to agents. `export_only` and `import_only` take the
   choice; what's left out of an import stays as it is here, and what's
   here is still all saved first.
-  Import reads the manifest and shows what it holds by part in the
-  Import box's list (`Manifest::parts`), asks for the password if it's sealed, and opens it before
-  replacing anything (a wrong one changes nothing); it then saves what
-  is there to `state_dir()/backups` (the last five; sealed with a key
-  kept in the login keyring, `Seal::Keyring`, secrets and all, so an
-  import can be undone by importing that, here only), replaces each file
-  atomically, keeping its mode (names outside the two roots are
-  refused; files the backup lacks are left alone), and puts its secrets
-  in the keyring. Made on another computer (`Manifest::from_elsewhere`),
-  a backup is moved in: paths under the old home folder are moved to
-  this one's (`rehome`: where it's a path's start and a whole name),
-  displays known by their port rather than their monitor are left out
-  of app_server's settings (`without_connectors`,
+  Export, import and the automatic pre-import backup refuse to run if
+  the resolved settings and state directories are the same place or one
+  sits inside the other. That check runs before taking the pool lock,
+  walking files or opening the input (and before prompting for a
+  password on the CLI). `--inspect` still works. During the walk, Backup
+  also checks the identities of both roots, every `LEFT_OUT` name,
+  vaults (including both pool files) and `app_server.json`, and refuses
+  without writing if a second path such as a hard link or bind mount
+  reaches one of them. A protected name that is a dangling link also
+  refuses, and a root that does not exist yet uses its nearest existing
+  folder. This guards ordinary setup mistakes, not a file system
+  arranged to mislead Backup: it does not catch a bind mount of a
+  subfolder inside a `LEFT_OUT` directory, a missing import target
+  reached through a bind mount, or a mirror that gives the same files
+  different device or inode numbers (such as an overlay or a second
+  network mount of the same export).
+  Drafts for Backup export and import use new exclusive files beside
+  their destinations with names ending in `.partial`. Backup sets the
+  mode on the open file, syncs the file before renaming it into place,
+  and then syncs the folder; the automatic backup syncs its folder after
+  publication too.
+  Every backup skips file names that are not valid UTF-8 in `collect`
+  (and logs them), so one name cannot stand in for another. The login
+  keyring's own files (`config/secrets.store` and
+  `config/secrets.login`) are in `LEFT_OUT`, Backup neither exports nor
+  imports `SECRETS_KEY` (and no longer lists "Programs' Secrets"), and
+  import never writes either file even from older backups, recording one
+  note when a backup holds them (`Manifest::omitted_login` records that
+  for the Import pane); Olo's own secrets still travel individually
+  through the login keyring in a sealed backup. Import reads the
+  manifest and shows what it holds by part in the Import box's list
+  (`Manifest::parts`), asks for the password if it's sealed, and takes
+  one exclusive lock for its whole run (derived from the roots, outside
+  the backups folder and never backed up) before opening the backup's
+  contents; a second import refuses at once without changing anything.
+  After opening the backup (a wrong password changes nothing), import
+  saves what is there to `state_dir()/backups` (the last five; sealed
+  with a key kept in the login keyring, `Seal::Keyring`, secrets and
+  all, so an import can be undone by importing that, here only). An
+  import keeps its own backup and key even if the clock moved back, and
+  imports in the same second use numbered names. Pruning runs only once
+  an import has finished, and one that stops part-way prunes nothing, so
+  retries can't push out the undo backup holding what an earlier,
+  stopped import replaced. An import that is refused (nothing here
+  changed) takes away the automatic backup it made (`discard_undo`).
+  Backup reads that file's device, inode, length and SHA-256 in its
+  private folder before publishing it. Whatever has its name later is
+  left alone, with its key, unless it is a regular file with that
+  device, inode and length. Such a file Backup moves into a private
+  folder in the backups folder, checks again there, reading no more than
+  that length and one byte, and removes it only if it is still that
+  file. Anything else, such as the backup rewritten in place or a file
+  Backup couldn't read to the end, goes back under its name without
+  replacing anything there (`Files::rename_new`), and the log says which
+  it was. An automatic backup of Backup's own that can't be removed goes
+  back too, and only the log says so. Where something newer has taken that
+  name, the file goes beside it under a numbered name, and where it can't
+  be moved at all, it stays in the private folder, which is then never
+  removed. For a file it didn't delete, the refusal then says where it is:
+  its new name, or its whole path from `~` and the reason it couldn't be
+  moved. It doesn't say whose the file is, since one Backup couldn't read
+  may still be its own. The log says where it went too, since the next
+  import clears the message beside Import. Pruning skips this import's
+  automatic backup and its input by device and inode (never deleting a key
+  either names). Pruning and a refused import's cleanup delete a keyring
+  key only after inspecting every regular file left in the backups folder
+  regardless of name, each opened once without following a link or waiting
+  on a pipe (`forget_keys`: any file that cannot be inspected keeps every
+  key). A copy of an
+  automatic backup kept outside the backups folder opens only while a
+  backup that names its key remains in that folder. Before publishing
+  the automatic backup, storing its key, pruning, updating keyring
+  secrets or replacing any file, Backup checks that every existing local
+  file, GPU tuning file (for a Power import), and keyring value the
+  import would replace or delete is captured in that draft (counting
+  both pool files when either is restored and leaving out the three pool
+  signal files). Replacing a different local Token Manager key also
+  requires at least one local pool file in that draft; when neither file
+  exists here, Backup refuses before changing anything because an undo
+  backup cannot record both files as absent. Keyring values are found by
+  searching every collection (including locked items, creating no
+  collection or alias), comparing the item's full attributes (excluding
+  `xdg:schema`) after `SearchItems` and again right before `SetSecret`
+  or `Delete`, and refusing on more than one match, a non-exact match,
+  or an item in the memory-only session collection. A backup entry with
+  no attributes, duplicate attribute names, `xdg:schema`,
+  `application=olo` and `purpose=backup-key` (Backup's own
+  automatic-backup key), or an unknown entry holding all of a `KEPT`
+  identity's attributes is refused as damaged before changing anything.
+  Unknown secrets outside `KEPT` are grouped under "A secret" across the
+  summary, selection, and import. Values that will be replaced are
+  listed once up front, captured even if not in `KEPT`, and verified by
+  attributes and bytes; if the draft cannot be sealed while values are
+  listed, the import refuses instead of falling back to an open draft.
+  If any target is missed or reading the existing GPU tuning file fails,
+  the import refuses without changing anything and names the file or
+  secret part. At write time, a keyring value is replaced only if what
+  is there still matches the draft or already matches the incoming
+  value: an existing item is updated in place (`Item.SetSecret`), while
+  a new item goes to a persistent collection (the default collection, or
+  `login` when there is no default or default points to the session
+  collection, without changing the alias; also used by `store_in`), and
+  the write is verified with another lookup. After a store error, Backup
+  checks with a lookup whether the incoming value landed anyway; if that
+  lookup also fails, Backup reports that it could not verify the write
+  and tells the person to import the undo backup when replacing an
+  existing value, or to import the backup again once the login keyring
+  answers when adding a new one. Backup also removes the draft's own
+  random key if its store reports an error before refusing or falling
+  back. Ordinary export still skips unreadable entries (and logs if the
+  Power plan cannot be read). This check does not cover another program
+  replacing an ordinary file after the last check.
+  Token Manager's pair and key go in first, as one (`put_pool`), under
+  its store lock held to the last check. The undo backup records each
+  file of the pair (its SHA-256 and mode, or its absence) under that
+  lock too. It holds every part, the pair too wherever it's here, so
+  it isn't made without the lock, even for an import that leaves Token
+  Manager alone. The import is
+  refused, with nothing changed, when the lock can't be taken, when the
+  pair no longer matches that record (Token Manager saved meanwhile),
+  or when one of the pair or a marker it writes isn't a plain file.
+  Next it reads the key. A key other than the one the undo backup
+  recorded (one that went missing since, too), or a failed read, leaves
+  Token Manager as it is, with a note, and the rest of the backup goes
+  in. Otherwise Backup writes `pool-restored.json`, the
+  arrival markers from another computer and the pair, removes the
+  file of the pair the backup lacks, and writes the key last, once. A
+  key that is already the backup's is read again and never written. The
+  keyring compares and writes in two calls, and a write that reported an
+  error can still land after the read that follows it. So Backup never
+  writes the key back. After an error, a read of the backup's key counts
+  as written, and any other read stops the import. On a failure Backup
+  puts back only what this import wrote, by a write or removal that
+  reported success, and still finds there. It removes a marker it wrote
+  only once the file the marker is for is back (`pool-restored.json`
+  once both are). A write that reported an error, and a file another
+  program changed or took away, stay as they are. Each piece is then
+  read again for the report, the key too where a file failed before
+  its step: another program can have changed it meanwhile. A marker
+  this import left counts as a change: `pool-restored.json` has a
+  running Token Manager refuse its next save and open its files again,
+  dropping sign-ins it hadn't saved, and an arrival marker pauses
+  whatever accounts Token Manager finds as it next opens, those an
+  import of the undo backup puts back too (an import leaves the markers
+  where they are). Once Token Manager's part is in or left as it is,
+  `put_pool` lets its lock go, and a running Token Manager can open,
+  save or take away its files before a later file fails. That failure
+  reads each of Token Manager's places again under the lock (all
+  unchecked without it), and the key, and says them as they are then
+  (`pool_now`). Nothing of that part is put back. A failed import is
+  refused (`ImportError::Refused`: nothing here changed, exit 1) or
+  stopped part-way (`ImportError::Left`: something of the backup's is
+  here, or Backup couldn't tell, exit 2).
+  `Left::paragraphs` says what failed, then what is here now: each of
+  Token Manager's pieces that is the backup's, missing, read as neither,
+  unchecked, or (the key after a reported error) possibly still being
+  written; each marker left and what it will do, or that Backup
+  couldn't check them; how many other files were written and how many
+  were new (one the undo backup holds is never new, even where another
+  program took it away just before Backup wrote it); and whether the
+  desktop's settings file was among them. No
+  `SetSettings` is sent, and the running desktop may save its own
+  settings over that file. Last comes what can put it right: the undo
+  backup, named, with what importing it would put back where Backup
+  would let it run from the state left (it never removes files that
+  were new here), and this backup again where its own checks would let
+  it. The undo backup is offered for Token Manager only where one of
+  its files or its key isn't as it was, and for the files only those it
+  holds (one another program made after it was saved isn't among
+  them). It isn't offered at all where it holds Token Manager's pair
+  and no key, and the pair here is no longer that one (`Undo::pair`):
+  it would put it back beside a key that can't open it. An import that
+  would bring Token Manager's part isn't offered while one of its places
+  isn't a plain file or can't be read, since `put_pool` would refuse it.
+  Each sentence is its own catalog entry, chosen by the set of pieces it
+  names, so no language joins the pieces itself. No error text from the
+  keyring service reaches a message or the log: `Login` turns each error
+  into one of a few fixed sentences (`olo_system::secrets::trouble`),
+  and `put_pool` says none at all.
+  Automatic backup names take
+  only the stem from the catalog (`Before import {}`), and code adds any
+  collision number and `.olo-backup`. `is_backup_name` and
+  `mime::from_name` also recognise older backups ending in `。olo-backup`
+  (`ja`, `zh-Hans`, `zh-Hant`) or `।olo-backup` (`hi`) so pruning counts
+  them and Tracker and the command line still open them; the Import
+  panel's filter does not list those older endings. Import then replaces
+  each file atomically, keeping its mode (names outside the two roots
+  are refused; files the backup lacks are left alone), and puts its
+  secrets in the keyring. An ordinary file that is already the backup's is
+  left alone (`Files::same`): a regular file of this user's with no other
+  name (not a link, nor a hard link's), the same permission bits, no
+  setuid, setgid or sticky bit, and the same bytes. So a folder that can't
+  be written stops no import over a file it wouldn't change, the undo
+  backup of an import that folder stopped included. Token Manager's pair
+  is written as before, even where it matches. Made on another computer
+  (`Manifest::from_elsewhere`), a backup is moved in: paths under the
+  old home folder are moved to this one's (`rehome`: where it's a path's
+  start and a whole name), displays known by their port instead of their
+  monitor are left out of app_server's settings (`without_connectors`,
   `olo_protocol::is_connector_key`: on another computer "eDP-1" is
   another panel), Telegram's sign-in stays behind (each computer signs
-  in as itself: `Carry::SameComputer`), the Token Pool's accounts come
+  in as itself: `Carry::SameComputer`), Token Manager's accounts come
   in paused (`pool-arrived.json`, which the pool reads as it opens its
   store: each sign-in renews itself, and two computers renewing one sign
   each other out), and a vault whose key the backup lacks stays as it is
   here. What didn't come along, or came differently, is said
-  (`Imported::notes`: also Bluetooth pairings and Touch ID
-  fingerprints, the computer's own, and a Mac keyboard profile).
+  (`Imported::notes`: also Bluetooth pairings and Touch ID fingerprints,
+  the computer's own, and a Mac keyboard profile).
   A sealed backup also takes the saved Wi-Fi networks along, with their
   passwords (`olo_system::network::saved_wifi`: NetworkManager's
   `GetSettings` and `GetSecrets`, which ask polkit, so Olo's agent may
@@ -10513,11 +11105,32 @@ lint at a time).
   worker thread with progress and Cancel (import can only be cancelled
   while it saves what is there). `olo-preferences --export FILE
   [--sealed]`, `--inspect FILE` and `--import FILE` do the same without
-  a window (a password read from stdin; `--only "Token Pool,Passwords"`
-  for some of the parts `--inspect` lists, in any case); opening a `.olo-backup`
+  a window (a password read from stdin; `--only "Token Manager,Passwords"`
+  for some of the parts `--inspect` lists, in any case). Each exits 0
+  when it worked and 1 when it didn't, with nothing changed. `--import`
+  exits 2 when it stopped part-way: stderr has "Import stopped
+  part-way." and each paragraph of what it left on a line of its own,
+  with the undo backup's full path, and nothing about an import goes to
+  stdout (`tests/backup_import.rs`). Opening a `.olo-backup`
   (`mime::SETTINGS_BACKUP`, kit `Kind::SettingsBackup`) shows it in the
   panel, ready to import (`backup::open_later`: the panel's window may
-  be made after). Tested with a real keyring on a private bus
+  be made after). After an import that stopped part-way, no backup is
+  chosen. The Import tab shows the paragraphs in a failure
+  `alert_card` (an Alert to agents) with Open in Tracker for the undo
+  backup (`import-left-undo`), and Import is off. A choice that fails
+  leaves the card, with the reason beside Import. The card goes only
+  when a backup has been read and is shown chosen. The parts chosen
+  for that import are kept, by part id, with the backup's identity:
+  device, inode, size and modified time, taken from the handle the
+  manifest was read through (`inspect_found`), and the manifest's
+  time. The same file chosen again, with Choose… or from Tracker,
+  comes back with its parts as they were left, and a part it didn't
+  list before comes unchecked. Any other file comes back with every
+  part checked. The next press of Import forgets them, and the
+  password is never kept
+  (`a_stopped_import_keeps_its_parts_for_the_same_file`). Errors name
+  the file Backup meant to write, never the random name of its draft
+  (`partial`). Tested with a real keyring on a private bus
   (`tools/dev/private-keyring`, and Passwords' ignored
   `through_a_backup` test making and opening a vault on each side).
 * Date & Time (`datetime.rs`) talks to systemd-timedated through
@@ -10926,6 +11539,15 @@ icon on every item (`OUR_APPS` and `PREFERENCE_PANELS` icons, each
 .desktop entry's, a sunburst icon per command and category) and strips
 them all when it's off.
 
+Sleep in the Olo menu asks the login service to suspend without a
+confirmation. Restart and Shut Down ask first. Deskbar makes one request
+at a time across all displays. If the service refuses, the main bar shows
+the reason. When a block lock stops the request, Deskbar asks logind
+which program holds it and shows its name and reason if available.
+Deskbar translates access denials. An explicit cancellation is silent.
+Some versions of the service report a dismissed password prompt as
+access denied, which Deskbar shows like any other denial.
+
 The Olo menu also has the desktop-wide commands app_server's shortcuts
 do: Window Arrangement (the windowing modes, `mode:` and its id; Tile
 All, Zoom All, Cascade All, Fan Out, Cascade / Fan Out
@@ -11100,8 +11722,8 @@ things:
 * **The bell's count in a colour of one's own** (Ben, 2026-11-18: "in
   prefs -> notifications add the ability to customize the color of the
   notifications badge in the deskbar tray (the one with the bell)").
-  Preferences ▸ Notifications ▸ Deskbar ▸ "The bell's count in": the
-  look's own (its red) or one of the look's hues
+  Preferences ▸ Notifications ▸ Alerts lets you choose the bell count
+  colour. Choose the current look’s colour or one of its hues
   (`NotificationSettings::badge`, an `Option<Hue>`; the service passes
   it on in `NotificationState::badge`, which Deskbar already reads, so
   it changes as it's chosen). `status::badge` writes the number in
@@ -11175,8 +11797,8 @@ app_server keeps drawing only while one fades, `keeps_awake`), then the
 tab shrinks back. **The fade is theirs to set** (Ben, 2026-12-01: "a
 setting where we can customize whether we want the red dots for unread
 windows/tabs to fade out or no[t] and also let the fade out seconds be
-customized"): Preferences ▸ Notifications ▸ Unread Dots, "Fade out once
-looked at, over" and its seconds (`Settings::unread_dot_fades`,
+customized"): Preferences ▸ Notifications ▸ Alerts, "Fade unread dots after
+viewing" and "Fade over" (`Settings::unread_dot_fades`,
 `unread_dot_fade_seconds`, 1 to 120; `Settings::unread_dot_fade()` is
 the time, zero with fading off, when a dot goes the moment it is looked
 at). It comes as one second (Ben, 2026-12-02: "change the default fade
@@ -11247,7 +11869,16 @@ it has there, as a Mac's Dock does (BeOS's brought one forward):
 `bring_forward` sends `Request::ActivateAll`, which brings them back
 (minimized ones too, going to their workspace) in the order they were
 used, so the one used last ends in front with the focus. The row's
-menu's Show All does the same. The right button (or a long touch) lists
+menu's Show All does the same. One request covers every display: the
+button of a row that is the only bar stands for the app's windows on
+the workspace each display shows, and they all come back, with the
+keyboard in the one used last whichever display it is on. Hiding sends
+the `Minimize` requests over one connection with the focused window
+last (`hiding_order`), for the click, the row's Hide All and a
+heading's. app_server hands the keyboard to the front window left
+after each one goes, so hidden first the focused window passed it to
+another of the app's, which then counted as used last and came back in
+front. The right button (or a long touch) lists
 its windows (`team_menu`), as holding the button did in BeOS's Deskbar:
 the focused one checked, one on another workspace with that workspace's
 number, and a minimized one marked as a Mac's Window menu does, a hollow
@@ -11261,7 +11892,13 @@ to right, the one they're all on checked (`move:N:OUTPUT`, a
 `requests`), and with several displays (All) to the Next / Previous
 Display (the `next-display` shortcuts for each window), and Move (All)
 to Agent Screen ▸ (as the window menu's; a workspace heading's menu has
-Move All Windows to Agent Screen ▸ too).
+Move All Windows to Agent Screen ▸ too). Both menus act on the windows
+they listed when they opened: `team_command` and `heading_command` are
+given those ids (`drawn`) and take the ones still open (`still_open`).
+They never work the list out again at the choice, since a window that
+joined the row while the menu was open was closed by a Close that named
+one window (2026-12-17). A heading's Move All and Show on AirPlay name
+the workspace itself, whatever is on it.
 
 **A window activated is told so** (`WindowElement::set_activate`;
 Ben, 2026-11-24: switched to "by clicking on the app on the deskbar or
@@ -11287,9 +11924,13 @@ first configure, a tile's configures without it, ⌘Tab back with a
 keyboard enter and no configure), and checked the same way after:
 Alacritty switched away from and back to by ⌘Tab and by Deskbar, told
 each time. *Deskbar's row* brings an app forward as ⌘Tab does
-(`activate_app`): its windows on the chosen one's workspace raised in
-their order without the keyboard, minimized ones there shown again,
-and the chosen one restored last with the keyboard: never a picture in
+(`activate_app`): its windows on the chosen one's workspace, and on the
+workspace each other display shows, raised in their order without the
+keyboard, minimized ones there shown again, and the chosen one restored
+last with the keyboard. Only the chosen one's display changes
+workspace: a window on a workspace another display isn't showing stays
+there (`one_request_brings_back_the_windows_on_every_display`, on the
+rig's two panels). The chosen one is never a picture in
 picture where there is another, nor a tab behind its group's front;
 the one used last, else the one in front (`recent` is kept only while
 app_server runs). Each was restored in turn: every window had the
@@ -11496,9 +12137,10 @@ left by Deskbar and other panels on the destination display. As in
 Center Window, an odd point goes to the right or bottom. If another
 window on that workspace has the same centre or top left, it tries
 the next 24-point step. A window that changes its own size keeps its
-centre until the user moves or resizes it. `keep_centred` checks the
-size before looking up the location. Dialogs follow their parent while
-they have one.
+centre until the user moves or resizes it, or starts to use it: then
+it keeps its top (the **Dialogs** entry in "Writing an app" describes
+`WindowMeta::in_use`). `keep_centred` checks the size before looking up
+the location. Dialogs follow their parent while they have one.
 
 Saved frames, alerts, torn-off tabs, groups, tiles, zoom and full screen
 keep their own placement rules. An older client can omit the field
@@ -11511,7 +12153,14 @@ under its anchor, else on its window's (`unconstrain_popup`, xdg.rs),
 moved as far as its positioner lets it (slid, flipped): never on the
 union of the displays its window touches, where a menu from a window
 across two crossed from one onto the next (Chrome's, by 52 points;
-2026-11-19). A program's subsurface is its own to place: Chrome draws
+2026-11-19). A shortcut can open several menus at once. To place each
+submenu, `popup_parent_origin` adds up the positions of its parent menus.
+For a menu with a buffer it uses the committed position. Before the first
+buffer it uses the position the server sent, or the initial position if
+the server has yet to send it. Counting an undrawn menu at zero put
+Armada's Colors submenu below the display when opened by shortcut.
+
+A program's subsurface is its own to place: Chrome draws
 its download bubble as one, and in an app window (`--app`, no toolbar)
 anchored it to the toolbar's hidden button at the window's corner, over
 the display's edge; olo-slack's Chrome has Chrome's own download UI off
@@ -11689,6 +12338,40 @@ a closed window's shortcuts, Rescue and Lock. Run the latter two checks
 in the test process, where `start_rescue_app` and `ensure_locker` skip
 launching programs. A headless server can find the real programs
 beside its executable even with an empty PATH.
+
+## Hot corners (app_server hot_corners.rs)
+
+Preferences ▸ Hot Corners (issue #103) gives each corner of the screen
+one of five uses. Three are actions kept in `Settings::hot_corners`
+(`CornerAction`): Overview, App Overview and Show Desktop. The other
+two are the screen saver's corners, `screen_saver.fade_now` and
+`never_fade`, which the Screen Saver pane's two monitors set as well. A
+corner holds one use. `Settings::set_corner_use` clears whatever the
+corner did before, and `Settings::corner_use` reads a corner the way
+Preferences shows it, the screen saver's uses first.
+
+Hold Shift alone and move the pointer into an exposed corner to run a
+desktop action. Both edges and the diagonal must be clear of other
+displays. Two displays at different heights can each have an exposed
+top right corner. The screen saver keeps its original four corners per
+display, including the ones at a join. Neither saver setting needs Shift.
+Turning the saver off disables Fade now. Don't fade still resets idle
+time in `power_tick`, which can keep the displays and computer awake.
+
+The mouse, touchpad and absolute pointer paths compare the start and
+end of each move in the current display layout. Synthetic input, warps,
+touch and pen strokes never run desktop actions. Nudging the pointer
+inside the same corner also does nothing. On entry, `run_shortcut` runs
+the same action as the keyboard shortcut. A held button, a drag, a
+pointer lock or confinement, the lock screen and Rescue all block the
+action. So does a full-screen window on that display, even with a
+dialog in front of it.
+
+When a client omits `hot_corners`, app_server keeps the current actions
+except where a screen saver corner takes their place. The same rule
+applies on load. An unknown action reads as None for that corner.
+Screen Saver's Revert restores the actions its monitors displaced and
+leaves other desktop actions alone.
 
 ## Key repeat (app_server key_repeat.rs; Olo's smithay; the kit's Wayland client)
 
@@ -12434,7 +13117,12 @@ going there (`place_on_app_workspace`, as a new window first shows); a
 window coming back where it was, a dialog or an alert stays as it would.
 The window menu's Always Open App on Workspace N sets it to the window's
 workspace (checked there; chosen again, cleared), and Preferences ▸
-Windows ▸ Apps With Their Own Workspace lists them, unchecked to clear.
+Windows ▸ App Rules shows both rules for each app. Choose Current
+workspace to clear the assignment while keeping Always float. Remove Rule
+clears both for the selected app. Reset Floating clears only the floating
+list. Add App shows installed apps. Both lists match the name or app ID.
+The Layout tab shows the preview beside the tiling settings. Placement &
+Dragging controls where windows open and how to move them.
 
 Reshaping, as bspwm's rotate, flip and balance, i3's and Hyprland's
 toggled split and their gap keys (`shell/reshape.rs`, functions of the
@@ -12727,7 +13415,7 @@ programs portal dialogs (`floating_kind`) and picture in picture; and
 every window of an app chosen to float always
 (`TilingSettings::floating_apps`, by app id: the window menu's Float
 Window ▸ Always, `{"type":"set_app_floating","app_id":"…","floating":true}`,
-Preferences ▸ Windows' Apps That Always Float to tile them again). An
+clear Always float in Preferences ▸ Windows ▸ App Rules to tile them again). An
 xdg-dialog alone doesn't make a window float (nor keep it out of its
 app's tab group, `groups::is_dialog`): GTK 4 gives every toplevel one,
 its main windows too, which then floated over the tiles and never
@@ -13106,8 +13794,17 @@ order again. The bundle follows the surviving window IDs across
 displays and workspaces. An app group number alone can refer to
 several workspaces. On a split the original frame keeps its name.
 If neither half can be identified as the original, both show all
-their tabs. A merge keeps the destination name. Hide Group parks
-the whole stack together, apart from individually minimized windows.
+their tabs. A merge keeps the destination name.
+
+Minimizing a window keeps its place in the bundle. The panel marks
+a minimized row with Deskbar's hollow diamond. Choosing the row
+restores the document. Show Selected and Show All restore every
+window they expose. One visible window can still host the panel
+when all its mates are minimized.
+
+Hiding the last window parks the whole stack, as Hide Group does.
+When Deskbar restores the app, the panel or document that was in
+front comes back in front. Choosing a document by name opens it.
 
 On reload, a window can take back a bundled tab only through a
 saved placement with the same app ID and a unique, nonempty
@@ -13446,17 +14143,19 @@ group, pressed alone or with the first's modifiers still held
 V), or lets go of it (Escape, any key that's none of its own), and
 reaches no program either way (`ChordEnded`, then the shortcut). Left
 waiting, it's let go of after `CHORD_WAIT` (5 s), and by a press of the
-pointer. A key costs the keymap what it did (0.13 to 0.25 µs down and
-up, release, before and after: `what_a_key_costs`), and nothing ticks
-while a group waits (release, 2560×1600 at 2×: app_server 0.0% of a
-core and its two wakeups a second at rest, as before; the panel's
-program 0.0%).
+pointer. No group begins at the lock screen, where app_server runs none
+of its shortcuts: a group's first chord is taken there and begins
+nothing (`Options::groups`). A group waiting when the screen locks is
+cancelled (`cover_screen`). A key costs the keymap what it did (0.13 to
+0.25 µs down and up, release, before and after: `what_a_key_costs`), and
+nothing ticks while a group waits (release, 2560×1600 at 2×: app_server
+0.0% of a core and its two wakeups a second at rest, as before; the
+panel's program 0.0%).
 
 **What's shown while it waits**: `olo-palette --chord FIRST OUTPUT`,
-started once a group has waited `SHOW_AFTER` (350 ms: keys typed
+started once a group has waited `CHORD_SHOW_AFTER` (350 ms: keys typed
 straight through show nothing), handed to the running palette: a panel
-at the foot of the display, as wide as what it says (220 to 420
-points), with the group's name, the chord that began it, each second
+at the foot of the display, with the group's name, the chord that began it, each second
 key on a cap with what it does, and "Esc cancels" under a rule. A
 group that is one of the window menu's says each key in the menu's
 words for the focused window as it is (`shortcuts::menu_name` with its
@@ -13494,16 +14193,40 @@ each shortcut is, in the words Preferences and the shortcuts sheet use
 the menu's words ("Unfloat"). TODO, "The chord panel in the menu's
 words".
 
-**An app's commands** can have keys of two parts too. The app never
-sees them: app_server takes both (`app_chords`, the profile's entries
-for the app that has the keyboard, told the keymap when that app
-changes; an empty list, as profiles come, costs a key one test) and
-chooses the command from the app's menus over its commands socket, as
-an agent would (`window_drop::invoke`, the kit's `invoke_in`, from the
-worker thread that already tells apps where a window was dropped);
-Chrome's is pressed as what Chrome takes for it (`CHROME_NATIVE`). The
-kit shows such keys beside the item (`keys::Known`: words, and no
-`Shortcut` to press).
+**Two-step menu shortcuts.** By default app_server takes both presses
+and chooses the command over the app's commands socket
+(`window_drop::invoke`, the kit's `invoke_in`). Chrome gets the keys
+it expects (`CHROME_NATIVE`). The menu shows both steps in either case.
+
+A terminal window may need the same keys for a remote computer.
+Apps in `app_keys::LOCAL_CHORDS` advertise `local-chords-v1` in the
+toplevel tag. Only for those windows does app_server leave both app
+and shared menu groups to the kit. Desktop and session groups stay
+with the server, including any app command under the same first key.
+When you hold the modifiers, app_server passes a matching second
+key to the window. Other desktop shortcuts such as Cmd+Tab still
+work. A new server still handles groups for old windows.
+An old server keeps both keys of a group it recognises. The kit starts
+a group only when it receives the first press. On older servers,
+release the modifiers before the second key of a new group so that
+a desktop shortcut such as Cmd+H cannot hide the app.
+
+The frame asks the menu bar for the group on the first press.
+Disabled commands stay in the panel, dimmed. A command must be
+enabled on both presses. The focused view gets neither press,
+including repeats and releases, even if the whole group is disabled.
+Escape and an unknown or disabled choice end the group without running a
+command. A click or a change of keyboard focus cancels it too.
+Use `menu::chord_context` when the destination can change without
+focus moving. Pass `None` while the remote computer owns the keys.
+
+The kit and Palette draw the same `chord_panel::Panel`. Up to 14
+choices fit in one column (220 to 420 points including the sides).
+Longer groups fill balanced columns down, then across. Each column
+cuts long titles with an ellipsis at the same limit. If the display
+is too narrow for the panel, the hint stays hidden. Without Olo the
+panel sits below the window's head row when it fits inside the
+window inset. The keys work even when the hint stays hidden.
 
 **In Preferences ▸ Keyboard ▸ Shortcuts**: a shortcut's keys read
 "⌃⌥↵,  ⌃⌥⌘Z Z" (a comma between its keys, a space between the two
@@ -13750,10 +14473,128 @@ Escape puts everything back as it was before the drag began (floating
 frame, tile, zoom, or auto-tiled slot). Pressing a letter is the only way
 to place a window into a slot during a drag.
 
+**Showing it from the keyboard** (issue #127). The shortcut "Show the
+places the window can go" (`Shortcut::ShowPlaces`, id `show-places`) is
+⌃⌥⌘G in every profile. Preferences lists it under Halves and Quarters,
+where it can be changed. It shows the same guide for the focused window,
+in the same corner of that window's display, and moves neither the window
+nor the pointer. It works even when Dragging a Window has the guide
+switched off, because the person asked for the guide by name. The letters
+place, swap and unlock as they do during a move, in both tiling modes.
+`snap_keys_place` reads how the windows are arranged when the letter
+comes, since an app or an agent may have moved one while the guide was up.
+
+The guide stays up until one of these puts it away and leaves every
+window where it was (`snap_put_away`):
+
+- Escape, or the shortcut again;
+- a click, a touch, or a pen's tip put down;
+- the keyboard going to anything but the window (`snap_focus`, called
+  from `focus_changed`);
+- its window moving to another display or its display going away;
+- another shortcut, the overview, keyboard hints, or the screen locking.
+
+It has no timeout. While it is up it takes the keys that type, as a menu
+does: a key that types but isn't on the guide does nothing and reaches no
+window (`types`). Keys pressed with ⌃, ⌥ or ⌘, the function keys, Print,
+and the volume and brightness keys work as usual. The shortcut does
+nothing while a press or a move holds the pointer or a finger. Moving a
+window to another display stays with the Move keys.
+
+**Asked for by name.** The Palette, Deskbar's Arrange menu, a tab's menu
+and an agent's `run_shortcut` each name the window the guide is for, and
+all of them go through `snap_ask`, as the key press does. The guide takes
+the letters typed, so it comes up only on the window that has the
+keyboard (`has_keyboard`). A named window that does not have the
+keyboard is brought forward first, as `activate` brings it, when what
+has the keyboard gives it up: another window, another window's menu, or a
+layer that does not keep it.
+
+For everything app_server can see, the guide never stands beside
+anything else that waits for the next key. That rule holds in both
+orders.
+
+A request is refused, with nothing brought forward and nothing put away,
+in two kinds of case. In the first, something is held down
+(`press_held`): any button, tracked by the device that pressed it so one
+pointer's release leaves another's press held (a menu's hold of the
+pointer is no press, but a button held on the menu is one), a window or
+a tab being dragged, a finger on the touch screen (one that has not
+moved yet holds no device, and counts), a pen's tip (known by its tablet
+and the pen, since two pens with no serial number read alike), a window
+pressed in the Overview, or a swipe on the touchpad that app_server
+holds. In the second, something keeps the keys: the screen saver or
+sleeping displays (the next key wakes the screen), the app switcher,
+Preferences recording a shortcut, a shortcut of two keys waiting for its
+second (`Keymap::group_waits`), a menu of the window's own, or a layer
+that keeps the keyboard while it shows (`keyboard_layer`: the Palette,
+the emoji picker, a screenshot's selection). app_server gives every key
+to such a layer, so a window brought forward under it would lose the
+keyboard at the next key, and its guide with it. An agent therefore
+never takes the keyboard from such a layer (such as the Palette's search
+field), though a normal window still gives the keyboard up when another
+window is requested.
+
+In the other order, each of those puts the guide away as it begins with
+the guide up. A button press, a finger on the touch screen, a pen's tip,
+and fingers beginning a swipe on the touchpad (before the swipe is
+decided) put it away at once. Fingers that rest on the touchpad without
+moving make a hold, which leaves the guide up, as moving the mouse does.
+Among things that keep the keyboard, the guide goes with the screen
+saver starting, the displays falling asleep, the app switcher opening, a
+recording starting (`record_shortcut`), a shortcut of two keys taking
+its first (`chord_begun`), and a layer or a menu taking the keyboard
+(`snap_focus`). A shortcut of two keys that the focused window keeps for
+itself (such as Armada's Command+D, then H) counts in both orders only
+as far as app_server can see: the first key it passed on to the window
+(`Keymap::passed_on_first`). The window's own wait for the second key is
+private to that window, can outlive app_server's tracking, and cannot be
+ended by app_server.
+
+The Palette asks once its layer has gone. It closes its window with
+`cx.close_window_seen()`, and its worker waits for that answer before it
+sends the request (`sources::perform`). The Return that chose the command
+can then be let go before the request or after it.
+
+What else takes letters or presses gives way to a request, as it does
+to `activate`: keyboard hints and a held letter's accents
+(`accents_dismiss`) go as the guide comes up, and the Overview steps
+aside. A key pressed while hints or the Overview show is theirs, as it
+is for every other shortcut, so the guide's own shortcut does nothing
+there.
+
+For `show-places`, `run_shortcut` answers `ok` only when the guide is
+now up for that window, or when the request put that window's guide
+away. Because `ok` can mean the guide was toggled off, a caller should
+check `{"type":"snap"}` (`SnapInfo`) for `keyboard: true` and the target
+window before sending a guide letter. In every other case it answers an
+error that says why (`NoGuide::reason`), so that a refused request never
+leaves an agent typing a guide letter into a window:
+
+- the screen is locked;
+- the screen saver is on or the displays are asleep;
+- the window is picture in picture, full screen or of a fixed size, or it
+  is a dialog, an alert or another child window;
+- a press or a move holds the pointer or a finger;
+- the app switcher is open;
+- a shortcut is being recorded;
+- a shortcut is waiting for its second key;
+- an overlay (such as the Palette) keeps the keyboard;
+- a menu of the window's own is open and keeps the keyboard;
+- the window could not be given the keyboard;
+- the window has no display where the guide can be shown (in Olo Rescue,
+  a window of the person's own workspace);
+- the request names no window and no window has the keyboard.
+
+A person who presses the shortcut in one of those cases sees nothing. An
+agent that must not take the keyboard from the person does not ask for
+the guide. It places the window with a tile's shortcut or with `place`.
+
 **Which windows.** Resizable windows that tile: not dialogs, alerts,
-fixed-size windows, PiP, or full-screen windows (`snaps`). Preferences ▸
+fixed-size windows, PiP, or full-screen windows (`placeable`). Preferences ▸
 Windows ▸ Dragging a Window ("Show the places a window can go",
-`TilingSettings::snap`) switches both the guide and its keys on or off.
+`TilingSettings::snap`) switches both the guide and its keys on or off
+for moves (`snaps`); the shortcut shows it either way.
 
 **In Auto-Tiling mode (locked slots)** (`shell/autotile.rs`, `shell/snap.rs`,
 `shell/deco.rs`, `osd.rs`, `apps/palette/src/window_menu.rs`; Ben,
@@ -13805,13 +14646,17 @@ cap's face shows under it (`hints::cap_raise`: found by drawing it, as
 the face's metrics say only where capitals stand); every other capital
 is where its capitals' height centres it (tested at every scale).
 
-**For agents**: `{"type":"snap"}` answers `SnapInfo`: the dragged window,
+**For agents**: `{"type":"snap"}` answers `SnapInfo`: the dragged window
+(or the one the shortcut showed the guide for, with `keyboard: true`),
 the display, `guide` (the guide panel's global logical rectangle),
 `pictures_made`, `elements_placed`, and `pads` (each key listed on the
 guide with its `letter`, `place`, `lock`, `inside: false`, and global
 logical `(x, y, width, height)` of its cap or row inside `guide`).
-Dragging uses `synthetic` pointer events and placing uses a key press;
-without dragging, use `run_shortcut` or `place`.
+Dragging uses `synthetic` pointer events and placing uses a key press.
+Without a drag, `run_shortcut` with `show-places` toggles the guide for
+a key press to answer (check `{"type":"snap"}` for `keyboard: true` and
+the target window before sending a letter), and `run_shortcut` with a
+tile, or `place`, moves a window directly.
 
 **Gliding** (`glide.rs`; Ben: "windows should smoothly animate when they
 move not jarringly just redraw somewhere else"). A window put somewhere
@@ -13845,17 +14690,30 @@ glide (`glide_then_zoom`) leaves what the window unzooms to as it was
 (`zoom_there`: `zoom_window` would take the zoom's own frame for it).
 
 `crates/app_server/tests/drag_guide.rs` and `tools/dev/snap-check` test
-pointer moves through every former hotspot, every guide key (`Q W E A S D
-Z X C`, swap `J`, `U` Unlock, `Escape`) in floating and Auto-Tiling modes,
-the setting switched off, idle and motion counts, and shortcut glides.
+pointer moves through every former hotspot, every guide key (`Q W E A S
+D Z X C`, swap `J`, `U` Unlock, `Escape`) in floating and Auto-Tiling
+modes, the setting switched off, idle and motion counts, and shortcut
+glides. `places_input_tests.rs` presses the shortcut's keys on an
+in-process server and checks that putting the guide away moves nothing
+and that the keys the guide takes reach no window. It also asks for the
+guide over the server's socket and presses `Q` to lock the top-left slot
+in Auto-Tiling. `places_ask_tests.rs` sends the request as the Palette,
+a menu and an agent send it: under the Palette's layer and after it has
+gone, with Return let go last; with a menu going before the request and
+after it; for a window behind the one typed into; and in each case that
+is refused, where it checks that the desktop is left as it was. It also
+begins each thing that waits for the next key with the guide up, and
+checks that the guide goes and that the key goes where that thing sends
+it.
 
-## Keyboard hints (app_server hints.rs, Preferences ▸ Keyboard)
+## Keyboard hints (app_server hints.rs, Preferences ▸ Keyboard ▸ Shortcuts)
 
-Opt-in (`KeyboardSettings::hints`). Pressing Control twice quickly
+Opt-in (`KeyboardSettings::hints`), in the Keyboard Hints box on the
+Shortcuts tab, under the keyboard profile. Pressing Control twice quickly
 (either Control, or Caps Lock when it is one), with nothing else down or
 typed in between, is the keymap's `Action::Hints`: the second press must
 come within `KeyboardSettings::double_press_ms` of the first (Preferences
-▸ Keyboard ▸ Double-press speed, 400 ms by default) and each press be
+▸ Keyboard ▸ Shortcuts ▸ Double-press speed, 400 ms by default) and each press be
 shorter than that. A yellow key cap with a letter goes on everything
 that can be picked, as Vim's EasyMotion does. Typing a letter picks it; Backspace goes back a level;
 Esc, Control (tapped once: on its release, and it still goes on to be
@@ -13923,7 +14781,7 @@ assistant, Astra 6 at Medium by default: "Weather (apps/weather)"), and
 Emoji (the emoji picker's ⌘↩, low effort by default: it's asked while
 the person waits); Weather's sits in the left column with Ask. `AI_MODELS` is OpenAI's current Codex
 models (Astra 6 by default, Astra 6.3, Sol 6.1, Terra 6.1 and Luna 6), reached
-through the Token Pool's gateway (`http://127.0.0.1:{OLO_POOL_PORT or
+through Token Manager's gateway (`http://127.0.0.1:{OLO_POOL_PORT or
 17891}/ai`) and its Codex or GitHub Copilot accounts. The gateway chooses
 an available Codex account first, then Copilot. A model no longer listed (a
 Claude model chosen before they were dropped) is read as the default
@@ -14428,7 +15286,8 @@ in `f64` for smooth motion even after several days.
 app_server starts `olo-screensaver` after `screen_saver.run_minutes`
 idle, from `Request::StartScreenSaver` (Test) or when the pointer enters
 the "Fade now" corner, on a private connection (`spawn_private`, like the
-lock screen); the "Don't fade" corner and caffeinated mode hold it off. Any
+lock screen); the "Don't fade" corner and caffeinated mode hold it off.
+Preferences ▸ Hot Corners sets them too, including where displays meet. Any
 input disconnects it (after 1.5 s grace for a deliberate start). With
 `screen_saver.lock` it locks underneath after the longer of
 `run_minutes` and `lock_minutes` has elapsed since the last input. It keeps
@@ -14531,6 +15390,43 @@ every line and edge is a whole device pixel. This is how modern
 compositors and toolkits do it (KWin's pixel-grid snapping, Mutter,
 Chrome, GTK 4.16 text), and how Olo does it:
 
+- **A new display starts at the scale its size calls for**
+  (`olo_protocol::fitted_scale`; a ThinkPad T460s, 2026-12-13). Every
+  display used to start at 2×, which suits HiDPI panels. A 14" 1080p
+  panel then had 960 × 540 points, smaller than the 1280 × 800 that
+  windows are laid out for. Now, when the DRM backend sets up a display
+  that Olo hasn't used before, it gives the display the scale that its
+  native mode and its EDID's size call for. That is about 110 points an
+  inch, to the nearest quarter, from 1× to 2×, and never so large that
+  less than 1280 × 800 points are left. The T460s's 14" panel (1920 ×
+  1080) gets 1.25×, a 24" 1080p monitor gets 1×, and a P1 Gen 9's panel
+  and the Studio Display stay at 2×. app_server writes that scale into
+  the display's entry in `display.outputs` (`AnvilState::settle_scale`),
+  as if it had been chosen in Preferences. So Preferences, Olo Rescue,
+  agents and the boot splash (`splash::boot_scale`) all read the scale
+  the display is at.
+
+  A display is new (`DisplaySettings::scale_when_new`) when it has no
+  entry in `display.outputs` and `display.scale` is still the default
+  2.0. A display with an entry of any kind (a position, a brightness)
+  keeps the scale it had, and every display does when `display.scale`
+  was set by hand. Settings saved before Olo fitted displays have no
+  `fits_new`. On its first run on them on the DRM backend
+  (`keep_displays_from_before`), app_server writes the scale each
+  display it sets up already has into that display's entry
+  (`keeps_displays`) and saves `fits_new`, so no display in use changes
+  size. A headless or nested app_server never sees the person's
+  displays, so it leaves those settings as they are. A display used
+  before that wasn't connected during that run counts as new when it
+  next appears. In Olo Rescue the scale goes into the person's settings
+  and into Rescue's own, so Rescue shows the display at it. A size of 0 mm, or one that isn't
+  the mode's shape (projectors, some TVs), leaves the display at
+  `display.scale`. Headless and nested outputs are never fitted, so
+  tests and pictures keep the scale they set. The login screen's
+  app_server reads settings of its own, so the same rule applies there.
+  `tests::a_new_display_starts_at_the_scale_its_size_calls_for` holds
+  real displays' sizes, and `splash::tests::the_splash_is_made_at_the_panels_scale`
+  the splash's scale for a panel app_server hasn't set up yet.
 - **Sizes in a row on the 4-point grid.** 4 points is a whole device
   pixel at 1, 1.25, 1.5, 1.75 and 2×; 2 points only at 1, 1.5 and 2×. A
   fixed width, a label column's divider, or an inset that the next thing
@@ -14553,7 +15449,11 @@ Chrome, GTK 4.16 text), and how Olo does it:
     draws text in a box of its own). At 1.5× Armada's “· 1 blocked”, hung
     off its tab's right edge, ran a quarter of a pixel past it, under the
     window's inset (2026-12-09).
-  - The review measures a text field by its frame.
+  - The review measures a text field by its frame, and a search field
+    too (`search.rs`, 2026-12-17): by its text alone, which starts past
+    the glass and stops short of the clear button, a search field set
+    evenly between two buttons read as 33 and 30 points from them
+    (Agent Armada's filter beside New, `uneven-gaps`).
 - **A node's place is its cumulative place rounded** (2026-11-26; the
   layout engine itself, `vendor/taffy/src/compute/mod.rs`,
   `round_layout`). Layout is worked out in device pixels and rounded:
@@ -14855,8 +15755,13 @@ use Xcursor. Restart those apps to pick up the new pointer.
 
 When the displays sleep for idleness, `Backend::set_displays_on(false)`
 clears every CRTC on DRM (DPMS off) and rendering stops, since any frame
-would turn them back on; input, waking from sleep or a returning session
-calls it with `true` and renders again.
+would turn them back on. The DRM scanner still tracks plugs and unplugs.
+Setting up a connector or restoring modifiers after an unplug can send a
+frame to any display on the card, so app_server defers both until wake.
+A monitor plugged in for the first time during sleep lights at the next
+wake, as does one that reconnects. Input, resume or a returning session
+calls `set_displays_on(true)`. Each card uses the current connector and
+CRTC mappings, settles the layout and draws again.
 
 ### The pointer on a thread of its own (app_server input_thread.rs)
 
@@ -15680,6 +16585,12 @@ in place of its switch; the Window Buffers box is there only where
 Intel's xe driver is, and Drawing as "No program held for large pieces
 of graphics memory" says.
 
+Kache ▸ Settings groups size and cleanup limits under Store. Pool
+sets compile slots, test waits and processor use. Save writes the file.
+Restart kache applies those settings. On Btrfs, Index shows the size,
+extent count when known and copy-on-write state of `index.db`. Changing
+copy-on-write there restarts kache immediately.
+
 Kache's SQLite index tuning (`kache:index-mode` and `kache:index-nocow`
 in `apps/doctor/src/checks.rs`, plus Kache ▸ Settings and
 `olo-kache --index-mode` / `--index-nocow`) uses native Rust
@@ -15783,9 +16694,12 @@ look at in a headless session, which has none.
 
 ## Caffeinated mode and the level indicator (power.rs, osd.rs)
 
-Caffeinated mode holds a logind block inhibitor ("sleep:idle", plus
-"handle-lid-switch" when asked to survive the lid) and keeps idleness at
-bay; `Request::SetCaffeinated { on, minutes, lid }` sets it, the power
+Stay Awake keeps the idle timer from asking for sleep. It holds a
+logind block lock on idle and, when chosen, the lid switch. A separate
+`block-weak` sleep lock allows the same user to choose Sleep without
+turning Stay Awake off. If logind rejects the mode as unknown, Olo uses
+the older block lock. Other programs can still prevent sleep.
+`Request::SetCaffeinated { on, minutes, lid }` sets it, the power
 tick ends a timed stretch, and `PowerStatus` carries `caffeinated_until`
 and `caffeinated_lid`. Deskbar toggles it from the cup (right-click, or
 Olo ▸ Stay Awake, for durations and the lid); Ctrl+⌘A toggles it from
@@ -16082,9 +16996,13 @@ time (no timer runs while nothing has happened):
   and those start over if a look finds another gone: a dock's displays
   don't all leave in the one event, and the last look is after the
   kernel has given up on a link.
-- **When a frame can't be put on a display** (`frame_finish`'s
-  error), its card is looked at 0.3 s later, once in ten seconds for
-  that display however many frames fail.
+- **When the driver refuses a queued frame**, `frame_finish` schedules
+  a connector probe 0.3 s later, at most once every ten seconds per
+  display. A temporary refusal can leave no pending flip to trigger a
+  repaint. Without waiting for the probe, app_server resets the output
+  buffers and schedules a draw for the next vblank. It uses the usual
+  pacing delay or starts immediately if the frame needs a copy. An
+  inactive device waits for the session to resume.
 
 A look is a probe of every connector of the card on app_server's own
 thread (some milliseconds each; a hitch after an unplugging, not in a
@@ -16240,7 +17158,10 @@ check: NVIDIA's `power/runtime_status` stays `suspended` and its
 
 Power uses the shared kit's `RadioButton::description` and `CheckBox::description` for wrapped notes aligned with their mark labels. (`RadioButton::note` is the same in a note's small dim words, `style::SMALL_SIZE`, for a window whose other notes are so: Rex's Host window, under each choice of where an agent's screen opens.) A menu can use `Menu::note` for a readable, non-interactive status line, as in Viewer's Decode With menu.
 
-Power has two tabs. **Power Mode** offers Battery Saver, Adaptive Performance
+Power has three tabs. Doctor opens the same panel. Saved windows use 0
+for Power Mode, 1 for Battery & Idle and 2 for Tuning, so an upgrade
+keeps Battery & Idle selected even though Tuning comes before it.
+**Power Mode** offers Battery Saver, Adaptive Performance
 and Low Latency. Choosing one in Preferences or Deskbar applies it immediately.
 The same stable IDs work with PPD, the ThinkPad's firmware shortcuts and
 app_server's agent API. `{"type":"set_power_mode","mode":"balanced"}` selects
@@ -16258,9 +17179,9 @@ mode and selection errors. Modes unavailable on the machine are disabled.
 column has the customization options specific for each mode … if i change
 the options for one of the modes then it persists for that mode but says
 customized or something with a revert button … let me customize all the
-things that the mode does"). Beside the modes is a box named for the one
-in use (`power.rs`, `mode_box`), with everything it sets as a control,
-and what is chosen there is that mode's alone:
+things that the mode does"). **Tuning** shows the active mode by name
+(`power.rs`, `mode_box`). Each mode has its own limits. The NVIDIA idle
+switch applies to every mode after a restart.
 - What root's follower does for a mode is the plan's "MODE/…" entries
   (`gpu_tuning::Plan`, in `/etc/olo/gpus.json`): the processors' preset
   and each GPU's (`mode_cpu`, `mode_gpu`), each one's top speed in
@@ -16270,18 +17191,17 @@ and what is chosen there is that mode's alone:
   ready between tasks (`mode_gpu_ready`), the fans' profile
   (`mode_fans`) and each NVMe drive's power. A choice equal to what the
   mode does anyway isn't kept, so a mode never touched follows Olo's own
-  as that changes. Changed in the box, they wait ("Not applied yet.")
+  as that changes. Edits on Tuning wait ("Not applied yet.")
   until Apply… hands the whole plan to `olo-gpu-tune set` through polkit,
   once, off the window's thread; the follower then follows it.
 - What the session does for a mode is `PowerSettings::modes`
   (`ModeChoices`): the built-in display limited to 60 Hz, dimmed when
   idle, the front app favoured after input. These take effect at once
-  (app_server's `apply_mode_choices`, also when the mode changes), and
-  say so in the box.
-- The box's last line says how the mode stands (defaults, customized,
-  not applied yet) and Restore Defaults clears both kinds for that mode;
-  a customized mode says so beside its name in the list, whichever is in
-  use.
+  (app_server's `apply_mode_choices`, also when the mode changes). Power Mode
+  groups them under Apply immediately.
+- Restore Mode Defaults resets the session choices for this mode and
+  stages its hardware defaults. Revert discards pending hardware edits
+  across modes. Apply… saves the entire plan.
 
 Battery Saver temporarily selects the nearest offered refresh at or below
 60 Hz at the current resolution. A lower refresh already in use takes
@@ -16340,8 +17260,9 @@ applied (follower version 8).
 independent display-off and suspend times for battery and AC. Never
 disables that timer. Earlier shared timers and battery-only sleep retain
 their effective values on each supply. The first edit materializes the
-two columns. Lock and presence are under the disclosure and temporary
-Caffeinated mode is available in Deskbar. Screen Saver's display timer
+two columns. Screen Lock opens the password settings. On computers with
+a presence sensor, the controls for walking away appear below When Idle.
+Deskbar offers temporary Caffeinated mode. Screen Saver's display timer
 edits the current supply. The location `olo-preferences gpus` still
 opens Power with the hardware disclosure expanded. Under the charge status, Power
 shows how much the battery holds when full compared with when it was new
@@ -16847,6 +17768,12 @@ window there, so an idle Olo window (which scrolls in its frames) barely
 scrolled under the wheel or the touchpad until something on its screen
 drew. The headless backend renders each frame whole, so tests didn't see
 it; Chromium draws on its own clock, so its windows didn't either.
+The client's pointer and drag icon also use their primary display.
+The headless backend draws them separately for captures, so neither
+has a primary display in the frame's render states. In that case
+`AnvilState::send_frames` uses the display under the pointer while
+the surface is visible. Otherwise an animation gets its first callback
+and then only one a second.
 
 **Scrolls go on the frame clock** (`pace.rs`). A touchpad reports at its
 own rate, which beats against the display's: passed on as they came, one
@@ -18707,7 +19634,11 @@ offer).
   shape set as it paints; drag out a frame, move it or its edges, Return
   crops, Escape cancels) and Adjust Size… (a child dialog), steps undone
   and redone and saved by `olo_preview::edit`'s worker, a spinner while
-  it works.
+  it works. Edit ▸ Copy Picture uses the usual Copy shortcut. The worker
+  makes a full-size PNG with all applied steps, including unsaved ones.
+  A pending crop stays out until you apply it. The spinner runs until
+  the worker hands back the PNG. With text selected the row reads Copy
+  and copies the text. A newer copy in any Viewer window takes precedence.
 - PDF (`pdfdoc.rs` the model, `pdfwork.rs` the worker, `pdfview.rs` the
   view): pages rendered by hayro on the worker in 1024-pixel tiles for
   the zoom and scale, at most 12 MB uploaded a frame, the pages near the
@@ -18989,9 +19920,139 @@ JSON) go in the `user.olo.styles` attribute, alignment and wrapping in
 `user.olo.alignment` / `user.olo.wrap`, so other programs see plain
 text. Styles that no longer fit the text (edited elsewhere) are dropped.
 Non-UTF-8 files open as Latin-1 and save as UTF-8 (the status line says
-so); unwritable files are read-only (selectable, not editable). Saving
-writes `.NAME.saving` beside the file, copies its permissions and renames
-it over the original, on a thread.
+so); unwritable files are read-only (selectable, not editable).
+
+StyledEdit writes to a fresh hidden sibling (`.olo-<random>.saving`)
+before renaming over the original. Its attribute writer
+(`apps/styled-edit/src/doc/attributes.rs`) tries the complete plain JSON
+set first (`user.olo.styles`, `user.olo.alignment`, `user.olo.wrap`,
+`user.olo.paragraphs`, `user.olo.page`). Reading falls back to
+`user.tabula.*` when `user.olo.*` is absent. If a size or space limit
+stops that attempt, StyledEdit removes the attributes written on the
+draft so far and compresses every present attribute, including `wrap`.
+
+Each compressed value (up to 16 MiB of JSON) starts with a 44-byte
+header (`"OSZ"`, version byte `1`, the JSON length and compressed
+payload length as little-endian `u32` values, and the 32-byte SHA-256 of
+the JSON) followed by a Zstandard frame, split into at most 256 chunks
+of 8,192 bytes across the base attribute and `.1`, `.2`, and so on.
+StyledEdit writes the continuation parts before the base attribute.
+Older StyledEdit builds read and save a compressed-attribute file as
+plain text (showing `U+FFFC` where pictures sat) and can lose its styles
+if they save it.
+
+On load, an old JSON value of the wrong type is ignored by itself.
+Invalid JSON, damaged or incomplete compressed attributes, out-of-range
+sizes, a SHA-256 mismatch, or a numbered part without its head or beside
+a plain JSON head set `Loaded.styles_unreadable` so StyledEdit can mark
+the window read-only. On write, any failure to store a required
+attribute returns an error that `doc::style_error` recognises before
+publication and leaves the existing file untouched.
+
+The window (`DocView`) shows both to the person. When a save returns a
+`doc::style_error`, it opens the alert “… can’t be saved here with its
+styles.” and the document stays unsaved, so closing it still asks. When
+`Loaded.styles_unreadable` is set, the window shows the text read-only,
+opens the alert “The styles of … couldn’t be read.” once, and adds
+“Styles unreadable” to its status line. That holds for a file opened, a
+file read again after another program wrote it, and a window restored
+after an upgrade. Save on a read-only window asks where to save. A Save
+As that succeeds writes the file whole and makes the window editable
+again.
+
+A look at a file (`Stamp`) finds one of three things: the file is there
+(its write time, change time and length), it is missing, or it couldn't
+be looked at. A look that failed equals no other look, not even another
+that failed. Each worker takes the file's stamp before it reads the file
+or looks at its styles, and sends the stamp with its answer. When the
+answer arrives, the window looks again. It shows a read that succeeded
+and keeps its stamp, and reads the file again when the stamp now
+differs, even when only the file's attributes changed. A read that found
+no file makes a new document only when the file is still missing. When a
+file is there by then, the window reads it, and when the window can't
+look, it treats the file as one that couldn't be opened.
+
+A window restored with unsaved changes is not read from its file, so it
+calls `doc::styles_unreadable` on a worker (`DocView::check_styles`).
+Until the worker answers, Save asks where to save, as it does on a
+read-only window. The window uses the answer only when the file's stamp
+is still the one the worker took, and has the worker look again when it
+differs. When the worker can't look at a file that is there (`Err`), or
+the window can't look when the answer arrives, the window becomes
+read-only without an alert and keeps what it knew about the styles.
+After the answer the window does not follow the file while it has
+unsaved changes: two writers of one file are settled for the window, as
+they always were, and its Save replaces what another program wrote
+meanwhile. The stamp a save records is still taken after the write,
+which is left for Save All's `doc::Written`.
+
+`DocView::may_run` decides whether a command may run now, and
+`DocView::run` asks it first, so a menu, a tool bar and an agent's
+command all pass it. A command that changes the document, or how it is
+laid out and shown, needs a document that has been read and can be
+changed. Save and Save As need a document that has been read and has no
+save under way. A spelling command needs the last right-clicked word to
+still match the text at its recorded position. The menus grey what
+`may_run` refuses (`as_runs`), and `DocView::command` answers false for
+it, so an agent hears that its command was not taken. A file that can't
+be read is a new document only when the system reports it missing
+(`ErrorKind::NotFound`). After any other error the window says that the
+file couldn't be opened, and closes.
+
+A save answers for the generation it wrote. When the document has
+changed since (a letter typed while the worker was writing), it is
+unsaved again, and what was to follow the save, closing or reverting,
+asks about those changes first (`DocView::saved`, through `leave`).
+
+A window does one thing with its file at a time (`Work`): it reads the
+file, writes it, or waits to be closed after a failed read. `load`
+starts no read while a read or a write is under way, and `save` starts
+no second writer. Requests made while the window is busy are handled
+immediately; none are queued to run later. Save does nothing while the
+file is being read. While a writer is running, what was to follow a Save
+(closing or reverting) attaches to that writer (`writer_takes`). Closing
+with the close box, Close, or Quit attaches to that writer too, so the
+window and an upgrade wait until the file is written. A name chosen in
+Save As while the window is busy is not written, and StyledEdit shows an
+alert of the app's own (`app_error`), which stays open if the window
+closes. The Export commands are greyed while the file is being read or
+the window waits to be closed (`can_export`), and a name chosen then in
+an Export panel that was already open is not written and gets an alert
+of the same kind. The Save As panel carries what follows it
+(`Purpose::SaveAs`). The two alerts, Save changes and Revert to Saved,
+carry the path they were asked about, and the window drops an answer for
+any other path. The tests hold the next worker before it touches the
+file (`hold_next`), driving these orders with real readers and writers.
+
+A document's file panels and its Print panel are windows on loopers of
+their own, and they close with the document's window. Each panel leaves
+its answer in a box of its own (`AnswerBox`) and wakes the window with
+the panel's id (`DocMsg::Answered`), so an answer keeps its place in the
+window's queue. A closing window tells the app it has closed
+(`ToHub::Closed`), then marks each box, then closes the panel. An answer
+that was waiting, or one that arrives afterwards, is handled once
+without the window (`Asked::left_behind`): a file to open or import goes
+to the app, a name chosen in Save As or Export gets the alert a busy
+window would have shown, and a picture or a print job is dropped. The
+app has forgotten the document by then, so a file chosen in Open that is
+the closing document's own opens in a new window, and one that another
+document shows brings that document forward.
+
+An import reads its file on a worker, and the document, or the alert
+that the file couldn't be read, opens when the worker answers. The app
+expects that window from the moment it starts the read (`Hub::import`,
+`olo_kit::expect_window`), and gives it up once the document or the
+alert is asked for. StyledEdit ends with its last window, so without
+this an import chosen as the last document closed ended it with nothing
+opened. Quit while an import is still being read asks the open
+documents to close, and the imported document opens afterwards.
+
+The tests of what happens as the last document closes, and of what the
+app does with what its windows send it, each run in a program of their
+own that ends (`own_program`, `olo_kit::lint::program_that_ends`), with
+the real `Hub::message`. Two seams exist only in a test build: a hold on
+an import's worker (`Hub::held`) and a message that runs a closure on
+the hub (`ToHub::Test`).
 
 `doc.rs` is the model and is unit-tested. The app is on olo-kit, laid
 out as the Viewer: each document is its window's own view, `DocView`,
@@ -19023,8 +20084,8 @@ brings its styles back. Undo is our own (snapshots, typing and deleting
 coalesced within 2 s); ⌘Z/⌘⇧Z/⌘Y are consumed before the editor sees
 them, and what they change goes to the editor with `replaced`. Replace
 All splices each match so the styles between them survive. A read-only
-document's Font, Paragraph and Document menus are disabled
-(`Menu::all_enabled`): its styles are saved with it.
+document's Font, Paragraph, Table and Document menus are disabled
+(`as_runs`): its styles and layout are saved with it.
 
 Paragraphs (`doc::Para`, one per paragraph, kept with `para_starts` by
 `Doc::splice`): a kind (`Kind`: Body, Title, Heading 1–3, Quote, Code;
@@ -21114,23 +22175,22 @@ the button for what's checked are under the list, as a dialog's
 buttons: the kit's pattern for acting on what's chosen
 (`olo_kit::chosen`, "Acting on what's chosen" above; Ben, 2026-11-14:
 "the fix all button only fixes all problems but there's no way to
-apply all suggestions. we need a way to do both and either/or"). The
-problems (Critical, Problem, Recommended: kind
-`NEEDED`, "Fix") start checked, the suggestions (`SUGGESTED`, "Apply")
-don't; what the person checks is kept (`Chosen`, in the saved state,
-for findings still listed). "Choose: All · Problems · Suggestions ·
-None" checks every one of them, of a kind, or none, and the default
-button does what's checked and says so: "Fix 2 Problems", "Apply 1
-Suggestion", "Fix 2 and Apply 3" (⇧⌘F, `fix-all`; dimmed with nothing
-checked). The Fix menu has the same (`chosen::menu`): the button's
-item, Choose All (⌘A, Doctor's `choose-all` in `app_keys`), Choose
-Problems, Choose Suggestions, Choose None. A finding being fixed is
-out of what's chosen and its box dimmed until it's done. Which latches
-are open, and what's checked, come back after an upgrade. `OLO_DOCTOR_DEMO=1`
-(`demo.rs`) shows a made-up report, one of every kind, a fine list with
-an undo, an ignored finding, without looking at the computer it runs on
-or telling its Deskbar; its fixes change nothing (one fails, to show a
-failure), so the window can be tried headless. Its file limits are
+apply all suggestions. we need a way to do both and either/or"). Doctor
+checks problems and recommendations by default and leaves suggestions
+unchecked. It remembers your choices for findings still listed. The
+footer links let you choose All, Problems, Recommendations, Suggestions
+or None. In a narrow window the links fold into a Choose menu. The
+default button (⇧⌘F, `fix-all`) says what it will do, such as “Fix 1
+Recommendation”, “Apply 1 Suggestion” or “Fix 2 and Apply 3”. The Fix
+menu offers the same choices, including Choose All (⌘A). Its commands
+keep their original numbers. `choose-kind-1` selects suggestions and
+`choose-kind-2` selects recommendations. While a fix runs, Doctor dims
+the checkbox for that finding and leaves it out of the selection.
+After an upgrade, Doctor restores the open sections and the selection.
+`OLO_DOCTOR_DEMO=1` (`demo.rs`) shows a made-up report with every kind
+of finding, an undo and an ignored finding. It runs without checking
+the computer or notifying Deskbar. Its fixes change nothing. One fails
+to show how Doctor reports a failure. Its file limits are
 the checks' own words on a made-up computer (`checks::file_limits_demo`);
 `OLO_DOCTOR_DEMO=limits` shows them alone, short and as they should
 be, to look at their words at every scale.
@@ -21307,13 +22367,13 @@ What it looks for:
   command in a shell, an agent's tool), which ends with what it's doing
   and which nothing would start again: those are said among what's
   fine, each with who started it.
-- **Token Pool running twice, or without its gateway** (`token_pool`:
+- **Token Manager running twice, or without its gateway** (`token_pool`:
   this session's olo-pool processes on the gateway's port, `OLO_POOL_PORT`
   or 17891, and which of them hold its listening socket, by
   `olo_system::listening`). A copy that serves nothing beside the one
-  that serves ("Token Pool is running twice", its window showing no
+  that serves ("Token Manager is running twice", its window showing no
   requests and taking the launches): Quit It (the session starts it
-  again, and it keeps the one serving). None serving: "Token Pool's
+  again, and it keeps the one serving). None serving: "Token Manager's
   gateway isn't running", Start It Again (the same signal). Another
   program on the port: said, no button. Never the keeper
   (`OLO_POOL_KEEPER` in its environment), a copy finishing after handing
@@ -21476,11 +22536,13 @@ What it looks for:
   since this kernel throttles a thread only as it returns to user
   space (kernel/sched/fair.c, `throttle_cfs_rq_work`), which it
   never does.
-- **A graphics card with no working driver** (NVIDIA's, no driver
-  bound; nouveau loaded and gone says it tried): NVIDIA's driver
-  (`akmod-nvidia`, built for each kernel) installed from the system's
-  repositories when one has it (Fedora's NVIDIA repository, RPM
-  Fusion's), else what to turn on; with Secure Boot, its key to enrol.
+- **An NVIDIA card with no active driver** lacks a PCI driver link.
+  Doctor checks the package separately. If it's installed, Doctor
+  suggests a restart and explains how to check the kernel module
+  and its signing key with Secure Boot (`OLO_DOCTOR_DEMO=nvidia`).
+  If a repository offers the missing package, Doctor can install it.
+  Doctor suggests enabling a repository only when the package lookup
+  succeeds and finds no match.
 - **Intel graphics that can't decode H.264 and HEVC** (`intel_video`:
   an Intel GPU on Fedora, whose iHD leaves them out, and no full driver
   in `/usr/lib64/dri-nonfree` or `dri-freeworld`): RPM Fusion's
@@ -21491,12 +22553,16 @@ What it looks for:
   to do by hand. Fine once it's there ("Intel graphics decodes every
   video"). Olo's player decodes all four codecs there then
   (`olo_vaapi::decode`).
-- **Built-in sound with no driver** (critical: no sound at all, nor
-  calls; Intel's SOF bound, no sound card made of it: a new laptop's SoundWire codecs, named from
-  `/sys/bus/soundwire/devices`): a newer kernel and firmware installed
-  when PackageKit has updates for them (`DRIVER_PACKAGES`: the kernel,
-  linux-firmware, alsa-sof, Cirrus and Intel audio firmware, GPU and
-  Wi-Fi firmware), else said plainly that there isn't one yet.
+- **Built-in sound with no driver** (critical). Intel's SOF driver
+  recognises the sound chips but creates no sound card. Doctor names
+  the codecs from `/sys/bus/soundwire/devices` and checks which kernel
+  and firmware packages have updates. It describes the full offer even
+  when the card lists only the first three packages. On Arch it opens
+  OS Updates for a full system update. Elsewhere the fix installs the
+  packages it found. Doctor recommends restarting only if the kernel
+  will change. Try the three cases with `OLO_DOCTOR_DEMO=sound-kernel`,
+  `sound-firmware` or `sound-both`. Insert `arch-` after `sound-` to
+  see the OS Updates action.
 - **Temporary files in memory** (`temp_files`, Ben 2026-11-05): /tmp a
   tmpfs (`olo_system::env::in_memory`, statfs) and the session's
   `TMPDIR` (systemd's user manager's, `env::manager_environment`, else
@@ -22172,10 +23238,13 @@ release's own (`OLO_RELEASE_WORK`; else `/var/tmp/olo-release` where
 that is the caller's, else `/var/tmp/olo-release-ACCOUNT`: a folder of
 the caller's own, no link, that nobody else can write (its group may,
 where that group is the caller's alone), made 0700 where it isn't
-there, or the script stops before writing anything); makes
+there, or the script stops before writing anything; one run uses it
+at a time: `flock` holds a lock on its `run.lock` while the run lasts,
+and a second run stops before it writes anything there); makes
 the five files with `tools/release.sh` in the same container; unpacks
 them as Setup does (the test above); unpacks Olo in plain Fedora 44
-and 45 containers and has `ldd` say no program lacks a library, and
+and 45 containers (each by its pin in `tools/image-pins`) and has
+`ldd` say no program lacks a library, and
 there makes olo-armada and olo-armadad from the bundle, and olo-armadad
 and `oa` as published for x86_64 hosts, panic (`OLO_CRASH_CHECK=panic`, above) and
 reads their crash reports: each must name the function that panicked
@@ -22202,23 +23271,65 @@ To update the pins in `tools/release-image/pinned-download.sh`, take
 rustup-init's SHA-256 from its Rust release archive's `.sha256` file
 and each AppImage runtime's SHA-256 from the asset digest of its tagged
 GitHub release.
-Where its containers run is chosen by trying, each try a real run of
-the image the release is built on (`tools/release-image`'s `FROM`)
-with a time limit of its own (`OLO_RELEASE_TRY_LIMIT`, 600 s: a pull on
-a slow line), the first that runs taken: docker; podman, rootless
-(where docker isn't podman already); `sudo -n docker` (never a password
-asked for; its own check 20 s); a machine (below), where `armada-vm
-road` says QEMU runs here directly. A daemon that never answers or a
-pull that never ends is passed over in its time, never waited on. The
-log names what was chosen and why each one before it was passed over;
+
+**Base images by digest.** `tools/image-pins` lists each base image
+that the release and its checks build on or run (Fedora 44 and 45,
+Debian 12, Alpine): its tag, and the digest that tag named for
+linux/amd64 when it was pinned. Each Containerfile's `FROM` names its
+image as `TAG@DIGEST` from that list (`crates/release`'s test
+`every_base_image_is_pinned`). A digest names one image of one
+platform. A bare tag in a store shared with another project can name
+an image of another architecture (fedora:44 named an arm64 image on
+this computer on 2026-12-17), and podman runs it under emulation with
+only a warning, even when it is given `--platform`. So every pull and
+build of the release and its checks asks for linux/amd64, and an image
+is taken only when its own metadata says linux/amd64. Containers run
+the image id that the build printed, so another build repointing the
+tag cannot redirect them (`tools/release-image/platform.sh`, which the
+release and its machine source; `tools/dev/armada-vm` and
+`apps/armada`'s host tests do the same). The release copies
+`tools/release-image` and `tools/image-pins` once, to a folder of the
+run's own in its work folder that goes when the run ends, and the
+probe, the prepared image's key and files, the build and the Fedora
+checks all read that copy, in the machine too, which shares the work
+folder at its own path. A release checks the copy against its
+commit and stops where they differ; a dry run of tools newer than its
+commit builds with the tools' own copy and says so. Each release's log
+says which pin differs from the digest its registry gives for that tag
+now (`tools/dev/image-pins fresh`, which asks the registries and never
+fails the release); a different digest says the tag has moved, not
+which image is newer. To move a pin, run `tools/dev/image-pins
+fresh`, put the digest it prints in `tools/image-pins` and in each
+`FROM` that names that tag, run `crates/release`'s tests and the host
+tests that build the image (`apps/armada`'s `host_setup`, live), and
+commit the change on its own. A new Fedora 44 digest changes the key
+of the release's prepared image, so the next release prepares its
+machine again.
+
+Where its containers run is chosen by trying each runner in turn, the
+first that passes taken: docker; podman, rootless (where docker isn't
+podman already); `sudo -n docker` (never a password asked for; its own
+check 20 s); a machine (below), where `armada-vm road` says QEMU runs
+here directly. A try finds the image the release is built on
+(`tools/release-image`'s `FROM`) in the runner's store, or pulls it for
+linux/amd64; reads its platform from its metadata; and runs `true` in
+it, all within one time limit (`OLO_RELEASE_TRY_LIMIT`, 600 s: a pull on
+a slow line). A daemon that never answers or a pull that never ends is
+passed over in its time, never waited on. An image whose metadata names
+another platform stops the release there, in one line, before anything
+is built: the same pin names the same image to every runner. The log
+names what was chosen and why each one before it was passed over;
 `tools/publish-release.sh --choose-only` does that alone, says it, and
 builds, writes and publishes nothing, so the first real run of the
-choice is never a release's (`crates/release`'s test
+choice is never a release's (`crates/release`'s tests
 `the_release_chooses_where_its_containers_run_by_trying_each`, with
 fakes alone on its PATH: a docker that hangs, a podman that can't map
-its ids, a `sudo -n` that works). Where no container can run (an agent's session; or
-`OLO_RELEASE_MACHINE=1`, which skips the tries), the suite and the
-container steps run in a Fedora 44 machine of the release's own (`tools/dev/armada-vm up`
+its ids, a `sudo -n` that works; and
+`an_image_of_another_platform_stops_the_release_before_it_runs`, a
+podman whose image is arm64 and runs `true`). Where no container can run
+(an agent's session; or `OLO_RELEASE_MACHINE=1`, which skips the tries),
+the suite and the container steps run in a Fedora 44 machine of the
+release's own (`tools/dev/armada-vm up`
 over the release's prepared image, with its kept disk: both below; as
 many processors as `CARGO_BUILD_JOBS` says, else all, half its memory up
 to 96 GB, a 200 GB disk), started before the builds and going with the
@@ -22335,17 +23446,33 @@ line, before its last, says how long each part took. What is kept:
   Jato caches first. The log records Jato's `stored_bytes` and
   `limit_bytes` before and after both builds, even if one fails. The disk
   usage includes the indexes too.
-- **Host programs**. Rex, DiskBackup, Token Pool and Armada build
+- **Host programs**. Rex, DiskBackup, Token Manager and Armada build
   programs for x86_64 and aarch64 Linux. If a nested Cargo command fails
   or leaves a missing or empty executable, the build stops with the
   package, target and Cargo's diagnostics (`tools/carried.rs`).
+  Each nested Cargo compiles its C with Zig into caches of its own, one
+  pair for each program and machine, in `olo/zig/ID` under the cache
+  root: `$XDG_CACHE_HOME` when it is absolute, else `~/.cache`. ID is a
+  hash of the checkout and its target folder, so each worktree has its
+  own. In Zig's shared `~/.cache/zig`, a script examined files that
+  another script's Zig, or another worktree's build, had changed, and
+  Jato didn't store the build: Armada's scripts ran again on each build.
+  Kept under the target folder, the caches still kept Jato from storing
+  it, so the cache root is taken to be outside the checkout and the
+  target folder. Make `olo/zig` under the cache root once, before its
+  first build (`mkdir -p ~/.cache/olo/zig` where `XDG_CACHE_HOME` is
+  unset). Jato checks the entries of each folder a build script made,
+  so where one worktree's script made it, each other worktree's first
+  build there keeps the first worktree's build from being put back
+  whole once.
   Pre-push runs `tools/dev/carried-build-check` when the push changes one
   of the four build scripts, `tools/carried.rs` or the check itself. It
   tries all three failures and removes the two generated files to check
-  that Cargo replaces them. Without Zig, Rex builds its Rust-only helper
-  and the other three omit their host programs. For a local check, set
-  `OLO_REX_LINK_SKIP`, `OLO_DISKBACKUP_HOST_SKIP`, `OLO_POOL_HOST_SKIP`
-  and `OLO_ARMADAD_SKIP` to skip the host builds.
+  that Cargo replaces them, and checks that each script gives its nested
+  Cargo Zig caches of its own. Without Zig, Rex builds its Rust-only
+  helper and the other three omit their host programs. For a local
+  check, set `OLO_REX_LINK_SKIP`, `OLO_DISKBACKUP_HOST_SKIP`,
+  `OLO_POOL_HOST_SKIP` and `OLO_ARMADAD_SKIP` to skip the host builds.
 - **The limits** (request 84): olo-crash's own, which the script writes
   as numbers, each named by its constant (`crates/release`'s test
   `the_release_machines_limits_are_olo_crashs` fails where they differ):
@@ -25353,7 +26480,7 @@ the instructions at `SessionStart` and a one-line reminder with each
 prompt. The tool is an MCP server the person's session serves over
 loopback HTTP, `olo-terminal --mcp-service` (`src/title_service.rs`, one
 of olo-session's `REAL_SHELL`), at `http://127.0.0.1:17893/mcp` (Token
-Pool has 17891 and 17892): MCP's streamable HTTP, a JSON-RPC 2.0
+Manager has 17891 and 17892): MCP's streamable HTTP, a JSON-RPC 2.0
 request per POST answered with plain JSON (`initialize`, `tools/list`,
 `tools/call`; notifications 202; GET and DELETE 405, as there is no
 stream from the server and no session). Why HTTP: Claude Code reconnects
@@ -25923,7 +27050,7 @@ Some things are done only in front of the person: asking polkit for
 the administrator (Olo Doctor's fixes, Preferences' GPU, network and
 face settings, Activity Monitor's full access), waiting on their
 finger, face or security key, taking the session bus's names (the
-polkit agent, the portal, Notifications, Token Pool's gateway). A
+polkit agent, the portal, Notifications, Token Manager's gateway). A
 test's session and an agent's screen are sessions too, with nobody
 there, and must never do them.
 
@@ -26102,6 +27229,137 @@ the switch that once handed them back to GNOME Keyring is gone.
   `olo-secrets:` and the store's path, so a test's key never meets the
   real one), so olo-secrets started again (an upgrade, a crash) opens it
   without asking anything.
+  Each save stages into a new private 0600 file created exclusively in
+  the store's folder, named with the store's name and a `.tmp` ending so
+  Backup skips live or leftover drafts, before renaming it into place. A
+  D-Bus call that changes the store holds the store lock until the save
+  finishes and returns success only once the new store is on disk. If
+  the save fails before the rename, the in-memory store stays unchanged
+  and the caller gets an error. If the rename succeeds and syncing the
+  directory fails afterwards, `Store::save` logs the sync error and
+  returns success, leaving the new data in place.
+  Collection aliases must be non-empty strings of ASCII letters, digits,
+  or underscores so they form valid D-Bus object path components. Calls
+  that set an alias (`SetAlias` and `CreateCollection`) reject invalid
+  names with `InvalidArgs` before changing anything; an empty alias in
+  `CreateCollection` still creates the collection without an alias, and
+  `ReadAlias` still answers no match. At startup, invalid aliases saved
+  by older versions are ignored without dropping any collections. The
+  name `session` stays reserved as both a collection id and an alias for
+  the built-in in-memory collection, even after deletion.
+- **Collection ids for GNOME Keyring's files** (`store.rs`, `main.rs`):
+  the items imported from a keyring file belong to that file's exact
+  stem bytes, and nothing else takes their collection's id. The store
+  stays format 1. Besides item identities, `Data.imported` holds three
+  kinds of marker. A marker has no newline, and every identity has at
+  least two:
+  - `source:HEX:ID` says that the file whose stem bytes are HEX owns
+    collection ID. It is written for every file imported, except `login`
+    and its case variants, which merge into the login collection by
+    name. Its value is 0 while the file has no collection here, and
+    otherwise the `created` time of the collection it owns (1 if that
+    time is 0). An import sets it for each collection it makes or
+    adopts, and deleting the collection here sets it back to 0.
+  - `lossy:HEX:ID` says that an older version stored a collection under
+    the lossy name whose UTF-8 bytes are HEX, and that it is kept as ID.
+    Its value is 1 until the files with that lossy name have been read
+    again.
+  - `split:HEX:ID` says that the file whose stem bytes are HEX owned
+    collection ID until it was split off (below). No other file takes
+    that id or copies its records.
+
+  An id is taken when a collection has it, a marker names it, or a
+  record in `imported`, `changed` or `deleted` names it as its
+  collection. New ids for imports and for `CreateCollection` skip every
+  taken id, so a deleted collection's id is never given to anything
+  else. A file without a marker keeps its stem as its id only when the
+  stem is a valid id that no other file's marker names, and one of these
+  holds: nothing has taken the id; no collection has it and an imported
+  record names it; or the collection that has it holds at least one
+  item, and every item is still unchanged since import, with no newline
+  in its label. Otherwise the file gets `keyring_HEX`, with underscores
+  added until the id is free. When its stem is a valid id that no marker
+  names, the imported records under the stem are copied there, so an
+  unchanged item deleted here stays deleted. If a person edited or
+  deleted items in a file's collection, that collection is therefore
+  treated as local: later changes from the file arrive in a collection
+  of their own beside it, and nothing is overwritten. A record with a
+  newline in its collection or its label can name either of two
+  collections, so it reserves both ids but proves neither.
+
+  A marker alone doesn't prove that the collection at its id is still
+  the file's, since an older version may have deleted that collection
+  and made a local one with the same id. Before an import or the startup
+  repair writes into a marked collection, two checks must pass: the
+  marker's value matches the collection's `created` time (1 for 0), and
+  no incoming item shares its attributes, whatever the labels, with an
+  item there that was added or changed here (`heal` keeps one item for
+  each set of attributes). An item counts as added or changed here when
+  its record doesn't have its time, or its identity is in `changed` or
+  `deleted`: a program can make two items with the same identity and
+  delete one, removing the identity from `changed`. If either check
+  fails, the file gets a new id as above, its records are copied there,
+  a `split:` marker reserves the old id, and the local collection keeps
+  its id, items and aliases. The import or repair that makes the file's
+  collection at the new id claims it, so later scans write into it, and
+  the file is split again only when an import meets another item made or
+  changed here. This covers an item edited here in a file's own
+  collection too: a newer copy from the file arrives in a collection of
+  its own instead of replacing the edit. A marked id with no live
+  collection is unclaimed, so the collection an import makes there is
+  claimed anew. When an import copies an item, a deletion here of an
+  item with its identity is no longer pending, and later updates write
+  into that item as usual.
+
+  A file can hold one item twice, with the same label and attributes. An
+  import counts only the first copy at the latest time, so an older copy
+  can't set the item's record back and restore an item deleted here.
+
+  At startup, a collection stored under an id that no D-Bus path can
+  hold gets the id its file owns. If an older version imported the file
+  again beside that owner after a downgrade, the copy is merged into the
+  owner when the owner passes the two checks above, and otherwise gets a
+  new id of its own. In a merge, an item whose record under the owner
+  has the same time is skipped, so a deletion or an edit here stands;
+  otherwise the newer of the two is kept, and an item new to the owner
+  gets a fresh number. A
+  stored id with U+FFFD could have come from several files, so its
+  collection, aliases and records are kept under an id of their own with
+  a `lossy:` marker, and a warning names both ids. At the next start
+  with the password, every file is read again as its own source, even if
+  unchanged. An item the person deleted from the kept collection is not
+  brought back, and duplicates between the kept collection and the
+  files' own collections are accepted. A record moves with a renamed id
+  only when a label follows the whole old id, and a record that can name
+  two collections also stays where it was.
+
+  A scan of GNOME Keyring's folder is complete when the folder was
+  listed and every entry read, or when there is no folder. After an
+  incomplete scan, `imported_at` keeps its value and a pending retry
+  stays pending, so the folder is read again at the next start with the
+  password. A folder that never becomes readable costs a failed listing
+  at each such start, and the records keep a repeated scan from bringing
+  back anything already copied or deleted. A file that doesn't open with
+  the password doesn't make a scan incomplete: it is listed as not
+  copied, as before. When a password is available, startup also retries
+  importing an old `session.keyring` without a file change until it has
+  been recovered.
+
+  Markers cannot stop an older version. After a downgrade, v2026.12.17
+  and earlier versions write into whatever collection has a file's raw
+  stem as its id, so they can put one file's items into the collection
+  another file owns, and they record the import as done. Those items
+  stay only in that collection until a later scan copies them into their
+  own. An item that an older version replaced in place keeps the newer
+  bytes, and the bytes it replaced are gone.
+
+  A record that an older version wrote when a stem or label has a
+  newline can also read as another stem and label split at a different
+  newline. Both readings are kept, so a deletion the record stands for
+  stays in force. When a file's item first arrives with the other
+  reading (that stem and label, the same attributes and the same time),
+  the import skips it. The item stays only in its file until its time
+  changes there, and the next scan after that copies it.
 - **The login password opens it** (`crates/pam-keyring`,
   `pam_olo_keyring.so`, in olo-login's password service in
   `pam_gnome_keyring`'s place: `-auth optional` after `password-auth`,
@@ -26195,7 +27453,7 @@ the switch that once handed them back to GNOME Keyring is gone.
   session starts, before the services that look up their keys, and
   after an upgrade; gone with the login), which the bus reads before
   the system's GNOME Keyring. A program asking at login before
-  olo-secrets had the name (Token Pool's and DiskBackup's services
+  olo-secrets had the name (Token Manager's and DiskBackup's services
   look up their keys as they start) had D-Bus start GNOME Keyring,
   locked, which asked for its password, and olo-secrets, finding it
   running, read its keyrings: the second ask. Now what D-Bus starts
@@ -26319,6 +27577,13 @@ while it was away. `OLO_SECRETS_SERVE=1`, `OLO_SECRETS_KEYFILE` and
 `OLO_SECRETS_STORE` are for tests.
 
 ## Notifications (apps/notifications)
+
+Preferences ▸ Notifications groups Do Not Disturb, banners and the
+Deskbar bell under Alerts. History controls when read notifications
+move to Cleared and whether to keep repeats. Applications lists each
+sender’s banners, sounds and history settings. Find filters the list.
+All Apps still changes every known sender, including those outside the
+search results.
 
 **The model, in one place** (2026-11-18, after a study of every state
 and surface: Ben, "the red vs blue types and what fades out vs goes to
@@ -26654,8 +27919,17 @@ as that verb says; a note with no file of its own keeps none. And as
 any program on the bus may send a note that says it's an Olo app's,
 the program started makes sure of what it's asked to act on
 (Screenshot acts only on the very file that save made, by its
-receipt). At most 16 actions, 32 arguments each, 4 KB an argument
-(`RUNS_MOST`), at most 64 of a hint's entries looked at, 64 bytes a
+receipt). One entry is not for its app's program. A Browser download
+notice gives its `reveal` action the word `--reveal` and the saved
+file's whole path, and the centre shows that file in Tracker itself
+(`reveals`, `act_what`) from a thread of its own, because a running
+Tracker can take seconds to answer. Browser's program is never started
+with the path: an older `olo-browser` would open it as a page. The
+centre takes this form from Browser's notes for that action alone,
+never for a click, and only with a path written out whole (absolute,
+no `.` or `..`, no doubled or closing `/`). At most 16 actions, 32
+arguments each, 4 KB an argument (`RUNS_MOST`), at most 64 of a
+hint's entries looked at, 64 bytes a
 key, each looked at where it lies in the message before anything's
 copied, the actions it may run indexed once.
 (A note whose banner timed out stayed open at an app that had quit,
@@ -27238,8 +28512,8 @@ put it away.
   answered, in order, for either API), its Escape back to the answer.
   The keys that work now are along the foot. Agents read the prose and
   each snippet (`Item`, its code the value). Tested with a fake
-  Responses API streaming slowly (`OLO_AI_BASE_URL`), and through the
-  Token Pool: "Asking Astra 6…" at once, words from ~4 s, the whole
+  Responses API streaming slowly (`OLO_AI_BASE_URL`), and through
+  Token Manager: "Asking Astra 6…" at once, words from ~4 s, the whole
   with two snippets after.
 * **Before opening**, a worker asks app_server for `PaletteContext` and
   the settings. `{"type":"palette_context"}` returns the same `windows`
@@ -27562,7 +28836,8 @@ field, as an input method would. A field that speaks text-input-v3
 app_server offers to be the input method (smithay's
 `set_compositor_input_method`, which sends `enter`), the field turns on
 (`TextInputActivation::activated`, then `text_input_on`), the text goes
-in, and the offer is withdrawn. A window whose field doesn't turn on
+in, and the offer is withdrawn (unless accents keep app_server the
+input method: `input_method_settle`). A window whose field doesn't turn on
 within 150 ms (`TURN_ON`: a terminal, a toolkit without it) gets the
 text as keys on a keymap made for it (`inject_text_keysyms`: each
 character its own keycode, the seat's keymap back after). It waits up
@@ -27573,9 +28848,11 @@ whatever the asker does next comes after it. Tested: é😀👍🏽 into
 StyledEdit, Chrome 156 and GTK's text editor (as keys, with
 `GTK_IM_MODULE=gtk-im-context-simple`).
 
-**A kit window that takes typing takes committed text too.** Every kit
-window's field is on for text-input-v3 while it has the keyboard, so
-what an input method commits comes to it as `TextInputEvent::Insert`
+**A kit window that takes typing takes committed text too.** A kit
+window's text-input-v3 is on while an element that takes typing
+(`.on_text_input(…)`) has the keyboard, and off otherwise, so keys in a
+list or a canvas reach it as they are. What an input method commits
+comes to that element as `TextInputEvent::Insert`
 (more than one byte of it; a single ASCII character comes as its key),
 which goes to the nearest element with `.on_text_input(…)` from what has
 the keyboard up (`WindowCx::to_text_input`), and nowhere when there is
@@ -27601,6 +28878,185 @@ person's ⌘→, which app_server's keymap makes End for a program that
 isn't Olo's), once the keyboard has left the asking process, a second at
 most, never on the lock screen; the reply once they're pressed. The
 command palette's text keys use it.
+
+## Accents for a held letter (app_server accents.rs)
+
+Holding a letter in a text field shows the letters that can replace
+it, in a strip over the caret, as on macOS. The keys 1 to 9 pick one at
+once, and so do the keypad's with Num Lock on. ← and → move the choice
+and Return picks it, and a click or a tap picks the letter under the
+pointer or the finger. Esc closes the strip and keeps the letter. Any
+other key closes it and is typed as usual. That includes a digit with
+no letter over it and a key pressed with Shift, Ctrl, Alt or Cmd held:
+Shift+2 types @, and Ctrl+→ moves a word. A scroll, a swipe, the
+Overview opening and a touch elsewhere close it too. The switch is in
+Preferences ▸ Keyboard ▸ Typing, under the typing test, where a letter
+can be held to try it (`KeyboardSettings::accents`). The Keyboard
+Hints box moved to the Shortcuts tab to make room, as pressing Control
+twice is a shortcut (Ben chose this on PR #96). The switch is on by
+default for the Mac profile and off for Windows and BeOS, and picking
+a profile of another platform sets it to that platform's default
+(`pick_profile`). A client built before the field leaves it out, and
+app_server then keeps the current value (desktop.rs's merge).
+
+Only text fields that speak text-input-v3 take part: Olo's kit, GTK, Qt
+and Chrome. The field must be turned on, and its content purpose must
+be normal, alpha or name, with neither the sensitive-data nor the
+hidden-text hint (`takes_accents`). A window whose app is in
+`terminal_apps` is left out as well. Everything else keeps its key
+repeat: terminals, Vim, games, and programs without text-input-v3.
+While accents are on, app_server acts as the input method of the
+program with the keyboard (`input_method_settle`, which `insert` and
+`screen_fill` share). It starts only once a worker has read the lists
+for the layout and found some, so a field that hears `enter` gets
+accents from its first key, and a session with no `data/accents` keeps
+no field on for nothing.
+
+An input method of the person's own (IBus, fcitx) serves the fields
+while it is bound, and no strip shows then. In smithay a field is
+served while either kind of input method serves it
+(`TextInput::served`), and its client hears `enter` and `leave` only
+when that changes. So app_server can turn its own role on and off
+while IBus is bound without taking the field from IBus. When an input
+method binds or goes while app_server serves the fields, the focused
+client hears `leave` and then `enter` (`set_input_method_bound`). It
+turns its field on afresh for the input method that serves it now,
+which hears `activate`, and anything the old one was composing is
+dropped. A text-input that a client makes after it has the keyboard
+hears `enter` at once, and no other text-input hears it again.
+
+The held letter is typed at its press like any other key. Just before
+its first repeat would come (`LEAD`, 40 ms before the repeat delay),
+app_server sends the program the letter's release. That stops both the
+program's own repeat and app_server's (`key_repeat`), and the real
+release later goes to no one (`letter_up`). The strip never comes
+sooner than `LEAST` (100 ms) after the press, so a key held only while
+typing shows nothing. A repeat delay under 140 ms leaves no room for
+both, and only a settings file edited by hand can set one, since
+Preferences' shortest is 150 ms: the key then repeats and no strip
+comes. When the field has said what is round its caret, the strip
+comes up only if the text before the caret ends with the letter and
+nothing is selected (the cursor and the anchor are one). So a field
+that refused the key, or completed a word and selected the rest of it,
+loses nothing. A pick reaches the field as `delete_surrounding_text`
+for the letter and `commit_string` for the choice, in one `done`.
+
+Smithay keeps what the active text-input last committed for app_server
+to read (`TextInputHandle::active_state`). It starts again at each
+enable, and nothing is kept for a field that was turned off or after
+`leave`. It never keeps the text round the caret of a field whose
+purpose is a password or a PIN, or whose hints say sensitive or hidden.
+
+The strip belongs to one field and insertion point. A fresh enable ends
+the hold even when two fields share a window and a text input object.
+While the key is down, the field can report the letter it inserted or
+the selection it replaced. Once the strip opens, a change to the text,
+selection, caret or purpose closes it. Before sending a replacement,
+app_server checks the field and its position again. A client that never
+reports surrounding text can still use the strip.
+
+**What puts it away.** The lock screen (`cover_screen`), Olo Rescue
+(`enter_rescue_from`), text put in for someone (`insert_text`) and a
+Vault fill (`screen_fill_begin`) call `accents_reset`. It ends the
+wait for a held letter, closes the strip, and forgets the keys and the
+button the strip took. Their releases then go wherever the keyboard
+is, and a later release of the same key is never swallowed. A key the
+strip took is forgotten too when it is pressed again, as happens when
+a keyboard is pulled out mid-press. No strip comes while text waits to
+go in or a fill holds a window (`accents_wanted`), and a strip that
+was due as one of them started doesn't come (`accents_open` asks
+again). Text put in while app_server is already the input method, with
+the keyboard where it was, goes in as keys at once when no field takes
+it (`insert_try`'s `settled`). Just after the keyboard moves, the
+field has `TURN_ON` to turn on first.
+
+The lists are data, as the word catalogs are: `data/accents/LANG.txt`.
+Each file has a `layouts` line of xkb layout names (English's has `*`,
+for any layout no other file names) and a line for each letter: the
+small letter, then what can replace it, in order. A capital takes its
+small letter's list in capitals, leaving out any whose capital isn't
+one letter (ß). English follows macOS's ABC layout; the other languages
+put their own letters first and keep the rest of English's. A worker
+reads the lists when the layout changes and hands them to the loop
+(`accents_read`). `install-session.sh`, `release.sh` and the session's
+upgrade (`sync_texts`) copy them. The unit test `every_list_reads`
+checks that each file parses, names no letter twice, and that no two
+files claim a layout.
+
+The strip is drawn as the kit draws a menu (`menu_ground`,
+`paint_frame`): an outline in `frame_focused[0]`, shine on the top and
+left, the far edge on the bottom and right, the menu's ground, and the
+chosen cell in the menu's selected colours. Each cell is 28 × 38
+points, with the letter at 18 points and the digit that picks it at 10
+points under it, in quieter ink. It is drawn at the display's scale,
+one texture pixel to a device pixel, over every window, a full-screen
+one too (render.rs). It sits 8 points above the caret, clear of the
+field's border, with its first cell over the caret. When there is no
+room above, it sits below the caret instead. It stays 4 points inside
+the display's edges.
+
+Agents read the strip with `{"type":"accents"}` (the letter, the
+choices in order, the one chosen and the strip's frame), hear it open,
+change and close with `Event::Accents` (by name only, through
+`SubscribeTo`), and pick with keys as a person does. The request only
+reads, so it makes no frame.
+
+`crates/app_server/tests/accents.rs` drives the strip with a real
+text-input-v3 client:
+
+- A held letter in a password field repeats. In a field for words it
+  shows the strip over the caret, → and 2 put é in place of the e, and
+  the program hears the e released once and never hears the → or the 2.
+- Shift+2, a digit with no accent, and the keypad's 1 with Num Lock
+  off close the strip and reach the program. The keypad's 1 picks with
+  Num Lock on. Esc closes the strip and reaches no one. A click picks
+  the accent under it, and a click elsewhere closes the strip.
+- A capital shows its small letter's accents in capitals, without ß.
+  No strip comes, and the letter repeats, where the field says the
+  letter isn't before its caret or that the rest of a word is selected.
+- Moving to another field in the same window cancels a pending hold.
+  A change of field, caret, selection, purpose, text or layout, a scroll
+  or a swipe closes an open strip. The next digit reaches the program.
+- An input method bound on IBus's protocol takes the field over (its
+  client hears `leave` and `enter`, and the input method hears
+  `activate`), and a held letter then repeats. Accents turned off and
+  on meanwhile leave the field with it. When it goes, the field is
+  handed back and the strip comes again.
+- A Vault fill and text put in for another program (the test runs its
+  own binary again, since app_server puts nothing into the asker's own
+  window) close the strip and go into the field.
+- Olo Rescue and the lock screen close the strip, and → taken by it
+  and let go in Rescue is heard pressed and let go afterwards.
+
+**Kit fields.** An element that takes typing says what for with
+`InteractiveElement::text_purpose(TextPurpose)`: `Normal` when it
+doesn't say, `Password` for a password `TextField`, and `Terminal` for
+the terminal views of Terminal, Rex and Armada. The window tells the
+platform as the keyboard moves or the element is built again
+(`WindowCx::tell_text_input`, `PlatformWindow::set_text_input`), and
+the Wayland client turns text-input on with that purpose, or off.
+Another element taking the keyboard is a change too, even one with the
+same purpose: the client then turns text-input on afresh for it, so
+the compositor forgets the last field's text.
+`WindowCx::set_ime_surrounding(text, caret, anchor)` sends the text
+around the caret, at most 256 bytes each side, and the other end of
+the selection. `TextField` sends it as its caret moves, only while it
+has the keyboard and never for a password. The `Editor` sends it, with
+where its caret is, once the frame that draws it is done, and also only
+while it has the keyboard. The Wayland client passes the caret's place
+and the text on only for the window with the keyboard, so a field
+changed by its program in another window can't overwrite them. The
+client applies what an input method sends at its `done`, in the
+protocol's order: what was being composed goes, then
+`delete_surrounding_text` and `commit_string` come to the element as
+one `TextInputEvent::ReplaceSurrounding { before, after, text }`
+(`TextInput::replace_surrounding_text`, which puts the text in at the
+caret unless a view does better). `TextField` and the `Editor` replace
+the bytes around the caret, taking whole letters where a count ends
+inside one, and do nothing when there is nothing to delete or put in.
+`text_field.rs`'s `an_input_method_replaces_whole_letters_round_the_caret`
+sends a field such replacements in text of two-byte letters
+(`WindowCx::headless_text_input`).
 
 ## Other toolkits' programs (app_server toolkits.rs, state.rs; olo_theme::toolkit)
 
@@ -27755,7 +29211,7 @@ of a core, its watch thread 1 wakeup/s). It's followed only while
 DiskBackup is set up (`backups::follow_state`, its settings followed
 always): a path that isn't there is waited for in the folder above, and
 for its state that's the runtime folder, which every program's state
-goes through (Token Pool's meters as requests go by), its watch woken
+goes through (Token Manager's meters as requests go by), its watch woken
 twice for each write there (56 wakeups in 20 s with no DiskBackup, none
 after); what's set up is read and the watch changed under one lock, and
 what it shows is told before the watch is made, then read and told
@@ -28809,7 +30265,7 @@ pair flow (`~/src/shiftup-v2`, `scripts/pair.py`), adapted:
   2026-11-30: "don't have it looping continuously just have it standing
   by to qa new stuff as it lands in main"): each landing it tests in a
   `tsession --session --shell` of the QA tree with a home of its own,
-  which has its own Rex server, agents folder and Token Pool port, so
+  which has its own Rex server, agents folder and Token Manager port, so
   inside it anything may be pressed. (It first walked the installed
   release on an Agent Screen of this host's; the apps on a host's
   screen run as the host's account, with its files and settings:
@@ -28923,18 +30379,51 @@ them by default) to the person's display, onto one of its workspaces;
 both answer JSON (`went`: each program, how it went and its windows'
 new ids; `stayed`: what didn't, and why), go in the screen's history,
 and are allowed while the person controls the screen (they're the
-person's moves). `moving::move_windows` groups the windows by program:
+person's moves). When a menu command moves no windows, the notice
+shows the first reason in `stayed`. The terminal also prints the app id.
+If the command couldn't start or didn't return a report, the notice
+shows the error instead. When the viewer gives windows back, its alert
+lists each distinct reason once, in report order.
+
+Each entry in `stayed` keeps `window`, `app_id` and `why`. Show `why`
+verbatim. For reasons supplied by `screen-pane`, it is a sentence in
+the user's language and `code` identifies the cause for agents. The
+command reads the language from app_server before calling the kit.
+Only a refusal that names the app needs a name lookup. Check Olo's
+app names first, then desktop entries, falling back to “This app”.
+An app, proxy or system error with its own text has no `code`.
+
+| Code | What happened |
+| --- | --- |
+| `not_through_olo` | The program connected directly or no Olo proxy holds its connection. |
+| `no_answer` | The kit socket didn't answer and no proxy holds the connection. |
+| `proxy_silent` | The proxy returned no answer to the move request. |
+| `unknown_program` | app_server supplied no process id for the window. |
+| `no_reason` | The app refused without giving a reason. |
+| `one_window` | The proxy needs a surface id to move one window and app_server supplied none. |
+| `old_proxy` | The proxy predates single-window moves. |
+| `not_arrived` | After 15 seconds no window had appeared at the destination. The program remains in `went` and the `stayed` entry has `window` 0. |
+
+`moving::move_windows` groups the windows by program:
 - An app on Olo's kit is asked over its command socket (`{"move":…}`,
   `olo_kit_base::moving::MoveTo`: the window's surface, or none for the
   whole app, and the environment of the display it goes to). Its only
   window, or all of them, and it re-executes there with its state
   (`on_upgrade`'s), as for an upgrade, keeping its pid
-  (`upgrade::move_to`). One window of several, or an app that is also
+  (`upgrade::move_to`). The command listener runs the move handler
+  itself. Before replacing the process, the handler writes the JSON
+  reply and its newline to the accepted socket, flushes it and closes
+  it. Otherwise the caller sees an empty reply and tries the proxy
+  even though the app moved. One window of several, or an app that is also
   part of the desktop (a layer: Tracker's desktop; resident), goes by a
   copy of the app started there with that window's state
   (`on_move_window`, `moving::start_copy`) and let go here: Tracker's
-  folder and Find windows, Terminal's windows. Otherwise it says why it
-  stays.
+  folder and Find windows, Terminal's windows. If the app refuses, the
+  notice shows its reason verbatim. Name the app and translate the
+  sentence. A move hook can use `WindowMove::missing_window` if the
+  window has closed. The kit suggests moving all windows together only
+  when the app can leave this desktop, and moving them one at a time
+  only when the app has a hook for that.
 - Any other program is moved by the olo-wlproxy holding its connection
   (`move PID PATH SURFACE FROM`, above). All of the program on `from`
   goes together when every window there is moving (`SURFACE` `*`); one
@@ -28944,7 +30433,7 @@ person's moves). `moving::move_windows` groups the windows by program:
   via `where PID` so choosing the app in Deskbar opens a new window
   where the program's own connection is). Olo's Chrome launches use
   the launcher’s display and workspace. A proxy from before `version`
-  2 refuses a single-window move (`OLD_PROXY`) and says to quit and
+  2 refuses a single-window move (`old_proxy`) and says to quit and
   reopen the program once.
 
 If the replayed geometry exceeds the screen’s usable area, app_server
@@ -29619,6 +31108,46 @@ reproduced on a screen with a page made for it. What was fixed:
 Already fixed before this look, and gone from the recent histories: key
 names as X11 and the web write them (`Page_Down`), points as `X,Y` and
 `--at`, scroll's `--dy` alone, `stop` of a screen already gone.
+
+## Browser (apps/browser)
+
+[Building and checking Browser](BROWSER.md) covers the optional Ladybird
+engine, [input methods](BROWSER.md#check-typing-and-composition), screen
+commands, the local journeys and recovery after a partial update. A
+normal Olo build only builds the Rust side.
+
+### Old Browser engines
+
+After Setup or `olo-release install` commits `~/.local/share/olo/release.json`,
+it keeps the Browser engine for the installed Olo version and the one
+it replaced. Reinstalling the same version leaves that rollback choice
+alone. The updater already on disk performs the upgrade. On v2026.12.17
+the first upgrade installs the updater with cleanup. The second upgrade
+is the first that can remove an old engine, even if you skip releases.
+
+Under `~/.local/share/olo/Browser/Engine`, each `Releases/VERSION`
+file names a `Versions/DIGEST` directory by the SHA-256 of its
+`Browser.json`. Versions can share a digest. Cleanup drops obsolete
+receipts and keeps any set still in use. An open Browser holds a shared
+lock even on the Start Page. For an older set that still has a lock or
+that the standalone `Current` link names, the updater keeps one receipt
+and tries again on the next install. If cleanup stops partway through
+a set, the next install finishes removing it.
+The updater logs the digests, what it kept and why, and the bytes
+removed. Browser never scans old versions at startup.
+
+To free space by hand before then, quit Browser and wait for all its
+workers to exit. Leave Setup and upgrades stopped. Read the installed
+version in `~/.local/share/olo/version` and identify the last distinct
+Olo version you installed before it. Keep both receipts and the
+directories they name. If you cannot identify both versions, wait
+for automatic cleanup. Leave `Current` and its target alone. In the
+Engine directory, substitute the 64 hex digits from an obsolete
+receipt for `DIGEST` in `sha256sum Versions/DIGEST/Browser.json`.
+Check that the result matches the receipt. In Tracker, move that
+directory to the Trash only if all receipts naming it are obsolete.
+Move the obsolete receipts from `Releases` to the Trash too. Leave
+links, unfamiliar files and directories without a receipt alone.
 
 ## Google Chrome (apps/chrome)
 
@@ -30426,9 +31955,9 @@ journal and highlights every line in it.
 ## Deskbar (apps/deskbar)
 
 The Olo menu, the tray and the running applications, in the top-right
-corner of every display unless it's put elsewhere (a layer surface
-each, namespace `deskbar`, no keyboard: its menus take the keys as they
-open), on olo-kit.
+corner of every display unless it's put elsewhere or on the main display
+alone (a layer surface each, namespace `deskbar`, no keyboard: its menus
+take the keys as they open), on olo-kit.
 
 **Where it is** (`deskbar.place`, a `deskbar::Spot`; Preferences ▸
 Deskbar ▸ Place, shown first in that pane): a column in any corner, or
@@ -30502,6 +32031,21 @@ corner-to-row switch cannot clobber the display width.
   panel or by Deskbar's column use temporary grid cells. Their saved
   places in `desktop.json` stay intact.
 
+**Which displays have one** (Preferences ▸ Deskbar ▸ Layout ▸ Position ▸
+Displays). By default each display has a bar. A row along the top or
+bottom lists apps on that display's current workspace. With "Main display
+only" (`deskbar.main_display_only`), one row lists apps on the current
+workspace of each display. A click acts on those windows together. In
+a corner, Deskbar still groups apps under each display's headings.
+
+With one bar, Deskbar waits for both settings and outputs on startup
+and reconnect. It follows the main display, or the leftmost while
+app_server has named no main display (`bar_displays`). Other displays
+keep the full edge for windows. When an older client sends settings
+without this field, app_server keeps the choice
+(`main_display_only_omitted`). The live test in
+`apps/deskbar/tests/main_display.rs` uses two displays.
+
 One model (`Deskbar`: app_server's windows, workspaces and displays as
 events say, the tray's status, other programs' tray items and launcher
 badges) behind a lock (`Model`), kept by the app's looper (`Hub`:
@@ -30554,7 +32098,7 @@ own beside the one running (`launch_again`,
 `instance::forward` hands nothing over (and clears it; `spawn_detached`
 never passes it on), so the copy opens its own window and leaves the
 launch socket to the first; another program does as it does (Chrome
-opens a window in the one it has). Deskbar never has the keyboard, so
+opens a window in the one it has). Deskbar has no keyboard focus during a launch, so
 Wayland doesn't say what's held: it asks app_server at the click
 (`Request::HeldModifiers`, the seat's keys as pressed). Tried headless:
 ⌘-clicking Terminal's row, and ⌘-choosing Terminal in Applications,
@@ -30802,7 +32346,7 @@ edge. The roster from #89 still lets people find apps they left running.
 - **Off the list.** A service that opens windows only when asked calls
   `olo_kit::background_app()`, as `B_BACKGROUND_APP` kept an
   application off BeOS's list: Deskbar itself, Notifications, the
-  polkit agent, Passwords, Token Pool, the portal, the palette, the
+  polkit agent, Passwords, Token Manager, the portal, the palette, the
   emoji picker, Screenshot, the supervisor and Rescue. Their windows
   still show while they are open.
 - **Background Applications.** In Preferences ▸ Deskbar ▸ Widgets,
@@ -30979,27 +32523,43 @@ button looked at in light and dark at 1×, 1.5× and 2×.
 
 ### Live widgets (widgets.rs, Preferences ▸ Deskbar)
 
-**Workspace Pager** is added in Preferences ▸ Deskbar. Each display's
-pager shows that display's workspaces; click a workspace to switch, or
-drag a window outline to move it. Minimized windows and tabs behind
-another tab are omitted. Windows on every workspace appear on each one
-and cannot be moved with the pager. In a corner Deskbar the pager takes a
-row under the tray or at the foot; along an edge it sits beside the
-application buttons.
+**Workspace Pager** shows a map of this display’s workspaces. Add one
+in Preferences ▸ Deskbar when Deskbar is in a corner. A pager takes its
+own row beside the tray or at the other end of the column. In either
+bottom corner the tray is below the applications. Moving Deskbar to a
+horizontal edge hides its pagers and keeps their places for its return.
 
-Agents can add it with `GetSettings` and `SetSettings`, using a widget
-whose `measure` is `{"kind":"workspace_pager"}` and whose `place` is
-`"top"` or `"foot"` (`"tray"` is normalized to `"top"`).
-`SubscribeTo` with `workspace_map` sends
-`workspace_map_changed` snapshots of window IDs, display, workspace,
-global logical frame and visibility. The compositor computes these only
-while a pager is configured and a client subscribes. It uses saved
-locations for parked windows, and sends another snapshot only when one
-changes. `switch_workspace` and `move_to_workspace` perform the same
-actions as the pager.
-`tools/dev/test-workspace-pager` exercises dragging and switching through
-two pagers on an isolated desktop; build app_server, olo-deskbar and
-olo-preferences in the dev profile first.
+Click a number to switch workspaces. The Workspaces menu also lists
+them for keyboard users. Drag a window outline to move its tab group.
+Escape cancels the drag. Deskbar asks for the keyboard only during the
+drag and releases it when the drag ends. A press on overlapping outlines
+can switch workspaces but cannot move a window. The map leaves out
+minimized windows, hidden tabs and picture in picture. Windows on all
+workspaces appear in each cell and stay put.
+
+Older builds must be able to read every measure in `deskbar.widgets`.
+The settings service keeps pager positions in `app_server.widgets.json`
+beside the regular settings, with the same name prefix for a custom
+settings file. The `deskbar.pagers` field in `GetSettings` and
+`SetSettings` carries that record. For example,
+`{"version":1,"entries":[{"id":7,"place":"top","after":2,"before":4}]}`
+places a pager after widget 2, or before 4 if 2 goes away. Use a fresh
+ID. Place `top` keeps it near the tray and `foot` at the other end.
+An empty list removes all pagers. Omitting the field keeps them.
+If the server omits it, the editor leaves pagers alone.
+
+Ask `SubscribeTo` for `workspace_map` to get one snapshot per display.
+The reply comes first. Each `workspace_map_changed` gives the display,
+a revision, and window IDs with zero-based workspace numbers, logical
+frames and the all-workspaces flag. Revision zero withdraws the map.
+The ordinary windows pass collects outlines only for visible pagers
+with subscribers. It uses saved positions on other workspaces. Only
+changed displays send updates. A `pager_action` names the widget,
+output, revision and destination index. Giving a window ID moves it
+instead of switching. The server rejects a stale map or window.
+
+Run `tools/dev/test-workspace-pager` with a private TMPDIR after building
+app_server, olo-bus, olo-deskbar and olo-preferences in the dev profile.
 
 Ben, 2026-11-07: "add a preferences app for the deskbar and in it
 support configuring/adding live performance widgets into it e.g. cpu,
@@ -31144,8 +32704,8 @@ ProcessController put their bars in its tray.
   against its colour's swatch (Down and Up, Memory and Swap), what the
   reading notes ("14.4 GB of 66.8 GB"), and "Using the most" as rows
   with bars (of the whole processor or GPU; else against the first).
-  A Token Pool widget's: the provider as its title, what's left in
-  green to red, "Token Pool · each account · what holds it back"; all
+  A Token Manager widget's: the provider as its title, what's left in
+  green to red, "Token Manager · each account · what holds it back"; all
   the accounts together, a graph of its span; its summary lines; then
   each account (the account answering now: each quota) with what's
   left as a bar in the usage colours, when it resets, the one
@@ -31170,7 +32730,7 @@ ProcessController put their bars in its tray.
   computer, a widget measuring a GPU, disk, interface, sensor or volume
   this one hasn't measures its default instead, said
   (`backup::widgets_here`).
-* **Token Pool** (`Measure::Pool`; Ben, 2026-11-13: "a deskbar widget
+* **Token Manager** (`Measure::Pool`; Ben, 2026-11-13: "a deskbar widget
   for showing the token pool usage / quotas … aggregate availability
   for each provider x quota type and any other options/views", then
   "make the quota type a multi-select and then in e.g. heatmap show
@@ -31188,7 +32748,7 @@ ProcessController put their bars in its tray.
   account answering now; used rather than left; orange under a quarter
   left and red under a tenth (`warn`, on the least left of its
   quotas); and a notification when a quota is out on every account
-  and when it's back (`notify`: as Token Pool's, Open Token Pool on
+  and when it's back (`notify`: as Token Manager's, Open Token Manager on
   click; one a widget, updated in place). It's read a minute apart and
   again as the file changes (`olo_kit::watch`, only while a Pool
   widget is shown); its tip says each quota's share left, its
@@ -31202,7 +32762,7 @@ ProcessController put their bars in its tray.
   doesn't fit beside its label, shorter ("24% · 46%", then the least,
   "24%", `Shown::shorter`); a row tries its label with each, then its
   short label ("Claude 5h/Wk") with each, then the shortest alone. A
-  click opens Token Pool. Tested on made-up meters
+  click opens Token Manager. Tested on made-up meters
   (`meters::tests::a_pool_reading`, `pool::tests`) and in a headless
   session with a made-up meters file for its display (two Claude
   accounts and a Codex one, two quotas each: a heatmap of four cells,
@@ -32556,7 +34116,7 @@ dragged above its start, it's a quarter hour long. Tested:
 the views' right; as Weather's is). A question about what's on is
 answered from the events themselves: it goes to Preferences ▸ AI's
 Calendar model (`AiSettings::calendar`: Astra 6 at Medium by default,
-through the Token Pool) on a worker, with the day and hour it is, the
+through Token Manager) on a worker, with the day and hour it is, the
 person's zone and calendars, and the events of the calendars shown
 from a month back to four months on, one a line (`listing`: number,
 when and weekday, title, calendar, where, whether it repeats, an
@@ -33508,7 +35068,7 @@ every layout, light and dark.
 - **The assistant** (`assistant.rs`; View ▸ Show Assistant, a column at
   the right; as Weather's and Calendar's are): a question goes to
   Preferences ▸ AI's Mail model (`AiSettings::mail`: Astra 6 at Medium
-  by default, through the Token Pool) on a worker, with when it is, the
+  by default, through Token Manager) on a worker, with when it is, the
   accounts and their mailboxes, the place shown, the newest 300
   conversations one a line (`listing`) and the open one's words. Its
   answer (`schema`, `read`): its words as they come; the conversations
@@ -34448,9 +36008,9 @@ Passwords handles requests from programs running as the same user
 once unlocked (an agent-only Passwords opens its window to be unlocked),
 a signature once that terminal session is allowed ("Allow “ssh …” to
 sign in with your SSH keys?", one grant with `op`'s; one of Olo's own
-apps that signs in to hosts by itself, Rex or the Token Pool keeping
+apps that signs in to hosts by itself, Rex or Token Manager keeping
 its pool on a host in step, is known by its program beside Passwords'
-own and asked about by its name, "Allow Token Pool to sign in to your
+own and asked about by its name, "Allow Token Manager to sign in to your
 hosts with your SSH keys?", with one leave for them all,
 `cli::Session::of_olo`: they have no terminal to be the leave's, and
 the pool's sign-in counts as Rex's own does), the keys read and
@@ -34509,8 +36069,109 @@ the finger's match did (Claim, VerifyStart, VerifyStatus match,
 VerifyStop, Release).
 `op run` passes the values in the environment and masks them in the
 command's output (`<concealed by 1Password>`, `text::Masker`) unless
-`--no-masking`; `inject` writes files 0600. Errors look like op's
-(`[ERROR] date time message`, exit 1).
+`--no-masking`. `inject`, `read`, `item template get` and
+`document get` with `-o` write a file in mode 0600, or in the mode
+`--file-mode` gives (octal, at most 0777; without `-o` it is ignored, as
+in 1Password's op). Before Passwords is asked, op checks the mode and the
+path. It refuses a folder there ("… is a folder"), and a socket or a
+link to one ("… is a socket"), with or without `--force`. A link to a
+folder is replaced like any link, but `link/` is the folder. A name
+ending in `/` or `/.` is refused whether a folder is there or not. It
+refuses a path it may not write: a file's folder must exist and take
+new files, and a device or pipe must take writes (`faccessat` by op's
+effective ids, so a read-only mount says no too). These checks come
+before any question on a terminal. A file there is replaced only with
+`--force` or the person's yes on a terminal (Enter, `y` or `yes`; `n`,
+`no` or the end of input refuse, and another word asks again).
+`document get` without `--force` replaces only an empty file. `-o` or
+`-i` with no file name is refused. Then op
+writes a draft beside the file (`.op-PID-N`), sets its mode exactly
+before any value goes in, and moves it into place. So a wider file that
+was there loses its permissions, the umask takes no bits away, and a
+link is replaced rather than written through. A file made at a free name
+meanwhile is kept (`renameat2` with `RENAME_NOREPLACE`, or a hard link
+where the file system lacks it), and so is an empty one that gained
+bytes (`RENAME_EXCHANGE`, swapped back); op fails. Where the file system
+can do neither, op refuses unless `--force` is given. After a swap back,
+op removes its draft only if it still holds exactly the document, and
+keeps and names anything else. So a write made through the path before
+that check is kept, but op can't see a program that already holds the
+file open and writes to it after the check. `/dev/stdout` is
+op's own output, with no path printed after it. Another device or pipe
+(`/dev/null`, a FIFO) is written directly, with or without `--force`,
+since nothing there is replaced, once op has checked that the handle it
+opened is still the one it found, so a file put in its place is left
+alone. Every error writing the output names its path. Errors look like
+op's (`[ERROR] date time message`, exit 1).
+Every answer op prints, whether a value, JSON, an item or a document,
+goes through `put`, which writes the whole answer and flushes it. So a
+short answer with no newline (`read -n`, a one-line `inject`) fails
+where a long one would. A table is written a row at a time once its
+widths are known, through a buffer over the locked stdout, and is
+checked the same way. A full disk gives `[ERROR] … /dev/stdout: No
+space left on device` and exit 1, with no crash report; `-o /dev/fd/1`
+is named as given. When the reader has gone, op ends with 141,
+SIGPIPE's status, and says nothing, as a program whose output was cut
+off does (`Fail::Closed`, returned to `main` so what op holds is
+dropped). `op run`'s masking pump stops at its first failed write and
+closes its end of the command's pipe, so the command meets a closed
+output as it would writing there itself. When the command succeeded,
+or died of the SIGPIPE that closing caused, op ends as its own write
+did: a quiet 141 when the reader has gone, `[ERROR]` and 1 on a full
+disk. A command that failed on its own keeps its status, and a full
+disk is still reported.
+
+*References and variables, as 1Password's pages give them*
+(`apps/op/src/text.rs`). A template's references are `{{ op://… }}`
+and a bare `op://…` with no letter, digit, `-`, `+`, `\` or `.` before
+it. A bare one ends at the first character that isn't a letter, a digit,
+one of `- _ . / ?` or a variable, or `=` and `&` after its `?`.
+(1Password's page lists only `- ? _ .` and leaves out `/`, which every
+reference has.) `{{ "…" }}` gives the text in its quotes. Any other
+`{{ … }}` stays as written, and so does a `{{` that isn't closed on its
+line. A block, a quoted string in one and a `${…}` each end on the line
+they start on.
+Variables (`$NAME`, `${NAME}`, `${NAME:-default}`) are put in only
+inside a reference, so a template's own `$HOME` or `${PORT:-80}` goes out
+as written. A default is used when the variable is unset or empty.
+Names match in any case, but an exact match comes first. A reference
+whose variable isn't set and has no default stops op before Passwords is
+asked. So does one whose name two variables have in different cases. An
+`--env-file` follows 1Password's rules:
+- values in quotes keep their spaces and `#`, and can go over several
+  lines, with only a comment after the closing quote. Where the quote
+  isn't closed, or other text follows it, its line is read as a value
+  with no quotes and the lines after it as lines of their own;
+- variables come from the environment and earlier lines, and an unset
+  one stays as written;
+- a `\` stands for the `$ " ' \ #` or backtick after it;
+- in single quotes, neither variables nor `\` are read;
+- a value with no quotes loses the spaces written at its ends (a CRLF
+  file's `\r` too), but not those a variable puts in (`B=$A`);
+- `export` may be followed by spaces or tabs.
+
+Each value is then read as a template, except a value that can be one
+whole reference: `op://`, three or four parts of any characters but
+`/`, `?`, `{{` and control characters, and an optional query, any of
+them with variables. Such a value goes to Passwords whole, as a variable
+of the environment does. A name with spaces resolves. Passwords refuses
+a part with `@`, `:`, `+`, brackets or other characters and asks for
+that part's ID: the vault's, the item's, the section's or the field's.
+(Read as a template, `op://dev/app/user+tag` was cut at the `+` and gave
+the field `user` with `+tag` after it.) Text after a reference follows
+a block: `{{ op://dev/app/user }}:443`, where `op://dev/app/user:443`
+asks for the field `user:443`. Every reference is read before Passwords
+is asked, and a value from Passwords is never read again for references
+or variables.
+
+Three things 1Password's pages describe are not done yet, and are in
+docs/TODO.md:
+- `op inject --strict` checks each value before writing. Our op refuses
+  the flag before it asks or writes anything.
+- `op inject` can give warnings, and `--no-warning` turns them off.
+  Our op takes `--no-warning` but gives no warnings.
+- An env file's key may hold variables (`${STAGE}_URL=`). Our op takes
+  the key as written.
 
 *Changes, as 1Password's own `op` makes them* (Ben, 2026-11-24: "make
 our op compatible and follow the same so that clients that know how to
@@ -34674,7 +36335,7 @@ it's asked the same way. Tested headless with a stand-in vault (debug builds onl
 stand-in PAM, `OLO_PAM_CONFDIR`, is compiled out of release builds,
 which check the real account).
 
-## Token Pool (apps/pool, crates/pool)
+## Token Manager (apps/pool, crates/pool)
 
 **GitHub Copilot CLI.** The third provider (`copilot`) serves personal
 GitHub.com subscriptions at `api.individual.githubcopilot.com`. Import
@@ -34736,7 +36397,7 @@ provider-specific behavior. This desktop-only endpoint has the same
 loopback/Origin restrictions as those routes; hosted pools refuse it.
 
 Google account setup detects Claude Code or GitHub Copilot on PATH.
-Preferences ▸ AI ▸ Agent has an optional Command field for an executable
+Preferences ▸ AI ▸ Other tasks has an optional Command field for an executable
 outside PATH; it takes a single executable path, not shell arguments.
 The existing `ai.claude_code` settings key is kept for compatibility.
 Model and thinking settings apply to Claude only; Copilot uses its own
@@ -34904,12 +36565,12 @@ rewritten, and the manifest's change time kept where Codex's own entries
 are untouched (its daemon follows that time, and never restarts for this).
 A sign-in of Antigravity's still in play is cancelled and its folder
 removed; a stale launcher says the pool doesn't serve it. Nothing in the
-app says so any more: the box that did ("The Token Pool no longer
+app says so any more: the box that did ("Token Manager no longer
 supports Antigravity", with a Got It that did nothing: it was sent to the
 app's looper, which had no such message, not to the window) is gone (Ben,
 2026-12-01: "just get rid of that banner"), and the file that remembered
 it (`state/pool/agy-notice.json`) is removed at start; a headless host
-says it once in its log. Deskbar's Token Pool
+says it once in its log. Deskbar's Token Manager
 widget offers the two it serves, and keeps one already set to Antigravity
 under its own name. The session's real shell
 runs `olo-pool --service` (no window; launching `olo-pool` again
@@ -35453,7 +37114,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   with the client found and Terminal started, on a worker
   (`import::begin_separate`; cancelled meanwhile, Terminal isn't
   opened): `claude auth login`, `codex login` with file storage, or
-  `agy`. Terminal is given Token Pool's own program as the sign-in's
+  `agy`. Terminal is given Token Manager's own program as the sign-in's
   launcher and the directory (`DIR/bin/olo-pool-sign-in DIR`,
   `signin::run`), nothing else: what it runs is in the directory
   (`launch.json`, `signin::Spec`: the client, its arguments, what's the
@@ -35512,7 +37173,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   (`Hub::resume`; its deadline no later than a sign-in's wait from now,
   whatever the clock did; one read already recovered at once, never timed
   again), its directory looked at on a worker and let alone unless it's
-  one Token Pool made where it makes them (`import::is_separate_dir`;
+  one Token Manager made where it makes them (`import::is_separate_dir`;
   `import::discard` removes no other). A launcher given up before it began
   the client never begins it (`.cancelled`, looked for after it says who
   it is; its markers never make its directory again), one said to run as a
@@ -35547,7 +37208,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   Antigravity's sign-in asks for what its opener gives back of the
   person's (`PERSON`). It opens its Google page with `xdg-open`; first
   on its PATH, and as its `BROWSER` (Terminal's, olo-open, would open it
-  in agy's home), that's Token Pool itself (`DIR/bin/xdg-open`, a link to
+  in agy's home), that's Token Manager itself (`DIR/bin/xdg-open`, a link to
   olo-pool, which started by that name does only that, before anything
   else in `main`), which puts the person's own HOME, XDG directories,
   PATH, bus and BROWSER back (`OLO_POOL_OPENER_ENV`, those and nothing
@@ -35783,7 +37444,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   gateway's listening socket (`drain::serving`, from `olo_system::
   listening`: the socket's inode in `/proc/net/tcp`, then the
   processes whose descriptors say `socket:[inode]`), its own or not.
-- **One Token Pool, whatever happens to the copy the session started.**
+- **One Token Manager, whatever happens to the copy the session started.**
   The session's `olo-pool --service`, finding another copy already
   serving the port as it starts (and not handed the sockets itself:
   `OLO_POOL_LISTENERS`), becomes the keeper of that one (`main`, before
@@ -35794,7 +37455,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   binary); the copy ran on alone, each `--service` olo-session started
   forwarded its launch to it and exited, until olo-session gave up
   ("keeps exiting"), and the next upgrade's restart came in the moment
-  the launch socket was between copies, so it ran as a second Token Pool
+  the launch socket was between copies, so it ran as a second Token Manager
   that couldn't listen (its window, which took the launches, said
   "Can't listen on 127.0.0.1:17891" and showed no requests) for two
   days. Upgraded, that copy found the one serving and became its keeper,
@@ -35803,7 +37464,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   loopback only: it opens its window and takes launches again, if no
   copy does), and only a copy from before that waits for its launch
   socket. Olo Doctor leaves programs finishing what they have
-  (`olo-upgrade-waits`) out of Quit Them, and says when Token Pool runs
+  (`olo-upgrade-waits`) out of Quit Them, and says when Token Manager runs
   twice, has no gateway, or another program has its port (its
   `token_pool` check). `/pool/status` says the serving copy's `pid`.
   Tested end to end in a test session (test ports, a scratch home, a key
@@ -35854,7 +37515,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   the rex app should be just like the standalone app but for the remote
   host". So a host's pool has its own accounts, its own vault and its
   own service, knows of no other pool, and is managed from Olo Rex
-  Client in the Token Pool app's own window.
+  Client in the Token Manager app's own window.
   - *`olo-pool-host`*: the pool's own gateway and proxy with no
     desktop under it (the crate without its `desktop` feature: its key
     in a file beside its vault, both the account's alone, since a host
@@ -35907,7 +37568,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     desktop's pool from before asked of a host's (`carry`, `lend`,
     `give_back`, a keeper's `redeem`) is answered "not understood".
   - Pool socket v3 reserves `account_pool` revision 1 for Account Pool.
-    Armada stays at wire level 4. When a program cannot use Token Pool,
+    Armada stays at wire level 4. When a program cannot use Token Manager,
     `Status`, `View` and `Watch` include `account_pool` with `revision`,
     `held` (program to reason) and, for a fault, `problem` with the
     affected programs and a repair. A managed program runs on its own
@@ -35918,7 +37579,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     `account_pool_revision: 1` separately. An older peer omits it.
     Without either ownership marker Armada needs no answer from a
     pool to start an agent. Claude Code and Codex keep their Token
-    Pool switches, Antigravity signs in directly and Pi keeps its
+    Manager switches, Antigravity signs in directly and Pi keeps its
     endpoints. With a marker, only the pool host can confirm ownership.
     A scratch daemon uses the markers beside its explicitly named
     `OLO_ARMADA_POOL_SOCK`. A missing or incompatible answer holds
@@ -35945,7 +37606,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     build installed by hand cannot enforce these checks.
   - `pool.accounts` beside `pool.vault` uses the same key and sealing
     as the vault, with its own authenticated header (`OAPN`, format 1).
-    Each program has a mode, generation, parked Token Pool row IDs and,
+    Each program has a mode, generation, parked Token Manager row IDs and,
     during a change, an ID, target and phase. The optional `native`
     field holds the active account ID and a map of opaque account IDs
     to sign-ins. Neither `TABP` nor `TABL` changes. A host that has never
@@ -36274,7 +37935,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     `PoolStands`), asked as a Host window opens, at Check Again and
     after anything is done, never on a timer. **`install`** puts the
     program for the host's machine in `~/.local/share/olo/pool` (whole,
-    tried there, in one move; carried by the Token Pool's library,
+    tried there, in one move; carried by Token Manager's library,
     `olo_pool_ui::host_builds`, one for x86_64 and one for aarch64,
     `apps/pool/build.rs`, named for its build), makes it the account's
     own service (a systemd user unit, `olo-pool.service`, enabled, with
@@ -36290,7 +37951,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     the program's input, so a sign-in in a `Take` is on no command
     line and in no file on the way.
   - *The host's window in Rex* (`pool::open`, from the Host window's
-    Manage…: "Token Pool on build", one a host, brought forward when
+    Manage…: "Token Manager on build", one a host, brought forward when
     asked for again): `PoolWindow` over a pool of Rex's own that holds
     nothing but what the host says (`Shared::show(&View)`: no vault, no
     gateway), filled by a watch (`olo-pool-host watch` on an SSH
@@ -36309,7 +37970,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
   - *Sync from Desktop…* (the Accounts tab's footer and the Accounts
     menu, in a host's window only; `apps/pool/src/sync.rs`,
     `SyncSheet`): a sheet lists this computer's pool's accounts
-    (asked over the desktop's socket: the Token Pool app must be
+    (asked over the desktop's socket: the Token Manager app must be
     running) against the host's, each with what a sync would do
     (`sync::Would`: "Not on build" and "Out of date on build" can be ticked;
     "On build", "Kept on nas" and "Signed out here" can't; one given
@@ -36324,7 +37985,7 @@ on `127.0.0.1:17892` (`OLO_POOL_PROXY_PORT`) as the clients' proxy.
     the same sync made again sends them again, which a host that has
     them answers "already there". A sign-in is thus never two pools'
     at once, nor nobody's.
-  - *Rex's Host window* has a Token Pool row, after the Bridge
+  - *Rex's Host window* has a Token Manager row, after the Bridge
     (`host_panel::thing_stands`, `HostThing::Pool`): "Running · 3
     accounts", "Off", "Stopped" (Start), "Update available" (Update: a
     newer program came with this Olo, or the one there is from before
@@ -37209,7 +38870,7 @@ Copy, and the assistant, told both. Forecasts are kept by the place's
 coordinates, so a rename keeps its forecast.
 
 **The assistant** (`assistant.rs`): Preferences ▸ AI ▸ Weather's model
-(Astra 6 thinking at Medium by default, through the Token Pool). A
+(Astra 6 thinking at Medium by default, through Token Manager). A
 question goes on a worker with the place, its clock now, the person's
 units, how to weigh what decides a plan without assuming one (Ben,
 2026-11-15: "the prompts shouldn't assume that they should be general
@@ -37510,6 +39171,21 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   pacman's order and selects its default. The list scrolls and shows
   the full name of the selected package below it. Closing the window
   cancels the review.
+  CachyOS sometimes rebuilds a package past the version that a
+  replacement names. For example, `geocode-glib` replaces
+  `geocode-glib-2<=3.26.4-5.1`, but the installed copy is
+  `3.26.4-5.3`. libalpm keeps both and discovers their shared files
+  only after downloading the update. OS Updates asks about that
+  replacement during planning. The incoming package must declare
+  `replaces` with `=`, `<=` or `<`. The epoch, version and whole release
+  must match and the installed rebuild number must be higher.
+  A conflict alone never qualifies. Olo skips packages already in the
+  plan, held removals and packages ignored in pacman.conf or the review.
+  If you agree, Olo releases the first transaction and prepares a new one
+  with the removals. A failed release stops the update. Only identical
+  planning questions share an answer, including the order of providers.
+  Olo checks each removal against the replacement's name, repository
+  and version in the new plan before it lets you commit.
   After libalpm resolves conflicts and replacements, Olo checks every
   removal against `HoldPkg`. If the plan would remove a held package,
   the review names it and the helper refuses to commit. This applies
@@ -37555,7 +39231,16 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   its replies. Done counts the packages libalpm said it
   changed, which match its log. The failures a person can act on (the
   lock taken, a download that failed, a key not trusted, no disk space)
-  are said plainly, in the person's language. The helper, still root,
+  appear in the language you chose. For a file conflict, OS Updates
+  names the two incoming packages that supply the same files or the
+  package that would overwrite files on disk. It gives a count for each
+  pair and names the owner when known. It shows up to four pairs or
+  four distinct lines of other diagnostics.
+  The helper records the caller and operation in pacman's log, such as
+  `[OLO] Running 'olo-updates: update'`. It logs each conflicting path
+  and the reason the commit failed. If libalpm reports a log error,
+  OS Updates says so. The review also sends failures to the journal.
+  The helper, still running as root,
   lists the services with an executable mapping of a deleted file (as
   `checkservices` does, login managers left out) before the commit and
   again after. It names only services running a file this update
@@ -37614,7 +39299,9 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   pacman.conf.
 - **History** is pacman's log (`[ALPM] transaction started` …
   `completed` or `failed`, each `installed`, `upgraded (a -> b)`,
-  `removed` between, the `[PACMAN] Running '…'` before as its command),
+  `removed` between, the `[PACMAN] Running '…'` before as its command,
+  or OS Updates' own `[OLO] Running 'olo-updates: update'`, which counts
+  as a whole update when nothing is held back),
   newest first; a transaction with no end logged shows as Started.
 - **Maintenance** does what CachyOS's updater (`cachy-update`, Antiz96's
   arch-update) does after an update: Arch's news (its RSS feed, kept an
@@ -37625,7 +39312,13 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
   removed through the review, as `-Rns`), the cache
   (what `paccache -rk3` and `-ruk0` would take, removed by the helper
   only where it is a package's file directly in a `CacheDir`, never a
-  link), services to restart (systemd's `RestartUnit`, polkit asking),
+  link). Clean Package Cache holds pacman's database lock while it
+  checks and removes files. It also removes regular package `.part`
+  files directly in a cache folder if their last write was at least
+  an hour ago. It checks the age again under the lock and leaves
+  download directories and repository lists alone. Maintenance also
+  shows services to restart (systemd's
+  `RestartUnit`, polkit asking),
   and cachy-update's own timer (`arch-update.timer`, a check two
   minutes after login and once a day, with a notice) turned off on
   request. With only Olo's check on, OS Updates says when updates are
@@ -37674,7 +39367,7 @@ made-up Arch (`OLO_PACMAN_ROOT`). No release upgrade: Arch has none.
 
   ```sh
   jato test -p olo-system --lib -- --ignored undo_only_removes_what_doctor_installed
-  jato test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options
+  jato test -p olo-pacman --lib -- --ignored what_is_reviewed_is_what_is_committed pacman_applies_the_requested_sandbox_options a_rebuild_past_its_replacement_is_replaced a_conflict_or_a_hold_does_not_offer_to_replace_a_rebuild incoming_packages_claim_the_same_file
   jato test -p olo-updates --bin olo-updates -- --ignored the_preview_lists_what_is_replaced changes_wait_for_the_review
   ```
 
@@ -38051,6 +39744,12 @@ palettes and an importer of theme files), and with "Auto Approve" and
   followed (`RexHub::follow_shared`, `follow_look`; `shared::look_of`
   and `take_look` are the two ways between the app's own `Settings` and
   a `TermLook`), the file keeping a copy so the app starts with them.
+  Rex answers programs that ask for the foreground (OSC 10) or
+  background (OSC 11). Olo sends the pane's colours when it opens or
+  reopens a terminal stream and when the look changes. While a reply is
+  pending, the stream keeps the latest choice. Opening the pane does
+  not wait for the reply. A program that asks before the server gets
+  the colours may get no answer.
 - *What a window shows* is Rex's own file (settings.rs) and its View
   menu: Show Sidebar, Show Pane Headers, Sessions or Activity, Show Idle
   Panes in Activity; and Bigger Text, Smaller Text, Default Text Size,
@@ -38356,7 +40055,7 @@ while it is connected; none for this computer), four of the kit's
 connection goes through it), a bridge (Olo's bridge: on where
 something is granted to the host here), an
 open book (Olo's skill for agents: on where it is on the host), and a
-jar (the host's Token Pool: on while its service runs and is turned
+jar (the host's Token Manager: on while its service runs and is turned
 on; Ben, 2026-12-01: "a status icon in rex for token pool in the bottom
 right that shows when it's active and clicking it opens the rex host's
 token pool"; `Mark::Jar`, the app's own icon in lines: a solid lid
@@ -38377,7 +40076,7 @@ asked once as the host connects, after the rest, and kept in step by
 the Host window and the pool's own window while they are open; never
 polled. A click on a mark opens where it is looked after: the Host
 window (the helper, the bridge), the Account window (the skill), the
-host's Token Pool window (`WinMsg::PoolOpen`, `pool::open`), which also
+host's Token Manager window (`WinMsg::PoolOpen`, `pool::open`), which also
 asks the host again.
 
 **The skill, for each coding agent on the host** (Ben, 2026-12-01, of a
@@ -38460,8 +40159,8 @@ drawing, `HubState::host_stands` what it shows.
   and Olo's, and Remove All… its place; 20 points wider than before for
   the panel's inset): *Rex*, the host's Rex server (Running and its
   version; Manage… opens the Server window) and Olo's typing helper;
-  *Olo Integration*, the bridge with its desktop commands and the Token
-  Pool; *Files*, the host's folders kept in step here (`olo sync`, the
+  *Olo Integration*, the bridge with its desktop commands and Token
+  Manager; *Files*, the host's folders kept in step here (`olo sync`, the
   bridge's "Folders kept in step"), a list that fills the panel to its
   frame and scrolls there (`TabView::fill_page`) with the same inset
   on all four sides (measured from the scrollbar's left edge when
@@ -38677,7 +40376,7 @@ drawing, `HubState::host_stands` what it shows.
   host.manage:dev-box`;
   `OLO_REX_DEMO_MARKS=off` has none of the status bar's marks on, and
   `OLO_REX_DEMO_POOL=off`, `=stopped` or `=none` the demo host's Token
-  Pool turned off, stopped or not there, for the jar's states),
+  Manager turned off, stopped or not there, for the jar's states),
   and pictures for a review come from there or
   have the address at the window's head painted over (it holds the
   account's name).
@@ -39350,7 +41049,7 @@ the world": quinn, rustls with aws-lc, rcgen).
     ticks, so a pid used again isn't it), a session file held open (agy's
     conversation, a Codex without its daemon), Codex's daemon's open
     conversations in the pane's folder (its control socket's WebSocket,
-    `thread/loaded/list`, as the Token Pool asks it), a folder's sessions
+    `thread/loaded/list`, as Token Manager asks it), a folder's sessions
     written since the agent started, the command line (`--resume=ID`,
     `codex resume [FLAGS] ID`: only an id), else the newest (a guess).
     Where one pane has several candidates, or two panes one, each pane's
@@ -39415,7 +41114,7 @@ the world": quinn, rustls with aws-lc, rcgen).
   look says (`Facts`, read from the last JSON line: a shell's startup
   noise before it isn't an error), `excluded` (what never moves, from the
   home's root: the destination's keys, each host's own Olo, Rex and Token
-  Pool state, Rex's own binary in `~/.local/bin`, Claude Code's process
+  Manager state, Rex's own binary in `~/.local/bin`, Claude Code's process
   records, `.cache` unless asked), `refusals` (the same home; clocks
   apart; too little room for the home and, where asked, `/var/tmp`'s
   folders: one room where `/var/tmp` is on the home's filesystem there),
@@ -39457,8 +41156,8 @@ the world": quinn, rustls with aws-lc, rcgen).
   taken for a double-click's second press of what was there. Each step
   is done once: the move's journal in `~/.local/state/olo/rex/moves`
   says which are, so Rex closed mid-move shows it again at its start,
-  its source held (`held_hosts`: never connected to then). The Token
-  Pool's sign-ins go to the destination alone (`move-to-DEST`: a
+  its source held (`held_hosts`: never connected to then). Token
+  Manager's sign-ins go to the destination alone (`move-to-DEST`: a
   reservation for a day, released when that host has no pool); Rex's
   windows on the source show the destination's sessions after; the
   source is saved as moved (`RexHost::moved_to`, not connected at start).
@@ -39558,7 +41257,7 @@ to set them up").
   `~/.local/bin`), the three agents from their makers' installers
   (2.1.331, 0.172.0, 1.5.16), git installed with sudo and its identity
   set, the look after saying all of it done. The host's own Token
-  Pool, where there is one, points Claude Code and Codex at itself.
+  Manager, where there is one, points Claude Code and Codex at itself.
 - *The person's settings for their agents, carried*
   (`crates/rex/src/carry.rs`; Ben: "copy my local settings"): the
   window's "Agent settings" row. `carry::gather` reads from this
@@ -39582,7 +41281,7 @@ to set them up").
   1 MB isn't a setting; 2,000 files and 32 MB at most). Never a
   sign-in, history, sessions or a cache (none is on the list); in a
   settings file, never an entry of the environment whose name looks
-  like a key or a token, nor what this computer's Token Pool put
+  like a key or a token, nor what this computer's Token Manager put
   there, nor its hooks (each runs a program of this computer's: Olo
   Terminal's own were copied and named a program the host hasn't, Ben,
   2026-11-23, "maybe we should skip hooks"); in Codex's, not the
@@ -39613,7 +41312,7 @@ to set them up").
   and item in `RexSettings::carry_choices`: already-satisfied items stay
   out of pending changes, and desktop updates to a remembered `Copy` or
   `Merge` item apply without prompting again. Host-only keys, sections
-  and tables (such as Token Pool's `HTTPS_PROXY`, hooks, and Codex
+  and tables (such as Token Manager's `HTTPS_PROXY`, hooks, and Codex
   `[projects]`) are always preserved. Asked with the account
   (`RexHub::ask_account`), and again when a run ends. Agents:
   `host.ready:KEY:settings`, `host.carry:KEY`,
@@ -42505,7 +44204,7 @@ agents through the night, could not move to it.
   screen changed and the words have left its field; `delivered`), a
   check of a child that failed is not a child that recovered, and
   without `--enter` the answer says "typed into its field, not
-  submitted". The Token Pool's own two are read by its words: "There
+  submitted". Token Manager's own two are read by its words: "There
   are no … accounts in the pool to use" is `account` (it comes as a
   503), "Every … account in the pool is out of quota" is `rate_limit`
   (though it speaks of a "sign-in"); a status is the first said, in
@@ -43989,6 +45688,29 @@ Olo Agent Armada is the persistent agent-tree daemon
 client (`olo-armada`) running side-by-side with legacy Olo Rex without
 touching it:
 
+- **Finding agent programs.** The system service may find Pi but miss
+  the Node that runs it. `armada-core/src/account_path.rs` asks the
+  account's login shell for its PATH, using interactive startup for
+  Bash, Brush, Zsh and Fish. It waits up to two seconds for that shell and
+  one for a noninteractive login. It keeps only absolute directories
+  and caches the answer for a minute. A missing program can prompt a
+  fresh lookup after ten seconds.
+
+  Programs on the daemon's custom PATH come first. Armada also checks
+  the shell's directories, the program's own directory, the Node
+  installation behind an npm link, user installs and version manager
+  shims. System directories and Agent Screens come last. Agents and
+  their jobs keep an explicit manifest PATH. Sign-in and quota checks
+  use the same program search with their own private home.
+
+  For Pi, Ready means Armada found credentials on the host. It checks
+  the provider keys it passes to Pi and reads `auth.json` and `models.json`
+  in the configured Pi folder. Without a folder set in Armada, it uses
+  `PI_CODING_AGENT_DIR` or `~/.pi/agent`. A URL alone supplies no key.
+  If Armada cannot read the files or recognise the settings, it says
+  “Check Pi settings”. The check never runs a key command, refreshes a
+  token or asks an endpoint to accept a key.
+
 - **Port forwarding** (Status > Ports). The project lead runs
   `oa port forward TREE PORT --to PERSON`, `oa port list TREE`,
   `oa port edit TREE ID --port N` or `oa port remove TREE ID`. A person
@@ -44007,14 +45729,14 @@ touching it:
   first and ::1 only if IPv4 refuses the connection. Only host loopback
   ports from 1024 through 65535 are eligible. The bridges report their
   SSH and QUIC ports so the daemon can exclude them alongside the Token
-  Pool ports. Stopping or changing a forward closes its streams. Closing
+  Manager ports. Stopping or changing a forward closes its streams. Closing
   the app ends its listeners, and reconnecting restores its saved list.
 
 - **Wire protocol & cross-platform `op` helper (`crates/armada-proto`):**
   100% platform-neutral types, rich typed agent states, structured
   approval/question boxes, durable event inbox, daemon-owned jobs &
   counted resource slots, Tree Status Board, multi-user profiles &
-  presence, remote Host Token Pool types, remote Host Agent Screens
+  presence, remote Host Token Manager types, remote Host Agent Screens
   types, and `op_cli` (locating `op` across Olo Passwords and 1Password
   on Linux & macOS).
 - **PTY supervisor & isolation (`crates/armada-pty`):** Linux
@@ -44025,7 +45747,7 @@ touching it:
   process another thread started meanwhile that didn't close what it
   wasn't given, as each one the daemon starts does
   (`fds::cloexec_from`) and a test's need not, would keep it open, and
-  the agent's end go untold), per-agent Token Pool env
+  the agent's end go untold), per-agent Token Manager env
   stripping, `/proc` CPU%/RSS
   telemetry, `SIGURG` hot-upgrade FD handoff, strictly ordered FIFO
   input queue, and in-process `olo-rex-vt` `GhosttyTerminal` lossless
@@ -44040,7 +45762,7 @@ touching it:
   until `oa tree adopt --from-fork`), role-bound `oa watch` cursor with
   standing approval/question boxes first, `--allow-mode-change` guard,
   daemon-owned Job Runner with named exclusive locks + counted resource
-  slots + capacity-only retries, remote Token Pool management, and
+  slots + capacity-only retries, remote Token Manager, and
   remote Agent Screens (a person's password reference typed into a
   screen with `paste-secret`, and nowhere else).
 - **GitHub Copilot CLI in Armada:** `copilot` and the NixOS name
@@ -44125,7 +45847,7 @@ touching it:
   there can read the person's name, email and key fingerprint on its
   command line (`ArmadaConn::person_on_command_line`). A
   newer daemon with an older app takes the flags as before. The screens'
-  relay and the Token Pool's commands carry nothing of the person
+  relay and Token Manager's commands carry nothing of the person
   (`nothing_of_the_person_is_on_a_command_line_the_app_starts_on_a_host`);
   as another account in a machine, by QUIC and by SSH with each mode
   open, `ps` and every `/proc/*/cmdline` show none of it, and with
@@ -44139,7 +45861,7 @@ touching it:
   `register_embedded_icons`), standalone Light/Dark theme switcher
   (`theme::set_standalone_mode`), `View::save_state` in-place reload,
   responsive `SidePane` + width-driven tables (`ui-lint --tiles`),
-  remote Host Token Pool tab, and remote Host Agent Screens tab.
+  remote Host Token Manager tab, and remote Host Agent Screens tab.
   A release's files for it (`tools/release.sh`): the app as an AppImage
   (`Olo-Agent-Armada-x86_64.AppImage`), and the daemon and `oa` for
   hosts, static, for both machines (`olo-armadad-linux-{x86_64,aarch64}`,
@@ -44152,9 +45874,10 @@ touching it:
   keeps the 2.39 floor in one place, runs inside
   `tools/package-armada-appimage.sh` before packing (exiting 3 with each
   offending symbol), and `tools/release.sh` stops the release on exit 3.
-  There is no macOS client: the workflow
-  that should build one (`.github/workflows/agent-armada-release.yml`)
-  has never passed (docs/TODO.md, AF-REAL).
+  There is no macOS client: releases are built and published locally
+  on Linux through `tools/publish-release.sh`, and GitHub Actions is
+  disabled with its old workflow removed (2026-12-18; docs/TODO.md,
+  AF-REAL).
 
 ### Projects (ARMADA-HOST-12, 2026-12-08)
 
@@ -44167,18 +45890,226 @@ words a person reads say project; commands, the environment
 once, in the rules it gets as it starts (`hooks::agent_rules`), and the
 skill says it once.
 
-**Helm ▸ Tiles.** The grid shows up to two columns and two full rows.
-Narrow windows have one column. Scroll down for the other projects or
-use the arrow keys to move between tiles. A click or Return opens the
-lead. The tile fits the current terminal grid about the centre, like
-Ctrl+Up. Resizing the window changes the local drawing scale and leaves
-the lead's PTY alone.
+**Helm and Project.** Back, Forward and the location field stay
+above both sidebars (`shell::mode_header`, `location.rs`). The field
+says where the window is, "website on harbor" or "Helm", and its menu
+lists every place to go: the Helm first, then each host as a heading
+over its projects, then New Project… and Manage Hosts…. The
+connected host's projects come from its own list and another host's
+from the Helm's summary. Each says how many of its agents run and
+what needs the person. A host with nothing listed has one row, No
+Project, which goes to that host. The field is a kit `MenuField` that
+opens below itself. Switch Project… opens the same menu through the
+field's `Opener` and brings a hidden sidebar back first, in both the
+Helm and a project (`ArmadaApp::command` handles it before either
+view's own commands, and both Go menus list it). While a page asks a
+question (`navigation_blocked`), the field is disabled, Switch Project…
+opens nothing, Go dims the items that leave the project, and those
+commands do nothing: a choice from an already open location menu
+(`go_to`), another host from Choose Host, someone in another project
+from Who's Here (`question_open`), and the Helm. The host shown and
+someone in this project stay lit. Leaving the project clears its
+question (`set_active_tree`), so those actions used to discard the
+question unanswered. Three rules hold while the window asks
+(`question_open`, a Full Permissions or Unlock alert about the agent
+shown included). A page the person chooses comes forward through
+`Msg::SelectTab`, whether by its row, a number, Show Lead, the update
+notice's View Screens or Update, or a terminal asked for. The page
+left puts its question away as its Cancel does: nothing is sent and
+nothing is said. A terminal asked for, or a lead asked for by Launch
+in Launch Lead Agent, puts the page's question away at once (Make It
+the Lead's too), and the page stays until the answer comes. An alert
+stays open, and the answer is then held. Nothing takes the window out
+of its project: what would is dimmed or does nothing, the foot of a
+location menu opened before the question came included. What the host
+answers later never moves the window. A terminal or a lead that comes
+is added to the tree of the project shown, and a project made is
+listed and said. The page, its question, the agent or file manager
+chosen and the keyboard stay where they are. A choice is the person's
+latest wish, and an answer from the host is the answer to an earlier
+one. With no question open, a terminal that comes is brought forward
+as Show Agent brings it, and a project made through `Msg::SelectTab`,
+so the page left runs its leave action (Agent Screens lets go of a
+screen under control) and the new page has the keyboard. In a sidebar
+too narrow for "website on harbor" the field says the project alone.
+In a project its amber count is what the other projects listed need,
+on every host: from the Helm's summary where a host has one, else from
+the host's own list. (While a Helm | Project switch stood over the
+picker, the picker left the count to the Helm's Needs You once the
+summary was live. The Helm is a row of this menu now, so without the
+count a request in another project was seen only by opening the menu,
+request 94's fault.) In the Helm the field has no count: Needs You
+lists every request there. The Helm's key (9) still goes
+between the Helm and the project last shown, with the last view of
+each. (Until 2026-12-17 a Helm | Project switch stood here over a
+picker with a search field of its own, which opened as a sheet over
+the sidebar.) Helm lists projects across hosts. Its sidebar has
+Overview, Needs You, Job History and filters. A project row opens the
+lead, or Status when the project has no lead. Back returns to the
+same Helm filter and selection. The window saves row keys and the
+offset within the first visible row so a refresh can insert or remove
+rows above it.
 
-The client reads `DaemonStatus.helm_preview` once per connection. Version 2
-requests the whole grid with limits of 500 columns and 300 rows. A v1
-peer in either direction uses the original single-line frames up to
-160 columns and 60 rows. On a cropped preview, the new client shows
-the size and an update hint. Hosts without previews show status only.
+**The project's sidebar is one list.** Under the head row the
+project's pages are a kit `Sidebar` (`shell::page_rows`): Status,
+Agent Pins, Activity, Vault and MCPs & Skills, then Providers and
+Agent Screens under a heading with the host's name, then the heading
+Agents with how many of the project's agents run. The agents' tree
+under it is a bare `ColumnListView` on the same ground. Its rows are
+`sidebar::TWO_LINE_ROW` tall, a name over what the agent is doing,
+and set in as the pages are (`sidebar_filter::TREE_INSET`): a leaf's
+light stands where a page's icon does and its name where a page's
+name does, and a row with agents under it has its latch there with
+the light and the name a step further in.
+- *One selection* (`banded_side_key`). A row of the tree has the band
+  while the Agent page shows its agent or file manager, and while
+  Agent Screens shows a screen that was opened directly (from its row
+  in the tree, Take Control, or a double press in the page's list;
+  `screen_opened`). On every other page the page's row has it and no
+  row of the tree is selected. Agent Screens' own row has it when the
+  page itself was chosen (its row, its number, the arrow keys),
+  whatever screen the page still shows. The agent or file manager
+  last shown is kept (`selected_agent`, `selected_files`), and its
+  place brings it back.
+- *One list to the keyboard.* ↓ on the last page goes to the first
+  row of the tree and ↑ on that row goes back (`Msg::PastPages`,
+  `Msg::PastAgents`). Each row the arrows come to is shown, and the
+  keyboard stays in the list. Pressing ↓ onto the first agent scrolls
+  its row into view (`reveal_side_selection`). The arrow keys step
+  through every page the same way: arriving on Agent Screens selects
+  its row, so the next ↓ moves on to the first agent. Tab stops once,
+  at the one with the selection. Home and End stay in the list the
+  keyboard is in, and typing a name finds an agent only (the pages
+  have their numbers). A press on a row gives the keyboard to what it
+  shows (`Msg::SidePagePressed`, `Msg::AgentRowChosen`): the first
+  press on an agent behind a file manager gave it to the file manager,
+  which the press then put away, and the next command key did nothing.
+  When the sidebar and page share the window one at a time, pressing
+  the already chosen page's row switches back to that page. Choosing
+  a sidebar row records the previous place for Back, including the
+  agents' filter (`ArmadaApp::message` notes the place for
+  `Msg::SidePage`, `Msg::PastPages(true)` and `Msg::PastAgents(false)`),
+  matching the number shortcuts. Back returns the sidebar's keyboard
+  to the list that holds the selection (`restore_visit`): a screen
+  opened from its row comes back as Agent Screens, whose own row is
+  selected, so the pages take the keyboard and ↑ goes to Providers.
+- *The numbers follow the list.* 1 to 7 are the pages from the top
+  and 8 is the agents' list: it shows what that list showed last, an
+  agent or a file manager (`shortcuts::SECTIONS`). Focus Agent Tree
+  from another page restores that same view first, so the keyboard
+  lands on a row that is selected and in view.
+- *The foot* has New ▾ and the agents' filter on one row. A row over
+  it, Waiting on you with its count, shows only while the filter hides
+  an agent that waits for the person, and finds them.
+- *A short window* folds the pages into one pop-up, Project views, in
+  the numbers' order, and drops the Agents heading
+  (`sidebar_fixed_h`: the pages stand as rows while the tree keeps
+  three rows of its own). A fault on Providers keeps a row of its own
+  under the pop-up.
+- *A tight window* (under `TIGHT_WINDOW_H`, 270 points: a horizontal
+  third) has no status line and no foot row, where New and the filter
+  would stand 4 points over the window's edge. The filter is a row
+  under the pop-up, New is left to the menu bar and the list's own
+  menu, and the stopped strip folds into the filter's menu, which has
+  Show Stopped. With the host's warnings over it an idle filter folds
+  away too, so the tree keeps two rows in 201 points; Edit ▸ Find…, a
+  query or Show Stopped brings it back, and the two warnings then
+  share a line.
+With nothing to list (no host, a project being read, a filter that
+matches nothing), the words that say so stand on the sidebar's own
+ground with no well round them (`side_empty`).
+
+Active projects only shows projects with a working, idle or blocked
+agent or a running job. Needs You still lists requests from stopped
+projects. Its sidebar count covers all hosts. The overview shows
+up to three matching requests. Review Requests opens the full list.
+Selecting a request shows its details. The action below the list opens
+the destination, where the usual permission and confirmation checks
+still apply. Filtering never marks Activity read. A running job that
+may need input belongs here. A finished failure alone belongs in Job
+History. The client applies this rule to older hosts too.
+
+Job History reads summaries on demand. Hosts that send a project
+history revision support `JobHistory` with a cursor. Each page holds
+up to 128 runs. Earlier pages load on request. Older hosts use
+`JobList` for up to 200 recent and 200 archived runs per project.
+The list labels partial counts. Expand a group to see individual
+runs. Open Job fetches the selected ID with `JobShow`, even if that
+run has left the recent list. The list never fetches logs to group
+runs.
+
+**Helm ▸ Tiles.** Leads opens a checklist grouped by host. All includes
+future leads. Clearing one check saves an explicit set of project IDs on
+this device. A change under one host leaves the other hosts alone. Search
+and the two filters hide tiles without changing the checks. The range
+counts visible choices. Needs You counts requests before those choices.
+
+The strip fits as many full height terminals as have room for 70 cells
+and two 12 pt margins, with 12 pt between columns. A single terminal
+can be narrower. Type is two points smaller than in Project, at least
+10 pt. Left, Right, Home and End move between columns. Shift and the
+wheel scroll sideways. Click a tile to focus it. Return, Space or Open
+opens the project. Back restores the focused lead.
+
+Page Up or a vertical scroll holds the current screen. Page Down reads
+ahead and Go Live follows output again. Up and Down let an agent read
+one line at a time in the focused tile's value. No terminal text enters
+saved window state. With Fixed grid, Shift+Left and Shift+Right pan
+inside the terminal. Open Project for the full history.
+
+**Switching projects and terminals.** On connection Armada opens two
+ordered RPC streams for navigation. One carries terminal requests and
+connection probes (plus the initial `Hello` or background `DaemonStatus`
+on a local connection). The other reads the host lists in one batch and
+each project's lists in another. Each stream holds at most 128
+outstanding requests. A shorter wait detaches only the caller, leaving
+its place in the queue so the reader discards the late reply. Overflow,
+or the oldest request passing its full deadline (at least 30 seconds),
+starts a reconnect on call or timeout. Armada starts the Agent Screens
+feed when the host connects. Opening a loaded project from Helm or
+history draws from memory. The refresh waits up to 400 ms for an agent
+click. If an attach is pending, its answer starts the refresh even on
+failure. After two seconds the refresh starts anyway. Changing pages
+does not attach a hidden terminal. The terminal stream carries detach
+and attach. The remote bridge opens a socket to the daemon for each RPC.
+Keystrokes use their own ordered stream. The daemon sends live terminal
+output on the presence stream.
+
+The client reads `DaemonStatus.helm_preview` once per connection.
+Version 3 lets the account watch up to 64 terminals per host. The pane
+and visible Helm tiles come first, then recently visited terminals, then
+the rest in tree order, parents first. A `Terminals` request names the
+project, agent and PTY. The daemon checks the operator and the current
+run on every capture and send. Jobs still attach live. A `Priority`
+update changes the order without replacing the watch. A `Received`
+receipt returns credit for one line. At most two 8 KiB lines of pictures
+can be outstanding, even across a watch change. The worker defers
+hidden pictures while the presence queue has output.
+
+The client keeps the last complete picture in memory. Only visible tiles
+need a redraw when a picture arrives. The terminal pane can paint it
+immediately with the ordinary Rex painter and an unfocused cursor. A
+missing or oversized picture leaves the pane blank until attach. Images,
+links and concealed text belong to the live terminal. In an unlocked
+pane, whether or not a picture is shown, Armada holds up to 64 KiB of
+typing for one attach. It discards the batch on overflow, a lock, a
+failed attach or a change of PTY. The batch expires two seconds after
+the first key. Output on the same PTY leaves the keys intact. The client
+sends them in order as ordinary numbered input once the live terminal is
+in place.
+
+With v3, `PtyAttachPacked` returns the same snapshot and sequence as
+`PtyAttach`, with the snapshot compressed with LZ4 and encoded in
+base64. Older peers use the original byte array and watch visible tiles
+only. Version 2 requests the whole grid with limits of 500 columns and
+300 rows. A v1 peer in either direction uses the original single-line
+frames up to 160 columns and 60 rows. On a cropped preview, the new
+client shows the size and an update hint in the tile value. Hosts
+without previews show status only. A v2 frame can carry a complete
+`layout` with soft wrap boundaries, cursor position and the active
+screen. The client reflows only the primary screen with known
+boundaries. Older frames and alternate screens keep their grid. Helm
+never resizes a PTY.
 
 The host sends changes from the last acknowledged screen. For v2 it
 packs large frames with LZ4 and splits them across lines of at most
@@ -44187,7 +46118,7 @@ connection. The worker rotates between tiles and checks access before
 each send. The receiver applies a revision only when complete. A new
 watch, revocation or disconnect discards unfinished revisions. Quiet
 terminals wake the worker on output or exit. Hidden windows release
-their watches.
+their tile interests. The v3 connection keeps its background watch.
 
 A full preview can use up to 192 KiB packed, 4 MiB of JSON and 2 MiB
 of retained text and runs. When a screen exceeds a limit, the host sends
@@ -44321,13 +46252,15 @@ fits. Losing access ends that watch instead.
   folders are by their agent's id, endpoints by their run's name. At
   most 40 letters of at most four bytes: 160 bytes (120 in a three-byte
   script).
-- **The other projects that need the person, on the closed picker**
-  (request 94): an amber count (`MenuField::mark`) of their agents and
-  pins that want the person (`attention_count` + `pins_wanting`), the
-  project the field shows left out, its tip naming the one project
-  ("“billing” needs you") or saying how many ("2 other projects need
-  you") (`projects::others_need`); each project's row in the open menu
-  says its own ("1 needs you"), as `oa project list` does. A lead's list
+- **The other projects that need the person, on the closed location
+  field** (request 94): an amber count (`MenuField::mark`) of their
+  agents and pins that want the person (`attention_count` +
+  `pins_wanting`, or the requests the Helm's summary lists where a host
+  has one), the project the field shows left out, its tip naming the
+  one project ("“billing” needs you") or saying how many ("2 other
+  projects need you") (`projects::others_need`, given each other
+  place's name and count by `location.rs`); each project's row in the
+  open menu says its own ("1 needs you"), as `oa project list` does. A lead's list
   of the projects says none of another's (`access`: its folder, its
   owner, both counts cleared).
 - **The window's project is its host's own**: asked for again only of
@@ -44386,7 +46319,7 @@ it kept. An explicit `oa verb` or `oa agent add` can still set Max.
 On a host below level 4, the app hides the two levels. Update Armada
 on the host to use them or to set an effort with `oa assist`.
 
-The Token Pool routes `gpt-6.3-astra` through Codex. It reads the account
+Token Manager routes `gpt-6.3-astra` through Codex. It reads the account
 windows and any model windows by metered feature. A Responses request can
 wait between events for hours. Its HTTP client keeps the connection
 timeout and waits for data until completion or disconnect. TCP probes
@@ -45322,16 +47255,23 @@ typed road is what is left where none is open
   leaves what the harness draws of a prompt.
 - **`delivers_natively`** (`AgentView`): whether every moment has a
   road of its harness's (today a Claude Code given the daemon's hooks).
-- **Managed MCP servers and skills** (Armada requests 130 and 131).
-  The app and `oa` use `Request::Mcp` and `Request::Skill`. The daemon
-  checks the caller on the run socket. A project's named lead can make
-  changes there at the user's request. Only people manage host entries
-  or sign in. The SQLite `integrations` table keeps entries by project,
-  kind and name. Host entries use a separate scope. The same display
-  name can occur in both. An old database starts with no entries.
-  People can replace TREE with `--host` even before they create a
-  project. For example, `oa mcp list --host` lists the host's servers.
-  Host stdio tests run in the account's home.
+- **Managed MCP servers and skills.** Choose Global for every project
+  on the host, including future projects, or check one or more projects.
+  In `oa`, replace TREE with `--global` or repeat `--project TREE`.
+  For example, `oa mcp list --global` works before you create a project.
+  Global stdio tests run in the account's home. Only people can manage
+  global or shared entries or sign in. At the user's request, the named
+  lead can manage entries confined to its own project.
+
+  The daemon accepts the original `Request::Mcp` and `Request::Skill`
+  for single scopes. `Request::Manage` carries a separate destination.
+  An older daemon will reject it. The database migrates the old rows
+  into `integration_entries` and `integration_members`. Each entry has
+  one ID. A transaction reserves its name in every selected project.
+  Global names stay separate. When changing scope, give the original
+  TREE (or `--host` for a global entry) before the name, then the new
+  selection. For example, `oa skill assign website notes --project
+  website --project shop --harnesses claude,codex`.
 
   `oa mcp add TREE NAME --url URL --auth oauth --harnesses claude,codex`
   leaves sign-in to a person. Codex 0.177.4 accepted a per-start server
@@ -45354,7 +47294,7 @@ typed road is what is left where none is open
   Closing Sign In cancels the pending request. Never put the return URL
   in the window's saved state.
 
-  Import Skill previews the files and every destination. Compare the
+  Import Skill previews the files and selected programs. Compare the
   preview again before copying. Each preview of a new import gets a
   temporary ID, so compare the contents and destinations independently
   of that ID. Open Files to check an installed copy, or Reload to see
@@ -45363,9 +47303,13 @@ typed road is what is left where none is open
   The start supplies one Codex `mcp_servers` table. Two overrides lost
   the account's disables in a private probe. Claude Code receives a
   single JSON configuration with its existing connector policy.
-  A Vault binding names an item and a field. Host entries cannot bind
-  them. The daemon checks the share and field when saving the binding,
-  testing and starting. Only the selected server receives the value.
+  A Vault binding names an item and a field for each selected project.
+  For example, use `--env API_KEY=website=ITEM1:token,shop=ITEM2:key`.
+  Global servers cannot bind Vault fields. A shared server shows its
+  latest test result only in the project that ran the test.
+  The daemon checks each share
+  and field on save. Tests and launches read the current project's value
+  only. Only the selected server receives it.
   The run bridge uses the run's own socket and an opaque revision.
   Before each HTTP request it checks the run, server revision, enabled
   program and shared field again. A stdio child gets its environment
@@ -45377,15 +47321,27 @@ typed road is what is left where none is open
 
   `oa skill import TREE NAME --from FOLDER --harnesses claude,codex
   --preview` reads a local folder containing SKILL.md. Review the files
-  and destinations before omitting `--preview`. Armada skips missing
-  worktrees, the daemon's state, the account's home and checkouts that
-  overlap other projects. Claude Code reads
-  `.claude/skills`. Codex reads `.agents/skills`, a folder it shares
-  with Antigravity and Pi. Updating or removing an import compares all
-  its files with the installed revision first. The host's own copies
-  and Olo's built-in installer stay separate. `oa skill reload TREE NAME`
-  reports the revision and the next start for each agent. It sends no
-  message and never restarts a running agent.
+  and selected programs before omitting `--preview`. Armada saves the
+  revision under its own `skills/objects` directory. It leaves repository
+  and personal skills to each program. On upgrade, Armada checks only
+  the paths recorded for earlier imports. It removes a checkout copy
+  only after saving the same SHA-256 revision and checking the copy
+  again. Tracked files, local edits and personal folders stay in place.
+  `oa skill reload TREE NAME` reports when agents can use the revision.
+  It sends no message and never restarts a running agent.
+
+  At launch, a project skill takes precedence over a global skill of
+  the same name. Claude Code receives `--plugin-dir` for each applicable
+  bundle. Pi receives `--skill` for each skill. Antigravity reads copies
+  inside the agent's existing rules folder via `--add-dir`. Codex reads
+  links in `CODEX_HOME/skills/olo-armada-managed`. Each start removes
+  stale links and excludes unselected skills through `skills.config`,
+  preserving the user's rules. A manual Codex session using the
+  same home can see the links because it runs without Armada's flags.
+  An old global import may also remain in a personal folder. Codex
+  can list both paths. Claude Code gives plugin skills the stable
+  prefixes `olo-armada-global` and `olo-armada-project`.
+  The account home, plugin policy and session history stay in place.
 
 - **The account's MCP connectors, off unless a person switches them
   on** (`AgentPolicy.account_mcp`, `oa agent assist … --account-mcp
@@ -46100,6 +48056,24 @@ Seen on Codex 0.174 against `tools/dev/mock-openai` and on Antigravity
   `kept_because: persons_dialog` ("a dialog that is a person's to
   answer stands on its terminal"), which the app's status line says as
   "waits on you at its terminal", not as an approval to give.
+- **Native goals.** Agent > Goal… and `oa goal` use `VerbGoal`. A person
+  or the project's lead can ask a running agent to work toward one goal.
+  A lead cannot target itself. `oa goal set TREE HANDLE "Count pears"`
+  waits for an empty prompt. Claude Code and Antigravity replace the
+  current goal. Codex can ask before replacing it. Only `oa goal update`
+  or Replace in the dialog lets Armada confirm the new objective in
+  Codex. It checks the selected row, objective and footer on a fresh
+  screen, then checks the screen and input revisions at the writer.
+  A clipped objective or a custom keymap needs a person's answer.
+  `oa goal clear` works in Codex and Claude Code. Pi and command
+  terminals have no goal controls.
+  The daemon keeps one pending command on that run, separate from mail.
+  It checks the caller again before typing. A restart drops the request.
+  `oa goal show TREE HANDLE` and Refresh read the last request in this
+  run and look for the CLI's active goal indicator without sending keys.
+  A sent request tells you what reached the terminal. The agent may still
+  decline it. Keep It Going pauses while a request waits or the terminal
+  shows an active goal.
 - **Codex's two-choice slow menu.** Armada holds messages only while
   "Taking longer than expected..." and both numbered choices replace
   the composer. The PTY writer checks their order again before sending
@@ -46366,7 +48340,11 @@ Seen on Codex 0.174 against `tools/dev/mock-openai` and on Antigravity
   screen)` matches only those exact lines when `agy_input_box` is absent and
   only Antigravity's own footer chrome sits under them (an answer quoting
   the survey above its live prompt, or in bulleted/markdown prose, returns
-  `None`). When Antigravity draws a background task box (`● [HH:MM:SS] …
+  `None`). Earlier user messages also start with `>` between rules.
+  The reader checks the footer below the last rule and stops at a survey
+  or assistant output when looking past a rule for the prompt. A draft
+  can still contain dashes or quote the survey in its own input box.
+  When Antigravity draws a background task box (`● [HH:MM:SS] …
   running` / `done` / `failed` between rules directly above a `N task(s) ·
   /tasks` footer) under its input box, `agy_input_box` stops at the rule
   above the task box so an empty field is still read as empty (not as a
@@ -46486,27 +48464,36 @@ carries them (`crates/armada-core/src/skills.rs`):
   Decisions is drawn: each row with its own buttons) keeps the order its
   agent gave, and its titles are labels that take no press. Activity
   sorts on the host, Jobs as its own view does.
-- **The Providers tab** (`apps/armada/src/providers.rs`). A Skills column
-  (Up to date, Out of date, Not installed, Your own; "—" where the
-  program isn't on the host, as its sign-in is; empty where the daemon
-  doesn't say) where the table is 680 points wide, the first column
-  given up, whole, as it narrows. Under the selected program's sign-in,
-  a row of its own: Install Skills (Update Skills where older;
-  "Installing…" while asked), not enabled where they are current or the
-  person's own, the program isn't on the host, or the daemon is older
-  than skills; and beside it, where the box is wide, what Olo does with
-  them, or the way to a daemon that knows them ("This host's Olo Agent
-  Armada is older: update it with Armada ▸ Set Up This Host Again…"),
-  wrapped whole where a language's sentence is longer than the row and
-  its room counted (German's are); narrower, the stand alone ("Skills:
-  Up to date"), as no column says it there and the grey button needs its
-  reason. Where the row would leave the programs' list less than its two
-  rows (a horizontal third), Install Skills folds into the sign-in row
-  beside Sign In…, its words giving way and the table taking the room.
-  Its tip says the stand and the row's sentence in every layout: folded,
-  it is the only place the grey button's reason is said whole. What failed is said on the warning line under it, ended with a
-  stop. `oa provider skills CLI` is the same request; `oa skill
-  list|install|show` the same files, with no daemon.
+- **Agent Programs in Providers** (`apps/armada/src/providers.rs`).
+  Select Install… to review the host, account, publisher's command and
+  skills before starting. The same list appears after Inspect Host in
+  Host Setup. Each box starts unchecked. The service checks the target
+  account again after setup, even if the SSH login has a copy. A working
+  copy needs no installer. Removing a host leaves these programs alone.
+- The account's service takes a program ID and recipe revision
+  (`armada_proto::programs`). It downloads the complete HTTPS script
+  first. It runs the installer as the account, without a terminal or
+  input. Codex uses `CODEX_NON_INTERACTIVE=1`. Pi needs Node.js 22.19.0
+  or later and npm. Stop ends the process group and Armada checks what
+  runs. A successful install leaves sign-in to the user. Right-click
+  offers Reinstall… for a supported copy this service installed.
+  Antigravity updates itself.
+- **Customize…** changes the command for later starts and resumes,
+  including existing agents. For Pi, an absolute Node executable can
+  precede a quoted script path. Reset to Default clears the command.
+  Reset to Defaults clears the whole draft. Save checks the revision
+  and paths again. A missing override stops the launch.
+- The model, effort, permissions, arguments and environment seed new
+  agents. An explicit choice wins. With `oa agent add`, a trailing
+  `--` clears inherited flags. Use the Vault for secrets. The
+  Antigravity quota setting takes effect on the host when saved.
+- **Skills.** The release service checks the default folders and
+  configured account folders at startup, on update and on discovery.
+  Programs sharing a folder share one check. A failed write leaves
+  the program usable. Check the folder in Activity. Older hosts retain
+  the Skills controls until Set Up This Host Again… updates the service.
+  `oa provider skills CLI` asks the service to write the skills.
+  `oa skill list|install|show` uses the same files without a daemon.
 
 ### What an agent's folder brings, and Codex's hooks (ARMADA-HOST-21, 2026-12-08)
 
@@ -46603,8 +48590,8 @@ carries them (`crates/armada-core/src/skills.rs`):
   in /work: this folder’s settings run …", and a notice to its people.
   The account's: told each project's people once for each Codex home
   (the one its agent's Codex reads, `conversations::Store::codex`: its
-  manifest's own `CODEX_HOME`, else the account's `~/.codex`, the Token
-  Pool or not), its hash kept in the state folder
+  manifest's own `CODEX_HOME`, else the account's `~/.codex`, Token
+  Manager or not), its hash kept in the state folder
   (`codex-account-brings/`, a file for each home and project, named by a
   hash of both), again when it changes.
 - **Codex's own review decides its commands** (Ben's decision 2): where
@@ -46731,7 +48718,7 @@ is proven, and asks a person where it isn't (`crates/armada-core/src/follow.rs`)
   service in the account's home, outside the run and what a case's stop
   ends, writes its handoff (`adopt.json`, `daemon.json`) there, and by
   the program's own words a background session may use the saved sign-in
-  rather than the Token Pool. Its fork's `SessionStart` comes from
+  rather than Token Manager. Its fork's `SessionStart` comes from
   another process than the one that said `SessionEnd`: asked, never
   followed (the daemon test has the case).
 - **What can't be proven is a person's to choose.** A `fork` without
@@ -47054,17 +49041,17 @@ the words in `armada-proto`'s `wait.rs`):
 The Armada app has a file manager of a host's home: Tracker's folder
 view (`olo-folder-view`, "Tracker", "A folder's view") over the
 connected host's account, opened by Armada ▸ New File Manager (⌘N) or
-New ▾ at the side list's foot. New ▾ is a menu button right under the
-list's well, at its inset and as wide as its word, whose menu is the
+New ▾ at the sidebar's foot. New ▾ is a menu button at the left of
+the foot's row, as wide as its word, with the agents' filter taking
+the rest of the row. Its menu is the
 menu bar's own New File Manager, New Terminal, New Terminal in Folder…
 and, after a line, the Project menu's Launch Lead Agent…: each the
 bar's item as it is (its words, keys and whether it can be chosen),
 with its icon, in the bar's order, from one list (`SIDE_NEW`,
 `side_new_menu`); the list's context menu past its rows is the same
-menu. New is dimmed with no host, and folded away where the agents'
-list wouldn't keep its three rows beside it and the host's warnings
-(`sidebar_fixed_h`). In a short window, with no status line under it,
-it keeps the window's inset under it. (It was three 16-point icons with no words, in a
+menu. New is dimmed with no host. A tight window, with no status
+line, has no foot row: New is in the menu bar and the list's menu
+there. (It was three 16-point icons with no words, in a
 corner of their own, until Ben's "we need some other kind of widget
 here for this that's actually intuitive", 2026-12-10.) New File
 Manager opens the host's home. Its row belongs to the project shown
@@ -47501,7 +49488,7 @@ test every road out of the app passes `transport::test_roads`: a
 daemon's socket must be in a test's own folder, a host over SSH or QUIC
 must be one the test started, and a command on this computer is
 answered by the test or not run at all. That last road is a local
-connection's `ArmadaConn::shell()`, which the Token Pool's probe, its
+connection's `ArmadaConn::shell()`, which Token Manager's probe, its
 install, its window and the Screens helper run through. A test that
 wants answers gives them by its host's socket,
 `test_roads::shell_answers(sock, |command| (succeeded, said))`. A test
@@ -47509,8 +49496,8 @@ that gave none fails where the app asked: `shell()` is `#[track_caller]`
 under test, so the panic names the file and line of the call, and
 nothing of the account's paths or the environment. Under test a local
 host's pool is the desktop's unless its test gave answers, so what a
-test shows of the Token Pool doesn't depend on the PATH of the computer
-it runs on, and Open Token Pool opens nothing (`test_roads::program`).
+test shows of Token Manager doesn't depend on the PATH of the computer
+it runs on, and Open Token Manager opens nothing (`test_roads::program`).
 (A window connecting to a made-up host on this computer ran the pool's
 probe through `/bin/sh` as the account wherever `olo-pool` wasn't on
 PATH, and the probe's first answer listed the host again under the
@@ -47532,8 +49519,8 @@ conversation. Repeat the options you want to keep. Without them the CLI
 defaults to Claude and the folder to `.`. Model, effort, parent, role,
 kind and account start unset. Tags, environment, denied tools and flags
 after `--` start empty. Full Permissions, Auto Approve, Keep It Going and
-account connectors start off. The Token Pool starts on except for
-Antigravity. If the Token Pool is off for an existing agent, only a
+account connectors start off. Token Manager starts on except for
+Antigravity. If Token Manager is off for an existing agent, only a
 person can turn it back on. Keep the existing agent's CLI. Changing
 harnesses needs a conversation handover. Kind defaults and the caller's
 limits still apply. Keep `--parent` for a child. Use `oa agent set` or
@@ -47554,23 +49541,23 @@ flags for options too (`-- --model x` set its model).
 
 - **`oa agent add`** (`cli::agent_add`, read by `options_given`): each
   `--tag`, `--env KEY=VALUE` and `--deny-tool NAME` is kept, in the
-  order given; `--token-pool on|off`; what follows `--` is its
-  harness's own flags, given after the daemon's. An option it doesn't
-  take is refused by name, as one given twice or with no value is, and
-  so is a `--cli` or `--effort` it doesn't know (a typo made a Claude
-  Code agent).
+  order given; `--token-manager on|off` (legacy `--token-pool` is still
+  accepted); what follows `--` is its harness's own flags, given after
+  the daemon's. An option it doesn't take is refused by name, as one
+  given twice or with no value is, and so is a `--cli` or `--effort` it
+  doesn't know (a typo made a Claude Code agent).
 - **A variable that is the daemon's to give each run** is no entry's
   (`harness::env_name_refused`, refused by name in `oa` and by the
   daemon in an agent's `AgentUpsert` and anyone's `AgentSetEntry`): its
   sockets and ids and its home (`OLO_ARMADA_*`, `SSH_AUTH_SOCK`,
   `XDG_RUNTIME_DIR`, `HOME`, set over whatever an entry says), its
   temporary folder (`temp::TEMP_VARS`) and containers' socket
-  (`CONTAINER_HOST`), and the Token Pool's (`OLO_POOL_*` and
+  (`CONTAINER_HOST`), and Token Manager's (`OLO_POOL_*` and
   `armada-pty`'s `TOKEN_POOL_ENV_VARS`: the providers' addresses,
-  proxies and certificate, given or taken away by `--token-pool`).
-  Named by an agent, the pool's address could take a child's provider
-  key where the agent said. A person's tree file may still name the
-  temporary folder or containers' socket, as `give_temp` and
+  proxies and certificate, given or taken away by `--token-manager`).
+  Named by an agent, Token Manager's address could take a child's
+  provider key where the agent said. A person's tree file may still name
+  the temporary folder or containers' socket, as `give_temp` and
   `give_containers` let it; a kind's environment is a person's too. The
   screens' folder and `ENABLE_CLAUDEAI_MCP_SERVERS` stay an entry's to
   name: the first yields to a manifest by design, and the second is
@@ -47678,8 +49665,23 @@ items and change sharing.
 Never import a release key on a host with a legacy Vault. It offers
 every usable key to SSH. Set up the Vault service first.
 
-Before sharing a release key, a person imports it with sharing off and
-runs `oa vault reserve TREE ITEM ROLE`. Olo requires a 4096-bit RSA key
+On an updated host, select a Vault item and choose Edit. Key Use sets
+whether the item can sign in through SSH, sign releases or extensions,
+or do neither. Stop sharing the item before changing Key Use. Existing
+keys keep their previous use when the service updates. If the host goes
+back to an older release for a while, the Vault services of v2026.12.13
+to v2026.12.17 still keep Inactive keys out of SSH. The v2026.12.12.3
+service has no such check and offers every shared SSH key, Inactive
+ones too, so stop sharing Inactive keys before going back to that
+release. When the updated service starts again, it restores each item's
+Key Use and tags. It restores Ask too, unless the older service gave the
+item a new sharing term; Ask is then on. You can find
+an item by its title or tags. Import carries over the tags from
+Passwords. A tag never grants permission or selects a use.
+
+Choose the signing role in Add or Import to start with sharing off.
+You can also import with sharing off and run
+`oa vault reserve TREE ITEM ROLE`. Olo requires a 4096-bit RSA key
 for its Chrome extension (`crx`). Use `ed25519` or `ml-dsa-87` for the
 two release keys. The service checks
 that the item has one PKCS#8 private key of the right kind. Reservation
@@ -47721,8 +49723,25 @@ The service trusts the daemon to identify the caller. A program running
 as the daemon's account can bypass `oa` and grant itself permission
 on the service socket.
 
+Ask Before Signing starts on for continuing shares. The For 1 Hour
+preset starts with it off. You can change it in Edit. Both settings
+require the grant above. With Ask on, each signature waits up to
+90 seconds for a person. The wait ends sooner if sharing expires.
+Open Review in Vault, Activity or Helm’s Needs You. Check the host,
+project, agent and run, repository, release tag, key, fingerprint and
+digest. Approve Once applies to those exact inputs. Back leaves the
+question open. Decline refuses the signature. In a shell, use
+`oa vault list TREE` and `oa vault answer TREE QUESTION allow|deny`.
+
+Armada subscribes to the host before reading its pending list once.
+Only people can read it. The daemon checks access to each project
+and sends at most 32 questions. Vault updates replace the questions
+for their own project. Losing the connection retires its questions.
+Open sheets report the change and stay open until closed.
+
 Before building, check each pin with
 `oa vault check-signing TREE ITEM ROLE OWNER/REPO TAG FINGERPRINT`.
+This checks the grant without asking for a signature.
 Use `oa vault sign` with the same arguments to check again and sign.
 It reads stdin and prints a base64 signature. Chrome's RSA key signs
 the 32 raw bytes of the CRX SHA-256 digest with PKCS#1 v1.5. The service
@@ -47792,8 +49811,8 @@ isn't done until it has run against the real one:
   removes run folders older than 3 days (`--days N`), only folders
   named as runs (`MMDD-HHMMSS`, `probe-…`) and never one a process still
   runs from. Nothing prunes by itself. It has no
-  Token Pool and asks none ("A daemon that isn't the account's own has
-  no Token Pool", below), and the tool calls neither `oa pool` nor `oa
+  Token Manager and asks none ("A daemon that isn't the account's own has
+  no Token Manager", below), and the tool calls neither `oa pool` nor `oa
   provider`. Where the slot can't be had (`oa slot exec` refused, or
   not had within its time), the run ends saying so in the slot's own
   words, never "the build failed": the command it runs marks that it
@@ -47811,7 +49830,7 @@ isn't done until it has run against the real one:
   state (`OLO_RESTORE`), where it would show the first project. The self-test fails a
   case that adds a lead and names the run's project, and a helper
   outside those that names it.
-- **Claude Code through the Token Pool, as the account's own goes**
+- **Claude Code through Token Manager, as the account's own goes**
   (Ben, 2026-12-08: "just have the live test go through the same
   proxy/settings as the user claude code (ie token pool)"; until then
   it went direct, on the account's own sign-in, and spent its weekly
@@ -47827,7 +49846,7 @@ isn't done until it has run against the real one:
   account's own install, which otherwise updates itself in the account's
   home as it starts (2026-12-09: 2.1.340 to 2.1.341,
   `~/.local/bin/claude` moved, by a case's own). The
-  run's first lines say which way it goes ("through the Token Pool", or
+  run's first lines say which way it goes ("through Token Manager", or
   "direct: this host's pool is off for it", where those settings name
   no proxy of the pool's: then it runs as before). The daemon's trace
   has `connect` too: a Claude Code case says in its record how many
@@ -48158,9 +50177,9 @@ in it is a fixture, a demo or a painted stand-in):
   `ExecStart`). **What that is:** a `sudo`, `podman` or `base64` a tool
   left in `~/.local/bin` isn't the one Set Up runs by accident. Where
   both are there, Set Up's own check of the account's podman service
-  asks it with the system's podman, the service's own; one only in
-  `~/.local/bin` is still found, last; what the agents run is the
-  daemon's PATH, as before. **What it is not: a wall.** Whatever runs
+  asks it with the system's podman. Set Up still finds a copy installed
+  only in `~/.local/bin`. Agents use the account PATH described under
+  Finding agent programs. **What it is not: a wall.** Whatever runs
   as the account can define a shell function named `sudo` in its
   `~/.bashrc`, change its login shell, or watch its session, and
   nothing run as that account can be kept from it. So it keeps no
@@ -48181,8 +50200,8 @@ in it is a fixture, a demo or a painted stand-in):
   the account's shell** (ARMADA-HOST-9 S-3, 2026-12-09). Set Up's and
   Deprovision's and all the others: the bridges (requests, the
   ordered line, keys, files, the job log, presence, folders,
-  notices), QUIC's bridge's start, Olo's screen helper and the Token
-  Pool's lines go one road over SSH (`transport::exec_line`, with
+  notices), QUIC's bridge's start, Olo's screen helper and Token
+  Manager's lines go one road over SSH (`transport::exec_line`, with
   `ssh_exec` on it), `by_sh`'s; before, an account that signs in to
   fish or tcsh reached no daemon at all ("fish: Missing end to
   balance this if statement"). Carrying a line changes which shell
@@ -48340,7 +50359,7 @@ in it is a fixture, a demo or a painted stand-in):
   lingering from the same files, not from logind. The receipt says
   where Set Up turned the agents' account's lingering on
   (`enabled_dedicated_linger`): a removal that keeps the account turns
-  it off again, unless Olo Rex's or the Token Pool's own services
+  it off again, unless Olo Rex's or Token Manager's own services
   (`rex.service`, `olo-pool.service`) run as that account, asked as the
   step runs (they would end with its last login; the login's lingering
   is kept where its probe finds Rex); a receipt from before has no such
@@ -48485,7 +50504,7 @@ in it is a fixture, a demo or a painted stand-in):
   `docs/designs/armada-machines.md`, headed not built, with what a real
   sandbox would want. passt maps **none of this computer's
   loopback** into the guest: QEMU's own user network made 10.0.2.2 this
-  computer's 127.0.0.1, where the Token Pool and every Armada daemon's
+  computer's 127.0.0.1, where Token Manager and every Armada daemon's
   QUIC port listen, and a guest is where what isn't trusted runs (an
   image pulled from anywhere). "None" isn't "nothing": the guest still
   asks this computer's resolver for DNS (at 169.254.0.53, which passt
@@ -48907,7 +50926,7 @@ in it is a fixture, a demo or a painted stand-in):
   agent makes gets no more than it has, its kind's template applied
   first (`access::narrow_to_maker`: full permissions
   only where it has them, each tool it is denied denied too, and no
-  brief named by path; Token Pool eligibility follows each agent's own
+  brief named by path; Token Manager eligibility follows each agent's own
   manifest and the host's provider setting, not its maker's); an agent's
   upsert makes only, or changes only what it may, so one made meanwhile
   is refused, not written over. (What this review left of the sandbox,
@@ -49889,28 +51908,49 @@ in it is a fixture, a demo or a painted stand-in):
   until one of them is echoed, and a secret is never drawn because none
   of it is.) View ▸ Terminal has the text's size,
   light or dark, and Olo's terminal themes (`ClientConfig::terminal`).
-  **Its keys are a terminal's, by the keyboard profile, as Terminal's
-  and Rex's** (Ben, 2026-12-05: "super+c and super+v must work
-  properly"): the app is one of `OLO_TERMINALS`, its menu bar raw
-  (`MenuBar::said(…, true)`), its keys its own in `app_keys`
-  (`armada.*`: Ctrl+Shift with Windows' keys). The view's `key_down`
-  leaves a command-key chord that is a menu's shortcut to the bar (Edit
-  ▸ Copy, on only with a selection, so ⌘C with none is the program's
-  interrupt), scrolls the history on Shift with Page Up/Down, Home and
-  End, and sends any other command-key chord to the program as Control
-  without the Shift; with one of the window's text fields in front
-  (the message bar's, the Board's, a pin's, a sheet's), Edit's items are
-  the field's, on and off as its own Edit menu has them
-  (`ArmadaApp::edit_field`, which counts only the fields drawn now: the
-  kit leaves the keyboard in a view taken out of the window, docs/TODO.md).
-  The selection and the lock are said to the window's menus by what the
-  view shares (`TerminalView::selection_flag`, `lock_flag`): Edit ▸ Copy
-  and Agent ▸ Unlock Terminal… go by those, and the menus never read the
-  terminal itself. `command_keys` in `main.rs` presses every chord of the
-  bar in the terminal, in each of its locks, and Edit's chords as a
-  person does, with a Mac's keys (⌘ as app_server sends it, the right
-  Ctrl with Shift: `WindowCx::headless_command_key`) and with Windows'.
-  app_server's own sending is its `keymap` tests' (`terminals_keep_ctrl`).
+  **Keyboard shortcuts.** `shortcuts::SECTIONS` orders the Project
+  number keys, View menu and compact section menus. Keep saved tab IDs in
+  `MainTab::ALL` when reordering the sidebar. The keyboard profile uses
+  Command on Mac, Ctrl+Shift on Windows and Alt on BeOS. Hold that
+  modifier and press 9 to switch between Project and Helm. In Project,
+  1 through 8 follow the sidebar from its top, even in Files: 1 to 7 are
+  its pages and 8 shows what the agents' list showed last, an agent or
+  a file manager. In Helm, 1 through 5
+  show Overview, Needs You, Job History, Table and Tiles. In Files,
+  Alt+Command+G (Ctrl+Alt+G on Windows) then 1 through 4 changes
+  folder views. Remapping Icon View leaves Section 1 alone.
+  Use `Menu::open_with` on a submenu and `menu::open_submenu` in
+  the command handler to open it from the keyboard. Return chooses
+  the checked item or the first enabled one. `FilterBar::focus_first`
+  gives a shortcut a target and lets Left and Right move between
+  filters. A `GlyphButton` with `track_focus` joins the tab order.
+  Space or Return presses it.
+  E focuses Message, U attaches a file and J opens a request for
+  review. Reviewing a request never answers it. L locks the visible
+  terminal or asks to unlock it. Cancel is the default. The lock key
+  stays local even when the terminal has no lock.
+  Armada belongs to `OLO_TERMINALS`. Its menu bar uses raw keys.
+  `capture_navigation` handles changes of page and focus before the
+  current field or terminal sees the key. The terminal leaves menu
+  shortcuts to the bar, scrolls on Shift with Page Up, Page Down, Home
+  or End, and passes plain Control keys to the program. Copy without a
+  selection can still interrupt it. The menus read the selection and
+  lock through `TerminalView::selection_flag` and `lock_flag` because
+  the terminal may be handling input when the window asks for its menus.
+  View ▸ Actions opens the page's own menu where it has one. Elsewhere
+  `page_actions.rs` builds the submenu from the page's current selection.
+  The page checks the action again on receipt. Use `Menu::open_with`
+  for a chooser such as Vault's Share, so its key opens the choices
+  without making one. The Job menu shares the list's commands.
+  Sort by Column… uses the focused list when a page has several.
+  Review Notice… gives the keyboard to the first notice drawn.
+  Use `with_focus_handle` to name a group for `contains_focused`
+  without making clicks on its text move the keyboard. In Agent Pins,
+  the control with the focus ring or underline determines which pin
+  and section the Actions menu names. Tab reaches a ready picture.
+  Space or Return opens it.
+  The `command_keys` window tests exercise all three profiles.
+  app_server tests the physical keys in `terminals_keep_ctrl`.
   **The daemon's terminal is the PTY's own and answers what a program asks
   of it** (`GhosttyTerminal::vt_write_answering`: where the cursor is,
   what the terminal is, a mode, a colour); the app's is a mirror and
@@ -50375,8 +52415,13 @@ in it is a fixture, a demo or a painted stand-in):
   Another tab gives it to its own list (the Board's in List view, the
   Vault's items, the Screens list; Pins and Providers have none). A
   sheet or a confirmation that closes gives it back to the tab's
-  (`keyboard_after`), and the window's first connection, or one the
-  person asked for (a host chosen, Retry), gives it to the terminal; a
+  (`keyboard_after`). Activity's Remove Files question gives it back to
+  Activity's list when it is answered, and when it is cancelled the
+  rows stay chosen. A question put away because another page was
+  chosen leaves the keyboard where the choosing put it, so the arrow
+  keys walking the sidebar's pages go on down them. The window's first
+  connection, or one the person asked for (a host chosen, Retry),
+  gives it to the terminal; a
   connection made again by itself after a drop leaves it where it is (a
   person walking the tree had the next arrow sent to the agent), a push
   from the daemon never moves it, and nothing takes it from a field
@@ -50749,11 +52794,11 @@ in it is a fixture, a demo or a painted stand-in):
     wherever a model is set, a tree, a manifest or here, and again as
     the agent starts; blank is none, the harness's own default, where
     it is set and as it is launched, so a kept manifest's empty one
-    never reaches the harness as `--model ""`) and the Token Pool. Never
+    never reaches the harness as `--model ""`) and Token Manager. Never
     restarted for them (`AgentSetAdvanced` never restarts): while it
     runs with other settings than it started with
     (`SessionLineage::started_with`), its view says `restart_pending`
-    and the pane says so. Using the Token Pool asks first, Cancel the
+    and the pane says so. Using Token Manager asks first, Cancel the
     default; it is a person's to turn on (an agent may turn it off, on
     an agent below it, never on itself). The box is the agent's own
     leave, changeable whether the host's pool serves its harness now or
@@ -50766,9 +52811,9 @@ in it is a fixture, a demo or a painted stand-in):
     runs there, Providers has its program sign in on its own, the pool
     serves no such program (Antigravity, Pi), or the box is off. They
     said the pool was used on a host where none ran (the lead's live
-    run, 2026-12-08). Use Token Pool's question says the same of the
+    run, 2026-12-08). Use Token Manager's question says the same of the
     next start. The audit names who changed
-    what, an agent too. `oa assist --message --model --token-pool` is
+    what, an agent too. `oa assist --message --model --token-manager` is
     the same request.
 - **Change Harness or Model…** is on an agent’s row menu and the Agent
   menu. The sheet asks the host for a preview before the person
@@ -50992,13 +53037,21 @@ in it is a fixture, a demo or a painted stand-in):
   ahead, each generation a column astern, siblings abreast; a working
   agent's ship has its sails set and a wake, a resting one its sails
   furled, an ended one is faded. The harbour is at the left: its land
-  has the vault (a strongbox), the Token Pool (a jar of coins) and the
+  has the vault (a strongbox), Token Manager (a jar of coins) and the
   jobs' crane (a crate on its hook while a job runs); terminals are
   launches and unassigned screens barges moored stern-to at its quay; an
   agent's screen is a barge in tow. What passes (a message, a job, a
   question) is drawn as it is told (`fleet_event`), its way under the
   ships and its lamp over them, and everything drawn is a place to go.
   Its timer runs only while something is passing.
+- **Pin updates.** At pins level 6 the daemon adds `PinInfo::updating` to
+  pin lists and pushes. The owner or lead calls `oa pin updating TREE NAME`
+  before changing a pin. The app keeps drafts and pauses that pin’s buttons
+  and action ticks. The daemon checks again when it records a press.
+  The pin writer wakes at the next five minute deadline. A new report
+  renews it. Publishing content, changing owners, removing the pin,
+  stopping either agent, restarting the daemon or passing `--clear` ends it.
+  File uploads and replies to earlier presses leave the report in place.
 - **Agent Pins** (`pins.rs`; the daemon's `pins` table, `oa pin`). A pin
   is a view (blocks) and its data, an agent's own; the app draws each
   block with the kit's controls and sends a press to the pin's owner as
@@ -51071,8 +53124,12 @@ in it is a fixture, a demo or a painted stand-in):
   costs one a place. A size no place drew at the last drawing is let
   go once another of the picture is made. In a wide pin its cells are
   `PICTURE_CELL` across, not stretched. A click opens it whole
-  (`PictureWindow`, the kit's `ImageView`: Fit in Window, Actual
-  Size), decoded for it on a worker. A `command` block shows its
+  in `PictureWindow`, which uses the kit's `ImageView` and the Quick Look
+  keys. A worker decodes the picture. Save (`save`) writes the original
+  bytes under the file name in the same folder as a pin's files. For a
+  picture from Activity, the window uses the row's Save File. Show in
+  Folder (`show-in-folder`) replaces Save and gives the path in the
+  button's value and tip. A `command` block shows its
   lines (by `\n`; blank lines at its end dropped) whole, a dozen high
   and scrolled both ways past that, puts exactly those lines on the
   clipboard, a `\n` between each and none after the last (Copy,
@@ -51607,9 +53664,33 @@ in it is a fixture, a demo or a painted stand-in):
     short window), and types the
     paths through the terminal's own paste (between bracketed-paste
     marks where the program asked) only if the same agent's same run
-    is still shown. Where files given to the terminal go is chosen in
-    one place, `ArmadaApp::terminal_files` (the terminal's lock turns
-    it: a locked agent's terminal gives them to the message bar). A
+    is still shown and the host hasn't said that run ended. Otherwise
+    a toast says that nothing was typed, why, and in whose folder the
+    files are, with the paths in its tip; it stays as long as a
+    failure does (`FAILED_FOR`). The app checks that the run is live
+    before it starts the upload; the host itself takes files into the
+    folder of an agent that isn't running. The app learns that a run
+    ended in three ways. `ServerPush::PtyExited` names the run's
+    `pty_id` and reaches only the windows attached to it. The answer
+    to an attach (`PtyAttached`, `PtyPacked`) says `ended`, read after
+    the window is registered as a viewer: an end before that is in the
+    answer, and one after it is pushed to the window. The app keeps the
+    last 64 ended runs by host and pty id (`ArmadaApp::ended_ptys`)
+    and never clears one, since a run's id is never another run's.
+    The agent's news counts too while it names that run and says the
+    agent isn't running (`ArmadaApp::run_over`); it isn't kept in the
+    list. Nothing held, pasted or typed is written to an ended run,
+    and its last screen stays shown. Typing there isn't drawn ahead of
+    an echo, and what was drawn that way goes when the run ends.
+    Mixed versions have one limit each way. An older host names no run
+    in `PtyExited` and says nothing of an end in an attach, so a newer
+    app learns of the end from the agent's news at the daemon's next
+    look; an upload that finishes before then types its paths into the
+    ended run, where nothing reads them, and no toast says so. An older
+    app reads neither field, and has that limit with any host. Where
+    files given to the terminal go is chosen in one place,
+    `ArmadaApp::terminal_files` (the terminal's lock turns it: a locked
+    agent's terminal gives them to the message bar). A
     write or read that waits on the host does so a quarter second at a
     time (an answer's line read on from where a timed-out read left it),
     so Stop is heard while a host takes nothing or says nothing, and 90
@@ -51792,11 +53873,11 @@ in it is a fixture, a demo or a painted stand-in):
   start or `SIGURG` hot-upgrade, or `tools/dev/host-upgrade`), all six
   host pieces follow release `X` (exact `--tag X` via
   `olo_release::by_tag_or_version`, never falling back to `latest`):
-  daemon + `oa`, `olo-rex-link` helper, Token Pool (`olo-pool-host`),
+  daemon + `oa`, `olo-rex-link` helper, Token Manager (`olo-pool-host`),
   Agent Screens (`~/.local/share/olo/desktop`), Olo-marked skills
   (`~/.claude/skills` and `~/.agents/skills`, leaving user-authored
   skills untouched), and host wiring.
-  - **Safe Token Pool handover (`apps/pool/src/remote.rs`,
+  - **Safe Token Manager handover (`apps/pool/src/remote.rs`,
     `crates/pool/src/host.rs`, `tools/dev/host-upgrade`).** While
     `olo-pool-host` runs (`own=1`), upgrading sends `{"do":"upgrade"}`
     for in-place socket handover so running agent requests finish
@@ -51830,7 +53911,7 @@ in it is a fixture, a demo or a painted stand-in):
     whenever any installed piece lags this app's release `X`, naming
     each behind piece `from → to` with human release names
     (`v2026.12.10.3`), never raw hashes, and routing to Set Up Again…
-    (when Daemon, Helper, or Token Pool need updating) or directly to
+    (when Daemon, Helper, or Token Manager need updating) or directly to
     Agent Screens (when only Agent Screens lag the host's daemon, or
     **View Screens** when held by running screens).
     On a short tile the bar reserves the dot and the whole action
@@ -52013,8 +54094,8 @@ in it is a fixture, a demo or a painted stand-in):
   stays while they do (showing the tab clears nothing), and the tab says
   each in words, its row selected first when the tab is shown and the
   selected fault's sentence under its table, naming the control that is
-  there (the desktop's "Open Token Pool", a host's "Manage Token
-  Pool…"); the count's words are true of each fault by its kind ("1 not
+  there (the desktop's "Open Token Manager", a host's "Open Token
+  Manager…"); the count's words are true of each fault by its kind ("1 not
   installed · 1 can’t sign in", never a fault counted as another's);
   **a slate count is of what the person hasn't seen
   yet**, and goes when the tab is shown. Never both on one tab without
@@ -52024,14 +54105,23 @@ in it is a fixture, a demo or a painted stand-in):
   tab's amber count is of agents that need the person (an approval, a
   question, a sign-in); Status's, of the decisions that wait on them
   (Decisions for Owner), each standing until it is decided. The Providers tab's is of programs an agent of
-  the tree runs that aren't signed in, programs set to the Token Pool
+  the tree runs that aren't signed in, programs set to Token Manager
   where it has no account of their kind turned on, and the pool's
   accounts that are signed out, or out of quota with no other healthy
   one of their kind to serve in their place. A program installed that
   no agent runs and nobody signed in is "Not signed in", plainly; an
   account low on quota still serves, and its row shows it in amber
   (Ben's "(1)" was one with 15 % left).
-- **A daemon that isn't the account's own has no Token Pool**
+- **Token Manager in `oa status`.** The CLI sets `caller.include_token_pool` on
+  `DaemonStatus` to ask for the pool's current switches. Other status
+  requests, including connection checks, skip this probe. The daemon
+  reads one `view` from the same pool it asks at launch. Agents can read
+  `token_pool` in the reply. A connected pool reports `hosted`, `proxy_port`,
+  `on` and the Claude Code and Codex switches. Only people can ask for
+  accounts and usage with `oa pool status`. The installer tracks the
+  separate `olo-pool-host` binary in `host_pieces.pool`. A desktop can
+  serve both clients without that binary.
+- **A daemon that isn't the account's own has no Token Manager**
   (`pool::PoolAt`, found at its start by `PoolAt::for_daemon`). Only a
   daemon whose state folder is the account's default
   (`~/.local/state/olo-armada`, compared as real paths: a link to it, a
@@ -52043,7 +54133,7 @@ in it is a fixture, a demo or a painted stand-in):
   `pool_error` in words, its Providers say no program goes through the
   pool, and an agent the pool is allowed for starts all the same,
   given none of the pool's settings the daemon has, its start saying
-  "no Token Pool for this daemon". (Before, every daemon of the account
+  "no Token Manager for this daemon". (Before, every daemon of the account
   asked the account's pool, a test's and a live run's among them, and
   its people's requests could change it.) `OLO_ARMADA_POOL_SOCK` names
   a pool for a daemon (a test's own). A manifest's own variables are
@@ -52051,7 +54141,7 @@ in it is a fixture, a demo or a painted stand-in):
   settings that way, not by its daemon. The engine of a test
   (`ArmadaEngine::open_in`) has none.
 - **Vault, Providers** (`vault_tab.rs`, `providers.rs`): kit tables; the
-  host's Token Pool is installed, managed and signed in to from the app
+  host's Token Manager is installed, managed and signed in to from the app
   (`olo_pool_ui::remote`, shared with Rex). **A project's Vault is every
   agent's of it** (Ben, 2026-12-08: "the vault is just what is shared
   with agents (any agent)"): any agent of the project lists it, reads
@@ -52373,7 +54463,7 @@ of its own, in the lint's made-up home, seeded with a made-up tree (a
 lead waiting for three builders by `oa wait`, builders, a board, jobs,
 slots, a vault, two pins in the columns and a wide one of decisions),
 and a second project, Billing, whose decision waits on the person (the
-closed project picker's amber count; dana's profile names Website,
+closed location field's amber count; dana's profile names Website,
 which Billing comes before by name, so the window opens on Website):
 `armada-lint seed` starts and seeds it and says its process id,
 `armada-lint end PID` ends it and its agents and cancels its jobs (a
@@ -52672,7 +54762,7 @@ its end held 20 s), with nothing it started running and its folder gone
 Popen's wait: called from its handler while its own main wait held
 Popen's lock, it waited for good, 2026-12-09.)
 
-The macOS client (`.github/workflows/agent-armada-release.yml`) has not
-been built since the app took on the shared screen pane, which is
-Linux's own (`pidfd`, `/proc`): it is to be gated there before a release
-says it has one (TODO, AF-REAL).
+The macOS client has not been built since the app took on the shared
+screen pane, which is Linux's own (`pidfd`, `/proc`): it is to be gated
+there before a release says it has one (TODO, AF-REAL; GitHub Actions
+was disabled and its workflow removed on 2026-12-18).

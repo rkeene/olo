@@ -249,6 +249,9 @@ impl WindowOptions {
         let restore = self.restore_key.as_ref().map(|k| format!("restore:{}", k.split_whitespace().collect::<String>()));
         let mut tags: Vec<&str> = [(self.floating, "floating"), (self.under_pointer, "under-pointer")].into_iter().filter_map(|(on, tag)| on.then_some(tag)).collect();
         tags.extend(restore.as_deref());
+        if crate::chord::local() {
+            tags.push(olo_protocol::app_keys::LOCAL_CHORDS_TAG);
+        }
         WindowSpec {
             title: self.title.clone(),
             size: (w, h),
@@ -302,6 +305,9 @@ pub struct Frame {
     /// It draws the window's menu bar itself, over what it scrolls
     /// (`menu::BarPinned`).
     bar_pinned: bool,
+    /// A layout moved its root or its content, and it follows once both
+    /// have been told (`FrameMessage::Laid`).
+    follow_due: bool,
 }
 
 /// A window that follows what it shows: its size as designed, what its
@@ -343,6 +349,8 @@ pub enum FrameMessage {
     Sized,
     /// A hold on its first showing was let go, or its wait is over.
     HoldLetGo,
+    /// What a layout moved has all been told (`Sized`, `Measured`).
+    Laid,
     /// A display came or went: the room there is may be another.
     Displays,
     /// The bar it pins over what it scrolls has other titles, or none
@@ -608,6 +616,23 @@ impl Frame {
         self.fit.as_ref().is_some_and(|fit| fit.asked.is_some())
     }
 
+    /// Follows once the layout that told it has told all it moved. The
+    /// root hears its new size (`Sized`) before its content says how tall
+    /// it was laid out (`Measured`), and the content says nothing when
+    /// its bounds stayed. Followed at `Sized`, a window its person or app
+    /// sizes, whose content's box fills it, had the old height as its
+    /// need, and asked for it again: Quick Look grew with a tall picture
+    /// and never shrank for a shorter one. And kept as no need when it
+    /// only fitted, a window made shorter than its content's least
+    /// height, which it had been exactly, heard nothing more, and cut
+    /// its content off (`ui_lint_a_fitted_window_its_app_makes_smaller_stays_smaller`).
+    fn follow_when_laid(&mut self, cx: &mut Cx<Self>) {
+        if self.fit.is_some() && !std::mem::replace(&mut self.follow_due, true) {
+            let laid = cx.msg_with(|_: &()| FrameMessage::Laid);
+            cx.after_bounds(move |cx| laid(&(), cx));
+        }
+    }
+
     /// A window that follows what it shows is brought in line with what
     /// its content needs now: asked to be that size (held back until it
     /// is, so it's never seen at the wrong one), or, past the screen's
@@ -715,7 +740,7 @@ impl View for Frame {
                 if let Some(fit) = self.fit.as_mut() {
                     fit.need = Some(need + bar);
                 }
-                self.follow(cx);
+                self.follow_when_laid(cx);
             }
             FrameMessage::Sized => {
                 // Its size noted as the person changes it (not one the
@@ -729,6 +754,10 @@ impl View for Frame {
                 if self.content_height.is_some() {
                     cx.invalidate();
                 }
+                self.follow_when_laid(cx);
+            }
+            FrameMessage::Laid => {
+                self.follow_due = false;
                 self.follow(cx);
             }
             FrameMessage::HoldLetGo => self.follow(cx),
@@ -789,7 +818,10 @@ impl View for Frame {
         if self.fit.as_ref().is_some_and(|fit| !fit.held && fit.need.is_some() && fit.room != frame_room(cx)) {
             cx.after(Duration::ZERO, FrameMessage::Displays);
         }
-        let shown = self.shown(cx);
+        let mut shown = self.shown(cx);
+        if crate::chord::local() && let Some(panel) = crate::chord::inline(cx) {
+            shown = shown.relative().child(panel);
+        }
         // Over all of it: a control lit to say "here" (`spotlight`).
         match self.lit {
             Some((bounds, since)) => shown.relative().child(crate::spotlight::ring(bounds, since)),
@@ -810,6 +842,9 @@ impl Frame {
             // (and a cut text's tip).
             .on_window_mouse_down(|e, cx| {
                 crate::cut::left(cx, true);
+                if crate::chord::local() {
+                    crate::chord::cancel(cx);
+                }
                 crate::menu::press_in(e.position, cx)
             })
             // Text cut short: its whole in a tip (`cut`), at once with ⌘.
@@ -835,7 +870,7 @@ impl Frame {
             })
             // A chord's menus said as it comes, before anything in the
             // window has it (`menu::chord_coming`).
-            .capture_key_down(|e, cx| crate::menu::chord_coming(cx, &e.keystroke))
+            .capture_key_down(crate::menu::chord_coming)
             // The menu bar's keys, when nothing in the window took them
             // (a text field's ⌘C is its own).
             .on_key_down(|e, cx| {
@@ -1115,6 +1150,7 @@ fn framed<V: View, B: FnOnce(&mut Cx<V>) -> V>(mut options: WindowOptions, build
             fit: fit_content.then(|| Fit { design, narrowest, fixed, need: None, asked: None, resizing: None, scrolls: (false, false), first, held: false, room: (0.0, 0.0) }),
             lit: None,
             bar_pinned: false,
+            follow_due: false,
         }
     };
     (spec, frame)
@@ -1133,6 +1169,41 @@ static PROXY: std::sync::OnceLock<Proxy> = std::sync::OnceLock::new();
 /// takes them on the app's looper.
 pub fn proxy() -> Proxy {
     PROXY.get().cloned().unwrap_or_else(|| Proxy::new(|_| {}))
+}
+
+/// Sets up what other threads send the app ([`proxy`]): each message is
+/// taken on the app's looper and given to its [`message_handler`].
+/// [`run`] calls it before the app's startup. The lint's program calls it
+/// for a test that needs an app's message path
+/// (`lint::program_that_ends`).
+pub(crate) fn carry_messages(app: &mut AppCx) {
+    let messenger = olo_interface::app_kit::Messenger::new(app.looper().handle(), |looper, message: Box<dyn Any + Send>| {
+        // Deskbar's Quit, for the app's own quit path.
+        if message.is::<crate::roster::QuitAsked>() {
+            crate::roster::quit_asked(&mut AppCx::on(looper));
+            return;
+        }
+        // A launch forwarded from another process is told the app
+        // took it, or dropped unanswered (so that process opens a
+        // copy of its own) if the app is ending or has nothing to
+        // take it with, or the process gave up.
+        let has_handler = looper.state::<Messages>().is_some_and(|m| m.handler.is_some());
+        if let Some(launch) = message.downcast_ref::<olo_kit_base::instance::Launch>()
+            && (olo_interface::is_quitting() || !has_handler || !takes_launches() || !launch.take())
+        {
+            return;
+        }
+        let Some(mut handler) = looper.state_mut::<Messages>().and_then(|m| m.handler.take()) else { return };
+        handler(message, &mut AppCx::on(looper));
+        if let Some(messages) = looper.state_mut::<Messages>()
+            && messages.handler.is_none()
+        {
+            messages.handler = Some(handler);
+        }
+    });
+    let _ = PROXY.set(Proxy::new(move |message| {
+        messenger.send(message);
+    }));
 }
 
 /// Takes the messages sent through [`proxy`], on the app's looper.
@@ -1280,34 +1351,7 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
     olo_interface::run(app_id, |app| {
         crate::agent::init();
         crate::upgrade::init();
-        // What other threads send the app, taken on its looper.
-        let messenger = olo_interface::app_kit::Messenger::new(app.looper().handle(), |looper, message: Box<dyn Any + Send>| {
-            // Deskbar's Quit, for the app's own quit path.
-            if message.is::<crate::roster::QuitAsked>() {
-                crate::roster::quit_asked(&mut AppCx::on(looper));
-                return;
-            }
-            // A launch forwarded from another process is told the app
-            // took it, or dropped unanswered (so that process opens a
-            // copy of its own) if the app is ending or has nothing to
-            // take it with, or the process gave up.
-            let has_handler = looper.state::<Messages>().is_some_and(|m| m.handler.is_some());
-            if let Some(launch) = message.downcast_ref::<olo_kit_base::instance::Launch>()
-                && (olo_interface::is_quitting() || !has_handler || !takes_launches() || !launch.take())
-            {
-                return;
-            }
-            let Some(mut handler) = looper.state_mut::<Messages>().and_then(|m| m.handler.take()) else { return };
-            handler(message, &mut AppCx::on(looper));
-            if let Some(messages) = looper.state_mut::<Messages>()
-                && messages.handler.is_none()
-            {
-                messages.handler = Some(handler);
-            }
-        });
-        let _ = PROXY.set(Proxy::new(move |message| {
-            messenger.send(message);
-        }));
+        carry_messages(app);
         build(app)
     });
     // (Launches from now on start a copy of their own at once.) What the

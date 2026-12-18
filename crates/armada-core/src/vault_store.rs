@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-use olo_armada_proto::{VaultFieldPayload, VaultItemDetail, VaultItemSummary, VaultReleaseRole, VaultShare, now_ms};
+use olo_armada_proto::{VaultFieldPayload, VaultItemDetail, VaultItemSummary, VaultKeyUse, VaultOptions, VaultReleaseRole, VaultShare, VaultSharing, now_ms};
 use olo_ssh_sign::{looks_like_private_key, private_key, public_blob};
 use olo_sync::Mutex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -19,6 +19,8 @@ use zeroize::Zeroizing;
 
 #[path = "vault_signing.rs"]
 pub mod signing;
+#[path = "vault_policy.rs"]
+mod policy;
 
 use crate::db::{DbError, StoredVaultItem, write_tx};
 use crate::vault::{VaultCrypto, field_named, without_private_keys};
@@ -124,9 +126,13 @@ impl VaultStore {
                 fingerprint TEXT, PRIMARY KEY (tree, item)
             );
             CREATE TEMP TABLE signing_grants (
-                tree TEXT NOT NULL, item TEXT NOT NULL, grant_json TEXT NOT NULL, PRIMARY KEY (tree, item)
+                tree TEXT NOT NULL, item TEXT NOT NULL, grant_json TEXT NOT NULL, question TEXT, PRIMARY KEY (tree, item)
             );
             CREATE TABLE IF NOT EXISTS release_ssh (fingerprint TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS item_policy (
+                tree TEXT NOT NULL, id TEXT NOT NULL, key_use TEXT NOT NULL, tags TEXT NOT NULL,
+                ask INTEGER, share TEXT NOT NULL, share_seen INTEGER NOT NULL, PRIMARY KEY (tree, id)
+            );
             CREATE TABLE IF NOT EXISTS moves (snapshot BLOB PRIMARY KEY, receipt TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS moved_rows (origin BLOB PRIMARY KEY);
             CREATE INDEX IF NOT EXISTS items_expiring
@@ -136,7 +142,10 @@ impl VaultStore {
         let has_items: bool = db.query_row("SELECT EXISTS (SELECT 1 FROM items)", [], |row| row.get(0))?;
         let crypto = if has_items { VaultCrypto::from_key(VaultCrypto::load_key(dir)?) } else { VaultCrypto::open(dir).map_err(|_| VaultError::Crypto)? };
         File::open(dir)?.sync_all()?;
-        Ok(Self { db: Mutex::new(db), crypto })
+        let store = Self { db: Mutex::new(db), crypto };
+        store.migrate_key_use()?;
+        store.keep_policy()?;
+        Ok(store)
     }
 
     pub fn list(&self, tree: &str, agent: bool, at: i64) -> Result<Vec<VaultItemSummary>, VaultError> {
@@ -157,11 +166,27 @@ impl VaultStore {
         Ok(items)
     }
 
-    pub fn add(&self, mut item: VaultItemSummary, creator: Option<&str>, fields: &[VaultFieldPayload]) -> Result<VaultItemSummary, VaultError> {
+    pub fn add(&self, item: VaultItemSummary, creator: Option<&str>, fields: &[VaultFieldPayload]) -> Result<VaultItemSummary, VaultError> {
+        self.put(item, creator, fields, VaultOptions::default(), now_ms())
+    }
+
+    pub(crate) fn put(&self, mut item: VaultItemSummary, creator: Option<&str>, fields: &[VaultFieldPayload], options: VaultOptions, at: i64) -> Result<VaultItemSummary, VaultError> {
+        if creator.is_some() && (options != VaultOptions::default() || item.share != VaultShare::On) {
+            return Err(VaultError::Invalid("Only people can choose how to share an item."));
+        }
+        item.tags.clear();
+        item.key_use = Self::initial_use(fields);
+        item.ask_before_signing = None;
         item.field_keys = fields.iter().map(|field| field.key.clone()).collect();
         let sealed = self.crypto.seal_fields(&item.tree_id, &item.item_id, fields).map_err(|_| VaultError::Crypto)?;
         let db = self.db.lock().unwrap();
-        insert(&db, &item, creator, &sealed)?;
+        let tx = write_tx(&db)?;
+        insert(&tx, &item, creator, &sealed)?;
+        if options != VaultOptions::default() {
+            let actor = item.created_by.clone();
+            self.configure(&tx, &mut item, &options, &actor, at)?;
+        }
+        tx.commit()?;
         Ok(item)
     }
 
@@ -179,28 +204,19 @@ impl VaultStore {
             Self::forget_signer(&tx, tree, id)?;
             tx.execute("DELETE FROM release_keys WHERE tree = ?1 AND item = ?2", [tree, id])?;
             tx.execute("DELETE FROM items WHERE tree = ?1 AND id = ?2", [tree, id])?;
+            tx.execute("DELETE FROM item_policy WHERE tree = ?1 AND id = ?2", [tree, id])?;
         }
         tx.commit()?;
         Ok(())
     }
 
     pub fn share_many(&self, tree: &str, ids: &[String], share: VaultShare, actor: &str, at: i64) -> Result<(), VaultError> {
-        if matches!(share, VaultShare::Until(end) if end <= at) {
-            return Err(VaultError::Invalid("Choose a time in the future."));
-        }
-        let db = self.db.lock().unwrap();
-        let tx = write_tx(&db)?;
-        for id in ids {
-            let mut summary = Self::summary(&tx, tree, id)?;
-            if !summary.share.allows(at) || share == VaultShare::Off {
-                Self::forget_signer(&tx, tree, id)?;
-            }
-            summary.share = share;
-            save_summary(&tx, &summary)?;
-            audit(&tx, "share_changed", tree, id, "", actor)?;
-        }
-        tx.commit()?;
-        Ok(())
+        let sharing = match share {
+            VaultShare::Off => VaultSharing::Off,
+            VaultShare::On => VaultSharing::On,
+            VaultShare::Until(end) => VaultSharing::Until(end),
+        };
+        self.edit(tree, ids, &VaultOptions { sharing: Some(sharing), ..Default::default() }, &VaultAccess { reported_actor: actor.into(), agent: false }, at)
     }
 
     pub fn expire(&self, at: i64) -> Result<(Vec<VaultItemSummary>, Option<i64>), VaultError> {
@@ -238,23 +254,37 @@ impl VaultStore {
         }
         let db = self.db.lock().unwrap();
         let tx = write_tx(&db)?;
-        let (summary, fields) = self.fields(&tx, tree, item)?;
+        let (mut summary, fields) = self.fields(&tx, tree, item)?;
         if summary.share.allows(at) {
             return Err(VaultError::Invalid("Stop sharing the item before reserving it for releases."));
         }
-        if let Some(existing) = Self::role(&tx, tree, item)?
-            && existing != role.name()
-        {
-            return Err(VaultError::Invalid("The key already has a different release role."));
+        match Self::role(&tx, tree, item)?.as_deref() {
+            // (An inactive key's marker gives way to the reservation, as a change of
+            // Key Use to signing removes it. A role this release doesn't know stays.)
+            Some(INACTIVE) => {
+                tx.execute("DELETE FROM release_keys WHERE tree = ?1 AND item = ?2", [tree, item])?;
+            }
+            Some(existing) if existing != role.name() => return Err(VaultError::Invalid("The key already has a different release role.")),
+            _ => {}
         }
-        let ssh = crate::vault_release::open(&fields, role)?.ssh_identity().as_deref().map(fingerprint);
+        let ssh = Self::reserve_key(&tx, tree, item, &fields, role, &access.reported_actor)?;
+        if summary.key_use != Some(VaultKeyUse::Signing(role)) {
+            summary.key_use = Some(VaultKeyUse::Signing(role));
+            summary.ask_before_signing = Some(true);
+            save_summary(&tx, &summary)?;
+        }
+        tx.commit()?;
+        Ok(ssh)
+    }
+
+    fn reserve_key(tx: &Connection, tree: &str, item: &str, fields: &[VaultFieldPayload], role: VaultReleaseRole, actor: &str) -> Result<Option<String>, VaultError> {
+        let ssh = crate::vault_release::open(fields, role)?.ssh_identity().as_deref().map(fingerprint);
         tx.execute("INSERT OR IGNORE INTO release_keys (tree, item, role, fingerprint) VALUES (?1, ?2, ?3, ?4)", params![tree, item, role.name(), ssh])?;
         if let Some(id) = &ssh {
             // Keep the fingerprint even if the item goes. SSH must still refuse a copy.
             tx.execute("INSERT OR IGNORE INTO release_ssh (fingerprint) VALUES (?1)", [id])?;
         }
-        audit(&tx, "release_reserved", tree, item, role.name(), &access.reported_actor)?;
-        tx.commit()?;
+        audit(tx, "release_reserved", tree, item, role.name(), actor)?;
         Ok(ssh)
     }
 
@@ -288,7 +318,7 @@ impl VaultStore {
         let items = Self::listed(&db, tree, true, at)?;
         let mut keys = Vec::new();
         for item in items {
-            if Self::role(&db, tree, &item.item_id)?.is_some() {
+            if item.key_use != Some(VaultKeyUse::Ssh) || Self::role(&db, tree, &item.item_id)?.is_some() {
                 continue;
             }
             let fields = match self.fields(&db, tree, &item.item_id) {
@@ -329,7 +359,7 @@ impl VaultStore {
         let db = self.db.lock().unwrap();
         Self::check_share(&db, tree, item, &VaultAccess { agent: true, reported_actor: reported_actor.to_owned() }, at)?;
         // The agent may still have the identity it listed before the reservation.
-        if Self::role(&db, tree, item)?.is_some() || Self::reserved_identity(&db, blob)? {
+        if Self::summary(&db, tree, item)?.key_use != Some(VaultKeyUse::Ssh) || Self::role(&db, tree, item)?.is_some() || Self::reserved_identity(&db, blob)? {
             audit(&db, "ssh_sign_refused", tree, item, "", reported_actor)?;
             return Err(VaultError::SshKey);
         }
@@ -394,6 +424,8 @@ impl VaultStore {
                 while tx.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE tree = ?1 AND id = ?2)", [&item.tree_id, &item.item_id], |r| r.get(0))? {
                     item.item_id = olo_armada_proto::short_id("vi");
                 }
+                item.key_use = Self::initial_use(&fields);
+                item.ask_before_signing = None;
                 let sealed = self.crypto.seal_fields(&item.tree_id, &item.item_id, &fields).map_err(|_| VaultError::Crypto)?;
                 insert(&tx, &item, row.created_by_agent.as_deref(), &sealed)?;
                 let (saved, opened) = self.fields(&tx, &item.tree_id, &item.item_id)?;
@@ -421,11 +453,42 @@ pub struct VaultAccess {
 
 fn save_summary(db: &Connection, item: &VaultItemSummary) -> Result<(), VaultError> {
     db.execute("UPDATE items SET summary = ?1 WHERE tree = ?2 AND id = ?3", params![serde_json::to_string(item)?, item.tree_id, item.item_id])?;
-    Ok(())
+    save_policy(db, item)
 }
 
 fn insert(db: &Connection, item: &VaultItemSummary, creator: Option<&str>, sealed: &[u8]) -> Result<(), VaultError> {
     db.execute("INSERT INTO items (tree, id, summary, creator, sealed) VALUES (?1, ?2, ?3, ?4, ?5)", params![item.tree_id, item.item_id, serde_json::to_string(item)?, creator, sealed])?;
+    save_policy(db, item)
+}
+
+/// The role of the `release_keys` row that marks an item's key Inactive. A v2026.12.17
+/// service refuses SSH for any item with a row there, whatever its role, and its summary
+/// has no Key Use, so this row is what keeps an inactive key out of SSH while such a
+/// service runs. It names no release role, so nothing signs with it.
+const INACTIVE: &str = "inactive";
+
+/// The release role a `release_keys` row names, as `VaultReleaseRole::name` writes it.
+fn release_role_named(name: &str) -> Option<VaultReleaseRole> {
+    [VaultReleaseRole::Crx, VaultReleaseRole::Ed25519, VaultReleaseRole::MlDsa87].into_iter().find(|role| role.name() == name)
+}
+
+/// `item`'s Key Use, tags and Ask, kept in `item_policy` as well as in its summary, and its
+/// Inactive marker set or cleared to match, with every write of its summary. A
+/// v2026.12.17 service rewrites summaries without the three and never reads that table, so
+/// the store makes them whole from it when it opens (`keep_policy`). The row also keeps
+/// the item's sharing term and the last audit line written so far (`share_seen`), so that
+/// a term that service set later is told apart, even one that ends as the term before it.
+fn save_policy(db: &Connection, item: &VaultItemSummary) -> Result<(), VaultError> {
+    db.execute(
+        "INSERT OR REPLACE INTO item_policy (tree, id, key_use, tags, ask, share, share_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT COALESCE(MAX(seq), 0) FROM audit))",
+        params![item.tree_id, item.item_id, serde_json::to_string(&item.key_use)?, serde_json::to_string(&item.tags)?, item.ask_before_signing, serde_json::to_string(&item.share)?],
+    )?;
+    if item.key_use == Some(VaultKeyUse::Inactive) {
+        db.execute("INSERT OR IGNORE INTO release_keys (tree, item, role, fingerprint) VALUES (?1, ?2, ?3, NULL)", params![item.tree_id, item.item_id, INACTIVE])?;
+    } else {
+        db.execute("DELETE FROM release_keys WHERE tree = ?1 AND item = ?2 AND role = ?3", params![item.tree_id, item.item_id, INACTIVE])?;
+    }
     Ok(())
 }
 

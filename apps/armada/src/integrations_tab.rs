@@ -1,4 +1,4 @@
-//! Project and host installations. Only the view, filter and selected ids survive a reload.
+//! Managed servers and skills. Only the view, filter and selected ids survive a reload.
 use super::*;
 use olo_armada_proto::integrations::{AgentSkill, Auth, Binding, Installed, Mcp, Origin, Reload, Scope, Server, Skill, Skills, Status, Support, Transport};
 use olo_kit::{
@@ -59,7 +59,6 @@ pub(super) enum Task {
 pub(super) struct Catalog {
     entries: Vec<Entry>,
     codex_login: bool,
-    projects: Vec<String>,
     errors: Vec<String>,
 }
 
@@ -71,6 +70,14 @@ enum Entry {
 }
 
 impl Entry {
+    fn projects(&self) -> &[String] {
+        match self {
+            Self::Managed(s) => &s.projects,
+            Self::Skill(s) => &s.projects,
+            Self::Account(_) => &[],
+        }
+    }
+
     fn scope(&self) -> Scope {
         match self {
             Self::Managed(s) => s.scope,
@@ -136,7 +143,7 @@ impl Entry {
                 }
                 match s.origin {
                     Origin::BuiltIn => "Built in",
-                    Origin::Local => "Local",
+                    Origin::LegacyLocal => "Missing",
                     Origin::Imported { .. } => "Installed",
                 }
             }
@@ -146,7 +153,8 @@ impl Entry {
     fn column(&self, title: &str, project: &str) -> String {
         match title {
             "Server" | "Skill" => self.name().to_owned(),
-            "Scope" => if self.scope() == Scope::Host { tr("Host") } else { project }.to_owned(),
+            "Scope" if self.projects().len() > 1 => olo_kit::tr!("Projects ({})", self.projects().len()),
+            "Scope" => if self.scope() == Scope::Host { tr("Global") } else { project }.to_owned(),
             "Revision" => match self {
                 Self::Skill(s) => revision(s),
                 _ => String::new(),
@@ -173,9 +181,11 @@ fn oauth(s: &Server) -> bool {
 }
 
 fn field_available<'a>(items: &'a [VaultItemSummary], tree: &str, binding: &Binding) -> Option<&'a VaultItemSummary> {
-    items
-        .iter()
-        .find(|i| i.tree_id == tree && i.item_id == binding.item_id && i.share.allows(chrono::Utc::now().timestamp_millis()) && i.field_keys.contains(&binding.field) && !vault_tab::is_ssh_key(i))
+    let (item, field) = match binding.by_project.get(tree) {
+        Some((item, field)) => (item, field),
+        None => (&binding.item_id, &binding.field),
+    };
+    items.iter().find(|i| i.tree_id == tree && &i.item_id == item && i.share.allows(chrono::Utc::now().timestamp_millis()) && i.field_keys.contains(field) && !vault_tab::is_ssh_key(i))
 }
 
 fn request(tree: &str, scope: Scope, change: Mcp) -> Request {
@@ -204,14 +214,13 @@ impl Catalog {
             match conn.call(call) {
                 Ok(ResponseData::McpServers(data)) if !skills => {
                     result.codex_login |= matches!(data.support.get("codex"), Some(Support::Managed { browser_sign_in: true }));
-                    if scope == Scope::Host {
-                        result.projects = data.affected_projects;
-                    }
                     result.entries.extend(data.managed.into_iter().filter(|s| s.scope == scope).map(Entry::Managed));
                     result.entries.extend(data.antigravity_read_only.into_iter().map(Entry::Account));
                 }
-                Ok(ResponseData::ManagedSkills(data)) if skills => result.entries.extend(data.skills.into_iter().filter(|s| s.scope == scope).map(Entry::Skill)),
-                Err(e) => result.errors.push(format!("{} · {}", tr(if scope == Scope::Host { "Host" } else { "Project" }), e)),
+                Ok(ResponseData::ManagedSkills(data)) if skills => {
+                    result.entries.extend(data.skills.into_iter().filter(|s| s.scope == scope && matches!(s.origin, Origin::Imported { .. })).map(Entry::Skill))
+                }
+                Err(e) => result.errors.push(format!("{} · {}", tr(if scope == Scope::Host { "Global" } else { "Project" }), e)),
                 _ => result.errors.push(tr("the daemon answered something else").into()),
             }
         }
@@ -232,9 +241,9 @@ pub(super) struct Pane {
     reading: bool,
     catalog: Arc<Catalog>,
     visible: Vec<usize>,
+    compact: bool,
     details: bool,
     preview: Child<TextView>,
-    copies: ListModel,
     programs: ListModel,
     dialog: Option<olo_kit::WindowHandle<dialog::Editor>>,
 }
@@ -260,9 +269,9 @@ impl Pane {
             reading: false,
             catalog: Default::default(),
             visible: Vec::new(),
+            compact: false,
             details: false,
             preview: text_view(cx, |v| v.wrap(true).links(false)),
-            copies: ListModel::new(false),
             programs: ListModel::new(false),
             dialog: None,
         }
@@ -386,7 +395,6 @@ impl ArmadaApp {
         cx.work(
             move || {
                 let data = conn.call(req).and_then(skill_data)?;
-                // A host can have two local copies with the same name and different revisions.
                 if data.skills.first().is_none_or(|s| s.id != id) {
                     return Err(tr("Conflict").into());
                 }
@@ -466,7 +474,7 @@ impl ArmadaApp {
 fn scope_name(scope: Scope, project: &str) -> String {
     match scope {
         Scope::Project => format!("{} · {project}", tr("Project")),
-        Scope::Host => tr("Host").into(),
+        Scope::Host => tr("Global").into(),
     }
 }
 
@@ -549,7 +557,10 @@ impl ArmadaApp {
             let longest = pane.visible.iter().map(|&i| pane.catalog.entries[i].state(cli)).collect::<BTreeSet<_>>().into_iter().map(|s| width(tr(s))).fold(0.0, f32::max);
             (longest + 28.0).max(86.0)
         };
-        let mut extra = vec![("Scope", Column::new("Scope", width(tr("Host")).max(width(project).min(118.0)) + 18.0).fits_title()), (kind, Column::new(kind, kind_width).fits_title())];
+        let mut extra = vec![
+            ("Scope", Column::new("Scope", width(tr("Global")).max(width(&olo_kit::tr!("Projects ({})", 99))).max(width(project).min(118.0)) + 18.0).fits_title()),
+            (kind, Column::new(kind, kind_width).fits_title()),
+        ];
         for cli in CLIENTS {
             extra.push((cli.display_name(), Column::new(cli.display_name(), status_width(Some(cli))).fits_title()));
         }
@@ -561,7 +572,7 @@ impl ArmadaApp {
                 extra.remove(1);
             }
             if used(&extra) + 88.0 > room {
-                extra[0].1 = Column::new("Scope", width(tr("Host")).max(50.0) + 16.0).fits_title();
+                extra[0].1 = Column::new("Scope", width(tr("Global")).max(50.0) + 16.0).fits_title();
                 extra[1].1.width = extra[1].1.width.min((room - extra[0].1.width - 80.0).max(65.0));
             }
         }
@@ -614,16 +625,83 @@ impl ArmadaApp {
         sorts(table, cx, id, list, &titles).into_element()
     }
 
+    pub(super) fn integration_actions(&self, menu: Menu) -> Menu {
+        let pane = &self.integrations;
+        let range = if self.active_tree.is_none() { 2 } else { pane.choice().map_or(0, |c| c.range.min(2)) };
+        let mut scope = Menu::new("Scope").open_with("Scope…", "integrations.scope");
+        for (i, title) in ["All", "Projects", "Global"].into_iter().enumerate() {
+            scope = scope.item(title, format!("integrations.scope.{i}")).checked(i == range).enabled(self.active_tree.is_some() && pane.at.is_some());
+        }
+        let picked = pane.picked();
+        let ready = pane.at.is_some() && !pane.reading && pane.dialog.as_ref().is_none_or(|w| !w.is_open());
+        let writable = ready && picked.is_some_and(Entry::writable);
+        let skill = ready && matches!(picked, Some(Entry::Skill(_)));
+        let (login, test) = match picked {
+            Some(Entry::Managed(s)) if ready && oauth(s) => (pane.catalog.codex_login && s.harnesses.contains(&CliKind::Codex), false),
+            Some(Entry::Managed(s)) if ready => (false, !missing_binding(s, &self.vault)),
+            _ => (false, false),
+        };
+        menu.submenu(scope)
+            .item("Details…", "integrations.details")
+            .enabled(pane.compact && !pane.details && picked.is_some())
+            .item("Back", "integrations.back")
+            .enabled(pane.compact && pane.details)
+            .separator()
+            .item("Add Server…", "integrations.add")
+            .enabled(ready && !pane.skills())
+            .item("Import Skill…", "integrations.import")
+            .enabled(ready && pane.skills())
+            .separator()
+            .item("Edit…", "integrations.edit")
+            .enabled(writable)
+            .item("Files…", "integrations.files")
+            .enabled(skill)
+            .item("Sign In…", "integrations.login")
+            .enabled(login)
+            .separator()
+            .item("Test Connection", "integrations.test")
+            .enabled(test)
+            .item("Update…", "integrations.update")
+            .enabled(skill && writable)
+            .item("Reload…", "integrations.reload")
+            .enabled(skill)
+            .item("Remove…", "integrations.remove")
+            .enabled(writable)
+    }
+
+    pub(super) fn integration_command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        let action = match command {
+            "integrations.details" => Action::Details,
+            "integrations.back" => Action::Back,
+            "integrations.add" if !self.integrations.skills() => Action::Open(Task::Add),
+            "integrations.import" if self.integrations.skills() => Action::Open(Task::Add),
+            "integrations.edit" => Action::Open(Task::Edit),
+            "integrations.files" => Action::Open(Task::Inspect),
+            "integrations.login" => Action::Open(Task::Login),
+            "integrations.test" => Action::Open(Task::Test),
+            "integrations.update" => Action::Open(Task::Update),
+            "integrations.reload" => Action::Open(Task::Reload),
+            "integrations.remove" => Action::Open(Task::Remove),
+            _ => {
+                let Some(i @ 0..=2) = command.strip_prefix("integrations.scope.").and_then(|s| s.parse::<usize>().ok()) else { return false };
+                Action::Range(i)
+            }
+        };
+        self.integrations_action(action, cx);
+        true
+    }
+
     pub(super) fn build_integrations_tab(&mut self, cx: &mut Cx<Self>, avail_w: f32, h: f32) -> Element {
         let w = avail_w - self.page_insets();
         let project = self.shown_project().map(|p| p.name.clone()).or_else(|| self.active_tree.clone()).unwrap_or_default();
         let back = self.back_in_page();
+        let short = h < 476.0 || w < 510.0;
+        self.integrations.compact = short;
         let pane = &self.integrations;
         let skills = pane.skills();
         let item = pane.picked();
         let gap = if h < 210.0 { m::TIGHT } else { m::STACK };
         let mut page = div().size_full().flex().flex_col().gap(px(gap));
-        let short = h < 476.0 || w < 510.0;
         if short && pane.details && item.is_some() {
             self.integrations.filter_drawn = false;
             return self.integration_details(cx, self.integrations.picked().unwrap(), &project, w, h, true);
@@ -635,11 +713,10 @@ impl ArmadaApp {
         if back {
             head = head.child(ArrowButton::back("Show Agents").on_click(cx.msg(Msg::ShowSidebar)));
         }
-        let range =
-            MenuField::new("mcp-scope", ["Project and Host", "Project", "Host"].map(SharedString::from).to_vec(), if project.is_empty() { 2 } else { pane.choice().map_or(0, |c| c.range.min(2)) })
-                .enabled(!project.is_empty())
-                .name("Scope")
-                .on_change(cx.msg_with(|i: &usize| Msg::Integrations(Action::Range(*i))));
+        let range = MenuField::new("mcp-scope", ["All", "Projects", "Global"].map(SharedString::from).to_vec(), if project.is_empty() { 2 } else { pane.choice().map_or(0, |c| c.range.min(2)) })
+            .enabled(!project.is_empty())
+            .name("Scope")
+            .on_change(cx.msg_with(|i: &usize| Msg::Integrations(Action::Range(*i))));
         let range_w = range.natural_width();
         let range = range.width(range_w);
         let switch_room = w - add_width - m::SPACING - if back { m::CONTROL_HEIGHT + m::SPACING } else { 0.0 };
@@ -694,9 +771,19 @@ impl ArmadaApp {
         if compact {
             header = header.child(ArrowButton::back("Back").on_click(cx.msg(Msg::Integrations(Action::Back))));
         }
-        header = header
-            .child(div().flex_1().min_w_0().child(StringView::new(item.name().to_owned()).bold(true).cut(true)))
-            .child(div().flex_1().min_w_0().child(StringView::new(scope_name(item.scope(), project)).small(true).dim(true).cut(true).right(true)));
+        header = header.child(div().flex_1().min_w_0().child(StringView::new(item.name().to_owned()).bold(true).cut(true))).child(
+            div().flex_1().min_w_0().child(
+                StringView::new(if item.projects().len() > 1 {
+                    item.projects().iter().map(|id| self.shown_projects().find(|t| &t.tree_id == id).map_or(id, |t| &t.name).as_str()).collect::<Vec<_>>().join(", ")
+                } else {
+                    scope_name(item.scope(), project)
+                })
+                .small(true)
+                .dim(true)
+                .cut(true)
+                .right(true),
+            ),
+        );
         page = page.child(header);
         let mut footer = button_row().flex_wrap().w_full().flex_shrink_0();
         match item {
@@ -778,7 +865,7 @@ impl ArmadaApp {
             }
             Entry::Skill(s) => {
                 let source = match &s.origin {
-                    Origin::Imported { source } => source.clone(),
+                    Origin::Imported { source } => crate::projects::shown_path(source, self.host_home_ref()).into_owned(),
                     _ => tr(item.state(None)).to_string(),
                 };
                 if h >= 184.0 || (h >= 122.0 && w >= 600.0) {
@@ -787,30 +874,15 @@ impl ArmadaApp {
                 if h >= 184.0 {
                     page = page.child(div().flex_1().min_h_0().w_full().child(pane.preview.element()));
                 }
-                if h >= 246.0 {
-                    let state = width(tr("Conflict")).max(width(tr("Installed"))).max(width(tr("Status"))) + 20.0;
-                    let readers = (w * 0.42).min(252.0);
-                    let columns = vec![
-                        Column::new("Folder", (w - state - readers - olo_kit::widgets::SCROLL_BAR - 4.0).max(60.0)).no_sort(),
-                        Column::new("Programs", readers).no_sort(),
-                        Column::new("Status", state).no_sort(),
-                    ];
-                    let copies = ColumnListView::new(cx, "skill-copies", &pane.copies, columns, s.copies.len(), |app: &Self, cell: &mut Cell, g| {
-                        let Some(Entry::Skill(s)) = app.integrations.picked() else { return };
-                        let Some(c) = s.copies.get(cell.row) else { return };
-                        match cell.column {
-                            0 => cell.text(g, c.folder.clone()),
-                            1 => cell.text(g, c.harnesses.iter().map(|cli| cli.display_name()).collect::<Vec<_>>().join(", ")),
-                            _ => cell.text(g, tr(if c.conflict { "Conflict" } else { "Installed" })),
-                        }
-                    })
-                    .row_height(m::CONTROL_HEIGHT)
-                    .empty_text("Missing");
-                    page = page.child(div().w_full().h(px(82.0)).flex_shrink_0().child(copies));
+                if h >= 222.0
+                    && let Some(install) = s.copies.first()
+                {
+                    let programs = install.harnesses.iter().map(|cli| cli.display_name()).collect::<Vec<_>>().join(", ");
+                    page = page.child(StringView::new(programs).small(true).cut(true));
                 }
                 footer = footer.child(action(cx, "Files…", Task::Inspect));
                 if item.writable() {
-                    footer = footer.child(action(cx, "Update…", Task::Update));
+                    footer = footer.child(action(cx, "Edit…", Task::Edit)).child(action(cx, "Update…", Task::Update));
                 }
                 footer = footer.child(action(cx, "Reload…", Task::Reload));
             }
@@ -846,11 +918,13 @@ mod tests {
                 id: id.into(),
                 name: "issues".into(),
                 scope: *scope,
+                projects: vec![],
                 revision: "1".into(),
                 transport: Transport::Http { url: format!("https://{id}.example/mcp"), auth: Auth::None },
                 harnesses: vec![CliKind::Codex],
                 status: Status::Untested,
                 tested_at: None,
+                tested_project: None,
             };
             Ok(ResponseData::McpServers(Servers { managed: vec![s], support: Default::default(), antigravity_read_only: vec![], affected_projects: vec![] }))
         });

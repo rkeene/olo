@@ -189,7 +189,7 @@ fn make_rows(app: &Activity) -> Vec<RowRef> {
 fn cpu_time(s: f64) -> String {
     let t = s.max(0.0);
     let (h, mi, sec) = ((t / 3600.0) as u64, (t % 3600.0 / 60.0) as u64, t % 60.0);
-    if h > 0 { format!("{h}:{mi:02}:{:02.0}", sec.floor()) } else { format!("{mi}:{sec:04.1}") }
+    if h > 0 { format!("{h}:{mi:02}:{:02.0}", sec.floor()) } else { format!("{mi}:{:0>4}", style::decimal(sec)) }
 }
 
 /// When a process started (since boot), as a time today or a date.
@@ -208,7 +208,7 @@ pub fn signal_menu(pids: &[i32]) -> Menu {
     let mut menu = Menu::new("Send Signal");
     let pids = pids_text(pids);
     for (n, name, what) in SIGNALS {
-        menu = menu.item(format!("{what} ({name})"), format!("signal:{pids}:{n}"));
+        menu = menu.item(format!("{} ({name})", olo_kit::words::tr(what)), format!("signal:{pids}:{n}"));
     }
     menu
 }
@@ -223,7 +223,7 @@ pub fn priority_menu(pids: &[i32], nices: &[i32]) -> Menu {
     let all = nices.first().copied().filter(|n| nices.iter().all(|m| m == n));
     let pids = pids_text(pids);
     for (n, name) in PRIORITIES {
-        menu = menu.item(format!("{name} ({n})"), format!("nice:{pids}:{n}")).checked(all == Some(n));
+        menu = menu.item(format!("{} ({n})", olo_kit::words::tr(name)), format!("nice:{pids}:{n}")).checked(all == Some(n));
     }
     menu
 }
@@ -238,7 +238,7 @@ fn row_menu(app: &Activity, pids: &[i32]) -> Menu {
     let mut menu = Menu::new("")
         .item("Inspect", format!("inspect:{first}"))
         .separator()
-        .item(if several { olo_kit::tr!("Quit {} Processes", pids.len()) } else { "Quit".into() }, format!("quit:{list}"))
+        .item(if several { olo_kit::tr!("Quit {} Processes", pids.len()) } else { olo_kit::words::tr("Quit").into() }, format!("quit:{list}"))
         .item(if several { olo_kit::tr!("Force Quit {} Processes…", pids.len()) } else { olo_kit::words::tr("Force Quit…").into() }, format!("force-quit:{list}"))
         .separator()
         .submenu(signal_menu(pids))
@@ -295,11 +295,11 @@ fn cell_text(app: &Activity, r: RowRef, column: usize) -> (String, Option<(u16, 
         0 => pr.name.clone(),
         1 => pr.pid.to_string(),
         2 => pr.user.clone(),
-        3 => format!("{:.1}", pr.cpu),
+        3 => style::decimal(pr.cpu),
         // Kernel threads have no memory of their own.
         4 if pr.memory == 0 => unknown(),
         4 => format_size(pr.memory),
-        5 => pr.threads.to_string(),
+        5 => style::integer(pr.threads),
         6 => pr.read.map_or_else(unknown, |v| Unit::Rate.format(v)),
         7 => pr.written.map_or_else(unknown, |v| Unit::Rate.format(v)),
         8 => pr.sent.map_or_else(unknown, |v| Unit::Rate.format(v)),
@@ -310,7 +310,7 @@ fn cell_text(app: &Activity, r: RowRef, column: usize) -> (String, Option<(u16, 
         13 => started(app, pr.started),
         // A GPU's: how much of it this process keeps busy; blank if it
         // doesn't use it.
-        n => pr.gpus.get(n - GPU_COLUMNS).copied().flatten().map_or_else(String::new, |v| format!("{v:.1}")),
+        n => pr.gpus.get(n - GPU_COLUMNS).copied().flatten().map_or_else(String::new, style::decimal),
     };
     (text, None)
 }
@@ -518,7 +518,7 @@ pub fn view(app: &mut Activity, width: f32, cx: &mut Cx<Activity>) -> Element {
     // The totals and the buttons under the list.
     let threads: u64 = app.processes.iter().map(|p| p.threads as u64).sum();
     let summary: SharedString =
-        olo_kit::tr!("{} of {} processes, {} threads · {} CPU", rows.refs.len(), app.processes.len(), threads, app.latest("cpu").map(|v| format!("{v:.0}%")).unwrap_or_default()).into();
+        olo_kit::tr!("{} of {} processes, {} threads · {} CPU", style::thousands(rows.refs.len()), style::thousands(app.processes.len()), style::integer(threads), app.latest("cpu").map(|v| style::percent(v, 0)).unwrap_or_default()).into();
     // The buttons act on every process chosen (Inspect on the first).
     let bw = 96.0;
     let actions = [("Inspect", "inspect"), ("Quit", "quit"), ("Force Quit…", "force-quit")];

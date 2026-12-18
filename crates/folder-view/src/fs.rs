@@ -30,9 +30,8 @@ pub struct Entry {
     /// The icon of the Olo application this program (or a link to it)
     /// is.
     pub app_icon: Option<&'static str>,
-    /// A download being written (Chrome's `NAME.crdownload`): shown as
-    /// `NAME`, with how far along it is when it says how big it will be
-    /// (`Some`, `olo_kit_base::files::EXPECTED_SIZE`).
+    /// Tracker shows the final name of a Browser or Chrome download and
+    /// its progress when the file has `olo_kit_base::files::EXPECTED_SIZE`.
     pub downloading: Option<Option<u64>>,
     /// A link leading out of what the view may show (an Olo Agent Armada
     /// host's home, `armada://`), with where it says it leads: drawn as a
@@ -83,6 +82,29 @@ impl std::fmt::Debug for Shown {
     }
 }
 
+// Browser adds the download ID and a UUID to keep concurrent transfers
+// apart. A .download suffix alone can belong to an ordinary file.
+fn download_name(name: &str) -> Option<&str> {
+    if let Some(done) = name.strip_suffix(olo_kit_base::files::DOWNLOADING) {
+        return (!done.is_empty()).then_some(done);
+    }
+    let (stem, uuid) = name.strip_suffix(".download")?.rsplit_once('.')?;
+    let (done, id) = stem.rsplit_once('.')?;
+    if done.is_empty() || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || uuid.len() != 36 {
+        return None;
+    }
+    for (i, b) in uuid.bytes().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return None;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    Some(done)
+}
+
 impl Entry {
     /// What it is, as a number that differs from another entry's when
     /// anything a view shows of it from its own fields does (its path,
@@ -102,7 +124,7 @@ impl Entry {
     pub fn shown(&self) -> &ShownTexts {
         self.shown.0.get_or_init(|| {
             let kind = match (self.downloading, self.broken) {
-                (None, false) if self.launcher.is_none() => SharedString::new_static(self.kind.name()),
+                (None, false) if self.launcher.is_none() && self.leads_out.is_none() => SharedString::new_static(self.kind.display_name()),
                 _ => self.kind_text().into(),
             };
             std::sync::Arc::new(ShownTexts { name: self.label().to_owned().into(), size: self.size_text().into(), modified: olo_sync::Mutex::new(None), kind })
@@ -131,7 +153,7 @@ impl Entry {
             return &l.label;
         }
         match self.downloading {
-            Some(_) => self.name.strip_suffix(olo_kit_base::files::DOWNLOADING).filter(|n| !n.is_empty()).unwrap_or(&self.name),
+            Some(_) => download_name(&self.name).unwrap_or(&self.name),
             None => &self.name,
         }
     }
@@ -179,9 +201,9 @@ impl Entry {
             return kind.into();
         }
         match (self.downloading, self.progress()) {
-            (Some(_), Some(p)) => format!("Downloading, {}%", (p * 100.0).floor() as u32),
-            (Some(_), None) => "Downloading".into(),
-            (None, _) => self.kind.name().into(),
+            (Some(_), Some(p)) => olo_kit::tr!("Downloading, {}", olo_kit::style::percent(f64::from((p * 100.0).floor()), 0)),
+            (Some(_), None) => olo_kit::words::tr_keyed("File Downloading", "Downloading").into(),
+            (None, _) => self.kind.display_name().into(),
         }
     }
 
@@ -515,12 +537,7 @@ fn entry_checked(path: &Path, launchers: Option<&std::sync::OnceLock<olo_xdg::la
     };
     let is_dir = meta.is_dir();
     let mode = meta.permissions().mode();
-    // A download being written: where it goes once done, and how big it
-    // will be if it says.
-    let downloading = (!is_dir)
-        .then(|| path.to_str()?.strip_suffix(olo_kit_base::files::DOWNLOADING).filter(|p| !p.ends_with('/')).map(PathBuf::from))
-        .flatten()
-        .map(|done| (done, olo_kit_base::files::expected_size(path)));
+    let downloading = (!is_dir).then(|| download_name(path.file_name()?.to_str()?)).flatten().map(|done| (path.with_file_name(done), olo_kit_base::files::expected_size(path)));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
     // (A launcher is read as it is listed, on the lister's worker: a file
     // of a few hundred bytes, and only one named `….desktop`.)
@@ -1229,10 +1246,35 @@ pub(crate) mod tests {
             assert_eq!(e.kind_text(), "Downloading, 30%");
             assert_eq!(e.size_text(), "3.1 of 10 MB");
         }
-        // Only a name with something before the suffix.
-        let odd = dir.join(".crdownload");
-        std::fs::write(&odd, b"x").unwrap();
-        assert_eq!(entry(&odd).unwrap().downloading, None);
+        let uuid = "97559cc6-3e24-4649-9af3-dd7c9d7ee72d";
+        let p = dir.join(format!("May.2026.pdf.3.{uuid}.download"));
+        std::fs::write(&p, b"data").unwrap();
+        let e = entry(&p).unwrap();
+        assert_eq!((e.label(), e.kind, e.downloading), ("May.2026.pdf", Kind::Pdf, Some(None)));
+        assert_eq!(e.progress(), None);
+        if olo_kit_base::files::set_expected_size(&p, 16) {
+            let e = entry(&p).unwrap();
+            assert_eq!(e.downloading, Some(Some(16)));
+            assert_eq!(e.progress(), Some(0.25));
+            assert_eq!(e.kind_text(), "Downloading, 25%");
+        }
+        for name in [
+            ".crdownload".into(),
+            ".download".into(),
+            "name.download".into(),
+            format!("name.a.{uuid}.download"),
+            format!("name..{uuid}.download"),
+            format!("name.3.{}.download", uuid.replace('-', "0")),
+            format!("name.3.{}.download", uuid.replace('a', "g")),
+            "name.3.bad.download".into(),
+            format!(".3.{uuid}.download"),
+        ] {
+            let p = dir.join(&name);
+            std::fs::write(&p, b"x").unwrap();
+            let e = entry(&p).unwrap();
+            assert_eq!(e.downloading, None, "{name}");
+            assert_eq!(e.label(), name);
+        }
     }
 
     #[test]

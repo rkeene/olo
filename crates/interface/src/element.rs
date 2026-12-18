@@ -149,6 +149,26 @@ pub enum TextInputEvent {
     Unmark,
     /// What was being composed goes.
     DeleteMarked,
+    /// `text` takes the place of `before` bytes before the caret and
+    /// `after` after it (an input method's `delete_surrounding_text` and
+    /// what it commits with it: app_server putting a held letter's accent
+    /// in its place).
+    ReplaceSurrounding { before: usize, after: usize, text: String },
+}
+
+/// What a text field is for, as the input method is told
+/// ([`InteractiveElement::text_purpose`]): app_server's accents show for
+/// a held letter in a field of words, never in a password's or a
+/// terminal's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextPurpose {
+    /// Words (the default).
+    #[default]
+    Normal,
+    /// A password, or anything else not to be shown or kept.
+    Password,
+    /// A terminal: keys are commands as much as text, and repeat.
+    Terminal,
 }
 
 pub(crate) struct CanvasSpec {
@@ -286,6 +306,8 @@ pub struct Interactivity {
     pub(crate) focus_changed: SmallVec<[Listener<bool>; 1]>,
     /// It takes typing while it has the keyboard.
     pub(crate) text_input: Option<Listener<TextInputEvent>>,
+    /// What the typing is for, as the input method is told.
+    pub(crate) text_purpose: TextPurpose,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
@@ -899,6 +921,14 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// What this element's typing is for, such as a password or a
+    /// terminal. The window tells the input method when the element gets
+    /// the keyboard. An element that doesn't say takes words.
+    fn text_purpose(mut self, purpose: TextPurpose) -> Self {
+        self.interactivity().text_purpose = purpose;
+        self
+    }
+
     /// A key nothing with the keyboard took, wherever the keyboard is in
     /// the window (after what has it and everything that holds it; the
     /// first such element in the window to stop it has it): the keys a
@@ -1062,14 +1092,17 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Name an element for `FocusHandle::focus` or a group for
+    /// `FocusHandle::contains_focused`. Keep its existing Tab and click behavior.
+    fn with_focus_handle(mut self, handle: &crate::FocusHandle) -> Self {
+        self.interactivity().focus_handle = Some(handle.id());
+        self
+    }
+
     /// It can have the keyboard (a click gives it), and `handle` is how
     /// its view gives it the keyboard and knows whether it has it.
-    fn track_focus(mut self, handle: &crate::FocusHandle) -> Self {
-        let inter = self.interactivity();
-        inter.focusable = true;
-        inter.click_focus = true;
-        inter.focus_handle = Some(handle.id());
-        self
+    fn track_focus(self, handle: &crate::FocusHandle) -> Self {
+        self.focusable().with_focus_handle(handle)
     }
 
     /// It counts as having the keyboard while anything it holds has it:

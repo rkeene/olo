@@ -35,8 +35,10 @@ thread_local! {
         // A reset must send Off. An omitted field leaves the server's
         // setting in place for clients built before this option.
         d.keyboard.drag_windows = Some(olo_protocol::DragKey::Off);
-        // And the ASUS display key's.
+        // And the ASUS display key's, and accents' (as the default
+        // profile has them).
         d.keyboard.asus_display_key = Some(false);
+        d.keyboard.accents = Some(d.keyboard.accents());
         // The same for mice's natural scrolling: Reset turns it off.
         d.touchpad.mouse_natural_scroll = Some(false);
         // And the swipes' fingers and way: Reset sends four and natural,
@@ -286,12 +288,30 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         self.bbox_of(title, true, true, build);
     }
 
-    fn bbox_of(&mut self, title: &str, grow: bool, can_reset: bool, build: impl FnOnce(&mut Self)) {
+    /// A ruled heading with the same Undo and Reset behavior as a box.
+    pub fn settings_section(&mut self, title: &'static str, build: impl FnOnce(&mut Self)) {
+        use olo_kit::widgets::{TextButton, heading, separator};
+
+        let (items, probes) = self.group_items(title, build);
+        let title_text = olo_kit::words::of(title);
+        let mut row = div().flex().flex_row().items_center().gap(px(m::STACK)).child(heading(title_text.clone())).child(div().flex_1().min_w_0().child(separator()));
+        if self.enabled && (changed(&probes) || every_reset() && !probes.is_empty()) {
+            let name = olo_kit::tr!("Reset of “{}”", title_text);
+            row = row.child(TextButton::new("Reset").id(format!("reset-{title}")).on_click(move |_, _| prefs().edit_as("", &name, |s| reset(s, &probes))));
+        }
+        self.add(div().relative().flex().flex_col().gap(px(m::STACK)).child(crate::security::section_group(title)).child(row).children(items));
+    }
+
+    fn group_items(&mut self, title: &str, build: impl FnOnce(&mut Self)) -> (Vec<Element>, Vec<Probe>) {
         self.boxes.push(Vec::new());
         self.titles.push(title.to_owned());
         let items = self.collect(build);
         self.titles.pop();
-        let probes = self.boxes.pop().unwrap_or_default();
+        (items, self.boxes.pop().unwrap_or_default())
+    }
+
+    fn bbox_of(&mut self, title: &str, grow: bool, can_reset: bool, build: impl FnOnce(&mut Self)) {
+        let (items, probes) = self.group_items(title, build);
         // (A box's title is the panel's own words, whatever it's given as.)
         let mut b = if title.is_empty() { BBox::plain() } else { BBox::new(olo_kit::words::of_text(title)) };
         if grow {
@@ -310,17 +330,6 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         let items = self.collect(build);
         self.in_row = was;
         self.add(div().flex().flex_row().items_center().gap(px(gap)).children(items));
-    }
-
-    /// [`Ui::columns`] as tall as each other (a row stretches what it
-    /// holds unless told otherwise): boxes that grow
-    /// (`growing_bbox`) end level, what grows in them taking what's spare
-    /// (Backup's Export and Import ended 80 points apart: Gemini's look,
-    /// 2026-11-28).
-    pub fn columns_level(&mut self, left: impl FnOnce(&mut Self), right: impl FnOnce(&mut Self)) {
-        let (l, r) = (self.collect(left), self.collect(right));
-        let column = |items: Vec<Element>| div().flex_1().min_w(px(0.0)).flex().flex_col().gap(px(m::SPACING)).children(items);
-        self.add(div().flex().flex_row().gap(px(COLUMN_GAP)).child(column(l)).child(column(r)));
     }
 
     /// Two columns side by side, `COLUMN_GAP` apart, each as wide as the
@@ -550,7 +559,9 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
 
     /// A pop-up menu of several values (`MenuField::many`): `choices`,
     /// those in `chosen` on, `none` what none chosen means; choosing one
-    /// turns it on or off, kept in `choices`' order.
+    /// turns it on or off, kept in `choices`' order. Its menu stays open
+    /// while they're turned, so what is set is what the menu says is on
+    /// (`on_chosen`), never worked out from `chosen` as it was drawn.
     pub fn choose_many(&mut self, id: &str, choices: &[String], chosen: &[String], none: &str, with: impl FnOnce(MenuField) -> MenuField, set: impl Fn(&mut Settings, Vec<String>) + 'static) {
         let names: Vec<SharedString> = choices.iter().map(|c| SharedString::from(c.clone())).collect();
         let on: Vec<bool> = choices.iter().map(|c| chosen.contains(c)).collect();
@@ -560,16 +571,9 @@ impl<'a, 'b, 'c> Ui<'a, 'b, 'c> {
         let f = with(MenuField::many(SharedString::from(id.to_owned()), names, on, none.to_owned()));
         let title = f.title().map(|t| t.to_string());
         let (run, name) = self.step(title.as_deref(), false);
-        let (choices, chosen) = (choices.to_vec(), chosen.to_vec());
-        let f = f.enabled(self.enabled).on_change(self.edit_as(run, name, move |s, i: usize| {
-            let mut now: Vec<String> = match choices.get(i) {
-                None => Vec::new(),
-                Some(c) if chosen.contains(c) => chosen.iter().filter(|o| *o != c).cloned().collect(),
-                Some(c) => chosen.iter().cloned().chain([c.clone()]).collect(),
-            };
-            now.sort_by_key(|o| choices.iter().position(|x| x == o).unwrap_or(usize::MAX));
-            set(s, now);
-        }));
+        let choices = choices.to_vec();
+        let edit = self.edit_as(run, name, move |s, on: Vec<bool>| set(s, choices.iter().zip(&on).filter(|(_, on)| **on).map(|(c, _)| c.clone()).collect()));
+        let f = f.enabled(self.enabled).on_chosen(move |on, cx| edit(&on.to_vec(), cx));
         self.add(f);
     }
 

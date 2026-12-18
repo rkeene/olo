@@ -73,7 +73,7 @@ pub struct PtySpawnConfig {
     pub rows: u16,
     pub env: BTreeMap<String, String>,
     pub env_strip: Vec<String>,
-    /// False strips Token Pool & proxy overrides (e.g. for Antigravity).
+    /// False strips Token Manager & proxy overrides (e.g. for Antigravity).
     pub allow_token_pool: bool,
     /// The daemon's own program, run first as the run's init (`agent-init`: [`crate::init`]),
     /// which starts the workload and ends everything of the run with it. None runs the
@@ -240,7 +240,7 @@ pub fn set_cloexec(fd: RawFd, on: bool) {
     }
 }
 
-/// Token Pool & proxy env vars stripped automatically whenever `allow_token_pool == false`;
+/// Token Manager & proxy env vars stripped automatically whenever `allow_token_pool == false`;
 /// an entry can't set one (`olo_armada_core::harness::env_name_refused`).
 pub const TOKEN_POOL_ENV_VARS: &[&str] = &[
     "OLO_POOL_URL",
@@ -313,9 +313,7 @@ const BASE_ENV_ALLOWLIST: &[&str] = &[
     "CLAUDE_CODE_TMPDIR",
 ];
 
-/// The providers' keys the daemon may be given: each harness is given its own provider's
-/// alone (`provider_keys_for`), a command none.
-pub const PROVIDER_KEYS: &[&str] = &["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"];
+pub use olo_armada_proto::programs::PROVIDER_KEYS;
 
 fn env_key_allowed(k: &str) -> bool {
     k.starts_with("LC_") || BASE_ENV_ALLOWLIST.contains(&k)

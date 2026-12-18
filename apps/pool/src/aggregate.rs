@@ -1,5 +1,5 @@
 //! Pure data aggregation, tab badges, and synthetic demo fixtures for the
-//! Token Pool window: of the pool it shows, this computer's or (in Olo Rex
+//! Token Manager window: of the pool it shows, this computer's or (in Olo Rex
 //! Client's window of it) a host's. Nothing here is of another machine.
 
 use std::{
@@ -17,7 +17,7 @@ use olo_token_pool::{
     schedule,
 };
 
-/// The three tabs of the unified Token Pool window.
+/// The three tabs of the unified Token Manager window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
@@ -421,6 +421,12 @@ pub fn demo_importing() -> bool {
     demo_enabled() && std::env::var("OLO_POOL_DEMO_IMPORTING").as_deref() == Ok("1")
 }
 
+/// The demo asking whether to remove an account
+/// (`OLO_POOL_DEMO_REMOVING`, its id), for pictures of the question.
+pub fn demo_removing() -> Option<String> {
+    demo_enabled().then(|| std::env::var("OLO_POOL_DEMO_REMOVING").ok()).flatten().filter(|id| !id.is_empty())
+}
+
 pub struct DemoData {
     pub pool: Pool,
     pub activity: Activity,
@@ -471,7 +477,7 @@ pub fn demo_data() -> DemoData {
     ]);
 
     // Account 2: Claude Pro, near limit (86% -> warning amber!)
-    let mut claude_personal = Account::new("acc-c2".into(), "Personal".into(), Provider::Claude);
+    let mut claude_personal = Account::new("acc-c2".into(), "Home Pro".into(), Provider::Claude);
     claude_personal.email = Some("alex@home.example".into());
     claude_personal.plan = Some("pro".into());
     claude_personal.last_used = Some(t - 420);
@@ -593,7 +599,7 @@ pub fn demo_data() -> DemoData {
     pool.in_flight.insert("acc-c2".into(), 1);
     pool.open = vec![Open {
         id: 101,
-        account: "Personal".into(),
+        account: "Home Pro".into(),
         account_id: "acc-c2".into(),
         provider: Provider::Claude,
         model: "claude-opus-5-5".into(),
@@ -609,7 +615,7 @@ pub fn demo_data() -> DemoData {
             request: req(520, "claude-opus-5-5", "Claude Code", Outcome::Completed, 200, 3_680, 61_500, 3_400),
         },
         Served {
-            account: "Personal".into(),
+            account: "Home Pro".into(),
             account_id: "acc-c2".into(),
             provider: Provider::Claude,
             request: req(420, "claude-opus-5-5", "Claude Code", Outcome::Completed, 200, 3_400, 44_400, 2_050),

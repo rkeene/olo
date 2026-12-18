@@ -25,7 +25,7 @@ use olo_armada_proto::{PIN_PICTURE_MAX_BYTES, PIN_PICTURE_MAX_PIXELS, PIN_PICTUR
 pub fn asks_more(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "pin")
         && match args.get(1).map(String::as_str) {
-            Some("set" | "data" | "look" | "kinds" | "kind") => true,
+            Some("updating" | "set" | "data" | "look" | "kinds" | "kind") => true,
             // (A word of work, which a daemon older would take for the press's answer.)
             Some("answer") => args.iter().any(|a| a == "--working"),
             Some("collapse" | "expand" | "unfold") => args.iter().any(|a| a == "--section"),
@@ -114,7 +114,7 @@ pub fn set(args: &[String], json: bool) -> i32 {
 
 /// [`set`], of the daemon at `sock`.
 fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
-    let (rest, asked) = match pictures_asked(args) {
+    let (rest, asked) = match if args.get(1).is_some_and(|arg| arg == "updating") { Ok((args.to_vec(), Vec::new())) } else { pictures_asked(args) } {
         Ok(taken) => taken,
         Err(why) => {
             eprintln!("error: {why}");
@@ -122,7 +122,9 @@ fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
         }
     };
     let mut req = match crate::cli::parse_request(&rest) {
-        Ok(req @ (Request::PinSet { .. } | Request::PinData { .. } | Request::PinLook { .. } | Request::PinFold { .. } | Request::PinKinds | Request::PinAnswer { .. })) => req,
+        Ok(
+            req @ (Request::PinUpdating { .. } | Request::PinSet { .. } | Request::PinData { .. } | Request::PinLook { .. } | Request::PinFold { .. } | Request::PinKinds | Request::PinAnswer { .. }),
+        ) => req,
         Ok(_) => return 2,
         Err(e) => {
             eprintln!("error: {e}");
@@ -153,6 +155,10 @@ fn set_at(sock: &Path, args: &[String], json: bool) -> i32 {
             return 1;
         }
     };
+    if matches!(&req, Request::PinUpdating { .. }) && level < olo_armada_proto::PINS_UPDATING {
+        eprintln!("error: Update Olo on this host to report work on a pin. Answers are still open.");
+        return 1;
+    }
     // (A word of work, to a daemon older than it: it would take it for the press's answer.)
     if matches!(&req, Request::PinAnswer { working: true, .. }) && level < olo_armada_proto::PINS_FEEDBACK {
         eprintln!("error: olo-armadad here is older than a word of work on a press (`oa status` says its version): update Olo on this host, or answer the press (oa pin answer TREE NAME \"…\"). Nothing was said.");
@@ -357,6 +363,11 @@ pub fn print(pins: &[PinInfo]) {
             (false, _) => "",
         };
         println!("{:<20} {:<28} owner={}{place}", pin.name, pin.title, pin.owner);
+        if let Some(update) = &pin.updating {
+            let percent = update.percent.map(|n| format!(" {n}%")).unwrap_or_default();
+            let note = update.note.as_ref().map(|s| format!(" · {s}")).unwrap_or_default();
+            println!("  {} is updating this pin{percent}{note}", update.by);
+        }
         // (Its source, in a line: `oa pin source` says it whole. Or, in an answer alone, why
         // the source it had was taken off as it was asked.)
         match (&pin.source, pin.source_state.as_ref().and_then(|s| s.taken_off.as_deref())) {
@@ -800,20 +811,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pin_updates_stop_at_the_status_check_on_older_hosts() {
+        let dir = crate::test_dir::TestDir::new("pin-older-update");
+        let sock = dir.join("d.sock");
+        let heard = older_daemon(&sock, olo_armada_proto::PINS_FEEDBACK);
+        let args = ["pin", "updating", "site", "release", "--note", "Running tests", "--percent", "43"].map(String::from);
+        assert!(asks_more(&args));
+        assert!(matches!(crate::cli::parse_request(&args), Ok(Request::PinUpdating { percent: Some(43), note: Some(s), clear: false, .. }) if s == "Running tests"));
+        assert_eq!(set_at(&sock, &args, false), 1);
+        let requests: Vec<_> = heard.try_iter().collect();
+        assert!(requests.len() == 1 && requests[0].contains("daemon_status"));
+        for tail in [["--percent", "101"], ["--clear", "--percent"]] {
+            let mut invalid = args[..4].to_vec();
+            invalid.extend(tail.map(String::from));
+            assert!(crate::cli::parse_request(&invalid).is_err());
+        }
+    }
+
     /// A daemon older than files sent with a press (its `DaemonStatus::pin_attach` 0) is
     /// put none and sent no press: it would give the owner the press alone, the person's
     /// files left in its folder unnamed. `oa pin press --attach` asks its status first and
-    /// refuses in words.
+    /// refuses in words. Each caller's press runs in a child process with a cleared
+    /// environment, so the result doesn't depend on whether an agent runs the test: an
+    /// agent's `oa` is refused before it asks the daemon anything, and a person's asks only
+    /// for its status.
     #[test]
     fn an_older_daemon_is_put_no_files_for_a_press() {
+        const TEST: &str = "pin_cmd::tests::an_older_daemon_is_put_no_files_for_a_press";
+        const CHILD: &str = "OLO_TEST_PRESS_FOLDER";
+        const PRESS_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(75);
+        if let Some(dir) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            let args: Vec<String> = ["pin", "press", "t", "bug", "send", "--attach", &format!("shot={}", dir.join("shot.png").display())].iter().map(|a| a.to_string()).collect();
+            let Ok(Request::PinAction { tree_id, name, attached: Some(asked), .. }) = crate::cli::parse_request(&args) else { panic!("not a press with files") };
+            assert_eq!(asked.files.keys().collect::<Vec<_>>(), ["shot"], "its block named");
+            let said = put_for_press(&dir.join("d.sock"), None, &tree_id, &name, asked).expect_err("refused");
+            std::fs::write(dir.join("said"), said).unwrap();
+            return;
+        }
         let dir = crate::test_dir::TestDir::new("pin-older-attach");
         std::fs::write(dir.join("shot.png"), b"png").unwrap();
-        let sock = dir.join("d.sock");
-        let heard = older_daemon(&sock, olo_armada_proto::PINS_LEVEL);
-        let args: Vec<String> = ["pin", "press", "t", "bug", "send", "--attach", &format!("shot={}", dir.join("shot.png").display())].iter().map(|a| a.to_string()).collect();
-        let Ok(Request::PinAction { tree_id, name, attached: Some(asked), .. }) = crate::cli::parse_request(&args) else { panic!("not a press with files") };
-        assert_eq!(asked.files.keys().collect::<Vec<_>>(), ["shot"], "its block named");
-        let said = put_for_press(&sock, None, &tree_id, &name, asked).expect_err("refused");
+        let heard = older_daemon(&dir.join("d.sock"), olo_armada_proto::PINS_LEVEL);
+        // (The child's output ends when it exits; a press that hangs is ended by its PID.)
+        let press_as = |agent: Option<&str>| -> String {
+            let who = agent.map_or("a person".to_owned(), |a| format!("agent {a}"));
+            let _ = std::fs::remove_file(dir.join("said"));
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", TEST, "--test-threads=1"]).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &*dir).env("TMPDIR", &*dir).env(CHILD, &*dir);
+            if let Some(agent) = agent {
+                child.env(olo_armada_proto::ENV_AGENT, agent);
+            }
+            let mut child = child.stdout(std::process::Stdio::piped()).spawn().unwrap();
+            let mut output = child.stdout.take().unwrap();
+            let (done, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut log = String::new();
+                let _ = std::io::Read::read_to_string(&mut output, &mut log);
+                let _ = done.send(log);
+            });
+            let Ok(log) = ended.recv_timeout(PRESS_HANG_GUARD) else {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the press hang guard expired: {who}'s press ran past {} s", PRESS_HANG_GUARD.as_secs());
+            };
+            let ran = child.wait().unwrap();
+            assert!(ran.success() && log.contains("1 passed"), "{who}'s press: {log}");
+            std::fs::read_to_string(dir.join("said")).unwrap_or_else(|e| panic!("{who}'s press said nothing ({e}): {log}"))
+        };
+        let refused = press_as(Some("site/builder"));
+        assert!(refused.contains("an agent presses none"), "{refused}");
+        let asked: Vec<String> = heard.try_iter().collect();
+        assert!(asked.is_empty(), "an agent's press asked the daemon: {asked:?}");
+        let said = press_as(None);
         assert!(said.contains("older than files sent with a pin’s press") && said.contains("Nothing was sent"), "{said}");
         let asked: Vec<String> = heard.try_iter().collect();
         assert_eq!(asked.len(), 1, "only its status asked: {asked:?}");
@@ -861,6 +930,7 @@ mod tests {
                     ordered_views: true,
                     helm: 0,
                     helm_preview: 0,
+                    vault_pending: false,
                     change_harness: false,
                     files: true,
                     path_limits_unkept: Vec::new(),
@@ -877,6 +947,7 @@ mod tests {
                     message_files: false,
                     sent_about: false,
                     message_history: false,
+                    native_goals: false,
                     waits_held: None,
                     sockets_in_logins: 0,
                     lingers: None,
@@ -898,6 +969,7 @@ mod tests {
                     release_version: None,
                     release_repo: None,
                     host_pieces: None,
+                    token_pool: None,
                 };
                 let reply = RpcReply::ok(env.id, ResponseData::DaemonStatus(status));
                 // (Told before it is answered: `oa` goes on once it is.)

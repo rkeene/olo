@@ -419,7 +419,9 @@ pub struct IpcState {
     /// The socket file, when we made it (not olo-session).
     _file: Option<crate::sockfile::Owned>,
     subscribers: Vec<Subscriber>,
-    workspace_map: Option<Vec<olo_protocol::WorkspaceMapWindow>>,
+    pub(crate) saving_pagers: bool,
+    pub(crate) maps: Vec<crate::desktop::pager::Map>,
+    pub(crate) map_revision: u64,
     /// Keys other programs took (`GrabKeys`, grabs.rs): who, the id they
     /// gave, the chord.
     pub key_grabs: Vec<(Rc<Conn>, String, olo_protocol::shortcuts::Chord)>,
@@ -467,7 +469,7 @@ impl Subscriber {
         match &self.kinds {
             Some(k) => k.contains(&kind),
             // (Frames only by name: they come as often as frames do.)
-            None => !matches!(kind, EventKind::Painted | EventKind::TouchContacts | EventKind::PowerButton | EventKind::Chord | EventKind::UsableAreas | EventKind::Apps | EventKind::WorkspaceMap),
+            None => !matches!(kind, EventKind::Painted | EventKind::TouchContacts | EventKind::PowerButton | EventKind::Chord | EventKind::UsableAreas | EventKind::Apps | EventKind::Accents | EventKind::WorkspaceMap),
         }
     }
 }
@@ -477,17 +479,6 @@ impl IpcState {
         self.subscribers.retain(|s| !Rc::ptr_eq(&s.conn, conn));
         let pid = conn.peer_pid();
         self.subscribers.push(Subscriber { conn: conn.clone(), kinds, pid, sent: None });
-    }
-
-    pub fn publish_workspace_map(&mut self, windows: Vec<olo_protocol::WorkspaceMapWindow>) {
-        if self.workspace_map.as_ref() != Some(&windows) {
-            self.workspace_map = Some(windows.clone());
-            self.broadcast(Event::WorkspaceMapChanged { windows });
-        }
-    }
-
-    pub fn clear_workspace_map(&mut self) {
-        self.workspace_map = None;
     }
 
     /// Whether anyone takes `kind` (to skip making an event no one reads).
@@ -613,7 +604,9 @@ pub fn init<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, w
         path,
         _file: file,
         subscribers: Vec::new(),
-        workspace_map: None,
+        saving_pagers: false,
+        maps: Vec::new(),
+        map_revision: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64,
         key_grabs: Vec::new(),
         roster: Default::default(),
         owned_input: Vec::new(),
@@ -759,6 +752,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 | Request::UsableAreas
                 | Request::PointerDisplay
                 | Request::PowerStatus
+                | Request::Accents
                 | Request::ApproveOnePasswordUnlock { .. }
                 | Request::ActivationToken
                 | Request::DesktopActivationToken { .. }
@@ -801,8 +795,10 @@ impl<B: Backend + 'static> AnvilState<B> {
                     if usable {
                         conn.send(&Reply::Event { event: Event::UsableAreasChanged { areas: self.usable_areas() } });
                     }
-                    if map && let Some(windows) = &self.ipc.workspace_map {
-                        conn.send(&Reply::Event { event: Event::WorkspaceMapChanged { windows: windows.clone() } });
+                    if map {
+                        for map in &self.ipc.maps {
+                            conn.send(&Reply::Event { event: map.event() });
+                        }
                     }
                     return None;
                 }
@@ -1209,6 +1205,13 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Reply::Ok
             }
             Request::Workspaces => Reply::Workspaces { current: self.workspace(), count: self.settings.workspace_count, displays: self.display_workspaces() },
+            Request::PagerAction { widget, output, revision, index, window } => {
+                if self.pager_action(widget, &output, revision, index, window) {
+                    Reply::Ok
+                } else {
+                    Reply::Error { message: "workspace map changed".into() }
+                }
+            }
             Request::SwitchWorkspace { index, output: None } => {
                 self.switch_workspace(index);
                 Reply::Ok
@@ -1480,6 +1483,18 @@ impl<B: Backend + 'static> AnvilState<B> {
                             {
                                 return Some(not_found());
                             }
+                            // The guide's shortcut answers for itself: Ok only when its
+                            // guide is up for the window or this put it away (`snap_ask`).
+                            // Whoever heard Ok for anything else would type the guide's
+                            // letter into the window.
+                            target if info.action == olo_protocol::Shortcut::ShowPlaces => {
+                                let Some(window) = target.flatten().or_else(|| self.focused_window()).or_else(|| self.focused_bundle()) else {
+                                    return Some(Reply::Error { message: crate::shell::snap::NO_WINDOW.into() });
+                                };
+                                if let Err(why) = self.snap_ask(&window) {
+                                    return Some(Reply::Error { message: why.reason(window.id()) });
+                                }
+                            }
                             target => self.run_shortcut(info.action, target.flatten()),
                         }
                     }
@@ -1513,6 +1528,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 Reply::Palette { palette: a.palette_of(theme.as_deref().unwrap_or(&a.look), mode.unwrap_or(a.effective_theme)) }
             }
             Request::Hints => Reply::Hints { hints: self.hints.infos() },
+            Request::Accents => Reply::Accents { accents: self.accents_info() },
             Request::Overview { show, app } => {
                 match show {
                     Some(true) => match app {
@@ -1524,12 +1540,12 @@ impl<B: Backend + 'static> AnvilState<B> {
                 }
                 Reply::Overview { overview: self.overview_info() }
             }
-            Request::Snap => Reply::Snap { snap: self.snap_info() },
-            Request::Chord { first } => Reply::Chord { chord: self.chord_info(first.as_deref()) },
-            Request::SetSettings { settings } => {
-                self.set_settings(settings);
-                Reply::Ok
+            Request::Snap => {
+                self.snap_check_window();
+                Reply::Snap { snap: self.snap_info() }
             }
+            Request::Chord { first } => Reply::Chord { chord: self.chord_info(first.as_deref()) },
+            Request::SetSettings { settings } => return self.save_pager_edit(settings, conn),
             Request::Synthetic { events } => {
                 // (What a connection that owns its input has down after
                 // this: `Request::OwnInput`. Nothing is looked up or

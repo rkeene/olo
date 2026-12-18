@@ -233,7 +233,7 @@ pub struct Report {
     /// still fixable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<Finding>,
-    /// Only for details made of several messages. A change of language
+    /// Keep translated titles and details with their numeric arguments. A change of language
     /// redraws the window without another scan. The report stays English.
     #[serde(skip)]
     pub(crate) details: BTreeMap<String, Detail>,
@@ -243,13 +243,17 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Detail {
     Data(String),
+    Number(u64),
+    Entries(u64),
+    Gigabytes(u64),
+    Swap(u64),
     Menu(&'static [&'static str]),
     Phrase(&'static str, Vec<Detail>),
     Count(&'static str, u64),
     List(Join, Vec<Detail>),
 }
 
-use Detail::{Count, Data, List, Menu, Phrase};
+use Detail::{Count, Data, Entries, Gigabytes, List, Menu, Number, Phrase, Swap};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Join {
@@ -277,9 +281,29 @@ impl Detail {
     fn text(&self, window: bool) -> String {
         match self {
             Data(s) => s.clone(),
+            Number(n) | Entries(n) if window => olo_kit::style::integer(*n),
+            Number(n) => olo_kit::style::english_integer(*n),
+            Entries(n) => n.to_string(),
+            Gigabytes(n) => {
+                let g = *n as f64 / 1e9;
+                let places = usize::from(g < 10.0);
+                let figure = if window { olo_kit::style::fixed(g, places) } else { format!("{g:.places$}") };
+                format!("{figure} GB")
+            }
+            Swap(n) if window => {
+                let b = *n as f64;
+                let (scale, places, unit) = match n {
+                    0..1000 => return olo_kit::files::byte_count(*n).replace(' ', "\u{a0}"),
+                    1000..1_000_000 => (1e3, 0, "KB"),
+                    1_000_000..1_000_000_000 => (1e6, 1, "MB"),
+                    _ => (1e9, 2, "GB"),
+                };
+                format!("{}\u{a0}{unit}", olo_kit::style::fixed(b / scale, places))
+            }
+            Swap(n) => olo_system::dnf::size_words(*n).replace(' ', "\u{a0}"),
             Menu(path) if window => words::menu_path(path),
             Menu(path) => path.join(" ▸ "),
-            Count(key, n) if window => words::count(*n, key, key),
+            Count(key, n) if window => words::grouped_count(*n, key, key),
             Count(key, n) => key.replace("{n}", &n.to_string()),
             List(join, items) => items.iter().map(|item| item.text(window)).collect::<Vec<_>>().join(&join.separator(window)),
             Phrase(key, parts) => {
@@ -298,9 +322,20 @@ impl Detail {
 }
 
 impl Report {
+    fn keep_detail(&mut self, key: &str, parts: Detail) {
+        let old = self.details.insert(key.into(), parts);
+        debug_assert!(old.is_none_or(|previous| previous == self.details[key]), "conflicting text for {key}");
+    }
+
     fn describe(&mut self, id: &str, parts: Detail) -> String {
         let english = parts.text(false);
-        self.details.insert(id.into(), parts);
+        self.keep_detail(id, parts);
+        english
+    }
+
+    fn describe_title(&mut self, parts: Detail) -> String {
+        let english = parts.text(false);
+        self.keep_detail(&english, parts);
         english
     }
 
@@ -420,7 +455,7 @@ pub struct Roots {
     pub package_services: Box<dyn Fn() -> Vec<&'static str> + Send + Sync>,
     /// Where the session's programs keep temporary files (`temp_files`).
     pub temp: TempFiles,
-    /// The port Token Pool's gateway listens on (`token_pool`).
+    /// The port Token Manager's gateway listens on (`token_pool`).
     pub pool_port: u16,
     /// Which BBR this kernel's own "bbr" is, where it has one loaded
     /// (`olo_net::tcp_info::kernels_bbr_version`: 1 as mainline's, 3 in a
@@ -428,7 +463,7 @@ pub struct Roots {
     pub kernels_bbr: Option<u8>,
 }
 
-/// Token Pool's gateway's port, unless `OLO_POOL_PORT` says another
+/// Token Manager's gateway's port, unless `OLO_POOL_PORT` says another
 /// (olo_token_pool's `gateway::PORT`).
 const POOL_PORT: u16 = 17891;
 
@@ -1424,11 +1459,13 @@ fn kache(roots: &Roots, procs: &[Proc], r: &mut Report) {
         let n = gc["entries_unreclaimable"].as_u64().unwrap_or(0);
         let detail = r.describe("kache:over-limit", Phrase(
             en!("Builds' target folders still share {} with kache's store ({} entries), more than its {} limit: no clean-up can take them while those folders are there. They go as the folders do: have kache clean idle target folders sooner ({}), or remove old projects' target folders."),
-            vec![Data(gb(held)), Data(n.to_string()), Data(gb(limit)), Menu(&["Kache", "Settings", "Idle target folders"])],
+            vec![Gigabytes(held), Entries(n), Gigabytes(limit), Menu(&["Kache", "Settings", "Idle target folders"])],
         ));
         r.findings.push(Finding { id: "kache:over-limit".into(), severity: Severity::Advice, title: en!("The build cache can't keep under its limit").into(), detail, fix: open() });
     } else {
-        r.fine.push(Fine { title: en!("The build cache is running").into(), detail: en!("kache's daemon is running, and its store can keep under its {} limit.", gb(limit)) });
+        let title = en!("The build cache is running");
+        let detail = r.describe(title, Phrase(en!("kache's daemon is running, and its store can keep under its {} limit."), vec![Gigabytes(limit)]));
+        r.fine.push(Fine { title: title.into(), detail });
     }
     kache_index_settings(roots, &store, r);
 }
@@ -1495,9 +1532,9 @@ fn kache_index_settings(roots: &Roots, store: &Path, r: &mut Report) {
                 let exts = olo_system::btrfs::extents(&index_db).ok();
                 let path = Data(index_db.display().to_string());
                 let about_file = match (bytes, exts) {
-                    (b, Some(1)) if b > 0 => Phrase(en!("{} ({}, 1 extent)"), vec![path, Data(gb(b))]),
-                    (b, Some(e)) if b > 0 && e > 1 => Phrase(en!("{} ({}, {} extents)"), vec![path, Data(gb(b)), Data(thousands(e))]),
-                    (b, _) if b > 0 => Data(format!("{} ({})", index_db.display(), gb(b))),
+                    (b, Some(1)) if b > 0 => Phrase(en!("{} ({}, 1 extent)"), vec![path, Gigabytes(b)]),
+                    (b, Some(e)) if b > 0 && e > 1 => Phrase(en!("{} ({}, {} extents)"), vec![path, Gigabytes(b), Number(e)]),
+                    (b, _) if b > 0 => Phrase(en!("{} ({})"), vec![path, Gigabytes(b)]),
                     _ => path,
                 };
                 let change = if has_service { en!("The fix briefly stops kache, rewrites index.db with NOCOW, and starts kache again.") } else { en!("The fix rewrites index.db with NOCOW.") };
@@ -1562,12 +1599,6 @@ fn size_of(v: &str) -> Option<u64> {
         _ => return None,
     };
     Some((n * factor) as u64)
-}
-
-/// Bytes, as people read them ("450 GB").
-fn gb(n: u64) -> String {
-    let g = n as f64 / 1e9;
-    if g >= 10.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
 }
 
 fn diskbackup(roots: &Roots, r: &mut Report) {
@@ -2315,7 +2346,7 @@ pub const REALTIME_LIMITS_CONF: &str = "etc/security/limits.d/80-olo-realtime.co
 /// there Olo Doctor's is what everyone, root and systemd end with: for
 /// the account its own lines would win anyway (pam_limits puts a line
 /// for an account, by its name or its id, before every line for `*`),
-/// and the account's own services (Olo's Token Pool among them) have
+/// and the account's own services (Olo's Token Manager among them) have
 /// systemd's.
 pub const OPEN_FILES_LIMITS_CONF: &str = "etc/security/limits.d/95-olo-open-files.conf";
 pub const OPEN_FILES_SYSTEMD_CONFS: [&str; 2] = ["etc/systemd/system.conf.d/95-olo-open-files.conf", "etc/systemd/user.conf.d/95-olo-open-files.conf"];
@@ -2735,12 +2766,14 @@ fn open_files_said(uid: u32, wanted: (u64, u64), ours: &[Held], confs: Vec<Step>
     if low.is_empty() && !older {
         if let Some(server) = ours.iter().find(|p| p.name == "olo-app-server") {
             let detail = match (server.soft, server.open) {
-                (u64::MAX, None) => en!("The window server may keep any number open, and has some.").into(),
-                (u64::MAX, Some(n)) => en!("The window server may keep any number open, and has {}.", thousands(n as u64)),
-                (limit, None) => en!("The window server may keep {} open, and has some.", thousands(limit)),
-                (limit, Some(n)) => en!("The window server may keep {} open, and has {}.", thousands(limit), thousands(n as u64)),
+                (u64::MAX, None) => Phrase(en!("The window server may keep any number open, and has some."), vec![]),
+                (u64::MAX, Some(n)) => Phrase(en!("The window server may keep any number open, and has {}."), vec![Number(n as u64)]),
+                (limit, None) => Phrase(en!("The window server may keep {} open, and has some."), vec![Number(limit)]),
+                (limit, Some(n)) => Phrase(en!("The window server may keep {} open, and has {}."), vec![Number(limit), Number(n as u64)]),
             };
-            r.fine.push(Fine { title: en!("Olo's programs may keep the files they need open").into(), detail });
+            let title = en!("Olo's programs may keep the files they need open");
+            let detail = r.describe(title, detail);
+            r.fine.push(Fine { title: title.into(), detail });
         }
         return;
     }
@@ -2759,7 +2792,7 @@ fn open_files_said(uid: u32, wanted: (u64, u64), ours: &[Held], confs: Vec<Step>
             en!(
                 "Raise the Limit makes it {} for every program: at once for Olo's programs and what they start from now on; for the account's services and the system's as each next starts; and for every login from the next."
             ),
-            vec![Data(thousands(n))],
+            vec![Number(n)],
         )
     } else {
         Phrase(en!("Raise the Limit raises it now for those already running, and for what they start from now on."), vec![])
@@ -2787,8 +2820,11 @@ fn open_files_said(uid: u32, wanted: (u64, u64), ours: &[Held], confs: Vec<Step>
         });
         return;
     };
-    let title =
-        if who.name == "olo-app-server" { en!("Olo's window server may keep only {} files open", thousands(who.soft)) } else { en!("{} may keep only {} files open", who.name, thousands(who.soft)) };
+    let title = r.describe_title(if who.name == "olo-app-server" {
+        Phrase(en!("Olo's window server may keep only {} files open"), vec![Number(who.soft)])
+    } else {
+        Phrase(en!("{} may keep only {} files open"), vec![Data(who.name.clone()), Number(who.soft)])
+    });
     let near = who.open.is_some_and(|n| n as u64 * 2 >= who.soft);
     let mut parts = vec![Phrase(
         en!(
@@ -2797,7 +2833,7 @@ fn open_files_said(uid: u32, wanted: (u64, u64), ours: &[Held], confs: Vec<Step>
         vec![],
     )];
     if let Some(n) = who.open {
-        parts.push(Phrase(en!("It has {} open now."), vec![Data(thousands(n as u64))]));
+        parts.push(Phrase(en!("It has {} open now."), vec![Number(n as u64)]));
     }
     parts.push(Phrase(en!("Past the limit, programs lose their windows (what they send is dropped on the way), or can't open what they're asked to."), vec![]));
     match low.len() - 1 {
@@ -2834,6 +2870,7 @@ pub(crate) fn file_limits_demo(r: &mut Report) {
     open_files_said(1000, (n, n), &[held("olo-app-server", n, 212)], Vec::new(), false, None, &mut fine);
     inotify_said(&all, 0, Vec::new(), false, &mut fine);
     r.fine.extend(fine.fine);
+    r.details.extend(fine.details);
     for f in r.findings.iter_mut().filter(|f| f.id == "open-files" || f.id == "inotify-instances") {
         if let Some(fix) = &mut f.fix {
             fix.steps.clear();
@@ -2949,49 +2986,51 @@ fn inotify_said(now: &[(&'static str, u64, u64)], used: u64, steps: Vec<Step>, o
     let of = |name: &str| now.iter().find(|(n, ..)| *n == name).map(|(_, is, _)| *is);
     if short.is_empty() && !older {
         let detail = match of("fs.inotify.max_queued_events") {
-            Some(q) => en!("Programs may follow as many files as they need as they change, with up to {} changes waiting for each.", thousands(q)),
-            None => en!("Programs may follow as many files as they need as they change.").into(),
+            Some(q) => Phrase(en!("Programs may follow as many files as they need as they change, with up to {} changes waiting for each."), vec![Number(q)]),
+            None => Phrase(en!("Programs may follow as many files as they need as they change."), vec![]),
         };
-        r.fine.push(Fine { title: en!("Programs may follow the files they need").into(), detail });
+        let title = en!("Programs may follow the files they need");
+        let detail = r.describe(title, detail);
+        r.fine.push(Fine { title: title.into(), detail });
         return;
     }
     let (severity, title, why) = match short.first().map(|(name, is, _)| (*name, *is)) {
         Some(("fs.inotify.max_user_instances", limit)) => (
             if used * 4 >= limit * 3 { Severity::Problem } else { Severity::Advice },
-            en!("Only {} programs may follow files at once", thousands(limit)),
+            Phrase(en!("Only {} programs may follow files at once"), vec![Number(limit)]),
             Phrase(
                 en!(
                     "Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) takes one of this account's {}, and {} are taken. With none left, a program that starts can't follow its files and doesn't see them change."
                 ),
-                vec![Data(thousands(limit)), Data(thousands(used))],
+                vec![Number(limit), Number(used)],
             ),
         ),
         Some(("fs.inotify.max_user_watches", limit)) => (
             Severity::Advice,
-            en!("Programs may follow only {} files and folders at once", thousands(limit)),
+            Phrase(en!("Programs may follow only {} files and folders at once"), vec![Number(limit)]),
             Phrase(
                 en!(
                     "Every program that follows files as they change (Tracker, Preferences, Calendar, DiskBackup, Chrome, and each agent screen's own) follows each file and folder with one of this account's {}. With none left, a program doesn't see what changes in those it couldn't follow."
                 ),
-                vec![Data(thousands(limit))],
+                vec![Number(limit)],
             ),
         ),
         Some(("fs.inotify.max_queued_events", limit)) => (
             Severity::Advice,
-            en!("Only {} changes may wait for a program that follows files", thousands(limit)),
+            Phrase(en!("Only {} changes may wait for a program that follows files"), vec![Number(limit)]),
             Phrase(
                 en!("A program that follows files as they change is told of each, and up to {} may wait for it to read them. Past that, it has to look at every file again."),
-                vec![Data(thousands(limit))],
+                vec![Number(limit)],
             ),
         ),
         Some((_, limit)) => (
             Severity::Advice,
-            en!("Only {} files may be open at once on this computer", thousands(limit)),
-            Phrase(en!("Every program's open files count towards this computer's {}. With none left, no program can open a file."), vec![Data(thousands(limit))]),
+            Phrase(en!("Only {} files may be open at once on this computer"), vec![Number(limit)]),
+            Phrase(en!("Every program's open files count towards this computer's {}. With none left, no program can open a file."), vec![Number(limit)]),
         ),
         None => (
             Severity::Advice,
-            en!("Olo's limits on following files are an older Olo's").into(),
+            Phrase(en!("Olo's limits on following files are an older Olo's"), vec![]),
             Phrase(
                 en!(
                     "Olo keeps how many programs may follow files as they change, and how many files, in /{}, which is read as the computer starts. What is there gives fewer than Olo gives now, so the next start would have fewer again."
@@ -3000,27 +3039,16 @@ fn inotify_said(now: &[(&'static str, u64, u64)], used: u64, steps: Vec<Step>, o
             ),
         ),
     };
+    let title = r.describe_title(title);
     let queued = of("fs.inotify.max_queued_events").unwrap_or(0).max(olo_crash::INOTIFY_QUEUED);
     let change = Phrase(
         en!(
             "Raise the Limit lets programs follow as many files as they need, with up to {} changes waiting for each, now and at every start (a file followed holds a little of the kernel's memory, and only while it's followed)."
         ),
-        vec![Data(thousands(queued))],
+        vec![Number(queued)],
     );
     let detail = r.describe("inotify-instances", List(Join::Sentences, vec![why, change]));
     r.findings.push(Finding { id: "inotify-instances".into(), severity, title, detail, fix: Some(Fix { label: en!("Raise the Limit").into(), root: true, steps }) });
-}
-
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// The limits file for account `uid`: realtime up to Olo's most, and no
@@ -3212,7 +3240,6 @@ fn swap_size(roots: &Roots, pcis: &[Pci], r: &mut Report) {
     if !generated || (xe && !graphics_memory_patched(fs)) {
         return;
     }
-    let words = |n: u64| olo_system::dnf::size_words(n).replace(' ', "\u{a0}");
     let steps = vec![
         Step::WriteFile { path: PathBuf::from("/").join(ZRAM_CONF_PATH), content: ZRAM_FULL_CONF.into(), mode: 0o644 },
         Step::Unit { name: "swap".into(), action: UnitAction::Reload },
@@ -3220,17 +3247,14 @@ fn swap_size(roots: &Roots, pcis: &[Pci], r: &mut Report) {
         // memory first.)
         Step::RemakeZramSwap { device: "zram0".into() },
     ];
+    let detail = r.describe("swap-size", Phrase(en!(
+        "Swap is {} in compressed memory, and the computer has {} of memory. With swap as large as memory, what truly should be moved out when memory is short has room, where now the largest program is stopped once {} are full. Empty, it takes about {} for the kernel's own tables; beyond that, only what's in it, compressed. The fix sets its size to the computer's memory, now and at every start (what's in swap comes back into memory while it's made again)."
+    ), vec![Swap(total), Swap(memory), Swap(total), Swap(memory / 290)]));
     r.findings.push(Finding {
         id: "swap-size".into(),
         severity: Severity::Suggestion,
         title: en!("More swap, for what should be swapped").into(),
-        detail: en!(
-            "Swap is {} in compressed memory, and the computer has {} of memory. With swap as large as memory, what truly should be moved out when memory is short has room, where now the largest program is stopped once {} are full. Empty, it takes about {} for the kernel's own tables; beyond that, only what's in it, compressed. The fix sets its size to the computer's memory, now and at every start (what's in swap comes back into memory while it's made again).",
-            words(total),
-            words(memory),
-            words(total),
-            words(memory / 290)
-        ),
+        detail,
         fix: Some(Fix { label: en!("Make Swap as Large as Memory").into(), root: true, steps }),
     });
 }
@@ -4417,8 +4441,9 @@ pub(crate) fn console_kept() -> (&'static str, &'static str, &'static str) {
     )
 }
 
-/// A graphics card no driver has, when one tried (nouveau loaded and
-/// gone): a card newer than the kernel's driver knows.
+/// The PCI driver link tells us which driver controls a card. A loaded
+/// module can serve a different card, and an installed package may
+/// still need to build its module for this kernel.
 fn gpu_driver(roots: &Roots, pcis: &[Pci], boot: Option<&Pci>, r: &mut Report) {
     let nvidia: Vec<&Pci> = pcis.iter().filter(|p| p.display() && p.driver.is_none() && p.vendor == 0x10de).collect();
     if nvidia.is_empty() {
@@ -4433,15 +4458,13 @@ fn gpu_driver(roots: &Roots, pcis: &[Pci], boot: Option<&Pci>, r: &mut Report) {
     let found = (roots.packages)(&[driver.as_str()]);
     let package = found.as_ref().and_then(|ps| ps.iter().find(|(n, _)| *n == driver));
     let secure_boot = read_bytes(&roots.fs.join(SECURE_BOOT_VAR)).is_some_and(|b| b.last() == Some(&1));
+    let nouveau = roots.fs.join("sys/module/nouveau").exists();
     for p in nvidia {
-        let tried = roots.fs.join("sys/module/nouveau").exists();
         let id = format!("gpu:driver:{}", p.address);
-        let why = if tried {
-            en!("Linux's own driver for it (nouveau) couldn't start it: the card is newer than the driver knows.")
-        } else {
-            en!("No driver is installed for it.")
-        };
-        let mut parts = vec![Phrase(why, vec![])];
+        let mut parts = Vec::new();
+        if nouveau {
+            parts.push(Phrase(en!("The nouveau module is loaded but does not control this card."), vec![]));
+        }
         if !matches!(package, Some((_, true))) {
             parts.push(match boot.map(Pci::maker) {
                 None => Phrase(en!("Olo and its apps run on the built-in graphics, so nothing is missing day to day; an app asking for the NVIDIA card (a game, CUDA) won't find it, nor will a display plugged into a port it drives."), vec![]),
@@ -4451,7 +4474,7 @@ fn gpu_driver(roots: &Roots, pcis: &[Pci], boot: Option<&Pci>, r: &mut Report) {
         }
         let fix = match package {
             Some((_, true)) => {
-                parts.push(Phrase(en!("NVIDIA's driver is installed: restart, and it's built for this kernel and started (the first start takes a few minutes longer)."), vec![]));
+                parts.push(installed_driver(&driver, secure_boot));
                 None
             }
             Some((_, false)) => {
@@ -4464,6 +4487,10 @@ fn gpu_driver(roots: &Roots, pcis: &[Pci], boot: Option<&Pci>, r: &mut Report) {
                 parts.push(Phrase(install, vec![Data(driver.clone())]));
                 Some(Fix { label: en!("Install NVIDIA's Driver").into(), root: true, steps: vec![Step::InstallPackages { names: crate::distro::packages(&roots.fs, &[NVIDIA_DRIVER]) }] })
             }
+            None if found.is_none() => {
+                parts.push(Phrase(en!("Doctor could not check whether the driver package ({}) is installed."), vec![Data(driver.clone())]));
+                None
+            }
             None => {
                 let manual = if arch {
                     en!("NVIDIA's driver isn't in any repository this computer uses: turn on Arch's extra repository in /etc/pacman.conf, and Olo Doctor can install it.")
@@ -4474,9 +4501,28 @@ fn gpu_driver(roots: &Roots, pcis: &[Pci], boot: Option<&Pci>, r: &mut Report) {
                 None
             }
         };
-        let detail = r.describe(&id, List(Join::Sentences, parts));
-        r.findings.push(Finding { id, severity: Severity::Advice, title: en!("The NVIDIA graphics card has no working driver").into(), detail, fix });
+        unbound_nvidia(r, id, parts, fix);
     }
+}
+
+fn installed_driver(driver: &str, secure_boot: bool) -> Detail {
+    let mut advice = vec![Phrase(
+        en!("The NVIDIA driver package ({}) is installed. Restart the computer. If the card still has no active driver, check that the NVIDIA module was built and loaded for the current kernel."),
+        vec![Data(driver.into())],
+    )];
+    if secure_boot {
+        advice.push(Phrase(en!("Secure Boot is on. Check that the kernel trusts the key used to sign the module."), vec![]));
+    }
+    List(Join::Sentences, advice)
+}
+
+fn unbound_nvidia(r: &mut Report, id: String, parts: Vec<Detail>, fix: Option<Fix>) {
+    let detail = r.describe(&id, List(Join::Sentences, parts));
+    r.findings.push(Finding { id, severity: Severity::Advice, title: en!("No driver is active for the NVIDIA graphics card").into(), detail, fix });
+}
+
+pub(crate) fn nvidia_demo(r: &mut Report) {
+    unbound_nvidia(r, "gpu:driver:0000:01:00.0".into(), vec![installed_driver(NVIDIA_DRIVER, true)], None);
 }
 
 /// NVIDIA's driver, as Fedora's repositories name it.
@@ -4668,14 +4714,13 @@ fn graphics_swap(roots: &Roots, pcis: &[Pci], r: &mut Report) {
         return;
     }
     let total: u64 = areas.iter().map(|(_, size)| size).sum();
-    let size = olo_system::dnf::size_words(total).replace(' ', "\u{a0}");
     let trouble = match (areas.iter().any(|(n, _)| n.starts_with("/dev/zram")), areas.iter().any(|(n, _)| !n.starts_with("/dev/zram"))) {
         (true, false) => en!("Swap is on ({} in compressed memory), and Intel's graphics driver (xe) moves windows' buffers out to it whenever the kernel tidies memory, even when it's only a build's or a copy's files filling it."),
         (false, _) => en!("Swap is on ({} on disk), and Intel's graphics driver (xe) moves windows' buffers out to it whenever the kernel tidies memory, even when it's only a build's or a copy's files filling it."),
         (true, true) => en!("Swap is on ({} in compressed memory and on disk), and Intel's graphics driver (xe) moves windows' buffers out to it whenever the kernel tidies memory, even when it's only a build's or a copy's files filling it."),
     };
     let delay = en!("A window's next frame then waits in the kernel while its buffers come back, and everything on screen waits with it: windows stop drawing and keys arrive late (a letter typed twice), for up to seconds.");
-    let mut parts = vec![Phrase(trouble, vec![Data(size)]), Phrase(delay, vec![])];
+    let mut parts = vec![Phrase(trouble, vec![Swap(total)]), Phrase(delay, vec![])];
     let swap_off = en!("Without swap, a computer that runs out of memory has its largest program stopped rather than slowing down.");
     let secure_boot = read_bytes(&fs.join(SECURE_BOOT_VAR)).is_some_and(|b| b.last() == Some(&1));
     // How the service's last try went, where it has tried.
@@ -4783,8 +4828,10 @@ fn graphics_pages_where(roots: &Roots, pcis: &[Pci], r: &mut Report, offered: bo
         let text = match (kept, now.changed.filter(|&n| n > 0)) {
             (true, None) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one."), vec![]),
             (false, None) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one; it was put in by hand, and is out again at the next start."), vec![]),
-            (true, Some(n)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one ({} large pieces asked for since it loaded, none waited for)."), vec![Data(thousands(n))]),
-            (false, Some(n)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one ({} large pieces asked for since it loaded, none waited for); it was put in by hand, and is out again at the next start."), vec![Data(thousands(n))]),
+            (true, Some(1)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one (1 large piece asked for since it loaded, none waited for)."), vec![]),
+            (false, Some(1)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one (1 large piece asked for since it loaded, none waited for); it was put in by hand, and is out again at the next start."), vec![]),
+            (true, Some(n)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one ({} large pieces asked for since it loaded, none waited for)."), vec![Number(n)]),
+            (false, Some(n)) => Phrase(en!("Olo's kernel module (olo_gpu_pages) is in: Intel's graphics driver (xe) takes a 2\u{a0}MB piece of memory that is free and smaller ones when none is, and nothing that draws is held for one ({} large pieces asked for since it loaded, none waited for); it was put in by hand, and is out again at the next start."), vec![Number(n)]),
         };
         let detail = r.describe(title, text);
         r.fine.push(Fine { title: title.into(), detail });
@@ -6093,7 +6140,7 @@ fn builtin_sound(roots: &Roots, pcis: &[Pci], r: &mut Report) {
     if has_card {
         return;
     }
-    let mut parts: Vec<&str> = std::fs::read_dir(roots.fs.join("sys/bus/soundwire/devices"))
+    let parts = std::fs::read_dir(roots.fs.join("sys/bus/soundwire/devices"))
         .into_iter()
         .flatten()
         .flatten()
@@ -6103,6 +6150,17 @@ fn builtin_sound(roots: &Roots, pcis: &[Pci], r: &mut Report) {
             (f.len() >= 5).then(|| soundwire_part(f[3], f[4])).flatten()
         })
         .collect();
+    // On Arch the running kernel has its own package name, and firmware
+    // updates can be split by maker.
+    let kernel_package = crate::distro::kernel_package(&roots.fs);
+    let drivers: Vec<String> = DRIVER_PACKAGES.iter().filter_map(|n| crate::distro::package(&roots.fs, n)).collect();
+    let is_driver = |n: &str| drivers.iter().any(|d| d == n) || (kernel_package.is_some() && n.starts_with("linux-firmware"));
+    let waiting: Vec<String> = (roots.updates)().unwrap_or_default().into_iter().filter(|n| is_driver(n)).collect();
+    let arch = !waiting.is_empty() && crate::distro::of(&roots.fs) == crate::distro::System::Arch;
+    sound_finding(r, parts, waiting, kernel_package.as_deref(), arch);
+}
+
+pub(crate) fn sound_finding(r: &mut Report, mut parts: Vec<&str>, waiting: Vec<String>, kernel_package: Option<&str>, arch: bool) {
     let amps = parts.iter().filter(|p| p.contains("CS35") || p.contains("RT13")).count();
     parts.sort();
     parts.dedup();
@@ -6117,43 +6175,40 @@ fn builtin_sound(roots: &Roots, pcis: &[Pci], r: &mut Report) {
     } else {
         Phrase(en!("Linux finds its sound chips ({}) but doesn't know how this computer wires them, so it makes no sound card of them: no speakers, microphones or headphone jack."), vec![names])
     };
-    // A newer kernel and firmware waiting: they may know it.
-    // (By the names they have here: on Arch, the running kernel's own
-    // package and the firmware's, which Arch splits by maker.)
-    let kernel_package = crate::distro::kernel_package(&roots.fs);
-    let drivers: Vec<String> = DRIVER_PACKAGES.iter().filter_map(|n| crate::distro::package(&roots.fs, n)).collect();
-    let is_driver = |n: &str| drivers.iter().any(|d| d == n) || (kernel_package.is_some() && n.starts_with("linux-firmware"));
-    let waiting: Vec<String> = (roots.updates)().unwrap_or_default().into_iter().filter(|n| is_driver(n)).collect();
-    let kernel = waiting.iter().any(|n| n.starts_with("kernel") || Some(n) == kernel_package.as_ref());
-    let packages = List(Join::Names, waiting.iter().take(3).cloned().map(Data).collect());
-    let packages = if waiting.len() > 3 {
-        List(Join::Sentences, vec![packages, Count(en!("and {n} more"), (waiting.len() - 3) as u64)])
-    } else {
-        packages
-    };
-    let (then, fix) = if waiting.is_empty() {
-        (Phrase(en!("It needs a newer kernel (and linux-firmware with this computer's speaker tuning) than there is yet: Olo Doctor offers it as soon as one comes."), vec![]), None)
-    } else if crate::distro::of(&roots.fs) == crate::distro::System::Arch {
-        // Arch updates these packages with the rest of the system.
-        let how = if kernel {
-            en!("A newer kernel and firmware are waiting, which may know it ({}): update the whole system in OS Updates, then restart to use the new kernel.")
-        } else {
-            en!("A newer firmware is waiting, which may know it ({}): update the whole system in OS Updates.")
-        };
-        (
-            Phrase(how, vec![packages]),
-            Some(Fix { label: en!("Open OS Updates").into(), root: false, steps: vec![Step::StartProgram { argv: vec!["olo-updates".into(), "--show".into(), "updates".into()] }] }),
-        )
-    } else {
-        let how = if kernel {
-            en!("A newer kernel and firmware are waiting, which may know it: the fix installs {}; restart afterwards to use the new kernel.")
-        } else {
-            en!("A newer firmware is waiting, which may know it: the fix installs {}.")
-        };
-        (Phrase(how, vec![packages]), Some(Fix { label: en!("Install Driver Updates").into(), root: true, steps: vec![Step::UpdatePackages { names: waiting }] }))
-    };
     let meanwhile = Phrase(en!("Sound plays through Bluetooth, USB and HDMI meanwhile."), vec![]);
-    let detail = r.describe("sound:builtin", List(Join::Sentences, vec![sound, meanwhile, then]));
+    let mut detail = vec![sound, meanwhile];
+    let fix = if waiting.is_empty() {
+        detail.push(Phrase(en!("It needs a newer kernel (and linux-firmware with this computer's speaker tuning) than there is yet: Olo Doctor offers it as soon as one comes."), vec![]));
+        None
+    } else {
+        // Count the whole offer, even when only three package names fit on the card.
+        let is_kernel = |n: &String| n.starts_with("kernel") || Some(n.as_str()) == kernel_package;
+        let kernel = waiting.iter().any(is_kernel);
+        let update = if !kernel {
+            en!("A firmware update may restore sound.")
+        } else if waiting.iter().all(is_kernel) {
+            en!("A kernel update may restore sound.")
+        } else {
+            en!("Kernel and firmware updates may restore sound.")
+        };
+        detail.push(Phrase(update, vec![]));
+        let mut packages = List(Join::Names, waiting.iter().take(3).cloned().map(Data).collect());
+        if waiting.len() > 3 {
+            packages = List(Join::Sentences, vec![packages, Count(en!("and {n} more"), (waiting.len() - 3) as u64)]);
+        }
+        let fix = if arch {
+            detail.push(Phrase(en!("Update the whole system in OS Updates to install {}."), vec![packages]));
+            Fix { label: en!("Open OS Updates").into(), root: false, steps: vec![Step::StartProgram { argv: vec!["olo-updates".into(), "--show".into(), "updates".into()] }] }
+        } else {
+            detail.push(Phrase(en!("Olo Doctor will install {}."), vec![packages]));
+            Fix { label: en!("Install Driver Updates").into(), root: true, steps: vec![Step::UpdatePackages { names: waiting }] }
+        };
+        if kernel {
+            detail.push(Phrase(en!("Restart the computer to use the new kernel."), vec![]));
+        }
+        Some(fix)
+    };
+    let detail = r.describe("sound:builtin", List(Join::Sentences, detail));
     r.findings.push(Finding {
         id: "sound:builtin".into(),
         // (No sound at all, nor calls: critical.)
@@ -6166,7 +6221,7 @@ fn builtin_sound(roots: &Roots, pcis: &[Pci], r: &mut Report) {
 
 /// Whether process `pid` is finishing what it has under way before it
 /// becomes the new version (olo_kit_base::restore's `mark_waiting`: Token
-/// Pool, handed over to a copy of the new version, streaming the answers
+/// Manager, handed over to a copy of the new version, streaming the answers
 /// it has), which olo-session leaves to it too.
 /// (A marker older than the process is another's, left by one that
 /// ended before it could take it away, whose pid this one has again.)
@@ -6178,9 +6233,9 @@ fn finishing(roots: &Roots, pid: i32) -> bool {
 
 /// Olo's programs still on a version an upgrade replaced, but not one
 /// finishing what it has before it goes (`finishing`): Quit Them stopped
-/// Token Pool's copy the session follows while it streamed its last
+/// Token Manager's copy the session follows while it streamed its last
 /// answers, its successor left to run on alone, and the session, starting
-/// it again, ended up with a second Token Pool with no gateway (Ben,
+/// it again, ended up with a second Token Manager with no gateway (Ben,
 /// 2026-11-07). Nor one another program started
 /// (`olo_system::procs::started_by_another`: a command in a shell, an
 /// agent's tool), which isn't the session's to start again and ends with
@@ -6235,13 +6290,13 @@ fn age(fs: &Path, pid: i32) -> Option<f64> {
     Some(uptime - started / hz)
 }
 
-/// Token Pool, as its processes and its gateway's port say. A copy of it
+/// Token Manager, as its processes and its gateway's port say. A copy of it
 /// serving nothing beside the one that serves: the session's, started
 /// while another held the port (which ran on with no gateway, its window
-/// showing no requests, and took Token Pool's launches: Ben, 2026-11-09)
+/// showing no requests, and took Token Manager's launches: Ben, 2026-11-09)
 /// is found and quit (the session starts it again, and it keeps the one
 /// serving: olo-pool's `keeper`). The gateway's port held by no Token
-/// Pool: by another program (said), or by none (Token Pool started
+/// Manager: by another program (said), or by none (Token Manager started
 /// again). Else, which serves, as fine. The keeper, a copy finishing
 /// what it has after handing over, a launch on its way (younger than 15
 /// s) and the command line's own (`--status`) are as they should be.
@@ -6265,7 +6320,7 @@ fn token_pool(roots: &Roots, procs: &[Proc], r: &mut Report) {
         // (Not running: turned off, or not this session's to run.)
         return;
     }
-    // Token Pool's own first (a few processes' descriptors read); every
+    // Token Manager's own first (a few processes' descriptors read); every
     // other program's only when none of them holds the port (a thousand
     // processes: 30 ms).
     let ids: Vec<i32> = pools.iter().map(|p| p.pid).collect();
@@ -6285,9 +6340,9 @@ fn token_pool(roots: &Roots, procs: &[Proc], r: &mut Report) {
             r.findings.push(Finding {
                 id: "token-pool:port".into(),
                 severity: Severity::Problem,
-                title: "Another program has Token Pool's port".into(),
+                title: "Another program has Token Manager's port".into(),
                 detail: format!(
-                    "{} (process {}) listens on port {port}, where Token Pool's gateway does, so Token Pool can't, and Claude Code and Codex can't reach the pool. Quit it, then quit Token Pool from Activity Monitor: the session starts it again on its port.",
+                    "{} (process {}) listens on port {port}, where Token Manager's gateway does, so Token Manager can't, and Claude Code and Codex can't reach the gateway. Quit it, then quit Token Manager from Activity Monitor: the session starts it again on its port.",
                     other.name, other.pid
                 ),
                 fix: None,
@@ -6296,8 +6351,8 @@ fn token_pool(roots: &Roots, procs: &[Proc], r: &mut Report) {
             r.findings.push(Finding {
                 id: "token-pool:no-gateway".into(),
                 severity: Severity::Problem,
-                title: "Token Pool's gateway isn't running".into(),
-                detail: format!("Token Pool runs ({}), but nothing listens on port {port}, so Claude Code and Codex can't reach the pool. Starting it again starts its gateway.", processes(&idle)),
+                title: "Token Manager's gateway isn't running".into(),
+                detail: format!("Token Manager runs ({}), but nothing listens on port {port}, so Claude Code and Codex can't reach it. Starting it again starts its gateway.", processes(&idle)),
                 fix: Some(quit("Start It Again")),
             });
         }
@@ -6307,9 +6362,9 @@ fn token_pool(roots: &Roots, procs: &[Proc], r: &mut Report) {
         r.findings.push(Finding {
             id: "token-pool:twice".into(),
             severity: Severity::Problem,
-            title: "Token Pool is running twice".into(),
+            title: "Token Manager is running twice".into(),
             detail: format!(
-                "Token Pool ({}) serves Claude Code and Codex; another ({}) started beside it and couldn't take its port, so it serves nothing: its window shows no requests, and opening Token Pool may show it. Quitting it fixes this; the session starts it again to look after the one serving.",
+                "Token Manager ({}) serves Claude Code and Codex; another ({}) started beside it and couldn't take its port, so it serves nothing: its window shows no requests, and opening Token Manager may show it. Quitting it fixes this; the session starts it again to look after the one serving.",
                 processes(&serving),
                 processes(&idle)
             ),
@@ -6317,7 +6372,7 @@ fn token_pool(roots: &Roots, procs: &[Proc], r: &mut Report) {
         });
         return;
     }
-    r.fine.push(Fine { title: "Token Pool serves Claude Code and Codex".into(), detail: format!("Its gateway listens on port {port} ({}).", processes(&serving)) });
+    r.fine.push(Fine { title: "Token Manager serves Claude Code and Codex".into(), detail: format!("Its gateway listens on port {port} ({}).", processes(&serving)) });
 }
 
 /// Olo's login screen gave the seat to another this boot (olo-login's
@@ -7424,7 +7479,6 @@ mod tests {
         assert!(!held("etc/security/limits.d/99-site.conf", "* hard nofile 65536\n").contains(said));
         assert!(held("usr/lib/systemd/user.conf.d/99-site.conf", "[Manager]\nDefaultLimitNOFILE=1024:1048576\n").contains(&format!("/usr/lib/systemd/user.conf.d/99-site.conf {said}")));
         assert!(!held("etc/systemd/user.conf.d/10-site.conf", "[Manager]\nDefaultLimitNOFILE=1024:1048576\n").contains(said));
-        assert_eq!((thousands(7), thousands(1024), thousands(1_048_576)), ("7".into(), "1,024".into(), "1,048,576".into()));
     }
 
     /// Language: judged by what a program started now gets. Deskbar
@@ -7644,6 +7698,10 @@ mod tests {
     /// take the room for windows' buffers; not otherwise.
     #[test]
     fn swap_as_large_as_memory_is_suggested() {
+        crate::test_language::in_language("de", swap_as_large_as_memory_is_suggested_in_german);
+    }
+
+    fn swap_as_large_as_memory_is_suggested_in_german() {
         let (fs, roots) = machine("swap-size");
         let w = |p: &str, c: &str| {
             let path = fs.join(p);
@@ -7673,6 +7731,7 @@ mod tests {
         w("sys/kernel/livepatch/olo_gpu_memory/enabled", "1\n");
         let r = look(&roots);
         let f = r.find("swap-size").unwrap();
+        assert!(crate::app::shown(&r, "de").contains("8,59 GB"));
         assert_eq!((f.severity, f.title.as_str()), (Severity::Suggestion, "More swap, for what should be swapped"));
         assert!(f.detail.starts_with("Swap is 8.59\u{a0}GB in compressed memory, and the computer has 66.83\u{a0}GB of memory."), "{}", f.detail);
         assert!(f.detail.contains("Empty, it takes about 230.4\u{a0}MB for the kernel's own tables"), "{}", f.detail);
@@ -7880,11 +7939,12 @@ mod tests {
             language(&roots, &processes(&fs), &mut r);
             file_limits_demo(&mut r);
             let report = serde_json::to_value(&r).unwrap();
+            assert!(r.find("open-files").unwrap().title.contains("524,288"));
             assert!(r.find("language").unwrap().detail.contains("en_GB.UTF-8"));
             assert!(r.find("open-files").unwrap().detail.contains("2 other Olo programs"));
             assert!(r.find("inotify-instances").unwrap().detail.contains("101 are taken"));
             let de = crate::app::shown(&r, "de");
-            for text in ["Sprache festlegen", "en_GB.UTF-8", "Olos Fensterserver", "2 weitere Olo-Programme", "101 davon", "Grenze erhöhen"] {
+            for text in ["Sprache festlegen", "en_GB.UTF-8", "Olos Fensterserver", "524.288", "2 weitere Olo-Programme", "101 davon", "Grenze erhöhen"] {
                 assert!(de.contains(text), "missing {text} in {de}");
             }
             let ja = crate::app::shown(&r, "ja");
@@ -8079,7 +8139,7 @@ mod tests {
         }
     }
 
-    /// Token Pool running twice (Ben, 2026-11-09): the copy serving holds
+    /// Token Manager running twice (Ben, 2026-11-09): the copy serving holds
     /// the gateway's listening socket, the session's beside it doesn't, and
     /// is quit; the keeper, the command line's own and a launch on its way
     /// aren't. With no copy serving, its gateway started again; with
@@ -8120,15 +8180,15 @@ mod tests {
         w("proc/952/environ", "HOME=/home/me\0OLO_POOL_KEEPER=1\0");
         let r = scan(&roots);
         let f = r.find("token-pool:twice").expect("twice");
-        assert_eq!(f.title, "Token Pool is running twice");
-        assert!(f.detail.starts_with("Token Pool (process 950) serves") && f.detail.contains("another (process 951)"), "{}", f.detail);
+        assert_eq!(f.title, "Token Manager is running twice");
+        assert!(f.detail.starts_with("Token Manager (process 950) serves") && f.detail.contains("another (process 951)"), "{}", f.detail);
         assert_eq!(f.fix.as_ref().unwrap().label, "Quit It");
         assert_eq!(f.fix.as_ref().unwrap().steps, [Step::Signal { pid: 951, signal: libc::SIGTERM }]);
-        // A launch on its way (5 s old) isn't a second Token Pool.
+        // A launch on its way (5 s old) isn't a second Token Manager.
         stat(951, 5.0);
         let r = scan(&roots);
         assert!(r.find("token-pool:twice").is_none());
-        assert!(r.fine.iter().any(|f| f.title == "Token Pool serves Claude Code and Codex" && f.detail == "Its gateway listens on port 17891 (process 950)."), "{:?}", r.fine);
+        assert!(r.fine.iter().any(|f| f.title == "Token Manager serves Claude Code and Codex" && f.detail == "Its gateway listens on port 17891 (process 950)."), "{:?}", r.fine);
         // Nothing serves: the session's started again (not the keeper).
         stat(951, 3600.0);
         std::fs::remove_file(fs.join("proc/950/fd/7")).unwrap();
@@ -8143,7 +8203,7 @@ mod tests {
         let f = r.find("token-pool:port").expect("port taken");
         assert!(f.detail.starts_with("python3 (process 960) listens on port 17891"), "{}", f.detail);
         assert!(f.fix.is_none() && r.find("token-pool:no-gateway").is_none());
-        // A test's Token Pool, on a port of its own, isn't this one's.
+        // A test's Token Manager, on a port of its own, isn't this one's.
         std::fs::remove_dir_all(fs.join("proc/960")).unwrap();
         w("proc/951/environ", "OLO_POOL_PORT=27891\0");
         assert!(scan(&roots).find("token-pool:no-gateway").is_none());
@@ -9488,7 +9548,7 @@ WantedBy=multi-user.target
     }
 
     #[test]
-    fn device_words_keep_the_arch_sound_update_and_package_count_together() {
+    fn sound_updates_name_only_what_is_offered_in_the_report_and_window() {
         crate::test_language::in_language("de", || {
             let (fs, mut roots) = machine("sound-words");
             let w = |p: &str, text: &str| {
@@ -9496,19 +9556,42 @@ WantedBy=multi-user.target
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, text).unwrap();
             };
-            w("etc/os-release", "ID=arch");
-            w("proc/sys/kernel/osrelease", "7.3-zen");
-            w("usr/lib/modules/7.3-zen/pkgbase", "linux-zen");
             w("sys/bus/pci/devices/0000:00:1f.3/class", "0x040100");
             w("sys/bus/pci/devices/0000:00:1f.3/vendor", "0x8086");
             std::os::unix::fs::symlink("sof-audio-pci", fs.join("sys/bus/pci/devices/0000:00:1f.3/driver")).unwrap();
             std::fs::create_dir_all(fs.join("sys/bus/soundwire/devices/sdw:0:2:ffff:1234")).unwrap();
-            roots.updates = Box::new(|| Some(["linux-zen", "linux-firmware-intel", "linux-firmware-cirrus", "linux-firmware-amdgpu", "linux-firmware-realtek"].map(String::from).to_vec()));
+            for (system, kernel, firmware) in [("fedora", "kernel", "cirrus-audio-firmware"), ("arch", "linux-zen", "linux-firmware-cirrus")] {
+                w("etc/os-release", &format!("ID={system}"));
+                if system == "arch" {
+                    w("proc/sys/kernel/osrelease", "7.3-zen");
+                    w("usr/lib/modules/7.3-zen/pkgbase", "linux-zen");
+                }
+                for (names, english, german) in [
+                    (vec![kernel], "A kernel update", "Ein Kernel-Update"),
+                    (vec![firmware], "A firmware update", "Ein Firmware-Update"),
+                    (vec![kernel, firmware], "Kernel and firmware updates", "Updates für Kernel und Firmware"),
+                ] {
+                    let restart = names.contains(&kernel);
+                    let updates: Vec<_> = names.into_iter().map(String::from).collect();
+                    roots.updates = Box::new(move || Some(updates.clone()));
+                    let mut report = Report::default();
+                    builtin_sound(&roots, &pci_devices(&fs), &mut report);
+                    let json = serde_json::to_value(&report).unwrap();
+                    let detail = json["findings"][0]["detail"].as_str().unwrap();
+                    let de = crate::app::shown(&report, "de");
+                    assert!(detail.contains(english) && detail.contains("Restart the computer") == restart, "{system}: {detail}");
+                    assert!(de.contains(german) && de.contains("Starten Sie den Computer neu") == restart, "{system}: {de}");
+                }
+            }
+            // Only the first three names fit. The kernel still needs a restart.
+            roots.updates = Box::new(|| Some(["linux-firmware-intel", "linux-firmware-amdgpu", "linux-firmware-cirrus", "linux-firmware-realtek", "linux-zen"].map(String::from).to_vec()));
             let mut report = Report::default();
             builtin_sound(&roots, &pci_devices(&fs), &mut report);
             let sound = report.find("sound:builtin").unwrap();
+            assert!(sound.detail.contains("Kernel and firmware updates") && sound.detail.contains("Restart the computer"));
             assert!(sound.detail.contains("linux-firmware-cirrus and 2 more") && sound.fix.as_ref().unwrap().label == "Open OS Updates");
             let de = crate::app::shown(&report, "de");
+            assert!(de.contains("Updates für Kernel und Firmware") && de.contains("Starten Sie den Computer neu"), "{de}");
             assert!(de.contains("Lautsprecher") && de.contains("linux-firmware-cirrus und 2 weitere") && de.contains("Betriebssystem-Updates öffnen") && !de.contains("ffff"), "{de}");
         });
     }
@@ -9522,13 +9605,15 @@ WantedBy=multi-user.target
             std::fs::write(card.join("class"), "0x030000").unwrap();
             std::fs::write(card.join("vendor"), "0x8086").unwrap();
             std::os::unix::fs::symlink("xe", card.join("driver")).unwrap();
-            std::fs::write(fs.join(SWAPS_PATH), "Filename Type Size Used Priority\n/dev/zram0 partition 1024 0 100\n/sample file 1024 0 1\n").unwrap();
+            std::fs::write(fs.join(SWAPS_PATH), "Filename Type Size Used Priority\n/dev/zram0 partition 527344 0 100\n/sample file 527344 0 1\n").unwrap();
             std::fs::create_dir_all(fs.join(LIVE_PATCHES)).unwrap();
             std::fs::write(roots.bin.join(GPU_MEMORY_PROGRAM), "sample").unwrap();
             std::fs::create_dir_all(fs.join("run/olo-gpu-memory")).unwrap();
             std::fs::write(fs.join("run/olo-gpu-memory/status"), "failed: sam's test (42)").unwrap();
             let mut report = Report::default();
             graphics_swap(&roots, &pci_devices(&fs), &mut report);
+            assert!(report.findings[0].detail.contains("1.08 GB"));
+            assert!(crate::app::shown(&report, "de").contains("1,08 GB"));
             let ja = crate::app::shown(&report, "ja");
             assert!(ja.contains("圧縮メモリとディスク") && ja.contains("sam's test (42)") && ja.contains("最も多く") && ja.contains("スワップを無効にする"), "{ja}");
         });
@@ -9859,6 +9944,10 @@ WantedBy=multi-user.target
     /// the module stays out, each with why. Nothing of another driver.
     #[test]
     fn xe_and_large_pieces_of_graphics_memory() {
+        crate::test_language::in_language("de", xe_and_large_pieces_of_graphics_memory_in_german);
+    }
+
+    fn xe_and_large_pieces_of_graphics_memory_in_german() {
         let (fs, roots) = machine("graphics-pages");
         let w = |p: &str, c: &str| {
             let path = fs.join(p);
@@ -9929,8 +10018,12 @@ WantedBy=multi-user.target
         w("sys/module/olo_gpu_pages/parameters/on", "Y\n");
         w("sys/module/olo_gpu_pages/parameters/changed", "20481\n");
         let r = look(&roots, false);
+        assert!(r.shown_detail(&r.fine[0].title).unwrap().contains("20.481"));
         assert!(r.find("graphics-pages").is_none() && r.find("graphics-pages:service").is_none());
         assert!(r.fine[0].detail.ends_with("(20,481 large pieces asked for since it loaded, none waited for); it was put in by hand, and is out again at the next start."), "{}", r.fine[0].detail);
+        w("sys/module/olo_gpu_pages/parameters/changed", "1\n");
+        assert!(look(&roots, false).fine[0].detail.contains("(1 large piece asked for since it loaded,"));
+        w("sys/module/olo_gpu_pages/parameters/changed", "20481\n");
         // Offered: kept at every start by the fix.
         let f = look(&roots, true).find("graphics-pages:service").unwrap().clone();
         assert_eq!((f.severity, f.fix.as_ref().unwrap().label.as_str()), (Severity::Advice, "Keep It at Every Start"));
@@ -9950,6 +10043,8 @@ WantedBy=multi-user.target
                 fine.detail
             );
         }
+        w("sys/module/olo_gpu_pages/parameters/changed", "1\n");
+        assert!(look(&roots, true).fine[0].detail.contains("(1 large piece asked for since it loaded,"));
         // An older build's program there: brought up to date.
         w("usr/local/libexec/olo/olo-gpu-pages", "an older service");
         let f = look(&roots, true).find("graphics-pages:service").unwrap().clone();
@@ -10160,6 +10255,40 @@ WantedBy=multi-user.target
     }
 
     #[test]
+    fn installed_nvidia_package_does_not_mean_the_card_has_an_active_driver() {
+        crate::test_language::in_language("de", || {
+            let (fs, mut roots) = machine("installed-nvidia");
+            let card = fs.join("sys/bus/pci/devices/0000:01:00.0");
+            std::fs::create_dir_all(&card).unwrap();
+            std::fs::write(card.join("class"), "0x030000").unwrap();
+            std::fs::write(card.join("vendor"), "0x10de").unwrap();
+            roots.packages = Box::new(|_| Some(vec![("akmod-nvidia".into(), true)]));
+            let inspect = || {
+                let mut report = Report::default();
+                gpu_driver(&roots, &pci_devices(&fs), None, &mut report);
+                report
+            };
+            let id = "gpu:driver:0000:01:00.0";
+            let report = inspect();
+            let advice = report.find(id).unwrap();
+            assert!(!advice.detail.contains("No driver is installed"), "{}", advice.detail);
+            assert!(advice.fix.is_none() && advice.detail.contains("akmod-nvidia") && advice.detail.contains("Restart the computer"));
+            assert!(!advice.detail.contains("Secure Boot"));
+            let de = crate::app::shown(&report, "de");
+            assert!(de.contains("kein Treiber aktiv") && de.contains("akmod-nvidia") && de.contains("ist installiert") && !de.contains("kein Treiber installiert"), "{de}");
+            let json = serde_json::to_value(&report).unwrap();
+            assert!(json["findings"][0]["title"].as_str().unwrap().contains("No driver is active"));
+            assert_eq!(json["findings"][0]["detail"], advice.detail);
+
+            std::fs::create_dir_all(fs.join(SECURE_BOOT_VAR).parent().unwrap()).unwrap();
+            std::fs::write(fs.join(SECURE_BOOT_VAR), [6u8, 0, 0, 0, 1]).unwrap();
+            assert!(inspect().find(id).unwrap().detail.contains("Secure Boot"));
+            std::os::unix::fs::symlink("../../drivers/nvidia", card.join("driver")).unwrap();
+            assert!(inspect().find(id).is_none());
+        });
+    }
+
+    #[test]
     fn graphics_words_cover_both_manual_and_offered_installation_without_a_boot_card() {
         crate::test_language::in_language("de", || {
             let (fs, mut roots) = machine("driver-words");
@@ -10168,6 +10297,7 @@ WantedBy=multi-user.target
             std::fs::write(card.join("class"), "0x030000").unwrap();
             std::fs::write(card.join("vendor"), "0x10de").unwrap();
             let cards = pci_devices(&fs);
+            roots.packages = Box::new(|_| Some(Vec::new()));
             let mut report = Report::default();
             gpu_driver(&roots, &cards, None, &mut report);
             let id = "gpu:driver:0000:01:00.0";
@@ -10373,7 +10503,7 @@ WantedBy=multi-user.target
         let rule = content.clone();
         // No PackageKit: what to do, said.
         let driver = r.find("gpu:driver:0000:01:00.0").expect("no driver");
-        assert!(driver.detail.contains("nouveau") && driver.fix.is_none());
+        assert!(driver.detail.contains("nouveau") && driver.detail.contains("could not check") && driver.fix.is_none());
         let sound = r.find("sound:builtin").expect("no sound card");
         assert!(sound.detail.contains("Cirrus Logic CS35L57, Cirrus Logic CS42L43; 2 amplifiers"), "{}", sound.detail);
         assert!(sound.fix.is_none());
@@ -10388,7 +10518,7 @@ WantedBy=multi-user.target
         let fix = r.find("gpu:driver:0000:01:00.0").unwrap().fix.clone().expect("an install");
         assert_eq!((fix.label.as_str(), fix.steps), ("Install NVIDIA's Driver", vec![Step::InstallPackages { names: vec!["akmod-nvidia".into()] }]));
         let sound = r.find("sound:builtin").unwrap();
-        assert!(sound.detail.contains("installs kernel, cirrus-audio-firmware; restart afterwards"), "{}", sound.detail);
+        assert!(sound.detail.contains("will install kernel, cirrus-audio-firmware. Restart"), "{}", sound.detail);
         assert_eq!(sound.fix.as_ref().unwrap().steps, vec![Step::UpdatePackages { names: vec!["kernel".into(), "cirrus-audio-firmware".into()] }]);
         // On Arch, never the kernel and firmware alone (a partial upgrade,
         // which Arch doesn't support): OS Updates, which updates them with
@@ -10398,7 +10528,7 @@ WantedBy=multi-user.target
         w("usr/lib/modules/7.3.6-zen1-1-zen/pkgbase", "linux-zen\n");
         let arch = Roots { updates: Box::new(|| Some(vec!["linux-zen".into(), "firefox".into(), "linux-firmware-cirrus".into()])), ..roots };
         let sound = scan(&arch).find("sound:builtin").unwrap().clone();
-        assert!(sound.detail.contains("(linux-zen, linux-firmware-cirrus): update the whole system in OS Updates, then restart"), "{}", sound.detail);
+        assert!(sound.detail.contains("Update the whole system in OS Updates to install linux-zen, linux-firmware-cirrus. Restart"), "{}", sound.detail);
         let fix = sound.fix.unwrap();
         assert_eq!((fix.label.as_str(), fix.root), ("Open OS Updates", false));
         assert_eq!(fix.steps, vec![Step::StartProgram { argv: vec!["olo-updates".into(), "--show".into(), "updates".into()] }]);

@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use olo_kit::style;
 use olo_system::procs::{Before, Known, gpu_clients, processes, socket_owners, traffic};
 pub use olo_system::procs::{GpuClient, Proc, users};
 use olo_theme::Hue;
@@ -42,19 +43,19 @@ pub enum Unit {
 impl Unit {
     pub fn format(self, v: f64) -> String {
         match self {
-            Unit::Percent => format!("{v:.1}%"),
+            Unit::Percent => style::percent(v, 1),
             Unit::Bytes => olo_kit::files::format_size(v.max(0.0) as u64),
             // Under a kilobyte reads as part of one, not in bytes.
             Unit::Rate if v <= 0.0 => "0 KB/s".into(),
             Unit::Rate if v < 1024.0 => "<1 KB/s".into(),
             Unit::Rate => format!("{}/s", olo_kit::files::format_size(v.max(0.0) as u64)),
-            Unit::Count => format!("{v:.0}"),
-            Unit::PerSecond => format!("{v:.0}/s"),
-            Unit::Watts => format!("{v:.1} W"),
-            Unit::Celsius => format!("{v:.1} °C"),
-            Unit::Rpm => format!("{v:.0} rpm"),
-            Unit::Megahertz => format!("{v:.0} MHz"),
-            Unit::Load => format!("{v:.2}"),
+            Unit::Count => style::fixed(v, 0),
+            Unit::PerSecond => format!("{}/s", style::fixed(v, 0)),
+            Unit::Watts => format!("{} W", style::fixed(v, 1)),
+            Unit::Celsius => format!("{} °C", style::fixed(v, 1)),
+            Unit::Rpm => format!("{} rpm", style::fixed(v, 0)),
+            Unit::Megahertz => format!("{} MHz", style::fixed(v, 0)),
+            Unit::Load => style::fixed(v, 2),
         }
     }
 }
@@ -444,33 +445,35 @@ fn interfaces() -> Vec<String> {
 }
 
 fn probe() -> Probe {
+    use olo_kit::words::{tr, tr_keyed};
+
     let mut sources = Vec::new();
     let mut add = |key: &str, name: &str, unit: Unit, color: Hue, max: Option<f64>, group: Group| {
         sources.push(Source { key: key.into(), name: name.into(), unit, color, max, group });
     };
     let mem_total = mem_kb(&read("/proc/meminfo"), "MemTotal:") as f64 * 1024.0;
     let swap_total = mem_kb(&read("/proc/meminfo"), "SwapTotal:") as f64 * 1024.0;
-    add("cpu", "CPU usage", Unit::Percent, Hue::Blue, Some(100.0), Group::Main);
-    add("cpu-user", "User time", Unit::Percent, Hue::Green, Some(100.0), Group::Main);
-    add("cpu-system", "System time", Unit::Percent, Hue::Red, Some(100.0), Group::Main);
-    add("cpu-iowait", "Waiting for I/O", Unit::Percent, Hue::Orange, Some(100.0), Group::Main);
-    add("memory", "Used memory", Unit::Bytes, Hue::Red, Some(mem_total), Group::Main);
-    add("cached", "Cached memory", Unit::Bytes, Hue::Green, Some(mem_total), Group::Main);
-    add("swap", "Swap space", Unit::Bytes, Hue::Orange, Some(swap_total.max(1.0)), Group::Main);
-    add("net-rx", "Network receive", Unit::Rate, Hue::Teal, None, Group::Main);
-    add("net-tx", "Network send", Unit::Rate, Hue::Purple, None, Group::Main);
-    add("disk-read", "Disk read", Unit::Rate, Hue::Brown, None, Group::Main);
-    add("disk-write", "Disk write", Unit::Rate, Hue::Pink, None, Group::Main);
-    add("faults", "Page faults", Unit::PerSecond, Hue::Yellow, None, Group::Main);
-    add("switches", "Context switches", Unit::PerSecond, Hue::Gray, None, Group::Main);
-    add("interrupts", "Interrupts", Unit::PerSecond, Hue::Teal, None, Group::Main);
-    add("processes", "Processes", Unit::Count, Hue::Red, None, Group::Main);
-    add("threads", "Threads", Unit::Count, Hue::Blue, None, Group::Main);
-    add("load", "Load average", Unit::Load, Hue::Purple, None, Group::Main);
+    add("cpu", tr("CPU usage"), Unit::Percent, Hue::Blue, Some(100.0), Group::Main);
+    add("cpu-user", tr("User time"), Unit::Percent, Hue::Green, Some(100.0), Group::Main);
+    add("cpu-system", tr("System time"), Unit::Percent, Hue::Red, Some(100.0), Group::Main);
+    add("cpu-iowait", tr("Waiting for I/O"), Unit::Percent, Hue::Orange, Some(100.0), Group::Main);
+    add("memory", tr("Used memory"), Unit::Bytes, Hue::Red, Some(mem_total), Group::Main);
+    add("cached", tr("Cached memory"), Unit::Bytes, Hue::Green, Some(mem_total), Group::Main);
+    add("swap", tr("Swap space"), Unit::Bytes, Hue::Orange, Some(swap_total.max(1.0)), Group::Main);
+    add("net-rx", tr("Network receive"), Unit::Rate, Hue::Teal, None, Group::Main);
+    add("net-tx", tr("Network send"), Unit::Rate, Hue::Purple, None, Group::Main);
+    add("disk-read", tr("Disk read"), Unit::Rate, Hue::Brown, None, Group::Main);
+    add("disk-write", tr("Disk write"), Unit::Rate, Hue::Pink, None, Group::Main);
+    add("faults", tr("Page faults"), Unit::PerSecond, Hue::Yellow, None, Group::Main);
+    add("switches", tr("Context switches"), Unit::PerSecond, Hue::Gray, None, Group::Main);
+    add("interrupts", tr("Interrupts"), Unit::PerSecond, Hue::Teal, None, Group::Main);
+    add("processes", tr("Processes"), Unit::Count, Hue::Red, None, Group::Main);
+    add("threads", tr("Threads"), Unit::Count, Hue::Blue, None, Group::Main);
+    add("load", tr("Load average"), Unit::Load, Hue::Purple, None, Group::Main);
 
     let freq: Vec<PathBuf> = (0..1024).map(|i| PathBuf::from(format!("/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"))).take_while(|p| p.exists()).collect();
     if !freq.is_empty() {
-        add("cpu-freq", "CPU frequency", Unit::Megahertz, Hue::Orange, None, Group::Main);
+        add("cpu-freq", tr("CPU frequency"), Unit::Megahertz, Hue::Orange, None, Group::Main);
     }
     let battery = std::fs::read_dir("/sys/class/power_supply")
         .into_iter()
@@ -479,8 +482,8 @@ fn probe() -> Probe {
         .map(|e| e.path())
         .find(|p| read(p.join("type")).trim() == "Battery" && p.join("capacity").exists() && read(p.join("scope")).trim() != "Device");
     if battery.is_some() {
-        add("battery", "Battery charge", Unit::Percent, Hue::Green, Some(100.0), Group::Main);
-        add("battery-power", "Battery power", Unit::Watts, Hue::Yellow, None, Group::Main);
+        add("battery", tr("Battery charge"), Unit::Percent, Hue::Green, Some(100.0), Group::Main);
+        add("battery-power", tr("Battery power"), Unit::Watts, Hue::Yellow, None, Group::Main);
     }
 
     let cpus = read("/proc/stat").lines().filter(|l| l.starts_with("cpu") && !l.starts_with("cpu ")).count();
@@ -492,12 +495,12 @@ fn probe() -> Probe {
     }
     for (res, name, hue) in [("cpu", "CPU pressure", Hue::Blue), ("memory", "Memory pressure", Hue::Red), ("io", "I/O pressure", Hue::Orange)] {
         if Path::new("/proc/pressure").join(res).exists() {
-            add(&format!("psi-{res}"), name, Unit::Percent, hue, Some(100.0), Group::Pressure);
+            add(&format!("psi-{res}"), tr(name), Unit::Percent, hue, Some(100.0), Group::Pressure);
         }
     }
     for (res, name, hue) in [("memory", "Memory stalled (all)", Hue::Purple), ("io", "I/O stalled (all)", Hue::Brown)] {
         if Path::new("/proc/pressure").join(res).exists() {
-            add(&format!("psi-{res}-full"), name, Unit::Percent, hue, Some(100.0), Group::Pressure);
+            add(&format!("psi-{res}-full"), tr(name), Unit::Percent, hue, Some(100.0), Group::Pressure);
         }
     }
 
@@ -514,14 +517,14 @@ fn probe() -> Probe {
         .collect();
     disks.sort();
     for (i, d) in disks.iter().enumerate() {
-        add(&format!("disk:{d}:read"), &format!("{d} read"), Unit::Rate, SPREAD[(2 * i) % SPREAD.len()], None, Group::Disks);
-        add(&format!("disk:{d}:write"), &format!("{d} write"), Unit::Rate, SPREAD[(2 * i + 1) % SPREAD.len()], None, Group::Disks);
-        add(&format!("disk:{d}:busy"), &format!("{d} busy"), Unit::Percent, SPREAD[(2 * i + 2) % SPREAD.len()], Some(100.0), Group::Disks);
+        add(&format!("disk:{d}:read"), &format!("{d} · {}", tr_keyed("Disk Read", "Read")), Unit::Rate, SPREAD[(2 * i) % SPREAD.len()], None, Group::Disks);
+        add(&format!("disk:{d}:write"), &format!("{d} · {}", tr_keyed("Disk Written", "Written")), Unit::Rate, SPREAD[(2 * i + 1) % SPREAD.len()], None, Group::Disks);
+        add(&format!("disk:{d}:busy"), &format!("{d} · {}", tr("Busy")), Unit::Percent, SPREAD[(2 * i + 2) % SPREAD.len()], Some(100.0), Group::Disks);
     }
     let ifaces = interfaces();
     for (i, n) in ifaces.iter().enumerate() {
-        add(&format!("net:{n}:rx"), &format!("{n} receive"), Unit::Rate, SPREAD[(2 * i + 5) % SPREAD.len()], None, Group::Network);
-        add(&format!("net:{n}:tx"), &format!("{n} send"), Unit::Rate, SPREAD[(2 * i + 6) % SPREAD.len()], None, Group::Network);
+        add(&format!("net:{n}:rx"), &format!("{n} · {}", tr_keyed("Network In", "In")), Unit::Rate, SPREAD[(2 * i + 5) % SPREAD.len()], None, Group::Network);
+        add(&format!("net:{n}:tx"), &format!("{n} · {}", tr_keyed("Network Out", "Out")), Unit::Rate, SPREAD[(2 * i + 6) % SPREAD.len()], None, Group::Network);
     }
     // Every GPU (gpus.rs), the one the computer started on first: its
     // series named by its prefix ("gpu-busy", "gpu1-busy"), each kind's.
@@ -529,34 +532,36 @@ fn probe() -> Probe {
     let several = gpus.len() > 1;
     for g in &gpus {
         use crate::gpus::Kind;
-        let (x, label) = (&g.prefix, |what: &str| if several { format!("{} {what}", g.name) } else { format!("GPU {what}") });
-        add(&format!("{x}-busy"), &label("busy"), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
+        let x = &g.prefix;
+        let gpu = if several { g.name.as_str() } else { "GPU" };
+        let label = |what: &str| format!("{gpu} · {what}");
+        add(&format!("{x}-busy"), &label(tr("Busy")), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
         match &g.kind {
             Kind::Agx => {
-                add(&format!("{x}-jobs"), &label("jobs"), Unit::PerSecond, Hue::Teal, None, Group::Gpu);
-                add(&format!("{x}-power"), &label("power"), Unit::Watts, Hue::Orange, None, Group::Gpu);
+                add(&format!("{x}-jobs"), &label(tr("Jobs")), Unit::PerSecond, Hue::Teal, None, Group::Gpu);
+                add(&format!("{x}-power"), &label(tr_keyed("Electrical Power", "Power")), Unit::Watts, Hue::Orange, None, Group::Gpu);
             }
             // (A GPU of several engines: "busy" is its busiest, and each
             // is a series of its own.)
             Kind::Xe { gts } => {
                 if gts.len() > 1 {
-                    add(&format!("{x}-render"), &label("render busy"), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
-                    add(&format!("{x}-media"), &label("media busy"), Unit::Percent, Hue::Teal, Some(100.0), Group::Gpu);
+                    add(&format!("{x}-render"), &label(tr("Render")), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
+                    add(&format!("{x}-media"), &label(tr("Media")), Unit::Percent, Hue::Teal, Some(100.0), Group::Gpu);
                 }
-                add(&format!("{x}-freq"), &label("clock"), Unit::Megahertz, Hue::Blue, None, Group::Gpu);
+                add(&format!("{x}-freq"), &label(tr_keyed("GPU Clock", "Clock")), Unit::Megahertz, Hue::Blue, None, Group::Gpu);
             }
             Kind::Nvidia { .. } => {
-                add(&format!("{x}-render"), &label("graphics busy"), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
-                add(&format!("{x}-encode"), &label("encoder busy"), Unit::Percent, Hue::Orange, Some(100.0), Group::Gpu);
-                add(&format!("{x}-decode"), &label("decoder busy"), Unit::Percent, Hue::Teal, Some(100.0), Group::Gpu);
-                add(&format!("{x}-power"), &label("power"), Unit::Watts, Hue::Orange, None, Group::Gpu);
-                add(&format!("{x}-temp"), &label("temperature"), Unit::Celsius, Hue::Red, None, Group::Gpu);
-                add(&format!("{x}-freq"), &label("clock"), Unit::Megahertz, Hue::Blue, None, Group::Gpu);
+                add(&format!("{x}-render"), &label(tr("Graphics")), Unit::Percent, Hue::Purple, Some(100.0), Group::Gpu);
+                add(&format!("{x}-encode"), &label(tr("Encoder")), Unit::Percent, Hue::Orange, Some(100.0), Group::Gpu);
+                add(&format!("{x}-decode"), &label(tr("Decoder")), Unit::Percent, Hue::Teal, Some(100.0), Group::Gpu);
+                add(&format!("{x}-power"), &label(tr_keyed("Electrical Power", "Power")), Unit::Watts, Hue::Orange, None, Group::Gpu);
+                add(&format!("{x}-temp"), &label(tr("Temperature")), Unit::Celsius, Hue::Red, None, Group::Gpu);
+                add(&format!("{x}-freq"), &label(tr_keyed("GPU Clock", "Clock")), Unit::Megahertz, Hue::Blue, None, Group::Gpu);
             }
             Kind::Amd => {}
         }
         if matches!(g.kind, Kind::Agx | Kind::Nvidia { .. }) || g.device.join("mem_info_vram_used").exists() {
-            add(&format!("{x}-memory"), &label("memory"), Unit::Bytes, Hue::Red, None, Group::Gpu);
+            add(&format!("{x}-memory"), &label(tr("Memory")), Unit::Bytes, Hue::Red, None, Group::Gpu);
         }
     }
 

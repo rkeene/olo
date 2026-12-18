@@ -20,11 +20,14 @@ pub const MAX_EVERY_MS: u32 = 60_000;
 /// The longest a graph looks back, in seconds.
 pub const MAX_SPAN_S: u32 = 3600;
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(from = "Wire", into = "Wire")]
 pub struct DeskbarSettings {
     /// Its widgets, in order: each place shows its own in this order.
     pub widgets: Vec<Widget>,
+    /// An older settings writer or a server without map support.
+    #[doc(hidden)]
+    pub pagers_omitted: OmittedFlag,
     /// A red dot beside an application with something unread or waiting
     /// in it (what it says of itself: `com.canonical.Unity.LauncherEntry`'s
     /// count, or that it wants attention), left of the blue dot of its
@@ -51,6 +54,16 @@ pub struct DeskbarSettings {
     /// a given display is the one expanded by default"). Its key is the
     /// one the other displays' rows had: a box ticked stays ticked.
     pub others_collapsed: bool,
+    /// Only the main display has a Deskbar: the other displays have no
+    /// bar, and their windows get its room. In a corner, the main
+    /// display's bar still lists their applications. Off unless turned on.
+    pub main_display_only: bool,
+    /// True when a client from before `main_display_only` sent the whole
+    /// settings without it: app_server keeps its current choice then,
+    /// while an explicit false is kept.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub main_display_only_omitted: OmittedFlag,
     /// The optional Background Applications widget. Keep the Running
     /// choice on the wire so an existing opt-in enables one widget and
     /// neither an absent key nor an explicit false enables it.
@@ -70,38 +83,153 @@ pub struct DeskbarSettings {
 
 impl Default for DeskbarSettings {
     fn default() -> Self {
-        DeskbarSettings { widgets: Vec::new(), unread_dots: true, folded: false, others_collapsed: false, running_group: false, running_group_omitted: OmittedFlag(false), place: Some(Spot::TopRight) }
+        DeskbarSettings {
+            widgets: Vec::new(),
+            pagers_omitted: OmittedFlag(false),
+            unread_dots: true,
+            folded: false,
+            others_collapsed: false,
+            main_display_only: false,
+            main_display_only_omitted: OmittedFlag(false),
+            running_group: false,
+            running_group_omitted: OmittedFlag(false),
+            place: Some(Spot::TopRight),
+        }
     }
 }
 
-impl<'de> Deserialize<'de> for DeskbarSettings {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(default)]
-        struct Wire {
-            widgets: Vec<Widget>,
-            unread_dots: bool,
-            folded: bool,
-            others_collapsed: bool,
-            running_group: Option<bool>,
-            place: Option<Spot>,
+/// Only the original measures go into the list older builds read.
+/// A missing companion means the sender predates pagers. An empty one
+/// means the person removed the last pager.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Wire {
+    widgets: Vec<Widget>,
+    unread_dots: bool,
+    folded: bool,
+    others_collapsed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main_display_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running_group: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<Spot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pagers: Option<Pagers>,
+}
+
+impl Default for Wire {
+    fn default() -> Self {
+        Self { widgets: Vec::new(), unread_dots: true, folded: false, others_collapsed: false, main_display_only: None, running_group: None, place: None, pagers: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pagers {
+    pub version: u32,
+    pub entries: Vec<Anchor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchor {
+    id: u32,
+    place: Place,
+    #[serde(default)]
+    after: Option<u32>,
+    #[serde(default)]
+    before: Option<u32>,
+}
+
+impl DeskbarSettings {
+    pub fn pagers(&self) -> Option<Pagers> {
+        if self.pagers_omitted.0 {
+            return None;
         }
-        impl Default for Wire {
-            fn default() -> Self {
-                let s = DeskbarSettings::default();
-                Self { widgets: s.widgets, unread_dots: s.unread_dots, folded: s.folded, others_collapsed: s.others_collapsed, running_group: None, place: None }
+        let mut entries = Vec::new();
+        let mut after = None;
+        let mut pending = 0;
+        for w in &self.widgets {
+            if w.is_pager() {
+                entries.push(Anchor { id: w.id, place: w.place, after, before: None });
+            } else {
+                for entry in &mut entries[pending..] {
+                    entry.before = Some(w.id);
+                }
+                pending = entries.len();
+                after = Some(w.id);
             }
         }
-        let w = Wire::deserialize(d)?;
-        Ok(DeskbarSettings {
+        Some(Pagers { version: 1, entries })
+    }
+
+    /// An older editor can reorder ordinary widgets or reuse an ID it
+    /// never saw. Follow the previous neighbour first, then the next.
+    pub fn put_pagers(&mut self, layout: Option<Pagers>) {
+        self.widgets.retain(|w| !w.is_pager());
+        self.pagers_omitted = OmittedFlag(true);
+        let Some(layout) = layout.filter(|l| l.version == 1) else { return };
+        self.pagers_omitted = OmittedFlag(false);
+        if layout.entries.is_empty() {
+            return;
+        }
+        let mut slots = vec![Vec::new(); self.widgets.len() + 1];
+        let index: std::collections::HashMap<_, _> = self.widgets.iter().enumerate().map(|(i, w)| (w.id, i)).collect();
+        let mut used: std::collections::HashSet<_> = index.keys().copied().collect();
+        let mut free = 1;
+        for entry in layout.entries {
+            let at = entry.after.and_then(|id| index.get(&id).map(|i| i + 1)).or_else(|| entry.before.and_then(|id| index.get(&id).copied())).unwrap_or(self.widgets.len());
+            let id = if used.insert(entry.id) {
+                entry.id
+            } else {
+                while !used.insert(free) {
+                    free += 1;
+                }
+                free
+            };
+            let mut w = Widget::new(id, Measure::WorkspacePager);
+            w.place = if entry.place == Place::Foot { Place::Foot } else { Place::Top };
+            slots[at].push(w);
+        }
+        let mut ordinary = std::mem::take(&mut self.widgets).into_iter();
+        for mut slot in slots {
+            self.widgets.append(&mut slot);
+            self.widgets.extend(ordinary.next());
+        }
+    }
+}
+
+impl From<DeskbarSettings> for Wire {
+    fn from(s: DeskbarSettings) -> Self {
+        let pagers = s.pagers();
+        Self {
+            widgets: s.widgets.into_iter().filter(|w| !w.is_pager()).collect(),
+            unread_dots: s.unread_dots,
+            folded: s.folded,
+            others_collapsed: s.others_collapsed,
+            main_display_only: (!s.main_display_only_omitted.0).then_some(s.main_display_only),
+            running_group: (!s.running_group_omitted.0).then_some(s.running_group),
+            place: s.place,
+            pagers,
+        }
+    }
+}
+
+impl From<Wire> for DeskbarSettings {
+    fn from(w: Wire) -> Self {
+        let mut s = Self {
             widgets: w.widgets,
             unread_dots: w.unread_dots,
             folded: w.folded,
             others_collapsed: w.others_collapsed,
             running_group: w.running_group.unwrap_or(false),
             running_group_omitted: OmittedFlag(w.running_group.is_none()),
+            main_display_only: w.main_display_only.unwrap_or(false),
+            main_display_only_omitted: OmittedFlag(w.main_display_only.is_none()),
             place: w.place,
-        })
+            pagers_omitted: OmittedFlag(true),
+        };
+        s.put_pagers(w.pagers);
+        s
     }
 }
 
@@ -179,7 +307,7 @@ impl DeskbarSettings {
     /// altogether leaves `place` as `None` so app_server preserves its current
     /// placement.
     pub(crate) fn deserialized_omitted() -> Self {
-        Self { place: None, running_group_omitted: OmittedFlag(true), ..Self::default() }
+        Self { place: None, pagers_omitted: OmittedFlag(true), running_group_omitted: OmittedFlag(true), main_display_only_omitted: OmittedFlag(true), ..Self::default() }
     }
 
     /// Where it is: [`Self::place`], the top right if unsaid.
@@ -211,7 +339,8 @@ impl DeskbarSettings {
 
     /// An id no widget has.
     pub fn next_id(&self) -> u32 {
-        self.widgets.iter().map(|w| w.id).max().map_or(1, |m| m + 1)
+        let max = self.widgets.iter().map(|w| w.id).max().unwrap_or(0);
+        max.checked_add(1).unwrap_or_else(|| (1..).find(|id| self.get(*id).is_none()).expect("free widget ID"))
     }
 
     pub fn get(&self, id: u32) -> Option<&Widget> {
@@ -265,6 +394,14 @@ impl Default for Widget {
 }
 
 impl Widget {
+    pub fn is_pager(&self) -> bool {
+        matches!(self.measure, Measure::WorkspacePager)
+    }
+
+    pub fn takes_row(&self) -> bool {
+        self.is_pager() || self.measure.is_divider()
+    }
+
     /// A new widget measuring `measure`, as it comes: in a row under the
     /// tray, a graph of the last minute read every second, with its label
     /// and value, in the hue `measure` has.
@@ -379,7 +516,7 @@ pub enum Measure {
     Temperature { sensor: Option<String> },
     /// What the computer draws from its battery, in watts.
     Power,
-    /// Token Pool's quotas (`crate::pool`): what's left of a provider's
+    /// Token Manager's quotas (`crate::pool`): what's left of a provider's
     /// quotas across its accounts.
     Pool {
         /// "claude", "codex" or "copilot".
@@ -510,7 +647,7 @@ fn one_or_more<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
     })
 }
 
-/// What a Token Pool widget shows of its quota.
+/// What a Token Manager widget shows of its quota.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PoolView {
@@ -536,7 +673,7 @@ impl PoolView {
 }
 
 impl Measure {
-    /// A Token Pool widget for `provider`'s `quotas`, as it comes.
+    /// A Token Manager widget for `provider`'s `quotas`, as it comes.
     pub fn pool(provider: &str, quotas: &[&str]) -> Measure {
         Measure::Pool { provider: provider.to_owned(), quotas: quotas.iter().map(|q| q.to_string()).collect(), view: PoolView::Together, used: false, count_off: false, warn: true, notify: false }
     }
@@ -567,7 +704,7 @@ impl Measure {
             Measure::Temperature { .. } => "Temperature",
             Measure::Power => "Power",
             Measure::WorkspacePager => "Workspace Pager",
-            Measure::Pool { .. } => "Token Pool",
+            Measure::Pool { .. } => "Token Manager",
             Measure::App { app, glance, .. } => crate::glance::kind(app, glance).map_or("App", |k| k.menu),
             Measure::Divider { .. } => "Divider",
         }
@@ -703,6 +840,46 @@ impl Size {
 mod tests {
     use super::*;
 
+    // The reader in the last release understood only ordinary measures.
+    // Decode and write the fields used by this older desktop fixture.
+    #[test]
+    fn pager_keeps_the_old_widget_list_readable() {
+        #[derive(Serialize, Deserialize)]
+        struct OldBar {
+            widgets: Vec<OldWidget>,
+            running_group: bool,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldWidget {
+            id: u32,
+            measure: OldMeasure,
+        }
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case", tag = "kind")]
+        enum OldMeasure {
+            Cpu { cores: bool },
+            Power,
+        }
+        let deskbar = DeskbarSettings {
+            widgets: vec![Widget::new(3, Measure::Power), Widget::new(7, Measure::WorkspacePager), Widget::new(5, Measure::Cpu { cores: true })],
+            running_group: true,
+            main_display_only: true,
+            ..Default::default()
+        };
+        let wire = serde_json::to_string(&deskbar).unwrap();
+        let old: OldBar = serde_json::from_str(&wire).expect("the previous Deskbar must still load its settings");
+        assert!(old.running_group);
+        assert_eq!(old.widgets.iter().map(|w| w.id).collect::<Vec<_>>(), [3, 5]);
+        assert_eq!(serde_json::from_str::<DeskbarSettings>(&wire).unwrap(), deskbar);
+
+        // A save from before the display choice still has its pager in place.
+        let mut earlier = serde_json::to_value(&deskbar).unwrap();
+        earlier.as_object_mut().unwrap().remove("main_display_only");
+        let restored: DeskbarSettings = serde_json::from_value(earlier).unwrap();
+        assert!(!restored.main_display_only);
+        assert_eq!(restored.widgets, deskbar.widgets);
+    }
+
     /// A divider shows nothing of the computer: a kind like the others in
     /// the list, read with whatever is left out (an etched line as wide
     /// as the widgets), with no words and no colour of its own until
@@ -749,7 +926,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<DeskbarSettings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
     }
 
-    /// A Token Pool widget written with only what it's for reads the
+    /// A Token Manager widget written with only what it's for reads the
     /// rest as it comes: warning as it runs low, nothing else.
     #[test]
     fn a_pool_widget_read_whole() {

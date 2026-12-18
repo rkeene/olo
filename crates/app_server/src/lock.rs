@@ -146,15 +146,20 @@ impl<B: Backend + 'static> AnvilState<B> {
         self.lock.locked = true;
         self.saver_locking();
         self.swipe_interrupted();
-        // A group of shortcuts waiting for its second key: let go of, so
-        // the first key typed into the password box starts nothing.
+        // Cancel any two-key shortcut group waiting for its second key so the
+        // first key typed into the password box starts nothing, and clear any
+        // window-owned group whose first key was forwarded to it.
         self.chord_let_go();
+        // A held letter's accents put away, and the keys they took let
+        // go of (`accents`).
+        self.accents_reset();
         // Cancel the drag immediately. During the normal Overview fade,
         // releasing the button could still move the window.
         if self.overview.take().is_some() {
             self.sight_changed = true;
         }
         self.hints.close_for_lock();
+        self.snap_put_away();
         // (Windows programs watch are lost as it locks, `sight_tick`.)
         self.sight_tick();
         self.end_auto_approve("the screen locked");

@@ -258,12 +258,21 @@ fn as_command(choice: Choice) -> Choice {
 fn fix_menu(counts: &[chosen::Count<'static>], enabled: bool) -> Menu {
     let checked: Vec<(&Kind, usize)> = counts.iter().map(|&(k, n, _)| (k, n)).collect();
     let any = counts.iter().any(|(_, n, _)| *n > 0);
-    let mut m = Menu::new("Fix").item(chosen::label(&checked), "fix-all").enabled(any && enabled).separator();
-    m = m.item("Choose All", "choose-all").key("a").enabled(enabled);
-    for (shown, (kind, ..)) in counts.iter().enumerate() {
-        m = m.item(format!("Choose {}", kind.many), format!("choose-kind-{}", SHOWN[shown])).enabled(enabled);
-    }
-    m.item("Choose None", "choose-none").enabled(enabled)
+    Menu::new("Fix")
+        .item(chosen::label(&checked), "fix-all")
+        .enabled(any && enabled)
+        .separator()
+        .item("Choose All", "choose-all")
+        .key("a")
+        .enabled(enabled)
+        .item("Choose Problems", "choose-kind-0")
+        .enabled(enabled)
+        .item("Choose Recommendations", "choose-kind-2")
+        .enabled(enabled)
+        .item("Choose Suggestions", "choose-kind-1")
+        .enabled(enabled)
+        .item("Choose None", "choose-none")
+        .enabled(enabled)
 }
 
 fn kind_of(f: &Finding) -> &'static Kind {
@@ -705,6 +714,7 @@ impl Doctor {
     /// in a row under its words (a short, wide window: each card whole,
     /// with what does it, in the room there is).
     fn finding_card(&self, f: &Finding, ink: &style::CardInk, inline: bool, cx: &mut Cx<Self>) -> Element {
+        let title = self.report.as_ref().and_then(|r| r.shown_detail(&f.title)).unwrap_or_else(|| curled(&f.title));
         let p = theme::palette();
         let outcome = self.outcomes.get(&f.id);
         let (doing, done) = words(Some(f.severity));
@@ -730,7 +740,7 @@ impl Doctor {
         let choose = match &f.fix {
             Some(fix) if fix.batchable() => {
                 let id = f.id.clone();
-                CheckBox::new(curled(&f.title), self.chosen.is(&f.id, kind_of(f)))
+                CheckBox::new(title.clone(), self.chosen.is(&f.id, kind_of(f)))
                     .id(format!("choose-{}", f.id))
                     .mark_only()
                     .height(style::line_row(style::PLAIN_SIZE))
@@ -742,7 +752,7 @@ impl Doctor {
             // its mark is there, not to be checked, and says why. (Left
             // empty, the place read as a mark that had failed to draw:
             // Opus's look, 2026-11-21.)
-            Some(_) => CheckBox::new(curled(&f.title), false)
+            Some(_) => CheckBox::new(title.clone(), false)
                 .id(format!("choose-{}", f.id))
                 .mark_only()
                 .height(style::line_row(style::PLAIN_SIZE))
@@ -757,7 +767,7 @@ impl Doctor {
             .gap(px(m::MARK_GAP))
             .child(choose)
             .child(Tag::new(f.severity.label()).fill(tag_fill(f.severity, &p)).beside_paragraph(style::PLAIN_SIZE))
-            .child(div().flex_1().min_w_0().child(StringView::new(curled(&f.title)).bold(true).wrap(true).color(ink.text)));
+            .child(div().flex_1().min_w_0().child(StringView::new(title.clone()).bold(true).wrap(true).color(ink.text)));
         let mut buttons = div().flex().items_center().gap(px(m::SPACING));
         let status = if inline {
             status
@@ -798,12 +808,12 @@ impl Doctor {
             // (The title's first line on the buttons' middle, as a row of
             // controls reads.)
             let top = top.items_center().child(buttons.flex_shrink_0());
-            return card(Some(curled(&f.title))).gap(px(m::TIGHT)).child(top).child(detail).children(status).children(still).into_element();
+            return card(Some(title)).gap(px(m::TIGHT)).child(top).child(detail).children(status).children(still).into_element();
         }
         // (That a fix may never end is said on a line of its own, the
         // card's whole width, over the row of buttons: beside them it
         // wrapped to three short lines and pushed them off their row.)
-        card(Some(curled(&f.title))).gap(px(m::TIGHT)).child(top).child(detail).children(still).child(div().pt(px(m::TIGHT)).child(buttons))
+        card(Some(title)).gap(px(m::TIGHT)).child(top).child(detail).children(still).child(div().pt(px(m::TIGHT)).child(buttons))
     }
 }
 
@@ -1106,7 +1116,7 @@ impl View for Doctor {
                     let tags = r.ignored.iter().map(|f| style::tag_width(f.severity.label(), style::DETAIL_SIZE, &style::ui_font(olo_kit::FontWeight::BOLD))).fold(0.0, f32::max);
                     for f in &r.ignored {
                         let outcome = self.outcomes.get(&f.id);
-                        let mut text = div().flex().flex_col().gap(px(2.0)).child(StringView::new(curled(&f.title)).wrap(true).color(ink.dim));
+                        let mut text = div().flex().flex_col().gap(px(2.0)).child(StringView::new(r.shown_detail(&f.title).unwrap_or_else(|| curled(&f.title))).wrap(true).color(ink.dim));
                         match outcome {
                             Some(Outcome::Fixing) => {
                                 text = text.child(StringView::new(self.progress.get(&f.id).cloned().unwrap_or_else(|| olo_kit::words::tr(words(Some(f.severity)).0).to_owned())).wrap(true).color(ink.dim))
@@ -1422,6 +1432,73 @@ mod tests {
         Finding { id: id.into(), severity, title: id.into(), detail: String::new(), fix: Some(Fix { label: "Fix".into(), root: false, steps: vec![] }) }
     }
 
+    #[test]
+    fn chinese_filters_select_only_the_kind_they_name() {
+        use olo_kit::{MenuItem, lint, menu, point, words::tr};
+
+        const WAIT: Duration = Duration::from_secs(5);
+        crate::test_language::in_language("zh-Hans", || {
+            let _lint = lint::Lint::new();
+            for lang in ["zh-Hans", "zh-Hant"] {
+                olo_kit::words::set(lang);
+                let (recommended, suggested) = (tr("Recommendations"), tr("Suggestions"));
+                assert_ne!(recommended, suggested, "{lang}");
+                assert_ne!(recommended, "Recommendations");
+                assert_ne!(suggested, "Suggestions");
+                assert_ne!(tr("Recommended"), tr("Suggestion"), "{lang}");
+                for (severity, label) in [(Severity::Advice, recommended), (Severity::Suggestion, suggested)] {
+                    assert!(counted(1, severity, false).contains(label));
+                }
+                let menu = fix_menu(&SHOWN.map(|i| (KINDS[i], 1, 1)), true);
+                for item in &menu.items {
+                    if let MenuItem::Action(a) = item
+                        && let Some(Choice::Kind(i)) = Choice::of_command(&a.command)
+                    {
+                        assert!(a.label.contains(tr(KINDS[i].many)), "{lang}: {}", a.label);
+                    }
+                }
+                // Chinese links fit even at Doctor's minimum width. Give the
+                // window less room here to exercise the folded menu too.
+                for (width, narrow) in [(700.0, false), (220.0, true)] {
+                    let window = olo_kit::open_window(WindowOptions::new(TITLE, width, 700.0), |_| {
+                        let findings = vec![finding("A", Severity::Advice), finding("B", Severity::Suggestion)];
+                        Doctor { report: Some(Report { findings, ..Report::default() }), ..Doctor::default() }
+                    });
+                    let id = window.id();
+                    // Start with suggestions so each click changes both checkboxes.
+                    for (label, selected) in [(suggested, "B"), (recommended, "A")] {
+                        assert!(olo_kit::wait_for_window_picture(window.id(), WAIT));
+                        let nodes = lint::nodes(&window);
+                        let name = if narrow { tr("Choose") } else { label };
+                        let button = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("{lang} {width}: no {name}"));
+                        let at = point(px(button.x + button.width / 2.0), px(button.y + button.height / 2.0));
+                        let clicked = olo_kit::ask_windows(WAIT, move |cx| (cx.window_id() == id).then(|| cx.headless_click(at)));
+                        assert_eq!(clicked.len(), 1);
+                        assert!(olo_kit::wait_for_display_input(WAIT));
+                        if narrow {
+                            let picked = olo_kit::ask_windows(WAIT, move |cx| {
+                                let menu = menu::shown(cx)?;
+                                menu.items.iter().find_map(|item| match item {
+                                    MenuItem::Action(a) if a.label == label => Some(menu::choose_shown(cx, &a.command)),
+                                    _ => None,
+                                })
+                            });
+                            assert_eq!(picked, [true], "{lang}: no {label} in Choose");
+                        }
+                        assert!(olo_kit::wait_for_window_picture(window.id(), WAIT));
+                        let nodes = lint::nodes(&window);
+                        assert!(nodes.iter().any(|n| n.role == "Button" && n.name.as_deref().is_some_and(|s| s.contains('1') && s.contains(label))));
+                        for id in ["A", "B"] {
+                            let check = nodes.iter().find(|n| n.role == "CheckBox" && n.name.as_deref() == Some(id)).unwrap();
+                            assert_eq!(check.checked, Some(id == selected), "{lang} {width}: {label} on {id}");
+                        }
+                    }
+                    window.close();
+                }
+            }
+        });
+    }
+
     /// The summary counts each kind; a critical one alone says what it is.
     #[test]
     fn the_summary_counts_each_kind() {
@@ -1484,9 +1561,16 @@ mod tests {
         assert_eq!(as_command(Choice::All), Choice::All);
         // The menu's items, as shown, each by its kind's command.
         let counts = SHOWN.map(|i| (KINDS[i], 1, 1));
-        let commands: Vec<String> = SHOWN.iter().map(|i| format!("choose-kind-{i}")).collect();
-        assert_eq!(commands, ["choose-kind-0", "choose-kind-2", "choose-kind-1"]);
-        let _ = fix_menu(&counts, true);
+        let menu = fix_menu(&counts, true);
+        let commands: Vec<_> = menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                olo_kit::MenuItem::Action(a) if a.command.starts_with("choose-kind-") => Some((a.english.as_ref(), a.command.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands, [("Choose Problems", "choose-kind-0"), ("Choose Recommendations", "choose-kind-2"), ("Choose Suggestions", "choose-kind-1")]);
     }
 
     /// The footer on one row where it can be: in a third (317 points,

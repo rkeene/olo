@@ -1,6 +1,6 @@
 ---
 name: olo-agent-armada
-description: Operate and orchestrate persistent multi-agent fleets with Olo Agent Armada (`oa` CLI and `olo-armadad`) across all 5 supported harnesses (`claude`, `codex`, `copilot`, `agy`, and `pi`), plus daemon-owned jobs, counted resource slots, Tree Status Board, remote Host Token Pool management, direct host Antigravity (`agy`) sign-in, remote Host Agent Screens, and project Vaults with shared passwords and SSH keys. Use when managing agent trees, verifying resumes, handling `/fork` safely, running daemon jobs, signing in to Antigravity on a host, or driving `olo-armadad` on a host.
+description: Operate and orchestrate persistent multi-agent fleets with Olo Agent Armada (`oa` CLI and `olo-armadad`) across all 5 supported harnesses (`claude`, `codex`, `copilot`, `agy`, and `pi`), plus daemon-owned jobs, counted resource slots, Tree Status Board, remote Host Token Manager, direct host Antigravity (`agy`) sign-in, remote Host Agent Screens, and project Vaults with shared passwords and SSH keys. Use when managing agent trees, verifying resumes, handling `/fork` safely, running daemon jobs, signing in to Antigravity on a host, or driving `olo-armadad` on a host.
 ---
 <!-- Kept up to date by Olo; changes here are replaced. Delete this line to keep your own version. -->
 
@@ -60,7 +60,7 @@ and use `oa assist TREE HANDLE --effort high` to change only the next start.
 All 5 harnesses share:
 - **The conversation it is in, and its resume proven:** `olo-armadad` backs up the conversation before a resume (the newest two of each kept), starts the harness with the recorded id, and calls the resume proven (`resume_verified`) only on the harness's own word: Claude Code's `SessionStart` from its own process, the conversation Codex's or Antigravity's run holds open at its first turn's end. Where the harness went on elsewhere, `resume_mismatch` is raised. The record follows the agent's own `/clear` and `/resume` (`conversation_changed` events; the ones left kept, `oa session list`); and Claude Code's `/branch` where its harness says both halves of it; what can't be proven (a `/fork`, any other fork) marks it `[CONVERSATION UNSURE]`, and its start is refused until a person runs `oa session use TREE HANDLE ID|--fresh`. An agent never chooses its own conversation: `oa session use`, `list` and `import` are a person's.
 - **One init a run:** each run starts under `olo-armadad agent-init`, which ends everything the run started when it is stopped. No privilege drop and no folder limits: a manifest naming `policy.path_acl` is refused (`oa path-limits remove` takes them out of one stored by an older build).
-- **Per-agent Token Pool opt-out** (`allow_token_pool = false`, stripping pool proxy env vars).
+- **Per-agent Token Manager opt-out** (`allow_token_pool = false`, stripping Token Manager proxy env vars).
 
 Copilot also runs as `copilot-cli` where that is its installed name. Its
 native hooks and the workspace in its session record prove a resume.
@@ -75,6 +75,18 @@ marked hook file go under `COPILOT_HOME` (normally `~/.copilot`).
 ## Quick Command Reference (`oa`)
 
 Every subcommand supports `--json`.
+
+Use `oa status --json` to check Token Manager. In `data.data.token_pool`,
+`state: connected` means Token Manager answered. Check `on`, `claude`, `codex` and
+`proxy_port`. The desktop app (`hosted: false`) works without `olo-pool-host`.
+`host_pieces.pool.installed` checks only that separate host program. Older
+daemons omit `token_pool`, so their installation report alone cannot tell you
+whether the desktop Token Manager app is running.
+
+Claude Code and Codex can use the proxy through `HTTPS_PROXY` and Olo's
+certificate without `OLO_POOL_*` or a base URL override. An agent's
+`allow_token_pool` grants permission. Neither permission nor the switches
+prove which account served a request.
 
 ### Identity & Fork Safety
 Always ask the daemon for your live identity instead of trusting inherited env vars:
@@ -115,8 +127,8 @@ conversation. Repeat the options you want to keep. Without them the CLI
 defaults to Claude and the folder to `.`. Model, effort, parent, role,
 kind and account start unset. Tags, environment, denied tools and flags
 after `--` start empty. Full Permissions, Auto Approve, Keep It Going and
-account connectors start off. The Token Pool starts on except for
-Antigravity. If the Token Pool is off for an existing agent, only a
+account connectors start off. Token Manager starts on except for
+Antigravity. If Token Manager is off for an existing agent, only a
 person can turn it back on. To switch programs, use `oa agent harness`
 so the next run receives a handover. Kind defaults and the caller's
 limits still apply. Keep `--parent` for a child. Use `oa agent set` or
@@ -152,15 +164,15 @@ oa list [--tree <TREE_ID>] [--tag builders] --json
 oa agent show <TREE_ID> <HANDLE> [--json]   # one agent whole: what auto mode refused it this turn too
 oa agent show <TREE_ID>/<HANDLE> [--json]   # the first token of a copied reference
 oa agent show <AGENT_ID> [--json]          # the exact agent, even if the handle is reused
-oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|copilot|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--role R] [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]… [--token-pool on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start] [-- FLAG…]
+oa agent add <TREE_ID> <HANDLE> --cli <claude|codex|copilot|agy|pi|command> --cwd /path [--model M] [--effort E] [--parent P] [--role R] [--kind K] [--account A] [--tag T]… [--env KEY=VALUE]… [--deny-tool NAME]… [--token-manager on|off] [--full-permissions] [--auto-approve] [--keep-going] [--start] [-- FLAG…]
 # Each --tag, --env and --deny-tool is kept; an option it doesn't take is refused by name.
 # What follows -- is the harness's own flags, given after the daemon's (Claude Code:
 # --tools Read,Grep,Glob). An env value is never shown again (`oa agent show` names the
 # variable). A variable that is the daemon's to give each run is refused by name:
 # OLO_ARMADA_*, HOME, XDG_RUNTIME_DIR, SSH_AUTH_SOCK, its temporary folder (TMPDIR, TMP,
-# TEMP, TEMPDIR, CLAUDE_CODE_TMPDIR), CONTAINER_HOST and the Token Pool's (OLO_POOL_*, the
-# providers' *_BASE_URL, proxies, NODE_EXTRA_CA_CERTS: --token-pool). An agent's entry for
-# another holds no more than its own: no Token Pool or Full Permissions it lacks, each tool
+# TEMP, TEMPDIR, CLAUDE_CODE_TMPDIR), CONTAINER_HOST and Token Manager's (OLO_POOL_*, the
+# providers' *_BASE_URL, proxies, NODE_EXTRA_CA_CERTS: --token-manager, legacy --token-pool). An agent's entry for
+# another holds no more than its own: no Token Manager or Full Permissions it lacks, each tool
 # it is denied denied there too, and flags that name a permission mode (--permission-mode,
 # --dangerously-skip-permissions, Codex's -a/-s/--yolo…) only with Full Permissions, unless
 # they are the entry's already.
@@ -180,11 +192,11 @@ oa agent harness <TREE_ID> <HANDLE> --cli <claude|codex|copilot|agy|pi> [--model
 # The preview names the launch options and provider variables Armada will remove.
 oa lead launch <TREE_ID> --cli <claude|codex|copilot|agy|pi> --cwd /path [--handle lead] [--model M] [--effort E] [--full-permissions] [--auto-approve] [--keep-going]
 oa assist <TREE_ID> <HANDLE> [--auto-approve on|off] [--keep-going on|off] [--full-permissions on|off] [--account-mcp off]   # --account-mcp on: a person's alone
-# Set the model, effort or Token Pool for the next start. The daemon leaves the
+# Set the model, effort or Token Manager for the next start. The daemon leaves the
 # current run alone. Use default to clear a model or effort override and "" for
 # Keep It Going’s default message. Agents can change settings on agents below them.
-# A project’s named lead can edit its own settings too. Only people can turn on the Token Pool.
-oa assist <TREE_ID> <HANDLE> [--message "Finish the list, then the docs."] [--model ID|default] [--effort LEVEL|default] [--token-pool on|off]
+# A project’s named lead can edit its own settings too. Only people can turn on Token Manager.
+oa assist <TREE_ID> <HANDLE> [--message "Finish the list, then the docs."] [--model ID|default] [--effort LEVEL|default] [--token-manager on|off]
 # Keep It Going's wait (minutes of quiet, 1-240; 2 as it comes) and its most in a row while
 # the agent does nothing for them (1-100; 3), then it rests ([KEEP RESTED 3] in `oa list`)
 # until the agent works or is told something. Auto Approve's countdown before it answers
@@ -212,6 +224,18 @@ oa prune <TREE_ID> <HANDLE> [--yes]                        # A stopped agent and
                                                            # (asked at a terminal; refused while it or a job of its runs or waits;
                                                            # with --json nothing is asked: the list alone, and only --yes prunes)
 oa read <TREE_ID> <HANDLE> [--lines 80] [--raw]
+# Only people and the project lead can manage goals. A lead can target
+# other running agents in its project. Give one line of up to 512 bytes.
+# Claude Code and Antigravity replace the current goal on set or update.
+# Codex may ask before replacing a goal. Only update lets Armada confirm it.
+oa goal set <TREE_ID> <HANDLE> "Count pears in each basket"
+oa goal update <TREE_ID> <HANDLE> --file PATH
+oa goal clear <TREE_ID> <HANDLE>    # Codex and Claude Code only
+oa goal show <TREE_ID> <HANDLE>     # Reads the last request and visible status without typing
+# A queued request waits for an empty prompt in this run. Sent means the
+# terminal received the command. Check the terminal for the outcome.
+# Keep It Going waits while a request is pending or a goal is visibly active.
+# Pi and plain commands have no native goals. Armada never substitutes a message.
 oa verb <TREE_ID> <HANDLE> compact
 oa verb <TREE_ID> <HANDLE> set-effort <low|medium|high|xhigh|persistent|max|ultra>
 oa verb <TREE_ID> <HANDLE> context --json
@@ -617,6 +641,17 @@ When the person asks for something they will look at again (a standup, a burn-do
 the state of a deploy), **pin it** instead of printing it: a pin stays in the app's Agent Pins tab,
 is drawn with the app's own controls, and you keep it current by setting its data.
 
+Before changing a pin that someone might answer, tell them what you’re preparing.
+The pin’s owner or project lead can run
+`oa pin updating <TREE_ID> decisions --note "Checking the release dates" --percent 40`.
+Both flags are optional. Use a whole percentage from 0 to 100 and one line of up to
+160 characters. Agent Pins shows the update above the board and pauses answers on
+that pin. People can keep typing. Refresh the report within five minutes if work
+continues. Upload pictures and files while the report is active. Publish the
+content with `oa pin set` or `oa pin data` to reopen answers, or run
+`oa pin updating <TREE_ID> decisions --clear` if you cancel. For a button someone
+already pressed, use `oa pin answer --working`.
+
 A pin is two pieces of JSON: a **view** (a tree of blocks, set once) and its **data** (set as often
 as you like). A string of the view reads the data with `{{path.to.value}}`: alone, it is the value
 itself (a list for `items`, numbers for a chart); among other words, its text.
@@ -886,7 +921,14 @@ oa pin file <TREE_ID> docs --get report.md --out DIR   # fetched back (its owner
   pin (`oa pin rm`) and with you (`oa prune`, whose list says so: your pins stay). Putting or
   taking off one is a change of the pin, told as one. Nobody but its owner, its lead and the
   person gets its bytes; no other project ever.
-- No small picture of it is shown: to have one seen, pin it as a picture as well.
+- To show a thumbnail, pin the file as a picture too.
+
+Open a picture in Agent Pins or Activity to see it in its own window.
+The Image node's value shows the zoom, for example `42% (fit)` or `150%`.
+As in Tracker's Quick Look, use `zoom-in`, `zoom-out`, `zoom-100` and
+`zoom-fit`. In Armada, `save` writes the original picture to the host's
+folder under Downloads/Olo Agent Armada on this computer. The Show in
+Folder button's value gives the path. Use `show-in-folder` to reveal the file.
 
 **A pin that updates itself** (a source): instead of setting its data each time, give your pin a
 command of yours that prints its data as JSON; the daemon runs it every so many seconds while
@@ -1020,7 +1062,7 @@ and `oa pin set <TREE_ID> decisions --title "Decisions" --wide on --view view.js
 Keep a pin small (what fits a panel, not a report), set its data when what it shows changes and
 not on a timer, and remove it when it is no longer true.
 
-### Remote Host Token Pool, a Project's Vault, Direct Antigravity (`agy`) Sign-In & Remote Agent Screens
+### Remote Host Token Manager, a Project's Vault, Direct Antigravity (`agy`) Sign-In & Remote Agent Screens
 All four are built into `oa` and the `Olo Agent Armada` desktop client (on Olo Desktop and standalone on Linux Wayland):
 ```bash
 # Agents can use the items shared with their project and can add shared items.
@@ -1038,11 +1080,14 @@ oa vault grant-signing TREE AGENT OWNER/REPO TAG [--item ITEM]  # a person grant
 oa vault revoke-signing TREE [--item ITEM]                      # a person ends those grants
 oa vault check-signing TREE ITEM ROLE OWNER/REPO TAG PIN   # check this run's grant and the public key fingerprint
 oa vault sign TREE ITEM ROLE OWNER/REPO TAG PIN            # read the CRX digest or release manifest on stdin
+# With Ask Before Signing, a person has up to 90 seconds to approve this signature in Vault.
+# check-signing never asks. Both commands need a grant for this run, repository and release tag.
+# If the person declines or the request expires or is cancelled, stop and tell your lead. Never answer it yourself.
 oa vault share <TREE_ID> <ITEM_ID>... --for 1h              # a person shares items for an hour; --off stops sharing
 
-# Providers (Token Pool on/off per harness + Direct Account Sign-In; auto-restarts & resumes live agents)
+# Providers (Token Manager on/off per harness + Direct Account Sign-In; auto-restarts & resumes live agents)
 oa provider list --json
-oa provider pool <claude|codex|copilot> on|off             # Toggles Token Pool & auto-restarts live agents with verified resume
+oa provider pool <claude|codex|copilot|pi> on|off          # Toggles Token Manager & auto-restarts live agents with verified resume
 oa provider login <claude|codex|agy>                       # Direct OAuth/device-auth sign-in (auto-restarts & resumes live agents)
 oa provider skills <claude|codex|copilot|agy|pi>           # A person's Install Skills, as the Providers tab's
 
@@ -1054,8 +1099,9 @@ oa skill install [CLI...]                                  # none named: each ha
 oa skill show [olo-agent-armada|olo-screens]
 
 # At the user's request, the project's named lead can manage its servers
-# and skills. Other agents and forks cannot. Only people can use --host
-# in place of TREE, even before creating a project.
+# and skills confined to that project. Other agents and forks cannot.
+# Only people can select --global or repeat --project TREE to share an
+# entry. Each selected project supplies its own Vault fields.
 # Keep the account's connectors off. Give the server its own settings.
 oa mcp list TREE
 oa mcp add TREE linear --url https://issues.example/mcp --auth oauth --harnesses claude,codex
@@ -1072,32 +1118,34 @@ oa mcp test TREE notes
 oa mcp enable TREE notes --harnesses claude
 oa mcp disable TREE notes --harnesses codex
 oa mcp remove TREE notes
-# Check a local source in this project and every destination before writing.
+# Preview the local source. Armada stores imports outside the checkout.
 oa skill import TREE notes --from skills/notes --harnesses claude,codex --preview
 oa skill import TREE notes --from skills/notes --harnesses claude,codex
 oa skill list TREE
 oa skill show TREE notes
+oa skill assign TREE notes --harnesses claude,codex,pi
 oa skill update TREE notes --preview
 oa skill update TREE notes
 oa skill reload TREE notes
 oa skill remove TREE notes
 # Reload reports the installed revision and when each agent can use it.
-# It never restarts an agent. Allow for the next start. If a file differs,
-# show the user which copy changed and leave it alone.
+# It never restarts an agent. Repository and personal skills load through
+# the program itself and stay off this list. Manual Codex runs sharing
+# the account home can see the managed links without project filters.
 
-# Remote Host Token Pool Accounts (Claude / Codex / Pi)
+# Only people can inspect or change Token Manager accounts (Claude Code and Codex).
 oa pool status --json
 oa pool enable <ID>
 oa pool disable <ID>
 oa pool rm <ID>
-# (Only the account's own daemon has a pool. One whose state folder is elsewhere
+# (Only the account's own daemon has Token Manager. One whose state folder is elsewhere
 # (OLO_ARMADA_STATE_DIR: a test's, a live run's) asks none: these are answered `pool_error`,
-# and its agents start without the pool's settings, their start saying so.)
+# and its agents start without Token Manager's settings, their start saying so.)
 
-# Direct Host Antigravity (`agy`) Account Shortcuts (always direct, outside Token Pool)
+# Direct Host Antigravity (`agy`) Account Shortcuts (always direct, outside Token Manager)
 oa agy status --json
 oa agy login                                               # Prints Google OAuth URL, prompts for authorization code
-# (Or from the desktop app: Providers tab -> per-harness Token Pool toggles & Switch… buttons, or Armada → Sign In / Change Antigravity Account…)
+# (Or from the desktop app: Providers tab -> per-harness Token Manager toggles & Switch… buttons, or Armada → Sign In / Change Antigravity Account…)
 
 # Agent Screens on the host: real, headless Olo desktops (Olo's Agent Screens), each a session of
 # its own drawn in software, with Chrome. The person sets them up once from the app's Agent Screens
@@ -1134,7 +1182,7 @@ assign` is refused): start one for it instead.
 > An agent of another project gets none of this project's Vault. The daemon checks sharing on every read, fill and signature. **Never connect to the Vault service's socket yourself.** The daemon and agents run as one account. The service treats any program that connects as that account as the daemon. No request can read an SSH private key.
 > **Who you are:** the daemon knows you by the socket you reach it on (your run's own, which answers only your run's processes), never by what a request says (`OLO_ARMADA_AGENT`, a person's name): what you write on the board is put down to you.
 > **Secrets typed into a screen:** Focus the field first. Give `--window ID` from `olo-screen windows` and `--name`, `--role`, or `--match ROLE:TEXT` from the field's label or role. The check requires one visible, enabled, editable match with the keyboard. The compositor checks the same window before it dispatches each character. A refusal exits `3` and gives the confirmed count. A dialog drawn inside the same window can take focus after the field check. History keeps the fill's time, actor, kind and outcome. Screen recordings can still show what the screen drew. An agent fills its own screen from the project Vault. `paste-secret` opens a reference with the host account's `op` for a person. `olo-screen type --stdin` takes plain text.
-> **Safe Antigravity switching:** `oa agy login` and the desktop sign-in dialog run `agy` in a private `0700` staging home without Token Pool proxy env vars, and only replace `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` (`0600`, atomic rename) after Google returns a valid token. Cancelling leaves any existing sign-in untouched.
+> **Safe Antigravity switching:** `oa agy login` and the desktop sign-in dialog run `agy` in a private `0700` staging home without Token Manager proxy env vars. An `agy` that has `login --no-browser` (1.6 and later) runs that way. Only after Google returns a valid token do they install it in the layout `agy` wrote it in, each file `0600` by atomic rename: `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`, or, for agy's unified sign-in, `antigravity-oauth-token-unified` beside it and the marker `$HOME/.gemini/antigravity-unified-session`. The other layout's files are removed after that, so `agy` reads the new account. If a step after the install fails, such as removing an older file, the new account is still in use: `oa` prints the sign-in on stdout, then `warning:` and what to do on stderr, and exits 0, and the desktop shows the same in an alert. If the host reports Cancelled, the existing sign-in stays in place. If the sign-in finished first, the new account stays in use. At the code prompt, `oa` reports success and exits 0 in that case. `oa agy login cancel ID` prints the session as the host reports it, with its warning, on stdout. Starting another sign-in cancels one still in progress the same way. When `agy` asks which plan to use, the sign-in stops and says to run `agy login` in a terminal on the host.
 
 ### Host Provisioning & Safe Upgrades
 ```bash

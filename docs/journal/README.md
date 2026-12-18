@@ -12,13 +12,737 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Workspace Pager](2026-12-12/164219-workspace-pager.png)
 
+## 2026-12-18
+
+### Quick Look shrinks for a shorter picture
+
+*14:18* — Stepping from a 900 × 1800 picture to an 1800 × 420 one, Quick Look kept the tall window (left), the wide picture centred in empty space. It now takes the wide picture’s height (right).
+
+![Quick Look shrinks for a shorter picture](2026-12-18/141817-quick-look-shrinks-for-a-shorter-picture.png)
+
+### Armada says when pasted files weren’t typed
+
+*04:46* — The terminal for the agent “beta” ended while its file was uploading, so Armada typed nothing. The status line says that first and then names the folder. Its tip shows the full path.
+
+![Armada says when pasted files weren’t typed](2026-12-18/044624-armada-says-when-pasted-files-weren-t-typed.png)
+
+### The row with the keyboard is the deeper band
+
+*04:14* — On a light panel or sidebar, the row chosen with the keyboard is now a step deeper than the row chosen without it, in the look's own hue. Before, on the left, clicking into the list made its chosen row paler, and in the BeOS look the two rows were the same grey. The dark looks keep their bands, except that Nord's row without the keyboard stands further from its ground.
+
+![The row with the keyboard is the deeper band](2026-12-18/041419-the-row-with-the-keyboard-is-the-deeper-band.png)
+
+### A sidebar without icons starts its names at the inset
+
+*04:14* — A sidebar in which no row has an icon, a dot or a check mark no longer keeps an empty space for one. The five sections of Armada's Advanced window, the sections of a Rex host in Preferences and any list of names under headings now start at the sidebar's inset. Before, on the left, the names sat 22 points in and looked like icons that had failed to load. A sidebar with an icon, a dot or a check mark on any row is unchanged.
+
+![A sidebar without icons starts its names at the inset](2026-12-18/041419-a-sidebar-without-icons-starts-its-names-at-the-.png)
+
+### A download's notice keeps Show in Tracker after Browser quits
+
+*03:20* — Notifications now shows a finished download in Tracker itself. The button stays on the notice in History after Browser has quit, and it works after the window that downloaded the file has closed. Before, it did nothing once that window had closed.
+
+![A download's notice keeps Show in Tracker after Browser quits](2026-12-18/032010-a-download-s-notice-keeps-show-in-tracker-after-.png)
+
+### StyledEdit says when a copy wasn’t saved
+
+*01:06* — A name chosen in Save As while StyledEdit was still reading or saving the document was dropped without a word. StyledEdit now shows this alert, and one like it for a name chosen in Export while the document was being read. The alert belongs to the app, so it stays open when the document’s window closes.
+
+![StyledEdit says when a copy wasn’t saved](2026-12-18/010624-stylededit-says-when-a-copy-wasn-t-saved.png)
+
+## 2026-12-17
+
+### Switch Project… in the Helm's Go menu
+
+*22:50* — Before and after. In the Helm, ⌘P did nothing and Switch Project… was missing from Go. The command now opens the location field's menu there, as it does in a project. While a page asks a question, the field is disabled and Go dims the items that leave the project.
+
+![Switch Project… in the Helm's Go menu](2026-12-17/225034-switch-project-in-the-helm-s-go-menu.png)
+
+### The arrow keys pass Agent Screens in Armada
+
+*22:50* — Before and after. With a project's screen shown on Agent Screens, the screen's row in the agents' list kept the selection. Pressing Up from the first agent left Agent Screens unlit in the pages list, and the next Down jumped to Status. Choosing Agent Screens now selects its own row, and Down moves on to the first agent. Opening a screen from its row still selects that row.
+
+![The arrow keys pass Agent Screens in Armada](2026-12-17/225032-the-arrow-keys-pass-agent-screens-in-armada.png)
+
+### Drag guide from the keyboard
+
+*22:44* — ⌃⌥⌘G shows the drag guide for the focused window without moving it (issue #127). A letter on the guide places the window as it does during a move. Escape, a click, another window taking the keyboard or ⌃⌥⌘G again put the guide away and leave the window where it was.
+
+![Drag guide from the keyboard](2026-12-17/224430-drag-guide-from-the-keyboard.png)
+
+### Token Pool is now Token Manager
+
+*22:39* — The app, its service, its Preferences pane and its Deskbar widget are named Token Manager, and its first menu is Tokens. Notifications sent under the old name are listed under the new one.
+
+![Token Pool is now Token Manager](2026-12-17/223941-token-pool-is-now-token-manager.png)
+
+### Browser says when a site’s change isn’t saved
+
+*22:00* — Darken This Site waited without end when Preferences or another copy of Browser had stopped with the site list locked, and Quit never finished. The change now gives up after a quarter of a second. The page stays as it was and this alert says so. Preferences shows a matching alert when it can’t remove a site.
+
+![Browser says when a site’s change isn’t saved](2026-12-17/220036-browser-says-when-a-site-s-change-isn-t-saved.png)
+
+### StyledEdit says when styles can’t be kept or read
+
+*21:50* — Left: a save on a disk that can’t hold a document’s styles writes nothing and says what to do. Before, it saved the text and dropped the styles without a word. Right: a file whose stored styles are damaged opens as plain text that can’t be changed, with “Styles unreadable” in its status line, so a save can’t replace what is left of them.
+
+![StyledEdit says when styles can’t be kept or read](2026-12-17/215017-stylededit-says-when-styles-can-t-be-kept-or-rea.png)
+
+### Sleep in Deskbar’s Olo menu
+
+*19:40* — Sleep asks the login service to suspend the computer. If the service refuses, Deskbar shows the reason.
+
+![Sleep in Deskbar’s Olo menu](2026-12-17/194011-sleep-in-deskbar-s-olo-menu.png)
+
+### Armada shows the last screen while the live terminal connects
+
+*19:27* — The first frame shows the latest screen Armada received for the agent “beta”. The hollow cursor fills when the live terminal takes the keyboard.
+
+![Armada shows the last screen while the live terminal connects](2026-12-17/192748-armada-shows-beta-while-the-live-terminal-connec.png)
+
+### Armada left the terminal blank between agents
+
+*19:27* — After switching to the agent “beta”, the pane waited for a fresh copy of its terminal. The test host held that reply for 800 ms.
+
+![Armada left the terminal blank between agents](2026-12-17/192748-armada-left-the-terminal-blank-between-agents.png)
+
+### Browser in a horizontal third
+
+*19:15* — The heading, reason, Show details and Try again now fit together. A longer message scrolls from the heading.
+
+![Browser in a horizontal third](2026-12-17/191530-browser-in-a-horizontal-third.png)
+
+### A blank error page in Browser
+
+*19:15* — Moving an open error page into a horizontal third put the heading and both buttons below the window.
+
+![A blank error page in Browser](2026-12-17/191530-a-blank-error-page-in-browser.png)
+
+### Armada keeps its agents in a horizontal third
+
+*19:13* — Before and after, 1280 × 800 tiled in thirds. Main left the agents' list 8 points between the filter, the stopped strip and Providers. The sidebar now has no foot row there: the filter stands under the pages' menu, the strip folds into the filter's menu and the list has 102 points.
+
+![Armada keeps its agents in a horizontal third](2026-12-17/191358-armada-keeps-its-agents-in-a-horizontal-third.png)
+
+### Armada's project menu hangs under its field
+
+*19:13* — Before and after. The picker was a panel with a search field that opened over the sidebar. The location field's menu lists the Helm, then each host's projects with how many agents run and how many need you, then New Project… and Manage Hosts…. Typing a name goes to its row.
+
+![Armada's project menu hangs under its field](2026-12-17/191357-armada-s-project-menu-hangs-under-its-field.png)
+
+### Armada's sidebar is one list under a location field
+
+*19:13* — Before and after. Back, Forward and one field that says where the window is replace the Helm and Project switch and the project picker. The pages, the host's two and the agents are rows of one list with one selection, and New, the filter and its menu share the foot's row.
+
+![Armada's sidebar is one list under a location field](2026-12-17/191356-armada-s-sidebar-is-one-list-under-a-location-fi.png)
+
+### Zoom in Quick Look and save pictures from Armada
+
+*19:07* — Press ⌘+ or ⌘− to zoom, ⌘0 for Actual Size and ⌘9 to fit the window. Save keeps the original picture from Agent Pins or Activity in the host’s folder under Downloads/Olo Agent Armada.
+
+![Zoom in Quick Look and save pictures from Armada](2026-12-17/190706-zoom-in-quick-look-and-save-pictures-from-armada.png)
+
+### Agent Screens names the app that did not answer
+
+*17:12* — Deskbar now suggests retrying the move or reopening StyledEdit. Agents can read no_answer in the JSON report in any language.
+
+![Agent Screens names the app that did not answer](2026-12-17/171256-agent-screens-names-the-app-that-did-not-answer.png)
+
+### A silent app got the wrong move advice
+
+*17:12* — When StyledEdit did not answer, Agent Screens blamed the way the app connected. The German notice gave that explanation in English.
+
+![A silent app got the wrong move advice](2026-12-17/171255-a-silent-app-got-the-wrong-move-advice.png)
+
+### StyledEdit explains how to move its windows
+
+*16:37* — The German notice names StyledEdit and says to move all its windows together.
+
+![StyledEdit explains how to move its windows](2026-12-17/163748-stylededit-explains-how-to-move-its-windows.png)
+
+### The move notice left out the app’s name
+
+*16:37* — The German notice gave the reason in English and didn’t say which app had refused the move.
+
+![The move notice left out the app’s name](2026-12-17/163748-the-move-notice-left-out-the-app-s-name.png)
+
+### Deskbar shows why Browser couldn’t move
+
+*16:01* — The German notice now gives Browser’s reason in full under “Verschieben fehlgeschlagen”.
+
+![Deskbar shows why Browser couldn’t move](2026-12-17/160155-deskbar-shows-why-browser-couldn-t-move.png)
+
+### The move notice repeated Browser’s name
+
+*16:01* — Deskbar put olo.browser before the reason and showed both headings in English.
+
+![The move notice repeated Browser’s name](2026-12-17/160154-the-move-notice-repeated-browser-s-name.png)
+
+### Open Vault sharing from the keyboard in Armada
+
+*16:01* — On the Mac profile, press Option+Command+U, then S. Armada opens View ▸ Actions ▸ Share beside the selected Vault item. Choose a duration or press Escape to leave sharing unchanged.
+
+![Open Vault sharing from the keyboard in Armada](2026-12-17/160134-open-vault-sharing-from-the-keyboard-in-armada.png)
+
+### The Colors menu ends on a whole row
+
+*15:45* — Nord fills the last row. Scroll Down gets the remaining space and reveals Rosé Pine when the menu scrolls.
+
+![The Colors menu ends on a whole row](2026-12-17/154534-the-colors-menu-ends-on-a-whole-row.png)
+
+### Armada showed half of Rosé Pine above Scroll Down
+
+*15:45* — On a 540 pt display the separator near the top of Colors left only 10 pt for a 20 pt choice.
+
+![Armada showed half of Rosé Pine above Scroll Down](2026-12-17/154533-armada-showed-half-of-ros-pine-above-scroll-down.png)
+
+### Armada’s Colors menu fits through Oceanic Next
+
+*15:15* — The server now counts the positions of menus that have yet to draw. The shortcut puts Colors where the pointer opens it.
+
+![Armada’s Colors menu fits through Oceanic Next](2026-12-17/151527-armada-s-colors-menu-fits-through-oceanic-next.png)
+
+### Armada’s Colors shortcut cut off Night Owl Dark
+
+*15:15* — Opening View, Terminal and Colors together put the last choices below the 900 pt display.
+
+![Armada’s Colors shortcut cut off Night Owl Dark](2026-12-17/151524-armada-s-colors-shortcut-cut-off-night-owl-dark.png)
+
+### The chosen sidebar row is the strongest band
+
+*15:06* — A row chosen without the keyboard is a clear band on the sidebar's ground, and the row under the pointer is quieter than it in every look, light and dark. Before, on the left, the row under the pointer was heavier than the chosen row above it. Every Sidebar changes, and with them the rows To-Do, Mail and Agent Screens draw themselves.
+
+![The chosen sidebar row is the strongest band](2026-12-17/150634-the-chosen-sidebar-row-is-the-strongest-band.png)
+
+### Browser keeps both windows open
+
+*15:03* — Move All now stops before closing either window. The message explains that you can move Browser after you close the private window.
+
+![Browser keeps both windows open](2026-12-17/150342-browser-keeps-both-windows-open.png)
+
+### Moving Browser lost a private window
+
+*15:03* — Before the fix, Move All closed both windows here. The ordinary window reopened on the Agent Screen. The private window was lost, even though the notification said the move failed.
+
+![Moving Browser lost a private window](2026-12-17/150342-moving-browser-lost-a-private-window.png)
+
+### Tracker sorts by the file kinds it shows
+
+*13:27* — Bild now comes before Dokument. The footer shows the item count and free space in German.
+
+![Tracker sorts by the file kinds it shows](2026-12-17/132716-tracker-sorts-by-the-file-kinds-it-shows.png)
+
+### Tracker showed English file kinds in German folders
+
+*13:27* — The Kind column mixed English and German. The count and free space stayed in English.
+
+![Tracker showed English file kinds in German folders](2026-12-17/132715-tracker-showed-english-file-kinds-in-german-fold.png)
+
+### Open Effort from the keyboard in Armada
+
+*13:19* — With Mac keys, press ⌥⌘A, then E. Effort opens with the current setting selected. Return applies the highlighted setting. Escape leaves the setting alone.
+
+![Open Effort from the keyboard in Armada](2026-12-17/131905-open-effort-from-the-keyboard-in-armada.png)
+
+### A sidebar and the list under it as one list
+
+*13:09* — A ColumnListView can be bare: no well, on the sidebar's ground, its rows selected and lit under the pointer as the sidebar's rows are. The pages and the agents share one selection, and ↑ and ↓ go from the last page to the first agent and back.
+
+![A sidebar and the list under it as one list](2026-12-17/130953-a-sidebar-and-the-list-under-it-as-one-list.png)
+
+### A sidebar row with a count, a heading with a value
+
+*13:09* — The kit's Sidebar draws a count in a disc at a row's right, amber for faults that stand and slate for what is new, and a heading's value on the heading's line. A count's tip says what it counts, and agents read that as the row's value. Built for Agent Armada's new sidebar; crates/kit/examples/sidebar.rs shows it.
+
+![A sidebar row with a count, a heading with a value](2026-12-17/130953-a-sidebar-row-with-a-count-a-heading-with-a-valu.png)
+
+### Dark pages in Browser Preferences
+
+*12:54* — Appearance lists the sites Browser leaves alone. Remove the selected site to darken its light pages again. Turning off automatic darkening keeps the list and lets sites with a dark version continue to follow the desktop.
+
+![Dark pages in Browser Preferences](2026-12-17/125458-dark-pages-in-browser-preferences.png)
+
+### Browser darkens the article
+
+*12:54* — Browser now darkens light pages on a dark desktop. Uncheck Darken This Site in View to restore the original colours in every tab on this host.
+
+![Browser darkens the article](2026-12-17/125457-browser-darkens-the-article.png)
+
+### Browser before automatic darkening
+
+*12:54* — The desktop is dark, but this article has no dark version. Browser used to show it on cream paper.
+
+![Browser before automatic darkening](2026-12-17/125457-browser-before-automatic-darkening.png)
+
+### Kache shows the full time saved
+
+*12:53* — A shorter German label leaves room for the value. In a narrow card, Kache puts each value below its label.
+
+![Kache shows the full time saved](2026-12-17/125352-kache-shows-the-full-time-saved.png)
+
+### Kache cut the time saved in German
+
+*12:53* — The longest label in the day card left too little room for the minutes.
+
+![Kache cut the time saved in German](2026-12-17/125352-kache-cut-the-time-saved-in-german.png)
+
+### A field of several says how many are on
+
+*12:09* — Where the names of the chosen don’t fit, the field says “4 of 6” and keeps the names for its tip. Its menu has All Leads and No Leads above the choices and stays open while its checks are turned.
+
+![A field of several says how many are on](2026-12-17/120918-a-field-of-several-says-how-many-are-on.png)
+
+### A menu field that opens under itself
+
+*12:09* — The kit’s fields example. A field asked to open below hangs its menu from its bottom edge, with each host as a heading over its projects and the current choice checked and lit. The closed field says “olo on harbor” where the menu says “olo”.
+
+![A menu field that opens under itself](2026-12-17/120917-a-menu-field-that-opens-under-itself.png)
+
+### Preferences’ Quotas menu stays open
+
+*12:09* — Before, on the left, the menu was narrower than its field and closed on every choice, so three quotas took three trips to it. After, on the right, the menu is as wide as the field and stays open while its checks are turned. Here 5-hour and Weekly were turned off in one visit, and the field behind already says Weekly Fable.
+
+![Preferences’ Quotas menu stays open](2026-12-17/120916-preferences-quotas-menu-stays-open.png)
+
+### The StyledEdit ruler meets the editor frame
+
+*12:05* — The ruler and its container share an edge at 1.25× and 1.75×. The first line of text moves up one device pixel.
+
+![The StyledEdit ruler meets the editor frame](2026-12-17/120546-the-stylededit-ruler-meets-the-editor-frame.png)
+
+### A gap below the StyledEdit ruler
+
+*12:05* — At 1.75×, one row of panel background separates the ruler from the editor frame.
+
+![A gap below the StyledEdit ruler](2026-12-17/120546-a-gap-below-the-stylededit-ruler.png)
+
+### Choose which displays have a Deskbar
+
+*11:28* — Preferences ▸ Deskbar ▸ Layout has a Displays menu under the position: Every display, or Main display only.
+
+![Choose which displays have a Deskbar](2026-12-17/112850-choose-which-displays-have-a-deskbar.png)
+
+### Deskbar on the main display only
+
+*11:28* — Two displays with Main display only chosen. The second has no Deskbar, so its windows get the whole screen, and the main display's bar lists Viewer under that display's workspace.
+
+![Deskbar on the main display only](2026-12-17/112849-deskbar-on-the-main-display-only.png)
+
+### Doctor shows file limits in German
+
+*11:26* — Doctor shows 524.288 and 1.048.576 in the German window. Its English text report still uses commas.
+
+![Doctor shows file limits in German](2026-12-17/112627-doctor-shows-file-limits-in-german.png)
+
+### Doctor used English commas in German
+
+*11:26* — The file limit read 524,288 in the German window. The checks below also used commas to group thousands.
+
+![Doctor used English commas in German](2026-12-17/112627-doctor-used-english-commas-in-german.png)
+
+### Viewer copies a picture to the clipboard
+
+*11:04* — Edit ▸ Copy Picture puts a full-size PNG on the clipboard, including unsaved edits. Select a word in the picture and the same shortcut copies the text.
+
+![Viewer copies a picture to the clipboard](2026-12-17/110415-viewer-copies-a-picture-to-the-clipboard.png)
+
+### Counts and lock buttons in the kit
+
+*11:02* — The kit’s counts example shows a count beside a name, in a segment, in a menu field, on an icon and on a tab. The lock button is square: 24 points beside regular buttons and 20 beside small ones.
+
+![Counts and lock buttons in the kit](2026-12-17/110257-counts-and-lock-buttons-in-the-kit.png)
+
+### Deskbar’s bell count, before and after
+
+*11:02* — The top row is before and the bottom row after, in light and dark at 2×. The count is a circle at every scale, its figure sits in the middle, and a count of two figures has the same room at its ends as one figure has.
+
+![Deskbar’s bell count, before and after](2026-12-17/110256-deskbar-s-bell-count-before-and-after.png)
+
+### Armada’s counts in one disc
+
+*11:02* — Every count beside a name is a 13-point disc with the same room over its figures as under them at every scale. The figures are centred by their ink, so the “1” beside Agent Pins sits in the middle.
+
+![Armada’s counts in one disc](2026-12-17/110255-armada-s-counts-in-one-disc.png)
+
+### Armada’s counts before one disc
+
+*11:02* — The sidebar drew its counts in a 15-point disc. A tab’s count was 13 points, a segment’s 14 and the Helm’s Leads menu’s 16. At 2× the “1” beside Agent Pins sat a pixel and a half left of the middle of its disc.
+
+![Armada’s counts before one disc](2026-12-17/110254-armada-s-counts-before-one-disc.png)
+
+### Activity Monitor uses German number formats
+
+*10:52* — The same display now shows 1.902 dropped frames and 16,7 ms per frame.
+
+![Activity Monitor uses German number formats](2026-12-17/105256-activity-monitor-uses-german-number-formats.png)
+
+### Activity Monitor before local number formats
+
+*10:52* — The German Displays tab used a comma in the count of dropped frames and a point in the frame times.
+
+![Activity Monitor before local number formats](2026-12-17/105255-activity-monitor-before-local-number-formats.png)
+
+### Minimized windows stay in the bundle
+
+*10:10* — Deskbar’s hollow diamond marks Untitled 3 and Untitled 6. Choose either row to restore that document. Hiding and showing StyledEdit brings the whole bundle back.
+
+![Minimized windows stay in the bundle](2026-12-17/101040-minimized-windows-stay-in-the-bundle.png)
+
+### Set a memory limit for each page in Browser
+
+*09:51* — Automatic allows up to 8 GiB per page on this computer. Choose another size in Tabs and Memory to change the limit the next time Browser starts.
+
+![Set a memory limit for each page in Browser](2026-12-17/095132-set-a-memory-limit-for-each-page-in-browser.png)
+
+### Keyboard shortcuts in Armada’s View menu
+
+*09:50* — With the Mac profile, press ⌥⌘4 to open Jobs from any project page. Press ⌘9 to switch between Project and Helm, or ⌘L to lock the visible terminal. Pressing ⌘L again asks before unlocking.
+
+![Keyboard shortcuts in Armada’s View menu](2026-12-17/095049-keyboard-shortcuts-in-armada-s-view-menu.png)
+
+### Pi shows how to sign in
+
+*08:54* — On the same host with no credentials, Providers now says “Not signed in” and offers two ways to set up Pi.
+
+![Pi shows how to sign in](2026-12-17/085423-pi-shows-how-to-sign-in.png)
+
+### Pi before signing in
+
+*08:54* — On a clean install, Armada used to show Ready as soon as it found Pi.
+
+![Pi before signing in](2026-12-17/085422-pi-before-signing-in.png)
+
+### Review a signing request in Vault
+
+*07:16* — The agent publish wants to sign version v1.2 of sam/atlas. Check the key fingerprint and signing digest before choosing Approve Once. Back leaves the request open until someone answers or time runs out. This example uses a test project.
+
+![Review a signing request in Vault](2026-12-17/071624-review-a-signing-request-in-vault.png)
+
+### Activity Monitor shows resource units in German
+
+*06:38* — The limits table now shows Sekunden, Byte and Dateien. A larger gap separates the memory setting from the CPU buttons.
+
+![Activity Monitor shows resource units in German](2026-12-17/063834-activity-monitor-shows-resource-units-in-german.png)
+
+### Activity Monitor before translating resource units
+
+*06:38* — The German process inspector showed the kernel’s English unit names. The memory setting sat close to the CPU buttons.
+
+![Activity Monitor before translating resource units](2026-12-17/063833-activity-monitor-before-translating-resource-uni.png)
+
+### Activity Monitor fits the translated tabs
+
+*05:41* — The inspector makes room for all seven tabs. In a narrower window, a menu lists the same pages.
+
+![Activity Monitor fits the translated tabs](2026-12-17/054110-activity-monitor-fits-the-translated-tabs.png)
+
+### Activity Monitor before the German tab fix
+
+*05:41* — The process inspector mixed English and German and shortened six of the seven tab labels.
+
+![Activity Monitor before the German tab fix](2026-12-17/054109-activity-monitor-before-the-german-tab-fix.png)
+
+### Activity Monitor says when Tuning has no settings
+
+*04:37*
+
+![Activity Monitor says when Tuning has no settings](2026-12-17/043722-activity-monitor-says-when-tuning-has-no-setting.png)
+
+### Activity Monitor's scrollbar covered the empty Tuning table
+
+*04:37*
+
+![Activity Monitor's scrollbar covered the empty Tuning table](2026-12-17/043721-activity-monitor-s-scrollbar-covered-the-empty-t.png)
+
+### Find a file type by name or extension
+
+*04:21* — Select a row to change which app opens those files or links. Tracker, Chrome, StyledEdit and Viewer share these choices.
+
+![Find a file type by name or extension](2026-12-17/042116-find-a-file-type-by-name-or-extension.png)
+
+### Choose a Watchdog condition in Doctor
+
+*04:21* — Choose a condition to see its thresholds. Open Power from Supervisor to stay in the same Doctor window.
+
+![Choose a Watchdog condition in Doctor](2026-12-17/042115-choose-a-watchdog-condition-in-doctor.png)
+
+### Network settings in one sidebar
+
+*04:21* — Network keeps Wi-Fi, Ethernet and VPN beside Service Order, DNS, Hosts, Shaping and Details. Switching sections keeps your edits.
+
+![Network settings in one sidebar](2026-12-17/042115-network-settings-in-one-sidebar.png)
+
+### Doctor distinguishes recommendations from suggestions in Chinese
+
+*04:08*
+
+![Doctor distinguishes recommendations from suggestions in Chinese](2026-12-17/040836-doctor-distinguishes-recommendations-from-sugges.png)
+
+### Doctor used the same Chinese label for two filters
+
+*04:08*
+
+![Doctor used the same Chinese label for two filters](2026-12-17/040835-doctor-used-the-same-chinese-label-for-two-filte.png)
+
+### Doctor identifies the kernel update
+
+*03:33*
+
+![Doctor identifies the kernel update](2026-12-17/033347-doctor-identifies-the-kernel-update.png)
+
+### Doctor used to promise firmware too
+
+*03:33*
+
+![Doctor used to promise firmware too](2026-12-17/033347-doctor-used-to-promise-firmware-too.png)
+
+### Touchpad gestures have their own tab
+
+*02:58* — The Gestures tab in Touchpad & Mouse groups scrolling, dragging and swiping. You can choose what happens when you swipe with three fingers and see which gestures switch workspaces.
+
+![Touchpad gestures have their own tab](2026-12-17/025827-touchpad-gestures-have-their-own-tab.png)
+
+### Keyboard shows both steps of a shortcut
+
+*02:58* — In Keyboard ▸ Shortcuts, select a command and press Return to change its keys. Here, Control+Shift+I followed by A moves the window to the left half of the screen.
+
+![Keyboard shows both steps of a shortcut](2026-12-17/025827-keyboard-shows-both-steps-of-a-shortcut.png)
+
+### Doctor now shows when the NVIDIA package is installed but no driver is active
+
+*02:32*
+
+![Doctor now shows when the NVIDIA package is installed but no driver is active](2026-12-17/023229-doctor-now-shows-when-the-nvidia-package-is-inst.png)
+
+### Before, Doctor called the same NVIDIA driver missing and installed
+
+*02:32*
+
+![Before, Doctor called the same NVIDIA driver missing and installed](2026-12-17/023229-before-doctor-called-the-same-nvidia-driver-miss.png)
+
+### Choose what a Rex host may do
+
+*01:09* — Permissions names the host above the choices. All Hosts takes you back to the same search and selection.
+
+![Choose what a Rex host may do](2026-12-17/010939-choose-what-a-rex-host-may-do.png)
+
+### Find a host in Olo Rex Client
+
+*01:09* — Search by name or address. Failed connections appear first, and the selected host shows its address and forwarded ports.
+
+![Find a host in Olo Rex Client](2026-12-17/010938-find-a-host-in-olo-rex-client.png)
+
+### Playing selected camera feeds
+
+*00:24* — Only the selected cameras play. The other feeds keep their posters.
+
+![Playing selected camera feeds](2026-12-17/002429-playing-selected-camera-feeds.png)
+
+### Print preview in Browser
+
+*00:24* — Browser previews the printed article and offers to open its PDF in Viewer.
+
+![Print preview in Browser](2026-12-17/002428-print-preview-in-browser.png)
+
+### Sharing a window in Browser
+
+*00:24* — Stop Capture ends sharing for the selected window.
+
+![Sharing a window in Browser](2026-12-17/002427-sharing-a-window-in-browser.png)
+
+### Dropping files on a page
+
+*00:24* — When you drag two files from Tracker to a page, Browser shows where they will go and waits for Open.
+
+![Dropping files on a page](2026-12-17/002427-dropping-files-on-a-page.png)
+
+### Reading settings in a reopened tab
+
+*00:24* — Browser remembers the typeface, size and line spacing when you reopen a closed tab.
+
+![Reading settings in a reopened tab](2026-12-17/002426-reading-settings-in-a-reopened-tab.png)
+
+### Browser in dark mode
+
+*00:24* — The Browser window follows Olo’s dark palette while the article keeps its own paper colour.
+
+![Browser in dark mode](2026-12-17/002425-browser-in-dark-mode.png)
+
+### Browser opens a page with Ladybird
+
+*00:24* — Browser keeps the tab strip, menus and address field in the Olo window while Ladybird draws the article. Field notes and Observation archive stay open behind it.
+
+![Browser opens a page with Ladybird](2026-12-17/002424-browser-opens-a-page-with-ladybird.png)
+
 ## 2026-12-16
+
+### Armada marks the conversation an agent will resume
+
+*23:50* — The Next start column still marks the refund tests while you read the billing plan. Choose Resume This One to switch the stopped agent to that plan.
+
+![Armada marks the conversation an agent will resume](2026-12-16/235013-armada-marks-the-conversation-an-agent-will-resu.png)
+
+### Armada gives Operator Identity its own tab
+
+*23:50* — Manage Hosts keeps a draft while you search for a host. Connecting uses the saved identity until you choose Save.
+
+![Armada gives Operator Identity its own tab](2026-12-16/235012-armada-gives-operator-identity-its-own-tab.png)
+
+### Kache’s Pool settings
+
+*23:15* — The Pool tab shows how many compiles and tests can run together. Here kache can admit more work until processor use reaches 85%.
+
+![Kache’s Pool settings](2026-12-16/231559-kache-s-pool-settings.png)
+
+### IMAP and SMTP settings side by side
+
+*23:15* — Back returns to the address and password without clearing either server. Server Settings… lets you enter the servers by hand.
+
+![IMAP and SMTP settings side by side](2026-12-16/231558-imap-and-smtp-settings-side-by-side.png)
+
+### Edit Deskbar widgets
+
+*23:08* — Pick a widget on the left to change its options on the right. Token Pool opens the same editor. Reset Widgets leaves the Deskbar layout alone.
+
+![Edit Deskbar widgets](2026-12-16/230811-edit-deskbar-widgets.png)
+
+### Find settings in Preferences
+
+*23:08* — The System and Applications tabs group related panels. Search both tabs by setting or app name, then press Return to open the selected result.
+
+![Find settings in Preferences](2026-12-16/230811-find-settings-in-preferences.png)
+
+### Choose which projects use a skill
+
+*23:03* — In Armada’s MCPs & Skills tab, check the projects that need a skill or MCP server. Choose Global to use it in every project. Armada keeps imported skills in its own folder and leaves your checkouts alone.
+
+![Choose which projects use a skill](2026-12-16/230316-choose-which-projects-use-a-skill.png)
+
+### Updates on Agent Pins
+
+*22:58* — The list above the board shows who is updating each pin. You can keep typing while that pin’s buttons are disabled and answer the other pins.
+
+![Updates on Agent Pins](2026-12-16/225814-updates-on-agent-pins.png)
+
+### Pin updates in a quarter window
+
+*22:58* — When several pins change at once, their progress list scrolls separately from the board.
+
+![Pin updates in a quarter window](2026-12-16/225813-pin-updates-in-a-quarter-window.png)
+
+### Armada customizes Codex
+
+*22:16* — A changed command takes effect the next time an agent starts or resumes. The model, sandbox and review settings apply to new agents.
+
+![Armada customizes Codex](2026-12-16/221628-armada-customizes-codex.png)
+
+### Armada reviews Pi before installing it
+
+*22:16* — Providers shows the host account, the publisher’s command and the skills Armada will keep up to date. Cancel leaves the account unchanged.
+
+![Armada reviews Pi before installing it](2026-12-16/221628-armada-reviews-pi-before-installing-it.png)
+
+### Notifications by app
+
+*21:49* — The Applications tab lets you find a sender and choose its banners, sounds and history. All Apps includes senders outside the search results.
+
+![Notifications by app](2026-12-16/214914-notifications-by-app.png)
+
+### Power tuning
+
+*21:49* — Tuning shows the processor, graphics, fan and drive settings for the active power mode. Apply saves pending changes across modes.
+
+![Power tuning](2026-12-16/214913-power-tuning.png)
+
+### Window rules by app
+
+*21:49* — App Rules shows which apps always float and where their windows open. Reset Floating leaves workspace assignments in place.
+
+![Window rules by app](2026-12-16/214913-window-rules-by-app.png)
+
+### An agent’s goal in Armada
+
+*21:02* — Agent > Goal… lets you set a goal for the running agent. If Codex already has a goal, Set leaves the decision to you in the terminal. Replace lets Armada confirm a matching objective.
+
+![An agent’s goal in Armada](2026-12-16/210239-an-agent-s-goal-in-armada.png)
+
+### Three lead terminals in Helm
+
+*20:41* — Atlas and Harbor run on Studio. Orchard runs on Workshop. When the window gets narrower, scroll sideways to reach the other leads. Page Up pauses one preview. Go Live follows its latest output again.
+
+![Three lead terminals in Helm](2026-12-16/204114-three-lead-terminals-in-helm.png)
+
+### Choose leads in Helm
+
+*20:41* — The Leads menu keeps a check beside each project you follow. Filters can hide a terminal without clearing its check. All includes new leads as they arrive.
+
+![Choose leads in Helm](2026-12-16/204113-choose-leads-in-helm.png)
+
+### OS Updates counts interrupted downloads
+
+*19:58* — Maintenance shows how much space incomplete downloads use. Clean Package Cache skips downloads that resumed in the last hour and leaves download folders alone.
+
+![OS Updates counts interrupted downloads](2026-12-16/195822-os-updates-maintenance-counts-interrupted-downlo.png)
+
+### OS Updates checks CachyOS rebuilds before downloading
+
+*19:58* — After you accept a replacement, the review shows which packages it removes and which package takes their place.
+
+![OS Updates checks CachyOS rebuilds before downloading](2026-12-16/195822-os-updates-cachyos-rebuilds-replaced-up-front.png)
+
+### OS Updates names the packages behind a file conflict
+
+*19:58* — OS Updates counts the files each package would overwrite. Here, two installed packages own the 29 files. The log lists their paths.
+
+![OS Updates names the packages behind a file conflict](2026-12-16/195822-os-updates-a-file-conflict-said-in-three-lines.png)
+
+### Helm across two hosts
+
+*19:25* — All Hosts lists four projects on Studio and three on Workshop. Each Atlas row names its host. Active projects only hides stopped projects while their open requests remain in Needs You.
+
+![Helm across two hosts](2026-12-16/192545-helm-across-two-hosts.png)
+
+### Helm with one host selected
+
+*19:25* — Workshop has three projects and two requests. The badge beside Needs You counts all six requests across both hosts. Open Project takes you to the selected Atlas on Workshop.
+
+![Helm with one host selected](2026-12-16/192544-helm-with-one-host-selected.png)
+
+### Atlas on Workshop in Project mode
+
+*19:25* — The picker names the project and its host. Project keeps lea selected when you visit Helm and come back.
+
+![Atlas on Workshop in Project mode](2026-12-16/192544-atlas-on-workshop-in-project-mode.png)
+
+### Preferences ▸ Hot Corners
+
+*19:24* — Hold Shift and move to an outer corner to open Overview, open App Overview or show the desktop. Here the bottom right corner keeps the display awake without Shift, even where displays meet.
+
+![Preferences ▸ Hot Corners](2026-12-16/192436-preferences-hot-corners.png)
+
+### Choose a release source in About Olo
+
+*19:12* — About Olo shows where the installed copy came from and where Deskbar checks for updates. Here the selected fork offers a release. Review & Install names both repositories before you decide.
+
+![Choose a release source in About Olo](2026-12-16/191232-choose-a-release-source-in-about-olo.png)
 
 ### The password box follows the main display
 
 *18:00* — The right display is main here. Both displays show the clock, and you type on the right. Choose Make Main on the other display and the password box and keyboard focus move together, on the login screen and the lock screen.
 
 ![The password box follows the main display](2026-12-16/180029-the-password-box-follows-the-main-display.png)
+
+### The live picture leaves with its tab
+
+*14:44* — The window now tells the compositor to hide the picture when the Live tab is put away. It comes back when you choose Live again.
+
+![The live picture leaves with its tab](2026-12-16/144449-the-live-picture-leaves-with-its-tab.png)
+
+### A live picture over the Stats tab
+
+*14:44* — Agent Screens before the fix. The screen's live picture stayed on top after switching from Live to another tab.
+
+![A live picture over the Stats tab](2026-12-16/144448-a-live-picture-over-the-stats-tab.png)
 
 ### Open a folder from the O menu
 
@@ -142,11 +866,29 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ![Power shows battery health](2026-12-15/212732-power-shows-battery-health.png)
 
+### Accents for a held letter
+
+*20:50* — Holding a letter in a text field shows the letters that can replace it, in a strip over the caret, as on macOS. Here e is held in Preferences' typing test at 2× in light. The keys 1 to 7 pick one, and → has chosen è for Return to pick. The switch is under the typing test, on Keyboard ▸ Typing.
+
+![Accents for a held letter](2026-12-15/205015-accents-for-a-held-letter.png)
+
+### About Olo offers releases to an install built from source
+
+*18:37* — An install made from a build tree has no version file, and its session still asks GitHub for releases. About Olo now asks the same rule as the session (olo_protocol::updates::sources), so it shows the release rows and the fork option where it used to say the install upgrades from its build only.
+
+![About Olo offers releases to an install built from source](2026-12-15/183710-about-olo-offers-releases-to-an-install-built-fr.png)
+
 ### Olo, a screen saver of Olo's own
 
 *16:14* — Preferences ▸ Screen Saver has a new module, Olo. The brand's donut, its face blue and its side yellow, turns slowly in a studio's light over a deep blue ground, two small donuts drift far behind it, and the date and the time stand above it. Its one setting, Show the time, takes the clock away and moves the donut to the middle. Like the other modules, it draws over the lock screen until the first key press or pointer move.
 
 ![Olo, a screen saver of Olo's own](2026-12-15/161415-olo-a-screen-saver-of-olo-s-own.png)
+
+### A 1080p laptop panel starts at 1.25×
+
+*14:31* — A display Olo hasn’t used before starts at the scale its size calls for. A ThinkPad T460s’s 14" 1920 × 1080 panel gets 1.25×, which is 1536 × 864 points, and Preferences ▸ Display fits on it. At the 2× every display used to start at, the panel had 960 × 540 points and the Display panel had to scroll. Displays used before keep the scale they had.
+
+![A 1080p laptop panel starts at 1.25×](2026-12-15/143137-a-1080p-laptop-panel-starts-at-1-25.png)
 
 ### SSH approval after an in-place update
 
@@ -837,6 +1579,12 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 *17:36* — Typing “b” finds Amber and Blue among six Terminal windows. Shift and the Down arrow check both rows. Show Selected brings them back with Blue in front.
 
 ![Check a range of tabs in a bundle](2026-12-12/173639-check-a-range-of-tabs-in-a-bundle.png)
+
+### Workspace Pager
+
+*16:42* — Add Workspace Pager to a corner Deskbar. Click a number to switch workspaces or drag a window outline to move it.
+
+![Workspace Pager](2026-12-12/164219-workspace-pager.png)
 
 ### Six Terminal windows in one tab bundle
 

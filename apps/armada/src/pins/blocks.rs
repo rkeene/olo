@@ -484,7 +484,14 @@ impl PinsPane {
         } else {
             head = head.child(row);
         }
-        let col = div().flex().flex_col().gap(px(m::STACK)).w_full().child(head);
+        let mut col = div().flex().flex_col().gap(px(m::STACK)).w_full().child(head);
+        if let Some(id) = id
+            && let Some(keys) = self.keys.last_mut()
+        {
+            let h = olo_kit::FocusHandle::new();
+            col = col.with_focus_handle(&h);
+            keys.sections.push((h, id, folded));
+        }
         if folded {
             // (Its grids counted though not drawn: a grid's place is the same folded or open,
             // as its host counts it.)
@@ -687,7 +694,7 @@ impl PinsPane {
         let given = at.as_ref().and_then(|at| at.press.ticked);
         let stands = at.as_ref().is_some_and(|at| self.stands(pin, at, given == Some(as_data)));
         let on = if stands { given.unwrap_or(!as_data) } else { as_data };
-        let enabled = self.conn.is_some() && !stands && self.sending_on(&pin.name).is_none();
+        let enabled = self.conn.is_some() && pin.updating.is_none() && !stands && self.sending_on(&pin.name).is_none();
         let (name, control) = (pin.name.clone(), format!("pin {} tick {id}", pin.name));
         let tick = CheckBox::new(label, on)
             .wrap()

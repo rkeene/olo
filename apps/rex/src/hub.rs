@@ -2541,7 +2541,7 @@ pub struct HostHas {
     pub helper: Has,
     pub bridge: Option<Has>,
     pub skill: Option<Has>,
-    /// Its Token Pool (Ben, 2026-12-01: "a status icon in rex for token
+    /// Its Token Manager (Ben, 2026-12-01: "a status icon in rex for token
     /// pool in the bottom right that shows when it's active and clicking
     /// it opens the rex host's token pool"): on while its service runs
     /// and is turned on. None until the host has been asked.
@@ -2751,8 +2751,8 @@ pub struct HubState {
     /// kept`), each as it stands (`RexHubInner::keep`).
     pub kept: Vec<Kept>,
     pub settings: Settings,
-    pub active_theme: TerminalTheme,
-    /// How each far host's Token Pool stands, by the host's key, as the
+    active_theme: tokio::sync::watch::Sender<Arc<TerminalTheme>>,
+    /// How each far host's Token Manager stands, by the host's key, as the
     /// host said when it was last asked (`pool::probe`), or why it
     /// couldn't be asked; not there: not asked yet.
     pub pools: HashMap<String, Result<crate::pool::PoolStands, String>>,
@@ -2953,6 +2953,10 @@ impl HostRuntime {
 }
 
 impl HubState {
+    pub fn active_theme(&self) -> Arc<TerminalTheme> {
+        self.active_theme.borrow().clone()
+    }
+
     /// The tab in front of a window the person is at is looked at:
     /// everything its red dot stands for is seen, all of it. That is the
     /// pane with the keyboard, the panes beside it, and its child tabs'
@@ -3109,7 +3113,7 @@ impl HubState {
             kept_forward_errors: HashMap::new(),
             kept_forwards_starting: HashSet::new(),
             settings: Settings::default(),
-            active_theme: TerminalTheme::default(),
+            active_theme: tokio::sync::watch::channel(Arc::new(TerminalTheme::default())).0,
             pools: HashMap::new(),
             backups: HashMap::new(),
             repos: Vec::new(),
@@ -3200,15 +3204,15 @@ impl HubState {
             },
         });
         let pool = pool_stands.as_ref().map(|stands| match stands {
-            Err(why) => Has { on: false, said: olo_kit::tr!("Token Pool on “{}” couldn’t be asked: {}", name, why).to_string() },
-            Ok(pool) if !pool.installed => Has { on: false, said: olo_kit::tr!("Token Pool isn’t on “{}”. Click to set it up.", name).to_string() },
-            Ok(pool) if !pool.running => Has { on: false, said: olo_kit::tr!("Token Pool on “{}” is stopped. Click to open it.", name).to_string() },
-            Ok(pool) if pool.off => Has { on: false, said: olo_kit::tr!("Token Pool on “{}” is turned off: the agents there use their own sign-ins. Click to open it.", name).to_string() },
+            Err(why) => Has { on: false, said: olo_kit::tr!("Token Manager on “{}” couldn’t be asked: {}", name, why).to_string() },
+            Ok(pool) if !pool.installed => Has { on: false, said: olo_kit::tr!("Token Manager isn’t on “{}”. Click to set it up.", name).to_string() },
+            Ok(pool) if !pool.running => Has { on: false, said: olo_kit::tr!("Token Manager on “{}” is stopped. Click to open it.", name).to_string() },
+            Ok(pool) if pool.off => Has { on: false, said: olo_kit::tr!("Token Manager on “{}” is turned off: the agents there use their own sign-ins. Click to open it.", name).to_string() },
             Ok(pool) => {
                 let said = match pool.accounts {
-                    Some(1) => olo_kit::tr!("Token Pool is running on “{}”, with 1 account. Click to open it.", name),
-                    Some(n) => olo_kit::tr!("Token Pool is running on “{}”, with {} accounts. Click to open it.", name, n),
-                    None => olo_kit::tr!("Token Pool is running on “{}”. Click to open it.", name),
+                    Some(1) => olo_kit::tr!("Token Manager is running on “{}”, with 1 account. Click to open it.", name),
+                    Some(n) => olo_kit::tr!("Token Manager is running on “{}”, with {} accounts. Click to open it.", name, n),
+                    None => olo_kit::tr!("Token Manager is running on “{}”. Click to open it.", name),
                 };
                 Has { on: true, said: said.to_string() }
             }
@@ -3303,7 +3307,7 @@ impl HubState {
                 screens: demo_screens().filter(|_| there),
                 screens_doing: (there && std::env::var("OLO_REX_DEMO_SCREENS").as_deref() == Ok("installing")).then(|| ("Downloading Olo".to_owned(), 0.21)),
                 this_olo: Some((1_795_715_000, "2026.11.26-c2a7db3c".into())),
-                // (`OLO_REX_DEMO_POOL=off|stopped|none`: its Token Pool
+                // (`OLO_REX_DEMO_POOL=off|stopped|none`: its Token Manager
                 // turned off, not answering, or not on the host.)
                 pool: {
                     let how = std::env::var("OLO_REX_DEMO_POOL").unwrap_or_default();
@@ -4739,7 +4743,7 @@ impl RexHub {
             kept_forward_errors: HashMap::new(),
             kept_forwards_starting: std::collections::HashSet::new(),
             settings,
-            active_theme,
+            active_theme: tokio::sync::watch::channel(Arc::new(active_theme)).0,
             pools: HashMap::new(),
             backups: HashMap::new(),
             repos: Vec::new(),
@@ -5079,7 +5083,7 @@ impl RexHub {
     fn populate_demo_workspace(&self) {
         use olo_rex_client::{LayerView, LayoutNode, SplitDirection, SplitNode, WindowView};
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let theme = st.active_theme.clone();
+        let theme = st.active_theme();
 
         let mk_block = |id: &str, label: &str| BlockInfo {
             block_id: id.to_owned(),
@@ -6258,37 +6262,32 @@ impl RexHub {
     }
 
     pub fn update_settings(&self, settings: Settings, new_theme: TerminalTheme) {
-        let mut terms_to_theme = Vec::new();
-        let mut live_blocks = Vec::new();
-        {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let theme_changed = st.active_theme != new_theme;
-            st.settings = settings;
-            st.settings.save();
-            st.active_theme = new_theme.clone();
-            if theme_changed {
-                for (bk, br) in &st.blocks {
-                    terms_to_theme.push(br.clone());
-                    live_blocks.push(bk.clone());
-                }
-            }
-        }
-        for b in terms_to_theme {
-            let mut guard = b.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = guard.apply_theme(&new_theme);
-        }
-        if !live_blocks.is_empty() {
-            let (fg, bg, cur, pal, scheme) = themes::to_rex_theme_args(&new_theme);
-            for bk in live_blocks {
-                let (fg, bg, cur, pal, scheme) = (fg.clone(), bg.clone(), cur.clone(), pal.clone(), scheme.to_owned());
-                let sid = bk.session_id.clone();
-                let bid = bk.block_id.clone();
-                self.with_control(&bk.host_key, move |ctrl, _, _| async move {
-                    let _ = ctrl.terminal_set_theme(&sid, &bid, &fg, &bg, cur.as_deref(), &pal, &scheme).await;
-                });
-            }
-        }
+        self.recolour(|current| {
+            *current = settings;
+            current.save();
+            new_theme
+        });
         (self.notify)(HubNotice::StateChanged);
+    }
+
+    /// Publish the colours together with the settings that chose them.
+    /// Each live terminal stream tells its own Rex server about changes.
+    pub fn recolour(&self, choose: impl FnOnce(&mut Settings) -> TerminalTheme) {
+        let (blocks, latest) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let theme = choose(&mut st.settings);
+            if *st.active_theme() == theme {
+                return;
+            }
+            st.active_theme.send_replace(Arc::new(theme));
+            (st.blocks.values().cloned().collect::<Vec<_>>(), st.active_theme.clone())
+        };
+        for block in blocks {
+            let mut pane = block.lock().unwrap_or_else(|e| e.into_inner());
+            // A second change may have reached this pane first.
+            let theme = latest.borrow().clone();
+            let _ = pane.apply_theme(&theme);
+        }
     }
 
     /// Runs `work` on the hub's own threads (never the window's).
@@ -8271,7 +8270,7 @@ impl RexHub {
         });
     }
 
-    /// How a far host's Token Pool stands, asked of the host now
+    /// How a far host's Token Manager stands, asked of the host now
     /// (`pool::probe`: one command over SSH); the windows are told where
     /// it differs. Asked as its Host window opens, when it is checked
     /// again, and after something is done to it: never on a timer.
@@ -8283,7 +8282,7 @@ impl RexHub {
         });
     }
 
-    /// How host `host_key`'s Token Pool stands, as something that asked
+    /// How host `host_key`'s Token Manager stands, as something that asked
     /// it found (its own window, `pool`): kept, and the windows told.
     pub fn set_pool(&self, host_key: &str, stands: Result<crate::pool::PoolStands, String>) {
         self.inner.set_pool(host_key, stands);
@@ -8305,7 +8304,7 @@ impl RexHub {
 
     /// A far host is asked again what it has of Olo's (the Host
     /// window's Check Again: something may have been changed there by
-    /// hand): the bridge and the skill, its Token Pool, and whether this
+    /// hand): the bridge and the skill, its Token Manager, and whether this
     /// app's build of the typing helper is there. `done` once it has
     /// answered.
     pub fn check_host(&self, host_key: &str, done: impl FnOnce() + Send + 'static) {
@@ -8994,7 +8993,7 @@ impl RexHubInner {
         }
     }
 
-    /// How host `host_key`'s Token Pool stands is asked of the host,
+    /// How host `host_key`'s Token Manager stands is asked of the host,
     /// and kept; the windows are told where it differs.
     async fn ask_the_pool(&self, host_key: &str, reach: &crate::pool::Reach) {
         self.set_pool(host_key, crate::pool::probe(reach).await);
@@ -9455,7 +9454,7 @@ impl RexHubInner {
         let (hub, host_key) = (self.clone(), host_key.to_owned());
         tokio::spawn(async move {
             hub.ask_what_the_host_has(&host_key, &pool, &target, askpass.clone(), true).await;
-            // (And how its Token Pool and backup service stand: the status
+            // (And how its Token Manager and backup service stand: the status
             // bar's marks, said without Preferences opened.)
             let reach = crate::pool::Reach { ssh: pool, target, askpass };
             hub.ask_the_pool(&host_key, &reach).await;
@@ -12213,7 +12212,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     target.apply(view);
                 }
             }
-            let theme = st.active_theme.clone();
+            let theme = st.active_theme();
             let live_ids: HashSet<String> = blocks.iter().map(|b| b.block_id.clone()).collect();
             st.retain_blocks(|bk| !(bk.host_key == host_key && bk.session_id == session_id && !live_ids.contains(&bk.block_id)));
             st.bump_topology();
@@ -12270,6 +12269,21 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         (self.notify)(HubNotice::StateChanged);
     }
 
+    /// Send the initial colours before asking for the stream. While Rex
+    /// answers, keep reading the pane and retain only the latest change.
+    async fn tell_colours(ctrl: &ControlClient, key: &BlockKey, mut colours: tokio::sync::watch::Receiver<Arc<TerminalTheme>>) {
+        loop {
+            let theme = colours.borrow_and_update().clone();
+            let (fg, bg, cursor, palette, scheme) = themes::to_rex_theme_args(&theme);
+            if let Err(error) = ctrl.terminal_set_theme(&key.session_id, &key.block_id, &fg, &bg, cursor.as_deref(), &palette, scheme).await {
+                tracing::debug!("Rex: could not set pane colours: {error}");
+            }
+            if colours.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     fn spawn_block_data_stream(self: &Arc<Self>, ctrl: ControlClient, ep: RexEndpoint, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, pre_ticket: Option<String>) {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         // (Whose its streams are, read as this connection is seen to be
@@ -12277,20 +12291,24 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         // offered back to this host and this client only. And this task's
         // number: what a task of the pane's that ends after a later one
         // began leaves, or forgets, never touches the later one's.)
-        let (owner, task) = {
+        let (owner, task, colours) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(host) = st.hosts.get(&bk.host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) else { return };
             if !st.blocks.get(&bk).is_some_and(|b| Arc::ptr_eq(b, &br)) {
                 return;
             }
             let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-            if g.data_connected {
+            if g.data_connected || !g.is_terminal {
                 return;
             }
             g.data_connected = true;
             g.input_ready = false;
             g.data_cancel = Some(tx);
-            (StreamOwner { host_instance: host.host_instance_id, client: ctrl.client_id().map(str::to_owned) }, self.stream_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
+            (
+                StreamOwner { host_instance: host.host_instance_id, client: ctrl.client_id().map(str::to_owned) },
+                self.stream_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+                st.active_theme.subscribe(),
+            )
         };
         let inner = self.clone();
         // (One opened beforehand for this connection, where the host is
@@ -12306,10 +12324,13 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             // session next changed, which may be never (a lead's tab idle
             // while its agents work in theirs).
             'attach: loop {
+                let tell = Self::tell_colours(&ctrl, &bk, colours.clone());
+                tokio::pin!(tell);
                 let got = tokio::select! {
                     biased;
                     _ = &mut rx => break 'attach,
                     _ = ctrl.disconnected() => break 'attach,
+                    _ = &mut tell => break 'attach,
                     got = inner.attach_terminal(&ctrl, &ep, &bk, &owner, pre_ticket.take(), spare.take()) => got,
                 };
                 let mut stream = match got {
@@ -12394,6 +12415,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             let _ = tokio::time::timeout(Duration::from_secs(2), stream.close_clean()).await;
                             break StreamEnd::LetGo;
                         }
+                        _ = &mut tell => break StreamEnd::LetGo,
                         res=stream.next_frame()=>res,
                         _ = tokio::time::sleep_until(first_screen_by), if attachment.is_some() => {
                             tracing::info!("Rex: {}'s first screen brought nothing for {:?}: had again", bk.block_id, first_screen_quiet());
@@ -12574,17 +12596,16 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     {
                         look_at = Some(tokio::time::Instant::now() + delay);
                     }
-                    let terminal = terminal.map(|mut t| {
-                        let theme = inner.state.lock().unwrap_or_else(|e| e.into_inner()).active_theme.clone();
-                        let _ = t.apply_theme(&theme);
-                        t
-                    });
                     let items = apc.push(&live);
                     let mut notices = Vec::new();
                     let restored = terminal.is_some();
                     let (applied, guess) = {
                         let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-                        let result = terminal.map_or(Ok(()), |t| g.restore_terminal(t));
+                        let result = terminal.map_or(Ok(()), |mut t| {
+                            let theme = colours.borrow().clone();
+                            let _ = t.apply_theme(&theme);
+                            g.restore_terminal(t)
+                        });
                         let mut guess = false;
                         if result.is_ok() {
                             for item in items {

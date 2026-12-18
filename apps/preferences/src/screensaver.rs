@@ -6,13 +6,13 @@
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use olo_kit::{
-    Bounds, Cx, Element, FontWeight, InteractiveElement as _, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, ScrollHandle, SharedString, Styled as _, WindowCx, canvas, div,
-    metrics as m, point, px, rgb, size,
+    Bounds, Cx, Element, FontWeight, InteractiveElement as _, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, ScrollHandle, SharedString, Styled as _, canvas, div, metrics as m,
+    point, px, rgb, size,
     style::{self, c},
     theme,
     widgets::{BBox, Button, CheckBox, ScrollView, TabView, separator},
 };
-use olo_protocol::{Corner, Settings};
+use olo_protocol::{Corner, CornerUse, Settings};
 use olo_screensavers::{Frame, MODULES, Module, Opt, Options, kit_canvas::KitCanvas};
 
 use crate::{PanelView, form::Ui, panel, server::Server};
@@ -22,6 +22,8 @@ type Preview = Rc<RefCell<Option<(String, Options, Box<dyn Module>, Instant)>>>;
 
 pub struct State {
     tab: usize,
+    /// Actions this pane displaced, even if the corner was cleared later.
+    pub displaced: olo_protocol::HotCorners,
     preview: Preview,
     /// What "Turn off screen" goes back to when ticked again.
     last_display_off: [Option<u32>; 2],
@@ -31,7 +33,7 @@ pub struct State {
 
 impl State {
     pub fn new(_: &mut Cx<PanelView>) -> State {
-        State { tab: 0, preview: Rc::default(), last_display_off: [None; 2], scroll: ScrollHandle::new(), revealed: None }
+        State { tab: 0, displaced: Default::default(), preview: Rc::default(), last_display_off: [None; 2], scroll: ScrollHandle::new(), revealed: None }
     }
 }
 
@@ -119,17 +121,15 @@ fn fade(ui: &mut Ui, battery: bool) {
     ui.add(separator());
     let desktop = s.workspace_color(0);
     ui.enabled_if(ss.enabled, |ui| {
-        let now = corner_monitor(ui, ss.fade_now, "Fade now when\nmouse is here", desktop, |s, k| {
-            s.screen_saver.fade_now = k;
-            if k.is_some() && s.screen_saver.never_fade == k {
-                s.screen_saver.never_fade = None;
-            }
+        // (A corner holds one thing: what it did before, the other
+        // monitor's or a hot corner's, is let go.)
+        let now = corner_monitor(ui, ss.fade_now, "Fade now when\nmouse is here", desktop, |s, k| match k {
+            Some(k) => s.set_corner_use(k, Some(CornerUse::StartScreenSaver)),
+            None => s.screen_saver.fade_now = None,
         });
-        let never = corner_monitor(ui, ss.never_fade, "Don't fade when\nmouse is here", desktop, |s, k| {
-            s.screen_saver.never_fade = k;
-            if k.is_some() && s.screen_saver.fade_now == k {
-                s.screen_saver.fade_now = None;
-            }
+        let never = corner_monitor(ui, ss.never_fade, "Don't fade when\nmouse is here", desktop, |s, k| match k {
+            Some(k) => s.set_corner_use(k, Some(CornerUse::NoScreenSaver)),
+            None => s.screen_saver.never_fade = None,
         });
         ui.add(div().flex().flex_row().gap(px(m::SPACING * 3.0)).child(now).child(never));
     });
@@ -138,9 +138,19 @@ fn fade(ui: &mut Ui, battery: bool) {
 /// A small monitor, its screen in the desktop's colour: click a corner of
 /// its screen to choose it, the middle for none (shown, as on R5, by a
 /// "no" sign); its label beside it.
-fn corner_monitor(ui: &mut Ui, corner: Option<Corner>, label: &str, desktop: [u8; 3], set: impl Fn(&mut Settings, Option<Corner>) + 'static) -> Element {
+fn corner_monitor(ui: &mut Ui, corner: Option<Corner>, label: &'static str, desktop: [u8; 3], set: impl Fn(&mut Settings, Option<Corner>) + 'static) -> Element {
     let enabled = ui.enabled();
-    let pick: Rc<dyn Fn(&Option<Corner>, &mut WindowCx)> = Rc::new(ui.bind(corner, move |s, k: Option<Corner>| set(s, k)));
+    let pick = ui.on_view(move |v, k: &Option<Corner>, _| {
+        let Some(st) = state_of(v) else { return };
+        crate::prefs().edit_as("", "Screen Saver", |s| {
+            if let Some(corner) = *k
+                && let Some(CornerUse::Action(action)) = s.corner_use(corner)
+            {
+                st.displaced.set(corner, Some(action));
+            }
+            set(s, *k);
+        });
+    });
     let monitor = canvas(move |g, rect: Bounds<Pixels>| {
         let p = theme::palette();
         let body = Bounds { origin: rect.origin, size: size(px(56.0), px(42.0)) };
@@ -225,7 +235,7 @@ fn corner_monitor(ui: &mut Ui, corner: Option<Corner>, label: &str, desktop: [u8
     });
     let p = theme::palette();
     let ink = if enabled { c(p.panel_text) } else { style::disabled_text(&p) };
-    let text = div().flex().flex_col().justify_center().line_height(olo_kit::relative(style::LINE_HEIGHT)).text_color(ink).children(label.lines().map(|l| l.to_owned()));
+    let text = div().flex().flex_col().justify_center().line_height(olo_kit::relative(style::LINE_HEIGHT)).text_color(ink).children(olo_kit::words::tr(label).lines().map(|l| l.to_owned()));
     div().flex().flex_row().items_center().gap(px(m::SPACING)).child(monitor).child(text)
 }
 

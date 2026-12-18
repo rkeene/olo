@@ -211,7 +211,7 @@ pub fn go_to(text: &str, copied: bool) -> Option<Item> {
 const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("appearance", "Theme", "dark mode light mode appearance"),
     ("appearance", "Night Mode", "night shift night light blue light warm colour temperature"),
-    ("appearance", "Glow new windows for", "highlight new window"),
+    ("appearance", "Glow new windows", "highlight new window"),
     ("appearance", "Pointer", "cursor mouse pointer theme arrow adwaita gnome"),
     ("backgrounds", "Wallpaper", "desktop background picture image"),
     ("datetime", "24-hour clock", "military time 24h"),
@@ -228,13 +228,17 @@ const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("display", "Refresh rate", "hz 120hz 60hz frequency"),
     ("display", "Brightness", "dim screen"),
     ("display", "Use as", "main primary mirror extend arrangement"),
+    ("hot-corners", "Top left corner", "hot corners active screen corners mission control expose app overview show desktop"),
+    ("hot-corners", "Top right corner", "hot corners active screen corners mission control expose app overview show desktop"),
+    ("hot-corners", "Bottom left corner", "hot corners active screen corners mission control expose app overview show desktop"),
+    ("hot-corners", "Bottom right corner", "hot corners active screen corners mission control expose app overview show desktop"),
     ("keyboard", "Key Repeat", "key repeat typematic"),
     ("keyboard", "Layout", "keymap language input source qwerty dvorak"),
     ("keyboard", "Caps Lock is another Control key", "remap caps ctrl"),
     ("keyboard", "Press Control twice for keyboard hints", "ctrl ctrl hints"),
     ("keyboard", "Profile", "mac windows beos shortcuts keys"),
     ("network", "Wi-Fi", "wifi wireless wlan internet"),
-    ("notifications", "Do Not Disturb", "dnd focus quiet silence mute notifications"),
+    ("notifications", "Silence banners and sounds", "do not disturb dnd focus quiet silence mute notifications"),
     // (One setting a power source since Power had three modes, df96bdbde.)
     ("power", "Turn off displays on battery", "screen sleep blank monitor off display after idle"),
     ("power", "Turn off displays plugged in", "screen sleep blank monitor off display after idle ac"),
@@ -258,7 +262,8 @@ const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("touchpad", "Palms and Hovering Fingers", "palm rejection"),
     ("touchpad", "Ignore the touchpad while typing", "palm rejection disable while typing dwt"),
     ("windows", "Default mode", "tiling floating stacking"),
-    ("windows", "New Windows in Standard Mode", "window placement position center centre middle cascade new window"),
+    ("windows", "Cascaded from the top left", "new windows in standard mode window placement position center centre middle cascade"),
+    ("windows", "In the middle of the screen", "new windows in standard mode window placement position center centre middle cascade"),
 ];
 
 /// Whether `item` is another program's app (a desktop entry's, not
@@ -907,10 +912,21 @@ fn best_first(scored: &mut [(i32, &Item, usize)]) {
     scored.sort_by_key(|&(s, i, _)| (std::cmp::Reverse(s), i.kind != Kind::Window, if i.kind == Kind::Window { "" } else { i.title.as_str() }));
 }
 
-/// Do `action` (on a worker thread: it may wait on other processes).
+/// How long an action waits to hear that app_server has seen the
+/// Palette go, where the display thread never says. It goes on then.
+const GONE_GUARD: Duration = Duration::from_secs(2);
+
+/// Do `action` (on a worker thread: it may wait on other processes),
+/// once app_server has seen the Palette go (`gone`, from
+/// `close_window_seen`). The Palette's layer keeps the keyboard while it
+/// shows, so what an action asks for the window in front is asked once
+/// the layer has gone: the guide of places comes up only where the
+/// keyboard is, and app_server refuses it under a layer that keeps it.
 /// `front` is the window that was in front when the palette opened.
-pub fn perform(action: Action, front: Option<u64>) {
+pub fn perform(action: Action, front: Option<u64>, gone: std::sync::mpsc::Receiver<()>) {
     let _ = std::thread::Builder::new().name("palette-action".into()).spawn(move || {
+        // (Heard, or its sender dropped: the window has gone either way.)
+        let _ = gone.recv_timeout(GONE_GUARD);
         let ipc = |req: Request| {
             if let Ok(mut c) = Client::connect() {
                 let _ = c.request(&req);
@@ -1468,6 +1484,15 @@ mod tests {
         }
         let items: Vec<Item> = fixed().into_iter().filter(|i| i.kind == Kind::Preference).collect();
         let first = |q: &str| ranked(&crate::rank::words(q), items.iter(), |_| 0).first().map(|(_, i)| (i.title.clone(), i.subtitle.clone()));
+        for corner in ["Top left corner", "Top right corner", "Bottom left corner", "Bottom right corner"] {
+            assert_eq!(first(&format!("{corner} app overview")), Some((corner.into(), "Preferences ▸ Hot Corners".into())));
+        }
+        for query in ["dnd", "do not disturb"] {
+            assert_eq!(first(query), Some(("Silence banners and sounds".into(), "Preferences ▸ Notifications ▸ Alerts".into())));
+        }
+        for (query, name) in [("window placement cascade", "Cascaded from the top left"), ("window placement middle", "In the middle of the screen")] {
+            assert_eq!(first(query), Some((name.into(), "Preferences ▸ Windows ▸ Placement & Dragging".into())));
+        }
         assert_eq!(first("pinch"), Some(("Pinch to zoom".into(), "Preferences ▸ Touchpad & Mouse ▸ Gestures ▸ Scrolling".into())));
         assert_eq!(first("night shift").map(|t| t.1), Some("Preferences ▸ Appearance ▸ Night Mode".into()));
         assert_eq!(first("palm rejection").map(|t| t.1.starts_with("Preferences ▸ Touchpad & Mouse ▸ Touch")), Some(true));

@@ -2,7 +2,7 @@
 //! The reader never copies output into preview queues.
 
 use super::PtySession;
-use olo_armada_proto::helm_preview::{Frame, Ink, Row, Run};
+use olo_armada_proto::helm_preview::{Frame, Ink, Layout, Row, Run};
 use olo_rex_vt::GhosttyTerminal;
 use olo_rex_vt::{CellWide, RenderCell, RenderRow, RenderState, UnderlineStyle, VtError};
 use std::sync::{
@@ -107,7 +107,7 @@ impl Preview {
         self.signal.dirty.store(true, Ordering::Release);
     }
 
-    pub fn capture(&mut self, watch: u64, tile: u16, revision: u64, cols: u16, rows: u16) -> Result<Option<Frame>, VtError> {
+    pub fn capture(&mut self, watch: u64, tile: u16, revision: u64, cols: u16, rows: u16, detailed: bool) -> Result<Option<Frame>, VtError> {
         let session = self.session.upgrade().ok_or(VtError::InvalidValue)?;
         let Some(screen) = read(&session, &mut self.state, &self.signal.dirty)? else { return Ok(None) };
         let (source_cols, source_rows) = self.state.size();
@@ -116,18 +116,50 @@ impl Preview {
         let cursor = self.state.cursor().viewport_pos.map_or(0, |(_, y)| y + 1);
         let used = screen.rows.iter().rposition(|r| r.cells.iter().any(|c| c.codepoint != 0 || c.bg.is_some())).map_or(0, |i| i as u16 + 1);
         let top = used.max(cursor).min(source_rows).saturating_sub(rows);
-        let changed = screen.rows.into_iter().skip(top.into()).take(rows.into()).enumerate().map(|(y, row)| Row { y: y as u16, runs: runs(row.cells, cols) }).collect();
-        Ok(Some(Frame { watch, tile, revision, frame_base: None, seq: screen.seq, source_cols, source_rows, top, cols, rows, omitted_right: cols < source_cols, changed }))
+        let layout = (cols == source_cols && rows == source_rows).then(|| {
+            let wrapped = screen
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.wrap)
+                .map(|(y, r)| {
+                    let spacer = r.cells.last().is_some_and(|c| c.wide == CellWide::SpacerHead);
+                    (y as u16, cols - u16::from(spacer && cols > 1))
+                })
+                .collect();
+            let cursor = self.state.cursor();
+            let appearance = detailed.then(|| {
+                use olo_rex_vt::CursorStyle;
+                let colors = self.state.colors();
+                let rgb = |c: olo_rex_vt::Rgb| [c.r, c.g, c.b];
+                olo_armada_proto::helm_preview::Appearance {
+                    cursor: colors.cursor.map(rgb),
+                    shape: match cursor.style {
+                        CursorStyle::Bar => 1,
+                        CursorStyle::Block => 2,
+                        CursorStyle::Underline => 3,
+                        CursorStyle::BlockHollow => 4,
+                    },
+                    wide: cursor.wide_tail,
+                    blinking: cursor.blinking,
+                    password: cursor.password_input,
+                }
+            });
+            Layout { wrapped, cursor: cursor.viewport_pos.filter(|_| cursor.visible), alternate: screen.alternate, appearance }
+        });
+        let changed = screen.rows.into_iter().skip(top.into()).take(rows.into()).enumerate().map(|(y, row)| Row { y: y as u16, runs: runs(row.cells, cols, detailed) }).collect();
+        Ok(Some(Frame { watch, tile, revision, frame_base: None, seq: screen.seq, source_cols, source_rows, top, cols, rows, omitted_right: cols < source_cols, layout, changed }))
     }
 }
 
 pub(super) struct Capture {
+    alternate: bool,
     pub(super) seq: u64,
     pub(super) rows: Vec<RenderRow>,
 }
 
 pub(super) fn read(session: &PtySession, state: &mut RenderState, dirty: &AtomicBool) -> Result<Option<Capture>, VtError> {
-    let seq = {
+    let (seq, alternate) = {
         // Only the worker waits for a busy lock. It wakes on release, with
         // no retries or timer. Ground includes both VT and UTF-8 boundaries.
         let term = session.term.lock().map_err(|_| VtError::InvalidValue)?;
@@ -144,7 +176,7 @@ pub(super) fn read(session: &PtySession, state: &mut RenderState, dirty: &Atomic
             return Err(VtError::InvalidValue);
         }
         state.begin_update(&term)?;
-        session.seq.load(Ordering::Acquire)
+        (session.seq.load(Ordering::Acquire), term.active_screen() == olo_rex_vt::ScreenKind::Alternate)
     };
     state.end_update()?;
     let mut rows = state.extract_rows(&state.colors().palette, false)?;
@@ -156,10 +188,10 @@ pub(super) fn read(session: &PtySession, state: &mut RenderState, dirty: &Atomic
             }
         }
     }
-    Ok(Some(Capture { seq, rows }))
+    Ok(Some(Capture { seq, rows, alternate }))
 }
 
-fn runs(cells: Vec<RenderCell>, cols: u16) -> Vec<Run> {
+fn runs(cells: Vec<RenderCell>, cols: u16, detailed: bool) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for (x, cell) in cells.into_iter().take(cols.into()).enumerate() {
         let x = x as u16;
@@ -181,7 +213,18 @@ fn runs(cells: Vec<RenderCell>, cols: u16) -> Vec<Run> {
             | ((s.strikethrough as u8) * Ink::STRIKE)
             | ((s.inverse as u8) * Ink::INVERSE)
             | ((s.overline as u8) * Ink::OVERLINE);
-        let ink = Ink { fg: cell.fg.map(rgb), bg: cell.bg.map(rgb), marks };
+        let mut ink = Ink { fg: cell.fg.map(rgb), bg: cell.bg.map(rgb), marks, ..Default::default() };
+        if detailed {
+            ink.palette = s.fg_palette_index;
+            ink.underline = match s.underline {
+                UnderlineStyle::None | UnderlineStyle::Single => None,
+                UnderlineStyle::Double => Some(2),
+                UnderlineStyle::Curly => Some(3),
+                UnderlineStyle::Dotted => Some(4),
+                UnderlineStyle::Dashed => Some(5),
+            };
+            ink.underline_color = s.underline_color.map(rgb);
+        }
         if width == 1
             && ch.is_ascii()
             && cell.grapheme.is_empty()
