@@ -125,9 +125,11 @@ let
       LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
 
       preBuild = ''
-        # Zig's default cache is under HOME, which is not writable in Nix builds.
+        # HOME is not writable in Nix builds. Olo's helper build scripts use
+        # XDG_CACHE_HOME for their separate Zig caches.
+        export XDG_CACHE_HOME="$TMPDIR/xdg-cache"
         export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
-        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+        mkdir -p "$XDG_CACHE_HOME" "$ZIG_GLOBAL_CACHE_DIR"
         if grep -rl --include='*' '^version https://git-lfs.github.com/spec/v1$' data vendor; then
           echo "Olo requires Git LFS files; run git lfs pull in the checkout and rebuild." >&2
           exit 1
